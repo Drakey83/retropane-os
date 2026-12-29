@@ -1,0 +1,16 @@
+[package]
+name = "rp-mjpeg"
+description = "Motion JPEG (baseline, every color sampling cameras used): the parser that turns its pictures into macroblocks for a chip that does the transform (ADR-0042 B9)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The macroblock the parsers hand on, and the scan.
+rp-mpeg4 = { path = "../mpeg4" }
+rp-hal-mem = { path = "../../hal/mem" }
+
+[lints]
+workspace = true

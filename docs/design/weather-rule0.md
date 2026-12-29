@@ -200,19 +200,19 @@ registry when R698 touched it). Each row is the sheet's own plan or the
 ruling; apps-and-packs.md has no Weather row of its own (its paragraph
 names the hero and the app: hourly, days ahead, places).
 
-| Item | From | Status | Code |
-|---|---|---|---|
-| Now page: the conditions large, the sky behind | 2026-10-16 | built | shell/core/src/weather_app.rs |
-| Hourly page: a graph with the picked hour's card, a 24-hour grid | sheet | built | shell/core/src/weather_app.rs |
-| Hourly's graph answers the touch and follows the pen (R698) | 2026-12-11 | built | shell/core/src/lib.rs, shell/core/src/weather_app.rs |
-| 10 Day page | 2026-10-16 | built | shell/core/src/weather_app.rs |
-| Radar page | sheet | built | shell/core/src/weather_app.rs |
-| Saved places: add by search, show, remove | 2026-10-16 | built | shell/core/src/weather_settings.rs |
-| Units by region (F, mph, inches; metric switch) | 2026-10-30 | built | shell/core/src/weather_settings.rs |
-| How often it refreshes; pull down to refresh | sheet | built | shell/core/src/weather_settings.rs, shell/core/src/lib.rs |
-| Weather alerts in force | 2026-10-30 | built | shell/core/src/weather_net.rs |
-| Your station's readings and charts (N3, N4) | 2026-11-01 | built | shell/core/src/station.rs, shell/core/src/chart.rs |
-| Today's hero and the standby face's weather | 2026-10-16 | built | shell/today/src/lib.rs, shell/core/src/standby.rs |
+| Item | From | Status | Code | Id | Level | Proof |
+|---|---|---|---|---|---|---|
+| Now page: the conditions large, the sky behind | 2026-10-16 | built | shell/core/src/weather_app.rs | b1 | code | no test |
+| Hourly page: a graph with the picked hour's card, a 24-hour grid | sheet | built | shell/core/src/weather_app.rs | b2 | code | test shell/core/src/tests.rs::the_hourly_graph_fits_and_a_tap_on_it_picks_the_hour_for_the_card |
+| Hourly's graph answers the touch and follows the pen (R698) | 2026-12-11 | built | shell/core/src/lib.rs, shell/core/src/weather_app.rs | b3 | code | test shell/core/src/tests.rs:hourlys_graph_answers_the_press_itself_and_follows_the_pen |
+| 10 Day page | 2026-10-16 | built | shell/core/src/weather_app.rs | b4 | code | test shell/core/src/tests.rs:each_of_today_s_days_opens_the_ten_days |
+| Radar page | sheet | built | shell/core/src/weather_app.rs | b5 | X51v | today-0240.txt:12897 "radar: frame Some(12) shown in 20 us (0 areas, 0 px redrawn)" |
+| Saved places: add by search, show, remove | 2026-10-16 | built | shell/core/src/weather_settings.rs | b6 | code | test shell/core/src/tests.rs:the_dock_flow_loads_fetches_searches_adds_and_refreshes |
+| Units by region (F, mph, inches; metric switch) | 2026-10-30 | built | shell/core/src/weather_settings.rs | b7 | code | test shell/weather/src/tests.rs:temperatures_round_half_away_from_zero_in_both_units |
+| How often it refreshes; pull down to refresh | sheet | built | shell/core/src/weather_settings.rs, shell/core/src/lib.rs | b8 | code | test shell/core/src/tests.rs::a_pull_past_the_top_refreshes_and_a_scroll_does_not |
+| Weather alerts in force | 2026-10-30 | built | shell/core/src/weather_net.rs | b9 | code | test shell/core/src/tests.rs:an_alert_in_force_shows_in_the_header_and_opens_in_full |
+| Your station's readings and charts (N3, N4) | 2026-11-01 | built | shell/core/src/station.rs, shell/core/src/chart.rs | b10 | code | test shell/core/src/tests.rs:every_station_field_opens_its_own_chart |
+| Today's hero and the standby face's weather | 2026-10-16 | built | shell/today/src/lib.rs, shell/core/src/standby.rs | b11 | code | test shell/core/src/tests.rs:the_hero_and_days_read_the_forecast_including_frost_and_heat |
 
 ## WM parity
 
@@ -221,14 +221,14 @@ Windows Mobile 5 on the X51v shipped no weather app (weather.md,
 for the whole experience: SPB Mobile Shell's weather (memory of its
 features, not re-verified here). Every feature it offered, a row each.
 
-| Feature (SPB Mobile Shell's weather) | Ours | Status | Code |
-|---|---|---|---|
-| Current conditions on the home screen | Today's hero | built | shell/today/src/lib.rs |
-| Current conditions in full | Now page | built | shell/core/src/weather_app.rs |
-| Forecast by the hour | Hourly page, graph and grid | built | shell/core/src/weather_app.rs |
-| Forecast for days ahead | 10 Day page | built | shell/core/src/weather_app.rs |
-| Several cities | Saved places | built | shell/core/src/weather_settings.rs |
-| Units, Celsius or Fahrenheit | Units by region | built | shell/core/src/weather_settings.rs |
-| Update interval and update now | Refresh setting, pull to refresh | built | shell/core/src/weather_settings.rs |
-| Weather on the lock screen | The standby face's weather | built | shell/core/src/standby.rs |
+| Feature (SPB Mobile Shell's weather) | Ours | Status | Code | Id | Level | Proof |
+|---|---|---|---|---|---|---|
+| Current conditions on the home screen | Today's hero | built | shell/today/src/lib.rs | w1 | code | test shell/core/src/tests.rs::the_hero_opens_weather_and_home_comes_back |
+| Current conditions in full | Now page | built | shell/core/src/weather_app.rs | w2 | code | no test |
+| Forecast by the hour | Hourly page, graph and grid | built | shell/core/src/weather_app.rs | w3 | code | test shell/core/src/tests.rs::the_hourly_graph_fits_and_a_tap_on_it_picks_the_hour_for_the_card |
+| Forecast for days ahead | 10 Day page | built | shell/core/src/weather_app.rs | w4 | code | test shell/core/src/tests.rs::each_of_today_s_days_opens_the_ten_days |
+| Several cities | Saved places | built | shell/core/src/weather_settings.rs | w5 | code | test shell/core/src/tests.rs::the_dock_flow_loads_fetches_searches_adds_and_refreshes |
+| Units, Celsius or Fahrenheit | Units by region | built | shell/core/src/weather_settings.rs | w6 | code | test shell/weather/src/tests.rs::a_region_sets_its_units_and_clock_and_the_system_switch_overrides |
+| Update interval and update now | Refresh setting, pull to refresh | built | shell/core/src/weather_settings.rs | w7 | code | test shell/core/src/tests.rs::a_pull_past_the_top_refreshes_and_a_scroll_does_not |
+| Weather on the lock screen | The standby face's weather | built | shell/core/src/standby.rs | w8 | code | no test |
 

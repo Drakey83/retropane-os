@@ -22,9 +22,10 @@ G = {
     27: ('store', 'SD WP'), 28: ('audio', 'I2S BCLK'), 29: ('audio', 'I2S DIN'), 30: ('audio', 'I2S DOUT'),
     31: ('audio', 'I2S SYNC'), 32: ('store', 'MMCLK'), 36: ('power', 'chg rate'), 38: ('power', 'VID'),
     42: ('store', 'BT RXD'), 43: ('store', 'BT TXD'), 44: ('store', 'BT CTS'), 45: ('store', 'BT RTS'),
+    22: ('store', 'BT light'), 46: ('store', 'IR RXD'), 47: ('store', 'IR TXD'), 52: ('touch', 'hold sw'), 81: ('store', 'IR off'),
     82: ('audio', 'codec gate'), 83: ('audio', 'HP jack'), 84: ('store', 'CF ready'), 85: ('disp', '2700G irq'),
-    86: ('unknown', 'irq ?'), 87: ('unknown', 'irq ?'), 88: ('power', 'chg done'), 89: ('store', 'WiFi rst'), 93: ('power', 'charging'), 94: ('touch', 'pen'),
-    96: ('audio', 'audio on'), 99: ('power', 'board rst'), 107: ('store', 'WiFi irq'), 113: ('audio', 'I2S SYSCLK'),
+    86: ('power', 'dock type'), 87: ('power', 'dock type'), 88: ('power', 'chg done'), 89: ('store', 'WiFi rst'), 93: ('power', 'charging'), 94: ('touch', 'pen'),
+    96: ('audio', 'HS button'), 99: ('power', 'board rst'), 107: ('store', 'WiFi irq'), 113: ('audio', 'I2S SYSCLK'),
     117: ('audio', 'I2C SCL'), 118: ('audio', 'I2C SDA'),
 }
 cols, cw, ch, x0, y0 = 11, 82, 46, 20, 60
@@ -34,7 +35,7 @@ H = y0 + rows * ch + 120
 s = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" font-family="Segoe UI, Helvetica, Arial, sans-serif">',
      '<title>Dell Axim X51v: PXA270 GPIO map</title>',
      f'<rect width="{W}" height="{H}" fill="#fff"/>',
-     f'<text x="{x0}" y="32" font-size="17" font-weight="600">PXA270 GPIOs 0-120 on the Dell Axim X51v (RetroPane, 2026-10-18)</text>',
+     f'<text x="{x0}" y="32" font-size="17" font-weight="600">PXA270 GPIOs 0-120 on the Dell Axim X51v (RetroPane, 2026-12-25)</text>',
      f'<text x="{x0}" y="50" font-size="11" fill="#444">Lines with a known or suspected job; confidence and evidence per line in docs/hw/datasheet.md section 3. The keypad uses its controller pins (keypad.md).</text>']
 for n in range(121):
     r, c = divmod(n, cols)
@@ -59,13 +60,14 @@ open(os.path.join(out, 'gpio-map.svg'), 'w', encoding='utf-8', newline='\n').wri
 C = {
     (0x02, 6): ('likely', 'Wi-Fi seq 1'),
     (0x04, 1): ('likely', 'CF present (0 = in) [read]'),
+    (0x04, 8): ('likely', 'battery latch (1 = open) [read]'), (0x04, 9): ('likely', 'serial cradle [read]'),
     (0x08, 1): ('likely', 'reboot (kernel)'),
     (0x10, 2): ('likely', 'BT power 2'), (0x10, 3): ('likely', 'Wi-Fi seq 5'),
     (0x10, 12): ('confirmed', 'CF power 2'), (0x10, 13): ('likely', 'Wi-Fi seq 4'),
     (0x10, 8): ('likely', 'LED pattern'), (0x10, 9): ('likely', 'LED pattern'), (0x10, 10): ('likely', 'LED pattern'), (0x10, 11): ('likely', 'LED pattern'),
     (0x10, 15): ('likely', 'LED latch'),
     (0x12, 0): ('guess', 'disp seq'), (0x12, 1): ('guess', 'disp seq'), (0x12, 2): ('guess', 'disp seq'), (0x12, 3): ('guess', 'disp seq'),
-    (0x14, 1): ('confirmed', 'speaker amp'), (0x14, 2): ('guess', 'periph'), (0x14, 3): ('danger', 'display: DO NOT CLEAR'),
+    (0x14, 1): ('confirmed', 'speaker amp'), (0x14, 2): ('likely', 'serial to dock'), (0x14, 3): ('danger', 'display: DO NOT CLEAR'),
     (0x16, 0): ('confirmed', 'SD power'), (0x16, 1): ('confirmed', 'CF power 1'), (0x16, 2): ('likely', 'Wi-Fi seq 3'), (0x16, 3): ('likely', 'BT power 1'),
     (0x18, 0): ('likely', 'BT reset (low)'), (0x18, 1): ('likely', 'CF reset'), (0x18, 2): ('confirmed', 'backlight on'), (0x18, 3): ('likely', 'monitor out'),
     (0x1A, 1): ('danger', 'bkup chg: DO NOT CLEAR'), (0x1A, 3): ('likely', 'LED power'),
@@ -80,7 +82,7 @@ H = ty + 16 * rh + 110
 s = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" font-family="Segoe UI, Helvetica, Arial, sans-serif">',
      '<title>Dell Axim X51v: board CPLD bit map</title>',
      f'<rect width="{W}" height="{H}" fill="#fff"/>',
-     '<text x="20" y="30" font-size="17" font-weight="600">Board CPLD at 0x10000000: 16 x 16-bit write-only latches (RetroPane, 2026-10-18)</text>',
+     '<text x="20" y="30" font-size="17" font-weight="600">Board CPLD at 0x10000000: 16 x 16-bit write-only latches (RetroPane, 2026-12-25)</text>',
      '<text x="20" y="48" font-size="11" fill="#444">Writes do not read back: always change bits through the shared shadow table (Cpld::adopt). A test image never switches a bit with any recorded owner.</text>']
 for b in range(16):
     x = lx0 + (15 - b) * bw

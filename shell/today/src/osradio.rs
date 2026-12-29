@@ -10,6 +10,7 @@ use rp_hal_pxa27x::rt;
 pub use rp_today::stream::{Now, Why};
 use rp_today::stream::{Station, TITLE_MAX};
 
+use rp_app::synced::{self, Facts, Synced};
 use rp_player::hub::Source;
 use rp_player::live::{Do, Line as Hub, Live, Sight, When};
 
@@ -21,8 +22,12 @@ use crate::ostls::Line;
 type Radio = Source<16384, Line>;
 /// R1051: the side connection beside the station's (a cover, a list while
 /// a station plays): the same client, a smaller window, the dock's second
-/// pipe. It has TLS only while the station doesn't want it (one session).
-type Side = Station<4096, Line>;
+/// pipe; what it sends is up to 4 KB a pass (R827: 512 bytes a pass
+/// was 30 KB/s on any link). It has TLS only while the station doesn't want it (one session).
+type Side =
+    Station<{ if SPEED { 16_384 } else { 4096 } }, Line, { if SPEED { 8192 } else { 4096 } }>;
+/// R1165: the speed test has the side connection, with room both ways.
+const SPEED: bool = crate::osspeed::ON;
 /// The room for one answer of LegacySync's (K12): a library page (about 8
 /// KB), or a cover at the size the X51v shows.
 const BODY_WORDS: usize = 8 * 1024;
@@ -79,14 +84,14 @@ pub fn give(words: &'static mut [u32]) -> bool {
 /// own, apart from the side's, so the two are never on the stack at once.
 #[inline(never)]
 fn make_radio(radio: &'static mut core::mem::MaybeUninit<Radio>) {
-    let radio = radio.write(Source::with(Station::with(Line::new())));
+    let radio = Source::make(radio, Line::new());
     R.0.with(|r| *r = Some(radio));
 }
 
 /// R1051: the side connection made in its room ([`give`]).
 #[inline(never)]
 fn make_side(side: &'static mut core::mem::MaybeUninit<Side>) {
-    let side = side.write(Station::side(Line::new()));
+    let side = Station::make(side, Line::new(), true);
     S.with(|s| *s = Some(side));
 }
 
@@ -117,6 +122,8 @@ fn side<T>(f: impl FnOnce(&mut Side) -> T) -> Option<T> {
 /// station has it).
 #[must_use]
 pub fn side_fetch(url: &[u8]) -> Option<u32> {
+    // (the live screen goes on after: R827)
+    crate::image::live::give_way();
     let tls = url.starts_with(b"https:");
     if tls && R.with(|r| r.station.wants_tls()) {
         return None;
@@ -147,6 +154,49 @@ pub fn side_busy() -> bool {
     side(|s| s.active()).unwrap_or(false)
 }
 
+/// R827: the side connection's next bytes; a piece of at most 512 sent,
+/// whole or not at all; where it stands and its count; whether it goes over
+/// the dock.
+pub fn side_read(out: &mut [u8]) -> usize {
+    side(|s| s.read(out)).unwrap_or(0)
+}
+
+/// (as above)
+pub fn side_tell(b: &[u8]) -> bool {
+    side(|s| s.tell(b)).unwrap_or(false)
+}
+
+/// (as above)
+pub fn side_at() -> (Now, u32) {
+    side(|s| (s.now(), s.connections())).unwrap_or((Now::Idle, 0))
+}
+
+/// (as above)
+pub fn side_docked() -> bool {
+    side(|s| s.by_dock()).unwrap_or(false)
+}
+
+/// LegacySync's link (0: not up).
+pub fn link_there() -> u32 {
+    R.with(|r| Hub::there(r))
+}
+
+/// R827: whether its page wants the screen, when it said so anew.
+pub fn screen_wanted() -> Option<bool> {
+    ORG.with(|o| o.live.take_screen())
+}
+
+/// R827: the side connection opened on LegacySync's plain stream
+/// `name`: its count.
+pub fn raw_open(name: &str) -> Option<u32> {
+    let mut to = [0u8; 240];
+    let n = ORG.with(|o| {
+        let n = o.url.iter().position(|&c| c == 0).unwrap_or(o.url.len());
+        rp_player::plain::address(&o.url[..n], name, &mut to)
+    })?;
+    side(|s| (!s.active() && s.open(&to[..n]).is_ok()).then(|| s.connections())).flatten()
+}
+
 /// The station's one owner, lent under the lock.
 struct Rad(rt::Global<Option<&'static mut Radio>>);
 
@@ -164,6 +214,9 @@ impl Rad {
 pub fn link(mac: [u8; 6], lease: Option<rp_net::dhcp::Lease>) {
     if STATIONS.is_some() {
         CHECK.with(|c| c.linked = lease.is_some());
+    }
+    if SPEED {
+        crate::osspeed::linked(lease.is_some());
     }
     R.with(|r| r.station.link(mac, lease));
     let _ = side(|s| s.link(mac, lease));
@@ -242,6 +295,9 @@ pub fn pipe_ask(out: &mut [u8], poll: bool) -> Option<usize> {
 /// (asked for again at once, and before the side's).
 #[must_use]
 pub fn pipe_behind() -> bool {
+    if SPEED && side(|s| s.pipe().behind()).unwrap_or(false) {
+        return true;
+    }
     R.with(|r| r.station.pipe().behind())
 }
 
@@ -263,7 +319,7 @@ pub fn pipe_answered(ok: bool, body: &[u8]) {
 /// Whether a station is wanted or playing.
 #[must_use]
 pub fn active() -> bool {
-    R.with(|r| r.station.active())
+    R.with(|r| r.station.active()) || SPEED && side_busy()
 }
 
 /// Whether a station's sound plays (the Wi-Fi radio kept awake for it;
@@ -273,12 +329,43 @@ pub fn playing() -> bool {
     R.with(|r| r.playing())
 }
 
-/// Whether a screen recording is on its way to LegacySync (R894: the
-/// Wi-Fi radio held awake for it, as for a stream, but never under a
+/// Whether a screen recording's bites are going to LegacySync now (R894:
+/// the Wi-Fi radio held awake for them, as for a stream, but never under a
 /// headset's music).
 #[must_use]
-pub fn sending() -> bool {
-    ORG.with(|o| o.up.sending().is_some())
+pub fn sending(now: u64) -> bool {
+    ORG.with(|o| o.up.going(now)) || crate::osspeed::on_air() || crate::image::live::busy()
+}
+
+/// R1165: the side connection opened on LegacySync's plain stream for the
+/// speed test's `way`, over Wi-Fi though docked if `air`. `false`: it is
+/// busy, or LegacySync's address isn't known.
+pub fn speed_open(way: rp_player::speed::Way, air: bool) -> bool {
+    let mut to = [0u8; 240];
+    let n = ORG.with(|o| {
+        let n = o.url.iter().position(|&c| c == 0).unwrap_or(o.url.len());
+        rp_player::speed::Speed::address(way, &o.url[..n], &mut to)
+    });
+    let Some(n) = n else { return false };
+    side(|s| {
+        let ok = !s.active() && s.open(&to[..n]).is_ok();
+        if ok && air {
+            s.by_air();
+        }
+        ok
+    })
+    .unwrap_or(false)
+}
+
+/// R1165: where the test's connection stands, which of the side's it is,
+/// and whether it goes over the dock.
+pub fn speed_at() -> (Now, u32, bool) {
+    side(|s| (s.now(), s.connections(), s.by_dock())).unwrap_or((Now::Idle, 0, false))
+}
+
+/// R1165: a piece of the test's each way ([`rp_player::speed::Speed::step`]).
+pub fn speed_piece(t: &mut rp_player::speed::Speed, now: u64) -> bool {
+    side(|s| t.step(s, now)).unwrap_or(false)
 }
 
 /// Station `url` asked for, in place of any before.
@@ -292,11 +379,42 @@ pub fn open(url: &[u8]) -> Result<(), Why> {
 /// R1020: the directory's address `url` read over the connection, if
 /// nobody has it (no station, no LegacySync): the connection's count as it
 /// opened ([`fetched`] reads only that one), or `None`.
+///
+/// The organizer steps aside for it: refused now, the next ask finds the
+/// connection let go (finding 44: LegacySync linked for seven minutes kept
+/// Weather's hours, covers and the street map out, and nothing said so).
 #[must_use]
 pub fn fetch(url: &[u8]) -> Option<u32> {
-    R.with(|r| {
-        (r.free() && !r.station.active() && r.station.open(url).is_ok())
-            .then(|| r.station.connections())
+    let (links, spare) = R.with(|r| {
+        let links = (r.free() && !r.station.active() && r.station.open(url).is_ok())
+            .then(|| r.station.connections());
+        (links, r.spare())
+    });
+    if links.is_some() || spare {
+        let was = READ.with(|x| x.replace(rt::ticks()));
+        if links.is_none() && was.is_none() {
+            let _ = rp_logln!(
+                rp_hal_x51v::devices::RunLog,
+                "legacysync: its connection asked for by a page: the organizer steps aside"
+            );
+        }
+    }
+    links
+}
+
+/// When a page or a picture last wanted the connection ([`fetch`]), or was
+/// done with it: the organizer keeps off for [`APART`] after.
+static READ: rt::Global<Option<u32>> = rt::Global::new(None);
+/// Longer than the slowest asker's rest (2 s), so it finds the connection
+/// free, and than the gap between a map's tiles, so the two never take
+/// turns connecting (4 s, in ticks).
+const APART: u32 = 13_000_000;
+
+/// Whether the organizer keeps off the connection now.
+fn read_first() -> bool {
+    READ.with(|x| {
+        *x = x.filter(|t| rt::ticks().wrapping_sub(*t) < APART);
+        x.is_some()
     })
 }
 
@@ -334,6 +452,7 @@ pub fn fetch_done() {
     R.with(|r| {
         if r.free() {
             r.station.close();
+            READ.with(|x| *x = Some(rt::ticks()));
         }
     });
 }
@@ -363,10 +482,29 @@ pub fn names(name: &mut [u8; 48], title: &mut [u8; TITLE_MAX]) -> (usize, usize)
             title[..b].copy_from_slice(&s.name.as_bytes()[..b]);
             return (a, b);
         }
+        // (the PC's own name is no station's: R940)
+        if r.there() != 0 {
+            return (0, 0);
+        }
         let (n, t) = r.station.names();
         name[..n.len()].copy_from_slice(n);
         title[..t.len()].copy_from_slice(t);
         (n.len(), t.len())
+    })
+}
+
+/// What the standby clock's line says of what streams (R136): LegacySync's
+/// song's title, else the station's own name; its length.
+pub fn shown(out: &mut [u8; TITLE_MAX]) -> usize {
+    R.with(|r| {
+        let s = match r.song() {
+            Some(s) => s.name.as_bytes(),
+            None if r.there() != 0 => b"",
+            None => r.station.names().0,
+        };
+        let n = rp_app::words::cut(s, out.len());
+        out[..n].copy_from_slice(&s[..n]);
+        n
     })
 }
 
@@ -397,6 +535,8 @@ struct Organizer {
     open: bool,
     /// The battery as the connection of this number was told it.
     told: (u32, Option<(u8, bool)>),
+    /// The connection told what this X51v can be asked for (R827).
+    able: u32,
     /// The card's screen recordings sent to LegacySync (R842).
     up: rp_player::upload::Upload,
     /// R1119: the longest pass of the sending, and of its card reads' parts
@@ -406,6 +546,20 @@ struct Organizer {
     up_place: rp_today::program::FilePlace,
     /// A screen recording was being made at the last pass.
     recording: bool,
+    /// R940, LegacySync's app: its setting (syncs only when asked), a sync
+    /// asked for by hand and not done, the PC's name, when both were last
+    /// the same, and what the app was last told of.
+    by_hand: bool,
+    asked: bool,
+    name: rp_app::Text<{ synced::NAME }>,
+    was_sure: bool,
+    at: Option<(i32, u16)>,
+    said: Option<Synced>,
+    /// What waits, and the records and the PC's place it was counted at.
+    waits: (
+        Option<(u32, Option<rp_pim::store::Place>)>,
+        Option<[u16; 4]>,
+    ),
 }
 
 /// The card's `Recordings` folder, as [`rp_player::upload`] reads it:
@@ -436,16 +590,21 @@ impl rp_player::upload::Files for Recs<'_> {
         };
         // a game's demo and tape first: they are on the PC before the
         // recording that names them, which is made a video as it lands
-        // (one listing for all three: one copy of its code in the image)
-        for (k, folder) in [GAME_DEMOS, GAME_TAPES, rp_today::rec::FOLDER]
-            .into_iter()
-            .enumerate()
-        {
+        // (one listing for all: one copy of its code in the image)
+        // (the recordings' folder twice: an old program's tape lies there
+        // too, and goes before the recording, R1351)
+        let recs = rp_today::rec::FOLDER;
+        for (k, folder) in [GAME_DEMOS, GAME_TAPES, recs, recs].into_iter().enumerate() {
             let _ = v.list(folder, &mut |name, dir, size| {
                 let is_live = live.is_some_and(|l| {
                     l.ends_with(name) && l.len() > name.len() && l[l.len() - name.len() - 1] == b'/'
                 });
-                if !dir && !is_live && (k == 2 || rp_player::upload::sent_kind(name)) {
+                let tape = name.len() > 5 && name[name.len() - 5..].eq_ignore_ascii_case(b".rpop");
+                if !dir
+                    && !is_live
+                    && (k < 2 || tape == (k == 2))
+                    && rp_player::upload::sent_kind(name)
+                {
                     f(name, u32::try_from(size).unwrap_or(0));
                 }
             });
@@ -509,12 +668,104 @@ static ORG: rt::Global<Organizer> = rt::Global::new(Organizer {
     read: None,
     open: false,
     told: (0, None),
+    able: 0,
     up: rp_player::upload::Upload::new(),
     up_pass: 0,
     up_most: [0; 2],
     up_place: rp_today::program::FilePlace::new(),
     recording: false,
+    by_hand: false,
+    asked: false,
+    name: rp_app::Text::EMPTY,
+    was_sure: false,
+    at: None,
+    said: None,
+    waits: (None, None),
 });
+
+/// R940: how the records stand with the PC now.
+fn synced_now(o: &mut Organizer, store: &rp_pim::store::Store<'_>) -> Synced {
+    let (way, taken, linked) = R.with(|r| {
+        (
+            r.way(),
+            r.elsewhere(),
+            r.station.linked() || r.station.pipe().docked,
+        )
+    });
+    let t = o.live.tally;
+    let at = Some((store.changes(), t.had));
+    if o.waits.0 != at {
+        o.waits = (at, t.had.and_then(|h| store.moved_since(h)));
+    }
+    Synced {
+        stage: synced::stage(&Facts {
+            met: o.url[0] != 0,
+            way,
+            taken,
+            net: linked,
+            missed: o.when.missed(),
+            waits: o.by_hand && !o.asked,
+        }),
+        sure: way.is_some() && o.live.sure(),
+        waiting: o.waits.1,
+        came: t.came,
+        went: t.went,
+        at: o.at,
+        name: o.name,
+    }
+}
+
+/// R940: after the organizer's pass: whether how it stands changed since
+/// the app was last told (`clock`: the day and its minute). What waits is
+/// counted only when the records changed.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+pub fn sync_news(store: &rp_pim::store::Store<'_>, clock: (i32, u16)) -> bool {
+    ORG.with(|o| {
+        let sure = o.live.sure();
+        if core::mem::replace(&mut o.was_sure, sure) != sure && sure {
+            o.at = Some(clock);
+        }
+        if o.asked && (sure || o.when.missed()) {
+            o.asked = false;
+        }
+        R.with(|r| {
+            // (a name only from the connection that is LegacySync's)
+            if r.there() != 0 {
+                let n = r.station.names().0;
+                if n != o.name.get() {
+                    o.name = rp_app::Text::of(&n[..n.len().min(synced::NAME)]);
+                }
+            }
+        });
+        let now = synced_now(o, store);
+        let news = o.said != Some(now);
+        o.said = Some(now);
+        news
+    })
+}
+
+/// R1225: the name of the PC LegacySync is on, as its page has it; empty
+/// till it has said it.
+pub fn pc_name() -> rp_app::Text<{ synced::NAME }> {
+    ORG.with(|o| o.name)
+}
+
+/// R940: the app's question answered into `out`; `go`: sync now.
+#[cfg_attr(target_os = "none", optimize(size))]
+pub fn sync_asked(go: bool, out: &mut [u8]) -> Option<usize> {
+    let said = ORG.with(|o| {
+        if go {
+            o.asked = true;
+            o.live.again();
+            o.when.soon();
+        }
+        // (nothing told yet: the records are still being read)
+        o.said.unwrap_or_default()
+    });
+    out.get_mut(..synced::LEN)?.copy_from_slice(&said.record());
+    Some(synced::LEN)
+}
 
 /// The organizer's pass, its records loaded: the connection opened and let
 /// go as [`When`] says, what came taken and what is asked sent. `card`: the
@@ -538,6 +789,9 @@ pub fn organizer(
             if o.url != was {
                 o.up.forget();
             }
+            let mut set = [0];
+            rp_app::menu::load_from(store, b"LegacySync", &mut set);
+            o.by_hand = set[0] == 1;
         }
         let n = o.url.iter().position(|&c| c == 0).unwrap_or(o.url.len());
         if n == 0 {
@@ -545,19 +799,28 @@ pub fn organizer(
         }
         let url = &o.url[..n];
         R.with(|r| {
-            let open = o.when.step(Sight {
+            // R940: set to sync only when asked, it is opened only for that
+            let wanted = !o.by_hand || o.asked;
+            let open = wanted && o.when.step(Sight {
                 now,
                 net: r.station.linked(),
                 dock: battery.is_some_and(|b| b.1),
                 awake,
                 open: r.live(),
                 there: r.live() && r.there() != 0,
-                settled: o.live.settled() && o.up.sending().is_none(),
+                settled: o.live.settled()
+                    && o.up.sending().is_none()
+                    && !crate::image::live::busy(),
                 changes: store.changes(),
             });
             // R1046: the radio's station list first: the organizer gives
             // way while it is read (its records keep: it opens after)
-            let open = open && !crate::osdir::wants();
+            // (and any page's or picture's read, begun or asked for: opened
+            // over one it cut it off, which was the hours' first miss)
+            let open = open
+                && !crate::osdir::wants()
+                && !read_first()
+                && (r.live() || !r.elsewhere());
             let t = rt::ticks();
             if open && !r.live() {
                 let _ = r.live_open(url);
@@ -575,7 +838,9 @@ pub fn organizer(
             // (Music's or the player's connection serves as well)
             crate::image::slow_piece("LegacySync's connection opened or let go", t);
             let t = rt::ticks();
-            o.live.step(r, store, card, now);
+            if wanted {
+                o.live.step(r, store, card, now);
+            }
             crate::image::slow_piece("the organizer's records", t);
             // R895 (kit 61ca29de: Spotify cutting out on the speaker and the
             // headset while a recording came over the same connection, its
@@ -626,6 +891,9 @@ pub fn organizer(
                 }
             }
             let to = (r.there(), battery);
+            if to.0 != 0 && to.0 != o.able && Hub::ask(r, &Do::Able(rp_player::ABLE_SCREEN)) {
+                o.able = to.0;
+            }
             if to.0 != 0
                 && to != o.told
                 && let Some((level, dock)) = battery
@@ -756,6 +1024,9 @@ pub fn step(now: u64, mut draw: Option<&mut dyn FnMut() -> [u8; 32]>) {
     if STATIONS.is_some() {
         check(now);
     }
+    if SPEED {
+        crate::osspeed::step(now);
+    }
 }
 
 /// The device's stream check, unattended (`RP_TODAY_STATION_TEST`, test
@@ -779,19 +1050,20 @@ struct Check {
 
 /// Whether the check wants Wi-Fi turned on now (once, 8 s after start).
 pub fn check_wants_wifi(now_ms: u64) -> bool {
-    STATIONS.is_some()
-        && now_ms > 8_000
-        && CHECK.with(|c| !core::mem::replace(&mut c.powered, true))
+    CHECKING && now_ms > 8_000 && CHECK.with(|c| !core::mem::replace(&mut c.powered, true))
 }
 
 /// Whether this is the stations' test build.
-pub const CHECKING: bool = STATIONS.is_some();
+pub const CHECKING: bool = STATIONS.is_some() || SPEED;
 
 /// Whether the check is done at `now_ms`: every station had its turn, or no
 /// network came in four minutes (said). The image goes back to the loader:
 /// nobody is there to press it (an unattended test ends by itself).
 pub fn check_over(now_ms: u64) -> bool {
     const NO_NETWORK_MS: u64 = 240_000;
+    if crate::osspeed::over() {
+        return true;
+    }
     let Some(all) = STATIONS else { return false };
     CHECK.with(|c| {
         if !c.linked && now_ms > NO_NETWORK_MS {

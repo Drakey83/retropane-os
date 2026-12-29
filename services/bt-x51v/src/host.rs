@@ -174,6 +174,8 @@ struct Line {
     /// had: refused for no room, and it went silent)
     l2cap: Link<8>,
     frames: Reassembly<FRAME>,
+    /// The radio's pieces of the frame arriving.
+    parts: u8,
 }
 
 /// Each line's first channel number.
@@ -186,6 +188,7 @@ impl Line {
             addr: [0; 6],
             l2cap: Link::numbered(Transport::BuiltIn, base),
             frames: Reassembly::new(),
+            parts: 0,
         }
     }
 }
@@ -288,6 +291,9 @@ pub struct Host {
     pub pieces: [u16; 8],
     /// Whole frames made, and the last 8 frames' channels (as `pieces`).
     pub frames_in: (u32, [u16; 8]),
+    /// The radio's pieces the last whole frame came in (a controller's
+    /// report in one-slot packets takes four: today-0244).
+    pub frame_parts: u8,
     /// R885: the radio's answer to the sound link's QoS Setup (status,
     /// service type, token rate in bytes/s, latency in us), once, for the
     /// run's log ([`QOS_TOKEN_RATE`]).
@@ -402,6 +408,7 @@ impl Host {
             auth_again: 0,
             pieces: [0; 8],
             frames_in: (0, [0; 8]),
+            frame_parts: 0,
             qos: None,
             air: (None, None, None),
             map: None,
@@ -483,6 +490,7 @@ impl Host {
             auth_again: 0,
             pieces: [0; 8],
             frames_in: (0, [0; 8]),
+            frame_parts: 0,
             qos: None,
             air: (None, None, None),
             map: None,
@@ -1386,8 +1394,14 @@ impl Host {
                 got.link = Some(a.handle);
                 self.pieces[self.acl_in.0 as usize % 8] =
                     (a.data.len() as u16 & 0x7FFF) | u16::from(a.first) << 15;
+                line.parts = if a.first {
+                    1
+                } else {
+                    line.parts.saturating_add(1)
+                };
                 let (cid, payload) = match line.frames.push(&a) {
                     Ok(Some(f)) => {
+                        self.frame_parts = line.parts;
                         self.frames_in.1[self.frames_in.0 as usize % 8] = f.0;
                         self.frames_in.0 = self.frames_in.0.wrapping_add(1);
                         f

@@ -15,12 +15,15 @@ use rp_app::desktop::STOP_ALL;
 const ROWS: usize = rp_app::system::APPS.len();
 /// The panel.
 const PANEL: Rect = Rect::new(8, 44, W - 16, 548);
-/// A row's place down the panel, and its height. Nine rows end above the
-/// keys; with a tenth (every app open at once) they stand closer, so all
-/// still fit with no scroll.
-const ROW: (u16, u16) = (47, 44);
-const CLOSER: (u16, u16) = (43, 40);
-const APART: u8 = 9;
+/// A row's place down the panel at most, and the air between two. Every app
+/// open at once, however many there are, stands above the keys with no
+/// scroll: the rows share what the panel has.
+const PITCH: u16 = 47;
+const AIR: u16 = 3;
+/// A row's height at most.
+const ROW_H: u16 = PITCH - AIR;
+/// The first row's top in the panel, under its title.
+const TOP: u16 = 58;
 
 /// The list's keys, in order.
 const KEYS: [&[u8]; 3] = [b"Activate", b"Stop", b"Stop All"];
@@ -49,9 +52,10 @@ enum Hit {
 
 /// Row `k` of `n`.
 const fn row(k: u8, n: u8) -> Rect {
-    let (pitch, high) = if n > APART { CLOSER } else { ROW };
-    let y = PANEL.y + 58 + k as u16 * pitch;
-    Rect::new(PANEL.x + 8, y, PANEL.w - 16, high)
+    let share = (key_at(0).y - PANEL.y - TOP) / if n > 0 { n as u16 } else { 1 };
+    let pitch = if share < PITCH { share } else { PITCH };
+    let y = PANEL.y + TOP + k as u16 * pitch;
+    Rect::new(PANEL.x + 8, y, PANEL.w - 16, pitch - AIR)
 }
 
 const fn key_at(k: u8) -> Rect {
@@ -196,12 +200,25 @@ impl Classic {
             if k == l.at || l.press == Some(Hit::Row(k)) {
                 kit::key(f, cx, b, KeyState::On);
             }
-            self.icon(f, cx, icon_of(r.app), 32, b.x + 8, i32::from(b.y) + 6);
+            self.icon(
+                f,
+                cx,
+                icon_of(r.app),
+                32,
+                b.x + 8,
+                i32::from(b.y) + i32::from(b.h - 32) / 2,
+            );
             let on = r.on.get();
-            let y = if on.is_empty() { b.y + 28 } else { b.y + 20 };
+            // (44 high at most: its two lines closer in a lower one)
+            let less = (ROW_H - b.h.min(ROW_H)) / 2;
+            let y = if on.is_empty() {
+                b.y + 28 - less
+            } else {
+                b.y + 20 - less / 2
+            };
             kit::text(f, b.x + 50, y, cx.fonts.ui, TEXT, r.name.get());
             if !on.is_empty() {
-                kit::text(f, b.x + 50, b.y + 38, cx.fonts.label, DIM, on);
+                kit::text(f, b.x + 50, b.y + 38 - less, cx.fonts.label, DIM, on);
             }
         }
         for (k, w) in KEYS.iter().enumerate() {
@@ -245,9 +262,11 @@ mod tests {
 
     #[test]
     fn every_app_open_fits_above_the_keys() {
-        for n in [APART, ROWS as u8] {
+        for n in 2..=ROWS as u8 {
             assert!(row(n - 1, n).bottom() <= key_at(0).y);
             assert!(row(0, n).bottom() < row(1, n).y);
+            // the icon whole, the second line's foot inside
+            assert!(row(0, n).h >= 34);
         }
         assert!(key_at(2).right() <= PANEL.right() && PANEL.bottom() <= VIEW.bottom());
     }

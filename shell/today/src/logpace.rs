@@ -181,6 +181,14 @@ impl Spent {
 }
 
 impl Glide {
+    /// All of it since `was` (put on to now): a minute's split beside the
+    /// battery's reading.
+    pub fn since(&self, was: &mut Spent) -> Spent {
+        let d = self.now.since(was);
+        *was = self.now;
+        d
+    }
+
     /// `ticks` went by in part `id`; 0 ends the sleep, and a pass begins.
     pub fn spent(&mut self, id: u8, ticks: u32) {
         self.now.all = self.now.all.wrapping_add(ticks);
@@ -215,6 +223,111 @@ impl Glide {
     pub fn pass_threads(&mut self, threads: [u32; 2]) {
         self.now.threads = threads;
         self.pass.threads = threads;
+    }
+}
+
+/// The X51v's panel refresh, us (measured; every frame lands on one).
+pub const REFRESH_US: u32 = 16_569;
+
+/// One finger drag's frames, apart from the movement they are drawn in.
+///
+/// Iterate, don't imitate (rule 0): the usual frame meter grades a stretch
+/// of drawing, and so did ours: a page that draws by itself (a record
+/// turning, a station's dial) joined every drag on it into one stretch of
+/// up to 75 s, called repaints and never graded, while the radio's dial ran
+/// at 12 to 15 fps under the finger (the X51v's log today-0275, 2026-12-24).
+/// Ours grades the finger's own frames wherever they fall, and keeps them
+/// as counts by whole refreshes, the only periods the panel can show: exact
+/// medians over a drag of any length in 32 bytes, where samples kept stop
+/// at the store's end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Drag {
+    /// The first and last frame, ms (0, 0 with none).
+    first: u32,
+    last: u32,
+    frames: u32,
+    /// Frames by the refreshes they took: `by[0]` one or less, the last
+    /// every longer one.
+    by: [u16; 14],
+    /// The longest period, us.
+    worst: u32,
+    /// Its frames' CPU time, us.
+    cpu: u32,
+}
+
+/// A drag over: what its log line says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Dragged {
+    /// Its first frame, ms.
+    pub first: u32,
+    /// How long it lasted, ms.
+    pub ms: u32,
+    /// Its frames.
+    pub frames: u32,
+    /// Its periods counted.
+    pub periods: u32,
+    /// Their median, us (whole refreshes).
+    pub median: u32,
+    /// The longest, us.
+    pub worst: u32,
+    /// The frames that took more than two refreshes (under 30 fps).
+    pub under_30: u32,
+    /// The frames' CPU time, a mean, us.
+    pub cpu: u32,
+}
+
+impl Dragged {
+    /// Under its target: 60 fps, and no frame under 30.
+    #[must_use]
+    pub const fn missed(&self) -> bool {
+        self.periods >= 4 && (self.median > REFRESH_TARGET_US || self.under_30 > 0)
+    }
+}
+
+impl Drag {
+    /// A frame the finger drove, at `now` ms: its period, unless it was the
+    /// stylus's rest ([`period_us`]), and its CPU time.
+    pub fn frame(&mut self, now: u32, period: Option<u32>, cpu: u32) {
+        if self.frames == 0 {
+            self.first = now;
+        } else if let Some(us) = period {
+            let n = (us + REFRESH_US / 2) / REFRESH_US;
+            let k = (n.max(1) as usize - 1).min(self.by.len() - 1);
+            self.by[k] = self.by[k].saturating_add(1);
+            self.worst = self.worst.max(us);
+        }
+        self.last = now;
+        self.frames += 1;
+        self.cpu = self.cpu.saturating_add(cpu);
+    }
+
+    /// The drag, once `gap` ms have gone by without a frame of it (none
+    /// going, or still going: `None`). The next frame starts another.
+    pub fn over(&mut self, now: u32, gap: u32) -> Option<Dragged> {
+        if self.frames == 0 || now.wrapping_sub(self.last) <= gap {
+            return None;
+        }
+        let d = core::mem::take(self);
+        let periods: u32 = d.by.iter().map(|&n| u32::from(n)).sum();
+        let mut left = periods / 2;
+        let mut median = 0;
+        for (k, &n) in (1u32..).zip(&d.by) {
+            if u32::from(n) > left {
+                median = k * REFRESH_US;
+                break;
+            }
+            left -= u32::from(n);
+        }
+        Some(Dragged {
+            first: d.first,
+            ms: d.last.wrapping_sub(d.first),
+            frames: d.frames,
+            periods,
+            median,
+            worst: d.worst,
+            under_30: d.by[2..].iter().map(|&n| u32::from(n)).sum(),
+            cpu: d.cpu / d.frames,
+        })
     }
 }
 
@@ -266,6 +379,41 @@ mod tests {
         g.frame([4, 0]);
         let (all, wait) = g.over().expect("one went");
         assert_eq!((all.all, all.threads, wait), (30, [5, 0], all));
+    }
+
+    /// The X51v's dial (today-0275): 65 to 88 ms a frame under the finger
+    /// inside a stretch its page drew by itself.
+    #[test]
+    fn a_drag_is_graded_by_its_own_frames() {
+        let mut d = Drag::default();
+        assert_eq!(d.over(9_000, 250), None, "none going");
+        for k in 0..9u32 {
+            d.frame(1_000 + k * 66, Some(66_200), 21_000);
+        }
+        assert_eq!(d.over(1_600, 250), None, "still going");
+        let g = d.over(1_900, 250).expect("over");
+        assert_eq!((g.first, g.ms, g.frames), (1_000, 528, 9));
+        // (the first frame has no frame before it to be measured from)
+        assert_eq!((g.periods, g.median), (8, 4 * REFRESH_US));
+        assert_eq!((g.under_30, g.worst, g.cpu), (8, 66_200, 21_000));
+        assert!(g.missed());
+        assert_eq!(d, Drag::default(), "the next drag starts anew");
+
+        // Every refresh, one frame of two: met. One of three: a drop under
+        // 30, missed whatever the median. The stylus's rests aren't frames.
+        for (odd, missed) in [(33_100, false), (49_700, true)] {
+            for k in 0..20u32 {
+                let p = match k {
+                    7 => Some(odd),
+                    12 => None,
+                    _ => Some(16_400 + k * 20),
+                };
+                d.frame(k * 17, p, 4_000);
+            }
+            let g = d.over(5_000, 250).expect("over");
+            assert_eq!((g.periods, g.median), (18, REFRESH_US));
+            assert_eq!(g.missed(), missed);
+        }
     }
 
     #[test]

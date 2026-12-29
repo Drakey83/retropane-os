@@ -55,6 +55,8 @@ pub struct Video {
     pub at: u64,
     /// Its length in bytes.
     pub size: u64,
+    /// What it lacks (a film whose file wasn't found), if anything.
+    pub lacks: String,
 }
 
 /// What the pick was.
@@ -197,8 +199,6 @@ pub struct Seen {
     pub backs: Backs,
     /// The X51v's battery, in percent, and whether it charges, if it said.
     pub battery: Option<(u8, bool)>,
-    /// Its screen, as a picture's address, if it sent it.
-    pub screen: Option<String>,
     /// A recording coming over the link (R894).
     pub receiving: Option<crate::recordings::Receiving>,
     /// Videos being made from recordings just received.
@@ -399,7 +399,11 @@ pub fn page(s: &Seen) -> String {
     }));
     let videos = list(s.videos.iter().map(|v| {
         let f = text(&v.file);
-        format!("{{\"file\":{f},\"at\":{},\"size\":{}}}", v.at, v.size)
+        let lacks = text(&v.lacks);
+        format!(
+            "{{\"file\":{f},\"at\":{},\"size\":{},\"lacks\":{lacks}}}",
+            v.at, v.size
+        )
     }));
     let p = &s.play;
     let play = format!(
@@ -454,10 +458,9 @@ pub fn page(s: &Seen) -> String {
         text(&b.said)
     );
     format!(
-        "{{\"here\":{here},\"said\":{},\"battery\":{},\"screen\":{},\"card\":{},\"kinds\":{kinds},\"rows\":{rows},\"videos\":{videos},\"play\":{play},\"set\":{set},\"askid\":{},\"redirect\":{},\"wrong\":{},\"backs\":{backs},\"inc\":{inc},\"making\":{},\"render\":{}}}",
+        "{{\"here\":{here},\"said\":{},\"battery\":{},\"card\":{},\"kinds\":{kinds},\"rows\":{rows},\"videos\":{videos},\"play\":{play},\"set\":{set},\"askid\":{},\"redirect\":{},\"wrong\":{},\"backs\":{backs},\"inc\":{inc},\"making\":{},\"render\":{}}}",
         text(how_to(s)),
         or_null(s.battery.map(|(b, dock)| format!("[{b},{dock}]"))),
-        or_null(s.screen.as_deref().map(text)),
         or_null(card),
         s.ask_id,
         text(&crate::spotify::auth::redirect()),
@@ -493,7 +496,6 @@ mod tests {
             ask_id: false,
             wrong: String::new(),
             battery: None,
-            screen: None,
             receiving: None,
             making: 0,
             render: None,
@@ -582,6 +584,7 @@ mod tests {
             file: odd.into(),
             at: 5,
             size: 6,
+            lacks: odd.into(),
         });
         let t = page(&s);
         assert!(t.bytes().all(|b| b >= b' '));
@@ -594,6 +597,7 @@ mod tests {
         assert_eq!((k[3].text("why"), k[4].count("n")), (odd, 7));
         assert_eq!((k[5].text("name"), k[5].count("went")), ("Music", 2));
         assert_eq!(j.list("videos")[0].text("file"), odd);
+        assert_eq!(j.list("videos")[0].text("lacks"), odd);
         let j = Json::parse(&folder(odd, &[(odd.into(), -1), ("b".into(), 3)])).unwrap();
         assert_eq!((j.text("at"), j.list("dir").len()), (odd, 2));
     }

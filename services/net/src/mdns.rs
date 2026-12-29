@@ -285,6 +285,47 @@ pub fn addresses(
     Some((n4, n6, if n4 + n6 == 0 { 0 } else { ttl }))
 }
 
+/// Whether `name` is the home network's own (`nas.local`): one label
+/// before `.local`, or more.
+#[must_use]
+pub fn is_near(name: &str) -> bool {
+    let name = name.strip_suffix('.').unwrap_or(name);
+    name.len() > 6
+        && name
+            .get(name.len() - 6..)
+            .is_some_and(|e| e.eq_ignore_ascii_case(".local"))
+}
+
+/// The IPv4 address answering `q`, a DNS query sent once to the group from
+/// a port that isn't 5353 (RFC 6762 5.1 and 6.7: whoever has the name
+/// answers that port alone, the ID repeated; nothing is joined and our own
+/// name is never told). `near` says which addresses are on the link: one
+/// that isn't is passed over (RFC 6762 11). `None`: not an answer to it.
+#[must_use]
+pub fn answered(q: &[u8], msg: &[u8], near: &dyn Fn(Ip) -> bool) -> Option<Ip> {
+    let (asked, _) = read_name(q, 12)?;
+    let (true, [qd, an, ns, ar]) = header(msg)? else {
+        return None;
+    };
+    if msg[..2] != q[..2] {
+        return None;
+    }
+    let mut at = skip_questions(msg, 12, qd)?;
+    for _ in 0..u32::from(an) + u32::from(ns) + u32::from(ar) {
+        let r = rr_at(msg, at)?;
+        at = r.next;
+        if r.name.b[..r.name.n] == asked.b[..asked.n]
+            && r.class & !TOP == 1
+            && r.kind == t::A
+            && let Ok(ip) = Ip::try_from(r.data)
+            && near(ip)
+        {
+            return Some(ip);
+        }
+    }
+    None
+}
+
 /// Where the claim stands.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {

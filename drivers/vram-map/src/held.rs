@@ -106,6 +106,10 @@ impl<M: LocalMem> LocalMem for Held<'_, M> {
         self.on
     }
 
+    fn working(&mut self, frame: bool, second_plane: bool) {
+        self.mem.working(frame, second_plane);
+    }
+
     #[inline(never)]
     fn release(&mut self) -> bool {
         self.on = false;

@@ -36,9 +36,9 @@ const KNOWN: usize = 512;
 /// The recordings one look at the card's folders brings back.
 const FOUND: usize = 16;
 
-/// A file sent: a recording (`.rpcap`), or a game's demo or input tape
-/// (`rec-*.dem`, `rec-*.rpin`: 2026-12-17: the PC plays a recording's
-/// game from them, and only the recording came over the link).
+/// A file sent: a recording (`.rpcap`), or a game's demo or input tape (`rec-*.dem`, `rec-*.rpin`;
+/// `rec-*.rpop`, an old program's: 2026-12-17: the PC plays a recording's game from them, and only the
+/// recording came over the link).
 #[must_use]
 pub fn sent_kind(name: &[u8]) -> bool {
     let ends = |x: &[u8]| {
@@ -49,7 +49,7 @@ pub fn sent_kind(name: &[u8]) -> bool {
                 .eq(x.iter().copied())
     };
     let game = name.len() > 4 && name[..4].eq_ignore_ascii_case(b"rec-");
-    ends(b".rpcap") || (game && (ends(b".dem") || ends(b".rpin")))
+    ends(b".rpcap") || (game && (ends(b".dem") || ends(b".rpin") || ends(b".rpop")))
 }
 /// An offer the PC hasn't answered asked again after this long (ms).
 const ASK_AGAIN_MS: u64 = 10_000;
@@ -90,7 +90,13 @@ pub struct Upload {
     look_at: u64,
     /// Recordings the PC took whole since this was last asked.
     sent: u32,
+    /// A bite last went at this time (ms).
+    moved: u64,
 }
+
+/// Bites that stopped for this long (the PC gone, music first, a pen down)
+/// don't count as going (ms).
+const GOING_MS: u64 = 2_000;
 
 impl Default for Upload {
     fn default() -> Self {
@@ -115,6 +121,7 @@ impl Upload {
             found_n: 0,
             look_at: 0,
             sent: 0,
+            moved: 0,
         }
     }
 
@@ -122,6 +129,15 @@ impl Upload {
     #[must_use]
     pub fn sending(&self) -> Option<(&[u8], u32, u32)> {
         (self.n > 0).then(|| (&self.name[..self.n], self.at.unwrap_or(0), self.size))
+    }
+
+    /// Whether its bites are going now (R1151: the Wi-Fi radio is held
+    /// awake for this alone. Held for [`Self::sending`], a recording picked
+    /// but never answered, or waiting behind music, kept it from dozing for
+    /// as long as Wi-Fi was on.)
+    #[must_use]
+    pub fn going(&self, now: u64) -> bool {
+        self.n > 0 && self.at.is_some() && now.saturating_sub(self.moved) < GOING_MS
     }
 
     /// The card has a new recording: looked for at the next pass.
@@ -225,6 +241,9 @@ impl Upload {
                 sent += part.len();
             }
             self.at = Some(at + sent as u32);
+            if sent > 0 {
+                self.moved = now;
+            }
         }
     }
 
@@ -307,6 +326,7 @@ mod tests {
             "rec-20261217-112230.dem",
             "REC-1-1.DEM",
             "rec-1.rpin",
+            "rec-1.rpop",
         ] {
             assert!(sent_kind(n.as_bytes()), "{n}");
         }
@@ -416,6 +436,34 @@ mod tests {
 
     fn rec(n: usize) -> Vec<u8> {
         (0..n).map(|i| (i * 7 + i / 251) as u8).collect()
+    }
+
+    /// R1151: the radio is held awake while bites go, and let doze by a
+    /// recording that waits: never answered, held behind music, the link
+    /// gone.
+    #[test]
+    fn only_bites_that_go_hold_the_radio_awake() {
+        let mut card = Card(vec![("Screen Recording 1.rpcap".into(), rec(90_000))]);
+        let mut link = Link {
+            there: 1,
+            lines: Vec::new(),
+            room: 9,
+        };
+        let mut up = Upload::new();
+        up.step(&mut link, None, &mut card, 10_000);
+        assert!(up.sending().is_some(), "picked and offered");
+        assert!(!up.going(10_000), "never answered");
+        up.step(&mut link, Some(0), &mut card, 10_100);
+        assert!(up.going(10_100), "its bites go");
+        assert!(up.going(10_100 + GOING_MS - 1), "a pass or two late");
+        assert!(!up.going(10_100 + GOING_MS), "held: no pass for 2 s");
+        link.room = 9;
+        up.step(&mut link, None, &mut card, 60_000);
+        assert!(up.going(60_000), "on again");
+        link.there = 0;
+        up.step(&mut link, None, &mut card, 60_050);
+        assert!(!up.going(60_050), "the link gone");
+        assert!(up.sending().is_some());
     }
 
     /// Two recordings sent whole, one after the other, the link cut half

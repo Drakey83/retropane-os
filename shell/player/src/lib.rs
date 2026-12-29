@@ -13,7 +13,9 @@
 //! - [`films`]: the films on the cards, and what is kept of each (R1111);
 //! - [`filmwords`]: what Videos asks and is told;
 //! - [`stream`]: the internet radio's station (R763);
+//! - [`tune`]: the OS's own sound as it starts and as it stops (R860);
 //! - [`live`]: the organizer kept the same as the PC's (R826);
+//! - [`untaken`]: a song the headset won't take, noticed (R856);
 //! - [`engine`]: the player's state and its commands, the OS behind
 //!   [`engine::Os`].
 //!
@@ -36,14 +38,28 @@ pub mod film;
 pub mod filmfile;
 pub mod films;
 pub mod filmwords;
+pub mod gamesigns;
 pub mod hub;
+pub mod largepic;
 pub mod live;
+pub mod logo;
 pub mod music;
 pub mod near;
+pub mod pace;
+pub mod plain;
+pub mod programs;
 pub mod queue;
 pub mod radiodir;
+pub mod radionew;
+pub mod radiorom;
 pub mod reel;
+pub mod slide;
 pub mod songcache;
 pub mod speaker;
+pub mod speed;
 pub mod stream;
+pub mod tune;
+pub mod untaken;
 pub mod upload;
+
+pub use rp_hublink::{ABLE_SCREEN, screen};

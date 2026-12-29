@@ -1,0 +1,22 @@
+[package]
+name = "rp-wmv9"
+description = "Windows Media Video 9, Simple and Main profile (ADR-0042 amendment B4): the parser that turns a picture into predictions and residuals for the 2700G's decoder"
+version.workspace = true
+edition.workspace = true
+# Its tables are FFmpeg's and it follows FFmpeg's decoder (src/lib.rs has the
+# notice), so the crate is under FFmpeg's terms, not the workspace's.
+license = "LGPL-2.1-or-later"
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The bit reader, the vectors and the picture's kinds.
+rp-mpeg4 = { path = "../mpeg4" }
+rp-hal-mem = { path = "../../hal/mem" }
+
+[dev-dependencies]
+# Films' packets, for the example that draws them.
+rp-asf = { path = "../asf" }
+
+[lints]
+workspace = true

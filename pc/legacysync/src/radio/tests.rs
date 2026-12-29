@@ -141,6 +141,62 @@ fn a_dark_logo_on_a_clear_ground_gets_a_light_tile() {
     assert_ne!(made, px);
 }
 
+/// R1050: the sleeve the X51v makes itself is the one LegacySync makes, for
+/// every logo-like picture in the tree (clear grounds, 110 to 180 pixels).
+#[test]
+fn the_x51vs_own_sleeve_is_legacysyncs() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/weather/vclouds");
+    let (mut looked, mut worst) = (0, 0.0f64);
+    for f in std::fs::read_dir(dir).unwrap() {
+        let f = f.unwrap().path();
+        if f.extension().is_none_or(|e| e != "png") {
+            continue;
+        }
+        let b = std::fs::read(&f).unwrap();
+        if b.len() > rp_player::logo::FILE {
+            continue;
+        }
+        let n = rp_player::logo::SIDE;
+        let want = sleeve::paint(n, 0, Some(&decode(&b).unwrap()));
+        let mut file = b.clone();
+        file.resize(rp_player::logo::FILE, 0);
+        let mut room = vec![0u32; rp_player::logo::ROOM.div_ceil(4)];
+        let room = rp_hal_mem::words_as_bytes_mut(&mut room);
+        let mut m = Box::new(rp_player::logo::Maker::new());
+        let len = loop {
+            if let Some(r) = m.step(&mut file, b.len(), room) {
+                break r.map_err(String::from_utf8_lossy).unwrap();
+            }
+        };
+        // (read back as Music reads it)
+        let mut d = rp_pim::jpeg::Decoder::sized(n as u16, n as u16);
+        let mut acc = vec![0u32; d.words()];
+        assert_eq!(
+            d.feed(&file[..len], true, &mut acc),
+            Ok(rp_pim::jpeg::Progress::Done)
+        );
+        let mut off = 0u64;
+        for y in 0..n {
+            for x in 0..n {
+                let (r, g, b) = d.rgb(&acc, x, y);
+                for (is, want) in [r, g, b].iter().zip(&want[(y * n + x) * 3..]) {
+                    off += u64::from(is.abs_diff(*want));
+                }
+            }
+        }
+        let off = off as f64 / (n * n * 3) as f64;
+        assert!(off < 3.0, "{}: {off:.2} levels off on average", f.display());
+        worst = worst.max(off);
+        looked += 1;
+        if let Ok(out) = std::env::var("RP_SLEEVES") {
+            let name = f.file_stem().unwrap().to_string_lossy().into_owned();
+            std::fs::write(format!("{out}/{name}.jpg"), &file[..len]).unwrap();
+        }
+    }
+    println!("{looked} sleeves, {worst:.2} levels off at worst");
+    assert!(looked > 20, "{looked}");
+}
+
 /// The real directory read and five real sleeves made, into
 /// `RP_RADIO_OUT` (run by hand: `cargo test -p rp-legacysync --lib
 /// radio::tests::the_real_directory -- --ignored`).

@@ -681,10 +681,14 @@ impl Slaac {
 
     fn tick(&mut self, now: u64) {
         let mut renew = [false; PREFIXES];
+        let mut ended = [false; PREFIXES];
         for (k, slot) in self.addrs.iter_mut().enumerate() {
             let Some(a) = slot else { continue };
             if a.valid_until.is_some_and(|v| now >= v) {
                 *slot = None;
+                if k >= 1 && (k - 1) % 3 == 0 {
+                    ended[(k - 1) / 3] = true;
+                }
                 continue;
             }
             if a.state == State::Optimistic && !a.ns_due && now >= a.since + RETRANS_MS {
@@ -703,6 +707,15 @@ impl Slaac {
             }
             if a.state != State::Deprecated && a.preferred_until.is_some_and(|p| now >= p) {
                 a.state = State::Deprecated;
+            }
+        }
+        // a prefix whose stable address ran out is over, and so is one with
+        // no address left: its place is free for it, or another, to come
+        for p in 0..PREFIXES {
+            let its = base(p)..base(p) + 3;
+            if ended[p] || self.addrs[its.clone()].iter().all(Option::is_none) {
+                self.addrs[its].fill(None);
+                self.prefixes[p] = None;
             }
         }
         for (p, r) in renew.iter().enumerate() {
@@ -736,6 +749,11 @@ impl Slaac {
     /// Discovery taken in, and an answer written into `out` when one is
     /// owed (an advertisement for one of our addresses): its length.
     pub fn on_packet(&mut self, p: &Packet, from: Mac, now: u64, out: &mut [u8]) -> Option<usize> {
+        // our own multicast, sent back by the access point: our detection
+        // heard again would pass for another station's
+        if from == self.mac {
+            return None;
+        }
         if let Some(ra) = parse_ra(p) {
             self.on_ra(&ra, from, now);
             return None;
@@ -809,8 +827,12 @@ impl Slaac {
         self.rs_done = true;
         let mac = ra.mac.unwrap_or(from);
         self.heard(ra.router, mac, now);
-        self.router =
-            (ra.lifetime_s != 0).then(|| (ra.router, now + u64::from(ra.lifetime_s) * 1000));
+        if ra.lifetime_s != 0 {
+            self.router = Some((ra.router, now + u64::from(ra.lifetime_s) * 1000));
+        } else if self.router() == Some(ra.router) {
+            // (another router's goodbye says nothing of ours)
+            self.router = None;
+        }
         if let Some(m) = ra.mtu
             && (1280..=1500).contains(&m)
         {

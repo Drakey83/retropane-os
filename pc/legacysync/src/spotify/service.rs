@@ -341,6 +341,10 @@ impl Service {
                 *lock(&self.battery) = Some((level, dock));
                 return None;
             }
+            Do::Able(what) => {
+                self.live.able(what);
+                return None;
+            }
             Do::Stand { .. } | Do::Tail { .. } => return self.live.live().said(ask),
             // R842: a recording offered, and its bytes: what is held of it
             // (refused: all of it, so it isn't offered again)

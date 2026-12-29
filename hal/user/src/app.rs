@@ -296,6 +296,11 @@ pub const PIC_ROWS: u32 = 9;
 /// How a picture was made (R898): `r1` its key, `r2` and `r3` the
 /// recipe's two words ([`rp_draw`'s `Pics::recipe`]).
 pub const PIC_RECIPE: u32 = 10;
+/// A picture asked for that is only lent its slot (the desktop's: R1146),
+/// as [`PIC_ALLOC`]; `r1` 1 when a warm program may be asked for it.
+pub const PIC_LENT: u32 = 11;
+/// Whether a lent picture is still there: `r1` its key; 1 or 0.
+pub const PIC_IS_LENT: u32 = 12;
 /// Settings kept: `r1` their name's address, `r2` the values', `r3` the
 /// two's lengths; 1 when there were some, copied there.
 pub const KEPT_LOAD: u32 = 7;

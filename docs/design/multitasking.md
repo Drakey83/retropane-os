@@ -371,6 +371,35 @@ model predicts; ours reads on the one moment the next app is certain, in
 time that was idle, into the slot the opening uses anyway (no second
 buffer, no guess).
 
+**M3b changed (R1189, 2026-12-26): the press's read goes straight into the
+program's own memory.** Since O5 P5 a program has no slot: its file went
+into a buffer of 352 KiB, held for good and used for under a second an
+opening, then was laid out in pages the kernel gave it. The buffer is gone.
+`rp_today::program::Coming` is a program part way in: the first piece holds
+the headers, so its memory is made then, and every piece after is copied to
+where it will run. The tap reads what is left and moves the addresses.
+
+- **A press is a guess.** Its memory comes only from what is free over the
+  1 MiB always left free; no kept app and no picture is moved for it. With
+  too little free it reads nothing ahead, and the tap makes room as before.
+- **Given back** when the stylus slides off, is let go without opening it,
+  or presses another program; when a game starts; when the card was out;
+  and first of all when an opening or a program called by the shell (TLS,
+  the music decoders) needs the room.
+- **Never run half laid:** the pages are mapped for the shell alone, and
+  there is no entry until the file is whole and its addresses moved. A
+  piece a fault ended is never gone on with; the tap starts over.
+- **The pieces come through Game Mode's 64 KB buffer**, idle outside a
+  game's start: a card command costs its start-up whatever its length, so
+  short pieces would have made an opening with no press slower.
+- **The build holds each app to its own size** (`userimg::TAKES`): the
+  buffer was what stopped the largest from growing, by chance.
+
+Shown so far: PC tests (`rp_today::program`), the pages compared with the
+PE reader's own. Not yet run on the emulator or the X51v; whether an opening
+is as fast is for the X51v's log to say, by the sum of its line's two times
+(the read's now holds the laying too, which the second held before).
+
 **M3c, as built (2026-12-17): background drawing cut to a slice (O12c).**
 Kit os-0042's card log (`local/cardlog/os-0042-0001.txt`): a Weather page
 made ahead while still drew a 96-row band a pass, 14 ms of CPU and 8 ms
@@ -465,7 +494,8 @@ one of them. So nothing is chosen by recency at all:
   program, 2.8 MiB of the pool (26.8 of 60.8 MB used before, the rest
   given back to the kernel's frames, 8,214 free on os-0030's log, about
   7,570 now). A program is read into its own slot and laid out there, so
-  opening one never overwrites another. M3b's read on the press goes into
+  opening one never overwrites another. (Since O5 P5 a program has pages
+  of its own instead, and since R1189 no buffer.) M3b's read on the press goes into
   the pressed program's slot whatever else is open (before, only with
   nothing open). A fault in any slot names it: "app slot 3 + 0x1f40".
   In Game Mode the slots are frozen with the rest of the shell's RAM; an
@@ -740,10 +770,11 @@ the switcher opens. Vista's Flip 3D drew live windows, each one redrawn.
 - **The way in:** a row in the shade (a tap on the status bar; Up from its
   keys by the D-pad), in both looks. No button gets a new job (I9 A). The row
   shows only with an app open.
-- **In it:** left and right (finger or D-pad) go through the cards; a tap or
-  Enter opens the one in front where it was; a flick up, or the right softkey,
-  closes it (`drop_warm`, its memory given back); the left softkey leaves.
-  Classic: the list with Stop and Stop All, by stylus and D-pad.
+- **In it** (as built to kit 21; the user turned the directions round on 2026-12-26, see "The
+  pick"): left and right (finger or D-pad) go through the cards; a tap or Enter opens the one
+  in front where it was; a flick up, or the right softkey, closes it (`drop_warm`, its memory
+  given back); the left softkey leaves. Classic: the list with Stop and Stop All, by stylus
+  and D-pad.
 - **Why it beats them:** the picture costs one 2D halving as an app is left,
   and opening the switcher wakes and decodes nothing, so its first frame is a
   scene the core already draws.
@@ -751,3 +782,141 @@ the switcher opens. Vista's Flip 3D drew live windows, each one redrawn.
   the D-pad's walk; both looks' previews by eye; the X51v's motion verdict for
   a drag through the cards (60 under the finger, 30 the floor); the memory
   given back by a close, from the log.
+
+### A quicker way in (kit 22; the question, 2026-12-26; built, not yet run on the X51v)
+
+From the test of kit 21. This reopens I9 (interaction.md), picked A (the
+status bar only). Shown:
+[mockups/app-switch-sheet.png](mockups/app-switch-sheet.png) and
+[mockups/app-switch.webp](mockups/app-switch.webp).
+
+**The pick (2026-12-26, R1197):**. Taken as the choices drawn as ours: C (the
+swipe up from the bar, and Home held) and 1 (a quick flick goes to Today). With
+the directions: [mockups/app-switch-2.webp](mockups/app-switch-2.webp). In the
+stack:
+
+**Changed 2026-12-27 (R1245, pick A):** any stroke up from the bar opens the
+open apps, slow or fast; a second one, or Home, goes to Today. Brought back
+down before it lifts, it goes back into the app. Where the table below says a
+flick goes to Today, read the second stroke.
+
+| Input | Does |
+|---|---|
+| A drag down, up | Through the cards, one scrub, the front card with the stylus pixel for pixel: down to the older ones (it goes under the bottom bar), up back to the newer. A flick runs on and settles on a card |
+| A drag left or right | The front card goes with the stylus and closes on that side; let go early, it comes back |
+| Which of the two | Chosen once a stroke, by its first clear direction, so a slanted scrub closes nothing |
+| The stroke that opened the stack | Only opens it; the next one scrubs |
+| D-pad | Up and Down as the drag, the center opens. Left and Right do nothing, so a wrong press closes nothing |
+| Softkeys | Back, and Close for the card in front |
+
+The pull-down's way in is the same stack with the same rules. Classic's list
+stays as it is. Down for the older and how far a flick runs are Claude's
+call: a card can only leave the way it isn't covered, and the older ones
+stand behind and above; the user sees both in the mock-up. Where the text
+below says otherwise, this table holds.
+
+**As built (2026-12-26, `shell/core/src/switcher.rs`).** The calls below are
+Claude's:
+
+| What | How |
+|---|---|
+| Up from the bar, in an app | Past the 28 px slop, straight up more than across, the app's window shrinks into its card: its foot goes a pixel for a pixel of the stylus, 88 px in all, a third as far past that. It starts from where the stylus is then, so nothing jumps |
+| Let go slowly | It stays in the stack. Under half the way (its speed counted in), back into the app |
+| Let go at 1,000 px/s or more | Today fades in as the card flies on up, 0.3 s in all, as in the mock-up. The fade is the display's own mixer, a register a refresh. The card moves in the picture that fades: one 2D copy of itself up and a strip of what it lay on, drawn once by the 3D core as the stylus lifts (`services/graphics/src/fly.rs`). It keeps its size (the mock-up's shrinks by an eighth: scaling it would be a 3D render a refresh, which no fading plane may run beside, ADR-0034 amendment P). What Today's kept picture lacks is drawn after, or as the stylus comes down |
+| The front card's glow | None while the stroke lifts it; it comes 167 to 300 ms after, as in the mock-up |
+| Why 1,000 | His recorded strokes (`drivers/touch-cal/tests/data`): of 44 up or down the screen 28 lift at that or more and 16 slower. None of them is a stroke up from the bar, so it is a first value. Every lift is logged with its speed, to fit it better |
+| From Today, a ring page, Weather | The stack comes forward by itself. The orb's own drag stays the ring's. It stays whatever the speed; a second stroke up the bar goes to Today |
+| No app open | On Today nothing; from a ring page or Weather, Today |
+| Home held 500 ms | The stack over Today. On Today the press lifts the ring as before, and it gives way; with no app open it stays. Counted from the button's own press |
+| Classic | Running Programs, as the stroke lifts |
+| A keyboard's Alt+Tab | In an app, the one used before it (it went to Today); in the stack, the next card |
+| The first frame | The front card is the screen's whole copy, halved only once the stack has gone (halving held that frame 19 to 29 ms). Today isn't drawn under the stack at all (42 ms of it in kit 21) |
+
+The app is left as the stroke passes the slop, not on the lift as proposed below:
+going back opens it from its kept state, as the pull-down's Back does. The bars
+go with the card in 16 steps (`shell/core/src/bar_mix.rs`): the app's words out
+by half the way, the switcher's in from there, over one background mixed of the
+two; the words both have (Start, Back) stay. Today comes back from its kept
+picture after the stack too (kit 21 drew all of it, 42 ms). After a flick too
+short for all 16 steps they go on in the picture that fades, a step a refresh, as
+the pick was on 2026-12-26 (the whole swipe's picture): the same drawing, in the
+renderer's back picture, no memory more (`Service::fade_draw`). The run log's
+"switcher: Today in" line has the refreshes, the longest time between two and the
+bars' own time.
+
+**What others do (findings):**
+
+| System | The way in | Worth taking, or not |
+|---|---|---|
+| iPhone | Swipe up from the bottom edge and hold in the middle: the open apps; with a Home button, press it twice ([Apple](https://support.apple.com/118408)). Sideways along the edge goes to the next app ([iOS 14 guide](https://support.apple.com/en-asia/guide/iphone/iph1a1f981ad/14.0/ios)) | One stroke, the app under the finger. But it must stop and wait to tell the list from Home |
+| Android | The same stroke; a pause is found from the finger's speed, with a 300 ms timer as the fallback, 36 dp at least from the app ([MotionPauseDetector](https://android.googlesource.com/platform/packages/apps/Launcher3/+/refs/heads/main/quickstep/src/com/android/quickstep/util/MotionPauseDetector.java), [its sizes](https://android.googlesource.com/platform/packages/apps/Launcher3/+/refs/heads/main/quickstep/res/values/dimens.xml)) | The same wait |
+| webOS | A flick up, or a tap, on a touch strip under the screen makes the app a card; a card thrown up closes ([Palm Pixi manual](https://www.manualslib.com/manual/360788/Palm-Pixi.html?page=36)) | Ours closes a card the same way. The strip is hardware the X51v lacks |
+| Windows Phone 7.5 | Back held: the last five as cards ([Microsoft, 2011](https://blogs.windows.com/windowsexperience/2011/07/08/navigation-improvements-coming-in-mango/)) | A held key needs no stylus. The X51v has no Back key |
+| Pocket PC | Dell's Switcher Bar on the Axim X5, a tapped list of names ([Dell](https://camera.manualsonline.com/manuals/mfg/dell/axim_x5.html?p=31)); HP's Tasks key held ([HP](https://www.manualslib.com/manual/72022/Hp-560-Series.html?page=29)) | A held key was already how a Pocket PC did it |
+| SPB Mobile Shell | A Task Manager to open; the shell itself by a drag down from the top bar ([review](https://www.windowscentral.com/review-spb-mobile-shell)). No switching stroke found in what we read | Nothing to take |
+
+**Ours, proposed:**
+
+- **The stroke.** From the bottom bar (y 600 to 640), up past the measured
+  28 px slop (R841). The card's foot stays level with the stylus: the whole
+  shrink is 88 px of travel, 0.4 inch on
+  the 3.7 inch screen, and a pull past it moves it a third as far.
+- **No wait.** Where the stroke ends is read from its speed as it lifts (the
+  64 ms fit the ring uses), so nothing has to be held still: slow stays in the
+  stack, a flick is the question 2, less than half way goes back into the app.
+  The speed that parts a flick from a slow lift must be fitted to the recorded
+  strokes, not guessed.
+- **Home held, about half a second.** Home still acts on the press, so a
+  short press is not a millisecond slower; held on, the stack comes forward
+  over Today. Pressed on Today it opens the ring, so there the ring has to
+  give way to the stack: to be settled in the build. The times come from the
+  key tracker (`keytrack.rs`), which keeps each change with its own time.
+- **Why it wins:** the picture is the screen already shown, so no app is
+  asked for one and nothing is decoded; no pause to wait out; and there is a
+  way in with no stylus out.
+
+**What the bar's strokes do now (read in the code, 2026-12-26):**
+
+| Where | Now | With the stroke |
+|---|---|---|
+| Modern, in an app | Softkeys act on the lift, so a stroke off them does nothing. There is no orb. The page is sent the moves, without a press | Free to take; the page no longer sees those moves |
+| Today and the ring's pages | A stroke up from the orb (x 220 to 260) lifts the ring | Stays. From the rest of the bar: the stack comes forward |
+| Keyboard up | Its keys end above the bar; its button is in the bar and acts on the lift | The same stroke works. The card shows the keys, as leaving by Home does |
+| A menu, the pull-down, the volume sheet or a notice up | They take the touch first | Stays theirs |
+| Full-screen film | Takes every touch (`whole_input`) | Stays |
+| Game Mode | The game owns the screen | Left out |
+| Classic | The shell's bars; under them its own list | On the lift, Running Programs. No cards and no drag |
+| D-pad | Left and right through the stack, the center opens, Home leaves | Up and Down through it; the rest stays |
+| A keyboard's Esc | **Does nothing in the stack:** `hwkeys::back` sees Today under it | To be fixed in the build: it leaves the stack |
+| A keyboard's Alt+Tab | Between Today and the last app, never app to app | To be looked at with this |
+
+**What the first frame needs.** The scene can't open today until the app's
+picture is halved, and that has taken a median 19 ms and at most 29 ms on the
+X51v (147 pictures in its card logs): more than a 60 Hz frame. So:
+
+1. The pen down on the bar copies the shown screen with the one 2D command
+   that leaving an app uses already (`keep_rows`). A tap frees it again.
+2. The front card is drawn from that whole copy, and halved only once
+   nothing moves. It is also the sharper picture for a card near full size.
+3. The app is left only on the lift, so going back into it costs nothing.
+4. The bars' words change once, fading, not each frame.
+5. An app with a layer of its own up (a film) can't share the screen with the
+   3D scene (`LayerAnd3d`): the layer has to be folded in first.
+
+**60 a second isn't there yet.** On the X51v kit 21 (os-slim's k21.txt,
+2026-12-26) opened the stack four times: 56, 28, 19 and 28 ms a frame on
+average (6, 177, 54 and 36 frames), the longest 81 to 99 ms. The nine older
+card logs that have it (today-0134 to 0158, up to 2026-12-17) say 23 to 31
+ms, the longest 46 to 98. One cause is found: the rain on Today went on being
+drawn under the cards, unseen, in 48 of the 72 slow answers with the stack
+up (`sky_live` held it for
+the ring, K9, but not for the stack; 7389abfae, R1192, ends that, not in kit 21). The opening
+is another: Today was drawn again behind the first frame in 42 ms of CPU, and
+the picture halved. These and the frames' own cost have to be fixed with
+this, and shown by an X51v log. Of the frames' own cost, one part is found by
+reading the code (2026-12-26): the front card's glow stayed on for a whole
+drag, and the 3D core draws it in full though its middle, 120,320 of its
+173,261 pixels, is clear and under the card. Now only its rim is drawn, and it
+fades as the stack moves off the card instead of popping. What that gains on
+the X51v isn't measured. The copy's own time at the pen down, and a
+full-size card's render, are not measured yet.

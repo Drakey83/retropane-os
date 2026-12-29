@@ -4,11 +4,12 @@
 //! and Music), the app's surface and the stroke under way; the ring's
 //! seven pages are not in it at all, so neither are their code paths.
 
-use super::cloud::{Cloud, Hub, WORDS};
+use super::cloud::{Cloud, Hub, List, WORDS};
 use super::media::Media;
 use super::music_app::{Host, Tab, Target, View};
 use super::music_events::Stroke;
 use super::{Air, Ask, MUSIC, TINTS, Text, VIEW, num};
+use rp_app::did;
 use rp_app::page::Surface;
 use rp_app::system::System;
 use rp_app::{Argb, Ctx, Event, Frame, NetAsk, Program, Reply, radio};
@@ -88,11 +89,17 @@ impl MusicApp {
         if n > 0 {
             m.tune.needle = m.tune.needle.min(n - 1);
         }
+        self.heard(cx);
+        let m = &mut self.lib.m;
         let mut left = false;
         if m.tune.due(ms) {
             m.tune.turned = None;
             let here =
                 station_at(m, Some(&self.cloud), m.tune.band, m.tune.needle).map(|s| s.record());
+            if here.is_some_and(|h| self.passed(&h, ms)) {
+                return;
+            }
+            let m = &mut self.lib.m;
             let same = here.is_some_and(|h| {
                 Station::read(h.get()).url == Station::read(m.tune.tuned.get()).url
                     && m.station.is_some_and(|s| s.phase != b'f')
@@ -150,12 +157,18 @@ impl MusicApp {
                             let here =
                                 station_at(m, Some(&self.cloud), band, needle).map(|s| s.record());
                             match here {
+                                Some(h) if self.passed(&h, ms) => {}
                                 Some(h) => {
+                                    let m = &mut self.lib.m;
                                     m.tune.pick = h;
-                                    self.lib.tune_sleeve(&Station::read(h.get()), cx);
-                                    self.lib.m.tune.go(Step::Sleeve, ms);
+                                    // R1050: with no LegacySync the X51v
+                                    // makes the sleeve, the station playing
+                                    let far = self.cloud.linked();
+                                    self.lib.tune_sleeve(&Station::read(h.get()), far, cx);
+                                    let to = if far { Step::Sleeve } else { Step::Play };
+                                    self.lib.m.tune.go(to, ms);
                                 }
-                                None => m.tune.go(Step::Idle, ms),
+                                None => self.lib.m.tune.go(Step::Idle, ms),
                             }
                         } else if c.list == list && c.load == Load::Failed || waited > 20_000 {
                             // (R1087: the station it was turned to is known:
@@ -179,11 +192,13 @@ impl MusicApp {
                         } else if st.cover.is_empty() || !self.cloud.linked() || waited > 8_000 {
                             // R1046: the station never waits on LegacySync:
                             // its sleeve only when LegacySync's connection
-                            // is already open
-                            m.tune.go(Step::Play, ms);
+                            // is already open (else the X51v's own, R1050)
+                            let pick = m.tune.pick;
+                            self.lib.tune_sleeve(&Station::read(pick.get()), false, cx);
+                            self.lib.m.tune.go(Step::Play, ms);
                         } else if self.cloud.linked() {
                             let pick = m.tune.pick;
-                            self.lib.tune_sleeve(&Station::read(pick.get()), cx);
+                            self.lib.tune_sleeve(&Station::read(pick.get()), true, cx);
                             self.lib.m.tune.go(Step::Sleeve, ms);
                         } else if self.cloud.next(false).is_none() {
                             // (it didn't open: once more, until the wait ends)
@@ -213,6 +228,12 @@ impl MusicApp {
                 // card, so a playing station never takes them away.
                 m.radio_go = true;
                 m.tune.tuned = m.tune.pick;
+                // R1090: its answer is waited on, the last one's let go
+                m.tune.watch = true;
+                m.tune.gave_up = false;
+                if m.station.is_some_and(|s| s.phase == b'f') {
+                    m.station = m.next_station();
+                }
                 m.tune.on_at = ms;
                 m.tune.go(Step::Idle, ms);
                 // R1030: the station kept as the last played (a card song
@@ -222,6 +243,111 @@ impl MusicApp {
                     (m.resume, m.resume_kept, m.cued_station) = (None, None, false);
                 }
             }
+        }
+    }
+
+    /// R1090: a station silent today under the needle: the dial goes on to
+    /// the next. A saved one chosen by hand is asked again.
+    #[optimize(size)]
+    #[inline(never)]
+    fn passed(&mut self, h: &crate::tuner::Rec, ms: u32) -> bool {
+        use crate::tuner_view::{is_silent, next_on};
+        let m = &mut self.lib.m;
+        if m.tune.band == crate::tuner::Band::Saved && m.tune.tries == 0
+            || !is_silent(m, crate::tuner::Station::read(h.get()).url)
+        {
+            return false;
+        }
+        let to = next_on(m, Some(&self.cloud), m.tune.needle, m.tune.dir);
+        if let Some(to) = to {
+            m.tune.go_on(to, ms);
+        }
+        to.is_some()
+    }
+
+    /// R1090 (pick B, "Skip to the next"): the station tuned plays, or gave
+    /// no answer: then the dial goes on by itself the way it was turned.
+    /// None is marked until another plays, which shows the internet was
+    /// there; with no internet, or [`crate::tuner::TRIES`] silent in a row,
+    /// the dial is where it was turned to and nothing is marked.
+    #[optimize(size)]
+    #[inline(never)]
+    fn heard(&mut self, cx: &Ctx) {
+        use crate::tuner::{Silent, Station, Step, TRIES};
+        use crate::tuner_view::{next_on, station_at};
+        let m = &mut self.lib.m;
+        // (read once; another day's marks are let go)
+        let silent = m.tune.silent.get_or_insert_with(|| {
+            let mut b = [0u8; Silent::LEN];
+            if rp_app::menu::load(cx, b"Music silent", &mut b) {
+                Silent::read(&b)
+            } else {
+                Silent::NEW
+            }
+        });
+        silent.today(cx.now.day);
+        if !m.tune.watch || m.tune.step != Step::Idle || m.tune.turned.is_some() || m.radio_go {
+            return;
+        }
+        let Some(s) = m.station else {
+            // (stopped by hand)
+            (m.tune.watch, m.tune.tries) = (false, 0);
+            return;
+        };
+        let mark = Silent::mark(Station::read(m.tune.tuned.get()).url);
+        let (tries, pend) = (usize::from(m.tune.tries), m.tune.pend);
+        match s.phase {
+            b'p' => {
+                (m.tune.watch, m.tune.tries) = (false, 0);
+                let mut changed = silent.lose(mark);
+                for &u in &pend[..tries] {
+                    silent.add(u);
+                    changed = true;
+                }
+                if changed {
+                    let _ = rp_app::menu::save(cx, b"Music silent", &silent.bytes());
+                }
+            }
+            b'f' => {
+                m.tune.watch = false;
+                let (band, needle) = (m.tune.band, m.tune.needle);
+                let tuned = m.tune.tuned;
+                let tuned = Station::read(tuned.get());
+                let cloud = Some(&self.cloud);
+                // (one that had played, or was tuned elsewhere: it stays)
+                if s.why == 6
+                    || station_at(m, cloud, band, needle).is_none_or(|h| h.url != tuned.url)
+                {
+                    m.tune.tries = 0;
+                    return;
+                }
+                if tries == 0 {
+                    m.tune.first = needle;
+                }
+                let offline = s.why == 0;
+                if offline || tries + 1 >= TRIES {
+                    let first = m.tune.first;
+                    if let Some(h) = station_at(m, cloud, band, first).map(|h| h.record()) {
+                        (m.tune.pick, m.tune.tuned) = (h, h);
+                        m.url = rp_app::Text::of(Station::read(h.get()).url);
+                        let _ = rp_app::menu::save(cx, b"Music station", h.get());
+                    }
+                    (m.tune.needle, m.tune.tries) = (first, 0);
+                    (m.tune.missed, m.tune.gave_up) = (rp_app::Text::EMPTY, !offline);
+                    return;
+                }
+                m.tune.pend[tries] = mark;
+                match next_on(m, cloud, needle, m.tune.dir) {
+                    Some(to) => {
+                        m.tune.tries += 1;
+                        m.tune.missed = rp_app::Text::of(tuned.name);
+                        m.tune.go_on(to, cx.ms);
+                    }
+                    // (the dial's end: it says why itself)
+                    None => (m.tune.tries, m.tune.missed) = (0, rp_app::Text::EMPTY),
+                }
+            }
+            _ => {}
         }
     }
 
@@ -306,7 +432,7 @@ impl MusicApp {
                     self.rolling = true;
                     self.lib.m.lyrics.judge.ask(crate::lyrics::Judge::ROLL);
                 }
-                let moves = deck || due;
+                let moves = deck || due || self.lib.m.tiles.more;
                 Reply::moving(matches!(e, Event::Tick), r, moves, waits)
             }
             _ => Reply::Nothing,
@@ -380,6 +506,9 @@ impl MusicApp {
 
     /// Made in `slot` (the program's own memory, a field at a time: the
     /// library is large), on Now Playing.
+    // (once an opening, and kept out of the unmarked entry that calls it)
+    #[inline(never)]
+    #[optimize(size)]
     pub fn make_in(slot: &mut core::mem::MaybeUninit<Self>, _sys: System) -> &mut Self {
         let a = music_start!(slot,);
         a.on_now();
@@ -490,7 +619,9 @@ impl Program for MusicApp {
         };
         let n = said.get().len().min(out.len());
         out[..n].copy_from_slice(&said.get()[..n]);
-        n
+        // (its own line stays as it is read elsewhere; the marks wait for
+        // a quiet pass)
+        if n > 0 { n } else { did::say(out, 0) }
     }
 
     fn keyboard(&self) -> Option<rp_app::Field> {
@@ -543,6 +674,12 @@ impl Program for MusicApp {
         if !self.view().flowing() {
             self.lib.flow_end(cx);
         }
+        // (another page's covers are not this one's)
+        let up = self.lib.m.app().filter(|_| self.lib.m.tiled());
+        if up != self.lib.m.tiles.on {
+            self.lib.m.tiles.end(cx.pics);
+            self.lib.m.tiles.on = up;
+        }
         let mut v = self.view();
         v.keep_resume(cx);
         v.keep_lately(cx);
@@ -558,7 +695,7 @@ impl Program for MusicApp {
     }
 
     fn quick(&self) -> bool {
-        self.lib.quick()
+        self.s.list.moving() || self.lib.quick()
     }
 
     fn paced(&self) -> rp_app::Paced {
@@ -568,11 +705,14 @@ impl Program for MusicApp {
     // per event, not per frame: built small (R1014 made room, ADR-0005)
     #[optimize(size)]
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
+        self.lib.m.lyrics.clock(cx.ms);
+        self.lib.m.flow.still = !cx.moves(rp_app::system::Cause::Hand);
         match e {
             Event::PenDown { .. } => self.lib.m.lyrics.judge.pen = true,
             Event::PenUp { .. } => self.lib.m.lyrics.judge.pen = false,
             _ => {}
         }
+        let _by = did::by(&e);
         let typing = self.keyboard().is_some();
         self.rolling = false;
         let r = self.routed(e, cx);
@@ -590,9 +730,22 @@ impl Program for MusicApp {
         r
     }
 
+    /// The deck names where the sound goes: a headset come or gone while
+    /// Now Playing is open is drawn at once (its small page did, R973; the
+    /// app kept the old name until something else moved). Any other word
+    /// of the radios changes nothing it shows.
     fn radio(&mut self, n: radio::Note, _cx: &Ctx) -> Reply {
+        let headset = |a: &crate::shared::Air| {
+            let on = |d: &&crate::shared::Told| d.1 == radio::Kind::Headset && d.2;
+            a.devs.iter().flatten().find(on).copied()
+        };
+        let was = headset(&self.air);
         let _ = self.air.note(n);
-        Reply::Nothing
+        if headset(&self.air) != was && self.tab() == Some(Tab::Now) {
+            Reply::Redraw
+        } else {
+            Reply::Nothing
+        }
     }
 
     fn system(&mut self, _s: &System) -> Reply {
@@ -624,13 +777,19 @@ impl Program for MusicApp {
             Some(crate::music_app::Detail::Cloud) => self.cloud.list == crate::cloud::List::Queue,
             _ => false,
         };
+        // Spotify's own page: what it played last, read as the page opens
+        let home = self.lib.m.detail.is_none() && self.tab() == Some(Tab::Lists);
+        let there = self.cloud.there();
+        if home && there && self.cloud.list != List::Recent {
+            self.cloud.show(List::Recent);
+        }
         let song = self.lib.m.hub_song.get();
         if near && !song.is_empty() && !song.starts_with(b"radio:") && self.cloud.there() {
             self.cloud.queue(self.lib.m.hub_song.get());
         }
         // the rows' covers: the page shown's alone, and after everything
         // else the connection is wanted for
-        let rows = self.lib.m.detail == Some(crate::music_app::Detail::Cloud)
+        let rows = (home || self.lib.m.detail == Some(crate::music_app::Detail::Cloud))
             && self.cloud.load == crate::cloud::Load::Ready;
         let waits = self.cloud.next(!self.lib.m.hub_song.is_empty()).is_some();
         if self.lib.asking.is_none() {
@@ -644,7 +803,9 @@ impl Program for MusicApp {
                 && self.lib.row_free()
                 && let Some((k, n)) = self.lib.row_want()
             {
-                let at = self.cloud.page.row(usize::from(n)).map_or("", |r| r.cover);
+                // (its page's three: rows by a number of their own)
+                let i = n.checked_sub(crate::tiles::ROW0).unwrap_or(n);
+                let at = self.cloud.page.row(usize::from(i)).map_or("", |r| r.cover);
                 let epoch = self.cloud.epoch;
                 self.lib.row_begin(k, n, epoch, at.as_bytes());
             }

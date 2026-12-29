@@ -23,8 +23,10 @@ use crate::system::Name;
 use crate::{Ctx, Event, Field, Frame, NetAsk, Pic, Rect, Reply};
 
 /// The most bytes a desktop keeps of its own arrangement with the
-/// system's settings ([`Home::keep`]).
-pub const KEEP: usize = 256;
+/// system's settings ([`Home::keep`]): Classic's five pages, every cell a
+/// widget (R1146), are 387. The rest of the settings' sector is other
+/// records' (`syscard.rs`).
+pub const KEEP: usize = 392;
 
 /// The weather now, for a desktop's widget (classic-desktop.md C5: a still
 /// picture, redrawn only when this changes).
@@ -89,6 +91,9 @@ pub struct Bars {
     pub start_open: bool,
 }
 
+/// A desktop's Start menu once it is out: its glass.
+pub const START: Rect = Rect::new(4, 38, 300, 556);
+
 /// A desktop: what the home is.
 pub trait Home {
     /// Its name (Settings' page, the run log).
@@ -112,6 +117,12 @@ pub trait Home {
     /// [`Home::start_event`] from now (its slide in, C6's calm motion)
     /// until it answers with no [`Reply::Animate`].
     fn start_opened(&mut self) {}
+    /// Whether someone is there to see it: the home is up, the screen is
+    /// on, and it was touched within the living sky's own rest. Told as it
+    /// changes; what moves or reads by itself waits while it is `false`.
+    fn looked_at(&mut self, yes: bool) {
+        let _ = yes;
+    }
     /// The system's settings, when the desktop is loaded and after each
     /// change (its motion follows [`crate::system::System::motion`]).
     fn system(&mut self, s: &crate::system::System) {
@@ -147,6 +158,12 @@ pub trait Home {
     fn quick(&self) -> bool {
         false
     }
+    /// When it next has something to show by itself, by the shell's clock
+    /// ([`Ctx::ms`]): one [`Event::Tick`] comes then, and none before (a
+    /// stopwatch's second; [`Reply::Wait`] is thirty ticks a second).
+    fn next(&self) -> Option<u32> {
+        None
+    }
     /// The home's area: between the bars.
     fn area(&self) -> Rect {
         crate::CONTENT
@@ -161,6 +178,11 @@ pub trait Home {
         let _ = (ok, body, cx);
         Reply::Nothing
     }
+    /// What the desktop asks of the radios (its Wireless widget's
+    /// switches), taken after each of its events.
+    fn radio_ask(&mut self) -> Option<crate::radio::Ask> {
+        None
+    }
     /// The desktop's own arrangement (its icons' order, sizes, widget),
     /// written into `out` ([`KEEP`] bytes): its length. Kept on the card
     /// with the system's settings whenever [`Home::kept_changed`] says.
@@ -172,6 +194,11 @@ pub trait Home {
     /// read is ignored: the default arrangement stays).
     fn restore(&mut self, kept: &[u8]) {
         let _ = kept;
+    }
+    /// What it did since last asked, for the run log ([`crate::did`]): the
+    /// bytes written.
+    fn log(&mut self, out: &mut [u8]) -> usize {
+        crate::did::say(out, 0)
     }
     /// Whether the arrangement changed since last asked (asked after each
     /// event).

@@ -170,6 +170,9 @@ impl<H: Host> View<'_, H> {
             }
             Event::Done => {
                 self.m.searching = false;
+                if self.m.query_n > 0 && self.m.alone() {
+                    rp_app::did::did(rp_app::did::b(10));
+                }
                 Some(Reply::Redraw)
             }
             // past the last song the keyboard, not the foot it covers
@@ -182,6 +185,24 @@ impl<H: Host> View<'_, H> {
         }
     }
 
+    /// The station on the deck held or let on; R1090: one that gave no
+    /// answer has nothing to hold, and is asked again (the app plays
+    /// stations, Today's card none).
+    pub fn station_play(&mut self) {
+        let m = &mut *self.m;
+        let failed = m.station.is_some_and(|s| s.phase == b'f');
+        if !failed || m.app().is_none() || m.url.is_empty() {
+            m.want = Some(Want::Pause);
+            return;
+        }
+        m.radio_go = true;
+        if crate::tuner::Station::read(m.tune.tuned.get()).url == m.url.get() {
+            m.tune.pick = m.tune.tuned;
+            m.station = m.next_station();
+            (m.tune.watch, m.tune.gave_up) = (true, false);
+        }
+    }
+
     /// A key of the player, the word for the OS's player. Back and next
     /// stay inside the card's list.
     pub fn play(&mut self, t: Target) -> Reply {
@@ -189,7 +210,7 @@ impl<H: Host> View<'_, H> {
         // Next the saved stations either side of it
         if self.m.playing.is_none() && self.m.station.is_some() {
             match t {
-                Target::Player(1) => self.m.want = Some(Want::Pause),
+                Target::Player(1) => self.station_play(),
                 Target::Player(k) => self.saved_step(k == 2),
                 _ => {}
             }
@@ -290,7 +311,8 @@ impl<H: Host> View<'_, H> {
             Key::SoftRight => self.act(H::of(super::Target::Player(1))),
             Key::Enter => {
                 let facing = self.facing().filter(|_| self.flowing());
-                let h = facing.map(|al| H::of(Target::Album(al)));
+                let who = self.facing_artist().filter(|_| self.peopled());
+                let h = (facing.map(Target::Album).or(who.map(Target::Artist))).map(H::of);
                 self.s.fsel.or(h).map_or(Reply::Nothing, |h| self.act(h))
             }
             k if let Some(moved) = self.frame_key(k) => {
@@ -314,6 +336,18 @@ impl<H: Host> View<'_, H> {
             Key::Down | Key::Left | Key::Right if self.s.fsel == Some(H::MENU) => {
                 self.s.fsel = None;
                 if self.focus_keys() || self.s.step_focus(Key::Down) {
+                    Reply::Redraw
+                } else {
+                    Reply::Nothing
+                }
+            }
+            // Artists' large one and the Play on it: down to the Play, then
+            // the dock; up again the same way (one stands inside the other)
+            Key::Up | Key::Down
+                if self.m.tiled()
+                    && let Some(to) = self.who_key(k == Key::Down) =>
+            {
+                if to {
                     Reply::Redraw
                 } else {
                     Reply::Nothing
@@ -352,37 +386,43 @@ impl<H: Host> View<'_, H> {
     /// carries it, a tap brings a sleeve or opens the one facing; its own
     /// motion a step a tick. `None`: not the stage's.
     fn flow_pen(&mut self, e: Event, ms: u32) -> Option<Reply> {
-        let n = self.m.lib.na;
-        let was = self.facing();
+        let people = self.peopled();
+        let stage = if people {
+            crate::library::LIST_VIEW
+        } else {
+            super::flow::STAGE
+        };
+        let (row, n) = self.row();
+        let was = row.facing();
         let r = match e {
-            Event::PenDown { x, y } if super::flow::STAGE.contains_point(x, y) => {
-                self.m.flow.down(x, ms);
+            Event::PenDown { x, y } if stage.contains_point(x, y) => {
+                row.down(x, ms);
                 self.s.fsel = None;
                 Some(Reply::Redraw)
             }
-            Event::PenMove { x, .. } if self.m.flow.holds() => {
-                Some(if self.m.flow.drag(x, n, ms) {
-                    Reply::Animate
+            Event::PenMove { x, .. } if row.holds() => Some(if row.drag(x, n, ms) {
+                Reply::Animate
+            } else {
+                Reply::Nothing
+            }),
+            Event::PenUp { x, y } if row.holds() => Some(if row.up(n, ms) {
+                let on = if people {
+                    self.who_tap(x, y, ms)
                 } else {
-                    Reply::Nothing
-                })
-            }
-            Event::PenUp { x, y } if self.m.flow.holds() => Some(if self.m.flow.up(n, ms) {
-                match self.stage_tap(x, y, ms) {
-                    Some(al) => self.act(H::of(Target::Album(al))),
-                    None => Reply::Animate,
-                }
+                    (self.stage_tap(x, y, ms)).map(|al| H::of(Target::Album(al)))
+                };
+                on.map_or(Reply::Animate, |h| self.act(h))
             } else {
                 Reply::Animate
             }),
-            Event::Tick if self.m.flow.step(ms) => {
+            Event::Tick if row.step(ms) => {
                 let _ = self.s.list.event(e, self.s.view, ms);
                 Some(Reply::Animate)
             }
             _ => None,
         };
         // another album faces: its songs from their first
-        if r.is_some() && self.facing() != was && self.m.detail.is_none() {
+        if r.is_some() && self.row().0.facing() != was && self.m.detail.is_none() {
             self.s.list.top();
             self.s.fsel = None;
         }
@@ -397,7 +437,7 @@ impl<H: Host> View<'_, H> {
         let ms = cx.ms;
         self.m.tune.now = ms;
         let view = self.s.view;
-        if self.flowing()
+        if (self.flowing() || self.peopled())
             && let Some(r) = self.flow_pen(e, ms)
         {
             return r;
@@ -413,6 +453,10 @@ impl<H: Host> View<'_, H> {
                     across: false,
                 });
                 self.s.down = self.pick(x, y);
+                // (a touch beside the lyrics' open corner closes it)
+                if !matches!(self.s.down.and_then(H::music), Some(Target::Words(_))) {
+                    self.m.words_open = false;
+                }
                 match self.s.down.and_then(H::music) {
                     Some(Target::Seek) if self.m.playing.is_some() => {
                         self.m.seeking = true;
@@ -439,6 +483,7 @@ impl<H: Host> View<'_, H> {
                     Some(Target::Song(_) | Target::Queue(_)) => self.m.alone(),
                     Some(Target::Cloud(i)) => self.m.alone() && self.cloud_hold(i),
                     Some(Target::Player(0 | 2)) => self.m.playing.is_some(),
+                    Some(Target::Words(by)) => by != 0,
                     _ => false,
                 };
                 if held {
@@ -528,6 +573,11 @@ impl<H: Host> View<'_, H> {
                     return Reply::Redraw;
                 }
                 self.m.held_at = None;
+                if core::mem::take(&mut self.m.words_ran) {
+                    *stroke = None;
+                    self.s.down = None;
+                    return Reply::Redraw;
+                }
                 if self.m.scrub.take().is_some() {
                     // the scrub ends where it is: no Back or Next
                     *stroke = None;
@@ -586,6 +636,15 @@ impl<H: Host> View<'_, H> {
                                 self.s.down = None;
                                 self.m.scrub = Some((p == 2, ms, 1));
                                 self.scrub_step(p == 2, 0);
+                            }
+                            return Reply::Animate;
+                        }
+                        // R1078: minus or plus held goes on
+                        Some(Target::Words(by)) => {
+                            if ms.wrapping_sub(t) >= HOLD_MS {
+                                self.m.held_at = Some(ms.wrapping_sub(HOLD_MS - SCRUB_MS));
+                                self.m.words_ran = true;
+                                self.set_words(by);
                             }
                             return Reply::Animate;
                         }

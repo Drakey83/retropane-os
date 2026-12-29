@@ -246,6 +246,40 @@ engine's demo) is used when a program offers one, never needed.
   record those reads too, and LegacySync says so in the video's log if a
   replay leaves the recorded path rather than guessing.
 
+### An old program's tape (2026-12-28, R1351, Claude's call)
+
+- **To the card** (`sys/tape/reel.rs`, `rp_today::rec::tape_claimed`): the
+  shell claims a file beside the recording, `Recordings/rec-….rpop`, up to
+  64 MiB, before the program starts; the kernel lets the program write
+  there and never read (`TAPE_WRITE`), so what the card held before stays
+  hidden. Whole 16 KB pieces go out with no table of the card touched, the
+  length every eighth piece, and the shell cuts the file to its length after
+  the game. A full card ends the recording, never the game. A program that
+  falls over leaves all but its last 144 KB at most. **Not kept yet:** a
+  battery out during the game leaves the file at its full claimed size, its
+  length inside it right.
+- **On the X51v** (`personality/ce/host/src/sys/tape.rs`; switched on by a
+  recording that is running as the program starts): every library call of an old program goes
+  through one door, so the tape wraps the machine behind it. A 3D call is
+  kept as its number and the bytes it *read* from the program's memory
+  (arguments, corners, texels); a stretch of 64 bytes or more read before is
+  its number, two or three bytes. A 2D picture is kept in 16 x 16 squares,
+  only those whose sums changed. Sound is the samples given to each stream.
+- **On the PC** (`sys/tape/play.rs`): the same functions run again, their
+  reads answered from the tape, and give the frame words and texels the
+  2700G got. No call has code of its own in the recorder or the player, and
+  a call that reads anything else than it did on the X51v stops the replay
+  there and says where.
+- **In the video** (`pc/legacysync/src/oldgame.rs`): the X51v's own 3D code
+  (`rp_ce_load::solid`) feeds the words to our 2700G model, many copies at
+  once, since a frame needs only its words and its textures: 298 frames of
+  one textured square in 1.4 s on the PC (16.1 s one at a time, the same
+  last picture). The sound is mixed at the times it was given. The model
+  takes no fixed-point corners yet (R608), so they are made floats for it
+  (`as_floats`), which the X51v draws the same (run port-runner-0002).
+- **Still to do:** a real game's recording made and played; its bytes a
+  second and its cost a frame measured on the X51v; the sound packed 4:1.
+
 ### R624's build: the tape (2026-12-08, Claude's call)
 
 - **On the X51v:** `rp_port::tape::Taped` wraps the runner's `Sys` (the one
@@ -456,6 +490,51 @@ what the compositor does outside a frame, as events:
 | `FADE` | starts the look's 250 ms cross-fade (`Graphics::fade_begin`: the old screen on the video plane over the new look's frame) | the screen shown held over the next frame, then mixed over it once a refresh (60 a second) along the display's own curve (`rp_graphics::alpha_at`) and rounding, the new frame alone at 250 ms; a newer screen ends it at once, as on the X51v (R557, 2026-12-09) |
 | `LOOK`, `BACKDROP`, `WALLPAPER` | as before | as before |
 | `RADIO` | takes a station's bytes to play them (512 bytes an event) | the station's sound, decoded from its own bytes at the place `MUSIC` names |
+| `FILM` | the film in Videos opens, plays, pauses, is sought, moves (the full screen, its bar) or closes: its state, its place on the panel and in time, its file's size and path | the same file played into its place under what the page draws there, and its sound into the track |
+| `CURSOR` | the mouse's pointer moves (16 ms apart at most), comes, fades or goes: its place and how solid it is, 6 bytes | the OS's own pointer drawn there over each frame of the video (it is on a chip plane no recorded frame holds) |
+| `MAP` | a map with the radar on it is shown: the place's map file itself, once a recording for each place, in pieces of 8 KB, one a pass | the map under the radar, with no card at hand. An older recording's is read from the card, or this PC's kept copy |
+| `DIAL` | the contrast dial moved off its default, or back: its step and curve, 2 bytes | the wallpaper and the glass panels' art made through the same curve (R1244: both were at the default); an older recording has none and draws at the default |
+
+**A film in the video (R1243).** A phone's recorder films the finished
+pixels, so a film is in them, and is encoded a second time. The X51v's
+film is on a plane of its own that no recorded frame holds. Copying it
+would cost the film its own frames. So a recording says only what the film
+did (`FILM`, 18 bytes and a path at each change:
+`services/capture/src/film.rs`), and LegacySync plays the same file into the
+video (`pc/legacysync/src/capture/film.rs`):
+
+- **Under what the OS drew.** The page is replayed twice, its film window
+  black, then white. The difference at each pixel is how much of the film
+  shows through it. The volume, the Start menu, a shade and a letter's edge come
+  out right with no rule of theirs known here, and stay right as they
+  change. The X51v itself hides the film while the volume or a menu of the
+  shell's is over it; the video shows it on under them, as asked for.
+- **In step.** Each video frame shows the film's picture due at that
+  moment on the film's own clock; the sound is cut from the same file at
+  the same place. A film that stood still for want of time on the X51v (a
+  picture over 0.25 s behind its sound) stands in the video too; shorter
+  lags don't show there. The full screen and its bar are no cut in either.
+- **The full screen** is the turned film and its bar, drawn by the Videos
+  app's own code from the film's name, time and length. Not in the video:
+  the ring round a key the D-pad is on, and the bar's short show of the
+  sound's level.
+- **The file** is this PC's own if name and size match, else the card's in
+  drive mode or a reader, copied and compared byte for byte. The card's
+  reader on the X51v gives a letter that isn't ASCII as `?`: such a name
+  is matched letter by letter, and by size. Copies are
+  kept 30 days after their last use. The dock's link carries no files from
+  the card yet, so a film that is only on the card needs drive mode once.
+  Every card on the PC is looked at, the SD Card and the CF card alike.
+- **Missing films** (and maps): the rest of the video is made, and the
+  Videos page names every one it waits for and the card it is on. When a
+  card comes to the PC the video is made again by itself, each film tried
+  once a card: no Remake to press.
+- **Read by** FFmpeg where the PC has it, else by Windows' own reader.
+  Neither is shipped with LegacySync.
+
+`cargo xtask capture-film` records the real Videos page with a made-up
+film and makes its video; the film flashes and sounds at each second, so
+picture and sound can be measured against each other.
 
 **A station's sound (2026-12-24).** A phone encodes the sound it plays a
 second time; the X51v copies the station's own compressed bytes as the

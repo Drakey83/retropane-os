@@ -50,6 +50,7 @@ static LOOK: Look = Look {
     key: &ART,
     key_down: &ART,
     on: &ART,
+    blank: &ART,
 };
 
 use rp_app::PanelArt;
@@ -79,6 +80,7 @@ fn ctx(pim: &'static core::cell::RefCell<Option<Store<'static>>>) -> Ctx<'static
         pim: Some(pim),
         ms: 0,
         levels: None,
+        motion: rp_app::system::Motion::Full,
     }
 }
 
@@ -136,6 +138,58 @@ fn search(c: &mut Contacts, cx: &Ctx, q: &[u8]) -> usize {
 }
 
 #[test]
+fn the_favorites_tab_lists_the_starred_and_all_brings_everyone_back() {
+    let pim = store();
+    people(pim);
+    let id = pim
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .all(Kind::Contact)
+        .find(|r| r.text(tag::LAST) == b"Liskov")
+        .unwrap()
+        .id;
+    pim.borrow_mut()
+        .as_mut()
+        .unwrap()
+        .change(id, &[(tag::FAVOURITE, &1u32.to_le_bytes())])
+        .unwrap();
+    let cx = ctx(pim);
+    let mut c = Contacts::new();
+    draw(&mut c, &cx);
+    let tab = |c: &mut Contacts, t: usize| {
+        let r = kit::foot_tab(TABS.len(), t);
+        let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+        c.event(Event::PenDown { x, y }, &cx);
+        c.event(Event::PenUp { x, y }, &cx);
+        draw(c, &cx);
+    };
+    tab(&mut c, 1);
+    assert_eq!(c.n_found, 1);
+    tab(&mut c, 0);
+    assert_eq!(c.n_found, 4);
+}
+
+#[test]
+fn each_field_brings_the_keyboard_it_needs() {
+    use EditField as E;
+    let mut c = Contacts::new();
+    for (f, want) in [
+        (E::First, Field::Name),
+        (E::Company, Field::Name),
+        (E::Street, Field::Address),
+        (E::Email, Field::Email),
+        (E::Mobile, Field::Phone),
+        (E::Birthday, Field::Number),
+        (E::Note, Field::Sentence),
+        (E::Website, Field::Link),
+    ] {
+        c.view = View::Edit(f);
+        assert_eq!(c.keyboard(), Some(want));
+    }
+}
+
+#[test]
 fn search_by_name_initials_digits_and_city() {
     let pim = store();
     people(pim);
@@ -145,7 +199,7 @@ fn search_by_name_initials_digits_and_city() {
     // Four people, all four drawn: the fourth cut by the foot tabs shows
     // its part above them (R471, 2026-12-03: a row past the bar shows
     // however much is not cut off, never vanishes).
-    assert_eq!(c.total, 4);
+    assert_eq!(c.n_found, 4);
     assert_eq!(c.n_rows, 4);
     assert_eq!(search(&mut c, &cx, b"lisk"), 1);
     assert_eq!(search(&mut c, &cx, b"gh"), 1);
@@ -387,14 +441,8 @@ fn every_field_is_typed_and_a_kept_person_is_changed_and_deleted() {
         .unwrap();
     // Changed from the card: every field comes back as kept; the last
     // name retyped, the work number emptied, the rest left alone.
-    let card_of = |c: &Contacts| {
-        View::Card(
-            c.people
-                .iter()
-                .position(|p| p.is_some_and(|p| p.id == id))
-                .unwrap() as u8,
-        )
-    };
+    let card_of =
+        |c: &Contacts| View::Card(c.people.iter().position(|p| p.id == id).unwrap() as u16);
     draw(&mut c, &cx);
     c.view = card_of(&c);
     draw(&mut c, &cx);
@@ -713,7 +761,7 @@ fn a_person_s_picture_is_chosen_from_the_avatar_kept_shown_and_removed() {
     draw(&mut c, &cx);
     c.view = View::Card(0);
     draw(&mut c, &cx);
-    let id = c.people[0].unwrap().id;
+    let id = c.people[0].id;
     // The avatar is the card's first target; a touch opens the chooser,
     // which asks the PC for its pictures.
     let (face, kind) = c.card_at[0];
@@ -728,7 +776,8 @@ fn a_person_s_picture_is_chosen_from_the_avatar_kept_shown_and_removed() {
     let ask = c.net_ask().expect("the PC's list asked");
     assert_eq!((ask.what, ask.arg.get()), (&b"PHOTOS"[..], &b"0"[..]));
     assert!(c.net_ask().is_none(), "asked once");
-    // Thirteen names: a page of twelve, and MORE.
+    // Thirteen names: there may be more, asked for once the rows wanted
+    // reach their end.
     let mut list = std::string::String::new();
     for k in 0..13 {
         list += &std::format!("{k}|Picture {k}\n");
@@ -740,10 +789,15 @@ fn a_person_s_picture_is_chosen_from_the_avatar_kept_shown_and_removed() {
     assert_eq!(c.pick_cell(3).unwrap().2.get(), b"Picture 3");
     let kinds: Vec<u8> = c.pick.keys[..c.pick.n_keys].iter().map(|t| t.1).collect();
     let mut want: Vec<u8> = (0..12).collect();
-    want.extend([chooser::MORE, chooser::USE]);
-    assert_eq!(kinds, want, "no REMOVE with none kept");
-    assert_eq!(c.targets().count(), 14, "all in the D-pad's reach");
+    want.push(chooser::USE);
+    assert_eq!(kinds, want, "three rows, no REMOVE with none kept");
     assert_eq!(c.softkeys().1, "", "nothing tried, nothing to use");
+    let ask = c.net_ask().unwrap();
+    assert_eq!((ask.what, ask.arg.get()), (&b"PHOTOS"[..], &b"13"[..]));
+    c.net_answer(true, b"13|Picture 13\n", &cx);
+    draw(&mut c, &cx);
+    assert!(!c.pick.more, "the PC's last");
+    assert_eq!(c.pick.n, 14);
     // USE with nothing tried says so.
     tap_rect(&mut c, &cx, chooser::USE_KEY);
     assert_eq!(c.photo_note, b"Tap a picture first");
@@ -763,8 +817,8 @@ fn a_person_s_picture_is_chosen_from_the_avatar_kept_shown_and_removed() {
     }
     c.net_answer(true, &raw, &cx);
     assert_eq!(c.pick.thumbs[5], chooser::Thumb::Shown);
-    assert_eq!(c.pick.tried, Some((Src::Pc, 5)), "tried as it came");
-    assert_eq!(c.softkeys().1, "Done");
+    assert_eq!(c.pick.tried, Some(5), "tried as it came");
+    assert_eq!(c.softkeys().1, "Use");
     // The header's disc as the card will show it: red left, blue right,
     // clear at the corner.
     let head = c.pick.head.expect("the header's disc");
@@ -786,35 +840,12 @@ fn a_person_s_picture_is_chosen_from_the_avatar_kept_shown_and_removed() {
     assert_eq!((ask.what, ask.arg.get()), (&b"PHOTO"[..], &b"1"[..]));
     c.net_answer(true, &raw, &cx);
     assert_eq!(c.pick.thumbs[1], chooser::Thumb::Shown);
-    assert_eq!(
-        c.pick.tried,
-        Some((Src::Pc, 5)),
-        "a thumbnail coming tries nothing"
-    );
-    // MORE turns the page; FIRST comes back from the last.
-    tap_rect(&mut c, &cx, chooser::MORE_KEY);
-    assert_eq!((c.pick.page, c.pick.tried), (1, None));
-    let ask = c.net_ask().unwrap();
-    assert_eq!((ask.what, ask.arg.get()), (&b"PHOTOS"[..], &b"12"[..]));
-    c.net_answer(true, b"12|Picture 12\n", &cx);
-    draw(&mut c, &cx);
-    assert!(!c.pick.more);
-    assert_eq!(c.pick_cell(0).map(|x| x.1), Some(12));
-    assert!(c.pick_cell(1).is_none());
-    tap_rect(&mut c, &cx, chooser::MORE_KEY);
-    assert_eq!(c.pick.page, 0);
-    let ask = c.net_ask().unwrap();
-    assert_eq!((ask.what, ask.arg.get()), (&b"PHOTOS"[..], &b"0"[..]));
-    c.net_answer(true, list.as_bytes(), &cx);
-    draw(&mut c, &cx);
+    assert_eq!(c.pick.tried, Some(5), "a thumbnail coming tries nothing");
     // Tried, then USE PICTURE: kept from its thumbnail, nothing fetched
     // again, and back on the card.
-    let ask = c.net_ask().unwrap();
-    assert_eq!((ask.what, ask.arg.get()), (&b"PHOTO"[..], &b"0"[..]));
-    c.net_answer(true, &raw, &cx);
     draw(&mut c, &cx);
-    tap_rect(&mut c, &cx, chooser::cell_rect(0));
-    assert_eq!(c.pick.tried, Some((Src::Pc, 0)));
+    tap_rect(&mut c, &cx, chooser::cell_rect(1));
+    assert_eq!(c.pick.tried, Some(1));
     draw(&mut c, &cx);
     tap_rect(&mut c, &cx, chooser::USE_KEY);
     assert_eq!(c.view, View::Card(0), "back on the card");
@@ -832,9 +863,9 @@ fn a_person_s_picture_is_chosen_from_the_avatar_kept_shown_and_removed() {
     );
     let mut f = Box::new(Frame::new());
     rp_app::guard::draw_through(&mut c, &mut f, &cx);
-    assert!(c.has_photo[0]);
+    assert!(c.people[0].photo);
     assert!(
-        c.pick.atlas.is_none() && c.pick.head.is_none(),
+        c.pick.held.iter().all(|h| h.1.is_none()) && c.pick.head.is_none(),
         "given back"
     );
     assert!(c.big.is_some(), "the initials disc made again");
@@ -895,7 +926,7 @@ fn a_person_s_picture_is_chosen_from_the_avatar_kept_shown_and_removed() {
     assert_eq!(c.view, View::Card(0));
     assert_eq!(pages(pim), 0);
     rp_app::guard::draw_through(&mut c, &mut f, &cx);
-    assert!(!c.has_photo[0]);
+    assert!(!c.people[0].photo);
     // A person deleted takes their picture along.
     choose(&mut c);
     assert_eq!(c.pick.shows, chooser::Head::Initials);
@@ -929,10 +960,10 @@ fn a_person_s_picture_is_chosen_from_the_avatar_kept_shown_and_removed() {
     assert!(c.net_ask().is_none(), "a refusal is final");
 }
 
-/// The chooser's atlas is the program's map slot: the map's lent picture
-/// is given back for it, and the atlas given back on leaving (R397).
+/// The chooser's pictures have slots of their own (R478): the map keeps
+/// the one it was lent.
 #[test]
-fn the_chooser_takes_the_map_slot_and_gives_it_back() {
+fn the_chooser_leaves_the_map_its_picture() {
     let pim = store();
     pim.borrow_mut()
         .as_mut()
@@ -950,14 +981,170 @@ fn the_chooser_takes_the_map_slot_and_gives_it_back() {
     assert!(pics.alloc(w / 2, h).is_none(), "one map slot");
     c.open_photo(0);
     draw(&mut c, &cx);
-    assert!(c.pick.atlas.is_some(), "the atlas in the map's slot");
-    assert!(!pics.is_live(lent));
-    assert!(c.map.as_ref().unwrap().pic.is_none());
-    c.event(Event::Key(Key::SoftLeft), &cx);
+    assert!(pics.is_live(lent));
+    assert!(c.map.as_ref().unwrap().pic.is_some());
+}
+
+/// A person's chooser of `n` of the PC's pictures, listed as the relay
+/// lists them (thirteen a time), each thumbnail one color of its own.
+fn grid_of(n: usize, cx: &Ctx) -> Contacts {
+    let mut c = Contacts::new();
+    draw(&mut c, cx);
+    c.open_photo(0);
+    c.card_ask().unwrap();
+    c.net_answer(false, b"no card", cx);
+    feed(&mut c, n, cx);
+    c
+}
+
+/// Every question the grid has now answered: how many pictures came.
+fn feed(c: &mut Contacts, n: usize, cx: &Ctx) -> usize {
+    let mut came = 0;
+    while let Some(ask) = c.net_ask() {
+        let at: usize = std::str::from_utf8(ask.arg.get()).unwrap().parse().unwrap();
+        if ask.what == b"PHOTOS" {
+            let list: std::string::String = (at..n.min(at + 13))
+                .map(|k| std::format!("{k}|P{k}\n"))
+                .collect();
+            c.net_answer(true, list.as_bytes(), cx);
+        } else {
+            let raw = (at as u16 + 1)
+                .to_le_bytes()
+                .repeat(photo::SIDE * photo::SIDE);
+            c.net_answer(true, &raw, cx);
+            came += 1;
+        }
+        draw(c, cx);
+        assert!(came < 200, "it asks for ever");
+    }
+    came
+}
+
+/// R478 (the pick B): one grid scrolls through every picture, no MORE;
+/// what comes in was read ahead, nothing is read twice, and the rows cut
+/// at the window's edges fade.
+#[test]
+fn the_picture_grid_scrolls_through_them_all_read_ahead_and_once() {
+    let pim = store();
+    pim.borrow_mut()
+        .as_mut()
+        .unwrap()
+        .put(Kind::Contact, None, &[(tag::FIRST, b"Ada")])
+        .unwrap();
+    let mut cx = ctx(pim);
+    with_pics(&mut cx);
+    let pics = cx.pics.unwrap();
+    let mut c = grid_of(100, &cx);
+    let shown = |c: &Contacts| c.pick.keys[..c.pick.n_keys].to_vec();
+    let whole = |c: &Contacts| {
+        shown(c)
+            .iter()
+            .filter(|t| t.1 < chooser::REMOVE)
+            .all(|t| c.pick.thumbs[usize::from(t.1)] == chooser::Thumb::Shown)
+    };
+    assert!(whole(&c));
+    let top = c.pick.bar().expect("a bar beside it");
+    // the stylus: up by a row and a half, the rows that come in had already
+    let (x, y0) = (200, 400);
+    c.event(Event::PenDown { x, y: y0 }, &cx);
+    for d in 1..=17 {
+        let e = Event::PenMove { x, y: y0 - d * 10 };
+        c.event(e, &cx);
+        let mut f = Frame::new();
+        c.draw(&mut f, &cx);
+        assert!(whole(&c), "a cell came in with no picture at {d}");
+        assert!(
+            f.cmds()
+                .filter(|k| matches!(k, rp_app::Cmd::Fade { .. }))
+                .count()
+                >= 1,
+            "the cut rows fade"
+        );
+    }
+    cx.ms += 1000;
+    c.event(Event::PenUp { x, y: y0 - 170 }, &cx);
+    while c.pick.scroll.moving() {
+        cx.ms += 16;
+        c.event(Event::Tick, &cx);
+    }
+    assert_eq!(c.pick.tried, None, "a drag tries nothing");
+    assert!(c.pick.bar().unwrap().y > top.y);
+    // Every one, to the end and back to the top: each cell its own picture.
+    c.pick.scroll.top();
     draw(&mut c, &cx);
-    assert!(c.pick.atlas.is_none());
-    let again = pics.alloc(w / 2, h).expect("free for the map again");
-    pics.free(again);
+    let mut asked = c.pick.held.iter().filter(|h| h.1.is_some()).count();
+    for row in 0..25 {
+        c.pick.scroll.scroll.set(row * 114);
+        draw(&mut c, &cx);
+        asked += feed(&mut c, 100, &cx);
+        assert!(whole(&c), "row {row}");
+        for (_, k) in shown(&c).into_iter().filter(|t| t.1 < chooser::REMOVE) {
+            let h = c.pick.held.iter().find(|h| h.0 == k).unwrap().1.unwrap();
+            let px = pics.read(h, |w| (w[0], w[w.len() - 1])).unwrap();
+            let v = (u32::from(k) + 1) * 0x1_0001;
+            assert_eq!(px, (v, v), "cell {k} shows another's picture");
+        }
+    }
+    assert_eq!(asked, 100, "each read once on the way down");
+    assert_eq!(c.pick.n, 100);
+    // Back a row or two: still held.
+    c.pick.scroll.scroll.set(20 * 114);
+    draw(&mut c, &cx);
+    assert!(whole(&c), "what was just seen is still there");
+    // The slots the disc and the decoder need were never taken.
+    assert!(pics.alloc(96, 96).is_some());
+}
+
+/// R478: the D-pad reaches every picture and the keys, the one it is on
+/// whole in the window, and the picture tried stays held as the grid goes
+/// on, so USE needs nothing read again.
+#[test]
+fn the_d_pad_walks_the_whole_picture_grid_and_the_one_tried_is_kept() {
+    let pim = store();
+    pim.borrow_mut()
+        .as_mut()
+        .unwrap()
+        .put(Kind::Contact, None, &[(tag::FIRST, b"Ada")])
+        .unwrap();
+    let mut cx = ctx(pim);
+    with_pics(&mut cx);
+    let mut c = grid_of(98, &cx);
+    let on = |c: &Contacts| {
+        let r = c.focus.rect().unwrap();
+        c.pick.keys[..c.pick.n_keys]
+            .iter()
+            .find(|t| t.0 == r)
+            .map(|t| t.1)
+    };
+    let press = |c: &mut Contacts, k: Key| {
+        let r = c.event(Event::Key(k), &cx);
+        draw(c, &cx);
+        r
+    };
+    press(&mut c, Key::Down);
+    assert_eq!(on(&c), Some(0));
+    press(&mut c, Key::Enter);
+    assert_eq!(c.pick.tried, Some(0));
+    for row in 1..24 {
+        press(&mut c, Key::Down);
+        feed(&mut c, 98, &cx);
+        assert_eq!(on(&c), Some(row * 4));
+        let r = c.focus.rect().unwrap();
+        assert!(r.y >= chooser::GRID.y && r.bottom() <= chooser::GRID.bottom());
+    }
+    press(&mut c, Key::Right);
+    press(&mut c, Key::Right);
+    assert_eq!(on(&c), Some(94));
+    press(&mut c, Key::Down);
+    assert_eq!(on(&c), Some(97), "the last row is short");
+    press(&mut c, Key::Down);
+    assert_eq!(on(&c), Some(chooser::USE), "then the keys");
+    press(&mut c, Key::Up);
+    assert!(on(&c).unwrap() < chooser::REMOVE, "and back");
+    // Far below, the first is still the one tried and still held.
+    assert_eq!(c.pick.tried, Some(0));
+    tap_rect(&mut c, &cx, chooser::USE_KEY);
+    assert_eq!(c.view, View::Card(0), "kept with nothing read again");
 }
 
 // ---- Import, export, doubles and card pictures (io.rs) ----------------
@@ -1318,7 +1505,7 @@ fn a_card_picture_is_read_in_pieces_into_a_person_s_picture() {
     draw(&mut c, &cx);
     c.view = View::Card(0);
     draw(&mut c, &cx);
-    let id = c.people[0].unwrap().id;
+    let id = c.people[0].id;
     // The avatar opens the chooser; the card is asked for its pictures.
     let face = c.card_at[0].0;
     tap_rect(&mut c, &cx, face);
@@ -1333,10 +1520,27 @@ fn a_card_picture_is_read_in_pieces_into_a_person_s_picture() {
     assert_eq!(c.pick_cell(0).map(|x| (x.0, x.1)), Some((Src::Card, 0)));
     // Its thumbnail read in pieces of 4 KB, as the device would answer.
     let file = include_bytes!("../../../shell/pim/src/jpeg_fixtures/restart.jpg");
-    let mut asks = 0;
+    // (First the card's kept one is asked for: none yet, its key comes; the
+    // one made is handed over to be kept by it, whole: finding 37.)
+    let ask = c.card_ask().unwrap();
+    assert_eq!((ask.what, ask.arg.get()), (&b"CARDART"[..], &b"96 p0"[..]));
+    c.net_answer(true, &0xBEEFu64.to_le_bytes(), &cx);
+    let (mut asks, mut kept) = (0, vec![]);
     while let Some(ask) = c.card_ask() {
         asks += 1;
         let arg = std::string::String::from(std::str::from_utf8(ask.arg.get()).unwrap());
+        if ask.what == b"CARDARTPUT" {
+            assert_eq!(arg, "96 x000000000000beef");
+            let mut out = [0; 1000];
+            loop {
+                match c.net_body(kept.len(), &mut out, &cx) {
+                    0 => break,
+                    n => kept.extend_from_slice(&out[..n]),
+                }
+            }
+            c.net_answer(true, b"", &cx);
+            continue;
+        }
         let at: usize = arg.split(' ').nth(2).unwrap().parse().unwrap();
         let end = (at + 4096).min(file.len());
         let mut body = (file.len() as u32).to_le_bytes().to_vec();
@@ -1344,12 +1548,27 @@ fn a_card_picture_is_read_in_pieces_into_a_person_s_picture() {
         c.net_answer(true, &body, &cx);
         assert!(asks < 100);
     }
-    assert!(asks > 1, "read in pieces");
+    assert!(asks > 2, "read in pieces");
     assert_eq!(c.pick.thumbs[0], chooser::Thumb::Shown);
     draw(&mut c, &cx);
+    // Another opening: one question, the same picture, no file read.
+    assert_eq!(kept.len(), photo::SIDE * photo::SIDE * 2);
+    let mut again = Contacts::new();
+    draw(&mut again, &cx);
+    again.open_photo(0);
+    again.card_ask().unwrap();
+    again.net_answer(true, b"0|CAMERA.JPG\n", &cx);
+    draw(&mut again, &cx);
+    assert_eq!(again.card_ask().unwrap().what, b"CARDART");
+    again.net_answer(true, &kept, &cx);
+    assert_eq!(again.pick.thumbs[0], chooser::Thumb::Shown);
+    assert!(again.card_ask().is_none());
+    let mut same = vec![0; kept.len()];
+    assert_eq!(again.pick_body(&cx, 0, 0, &mut same), same.len());
+    assert_eq!(same, kept);
     // Tried, kept, back on the card.
     tap_rect(&mut c, &cx, chooser::cell_rect(0));
-    assert_eq!(c.pick.tried, Some((Src::Card, 0)));
+    assert_eq!(c.pick.tried, Some(0));
     tap_rect(&mut c, &cx, chooser::USE_KEY);
     assert_eq!(c.view, View::Card(0), "kept: back on the card");
     let g = pim.borrow();
@@ -1620,7 +1839,7 @@ fn the_map_key_shows_the_address_kept_found_once_and_never_stale() {
     assert_eq!(c.map_answer(want, None, &cx), Reply::Redraw);
     assert_eq!(c.map.unwrap().status, map::Status::NoMap);
     draw(&mut c, &cx);
-    // Zoom: out to 6 and no further, in to 10 and no further; each a new ask.
+    // Zoom: out to 6 and no further; each a new ask.
     for (k, want_zoom) in [
         (Key::Down, 9),
         (Key::Down, 8),
@@ -1631,11 +1850,11 @@ fn the_map_key_shows_the_address_kept_found_once_and_never_stale() {
         (Key::Up, 8),
         (Key::Up, 9),
         (Key::Up, 10),
-        (Key::Up, 10),
     ] {
         c.event(Event::Key(k), &cx);
         assert_eq!(c.map_ask().map(|a| a.zoom), Some(want_zoom));
     }
+    streets_and_their_area(&mut c, want, &cx);
     // The centre key copies the address, with its mark.
     assert_eq!(c.event(Event::Key(Key::Enter), &cx), Reply::Animate);
     assert_eq!(
@@ -1872,7 +2091,7 @@ fn tools_by_menu(c: &mut Contacts, cx: &Ctx) {
     tap_rect(c, cx, rp_app::menu::MORE);
     assert!(c.menu.is_open(), "the key opens the menu");
     draw(c, cx);
-    tap_rect(c, cx, rp_app::menu::Menu::row(3, 1));
+    tap_rect(c, cx, rp_app::menu::Menu::row(4, 1));
     assert!(!c.menu.is_open());
 }
 
@@ -1884,7 +2103,7 @@ fn the_three_dot_menu_reaches_settings_and_a_setting_is_kept() {
     draw(&mut c, &cx);
     tap_rect(&mut c, &cx, rp_app::menu::MORE);
     draw(&mut c, &cx);
-    tap_rect(&mut c, &cx, rp_app::menu::Menu::row(3, 3));
+    tap_rect(&mut c, &cx, rp_app::menu::Menu::row(4, 4));
     assert_eq!(c.view, View::Settings);
     draw(&mut c, &cx);
     // vCard version: 3.0 to 4.0, kept in the store and read back.
@@ -1904,7 +2123,7 @@ fn the_three_dot_menu_reaches_settings_and_a_setting_is_kept() {
     draw(&mut c, &cx);
     tap_rect(&mut c, &cx, rp_app::menu::MORE);
     draw(&mut c, &cx);
-    tap_rect(&mut c, &cx, rp_app::menu::Menu::row(3, 4));
+    tap_rect(&mut c, &cx, rp_app::menu::Menu::row(4, 5));
     assert_eq!(c.view, View::About);
 }
 
@@ -2176,12 +2395,10 @@ fn the_card_shows_the_new_fields_and_a_category_finds_its_people() {
     assert_eq!(search(&mut c, &cx, b"vip"), 1, "a whole category name");
     let mut c = Contacts::new();
     draw(&mut c, &cx);
-    let i = c
-        .people
-        .iter()
-        .position(|p| p.is_some_and(|p| p.first.get() == b"Ada"))
+    let i = (0..c.n_people as u16)
+        .find(|&i| c.person(&cx, i).unwrap().first.get() == b"Ada")
         .unwrap();
-    let p = c.people[i].unwrap();
+    let p = c.person(&cx, i).unwrap();
     c.details_of(&cx, &p);
     let lines: std::vec::Vec<_> = c.details[..c.n_details]
         .iter()
@@ -2222,10 +2439,9 @@ fn the_list_sorts_by_first_name_or_company_and_shows_names_only() {
         }
     }
     let firsts = |c: &Contacts| -> std::vec::Vec<std::vec::Vec<u8>> {
-        let (idx, n) = c.sorted();
-        idx[..n]
+        c.found[..c.n_found]
             .iter()
-            .map(|&i| c.people[usize::from(i)].unwrap().first.get().to_vec())
+            .map(|&i| c.person(&cx, i & !FIRST).unwrap().first.get().to_vec())
             .collect()
     };
     let mut c = Contacts::new();
@@ -2236,31 +2452,23 @@ fn the_list_sorts_by_first_name_or_company_and_shows_names_only() {
         "by last name"
     );
     c.prefs[SET_SORT] = 1;
+    draw(&mut c, &cx);
     assert_eq!(
         firsts(&c),
         [&b"Amy"[..], b"Bea", b"Max", b"Zed"],
         "by first name"
     );
     c.prefs[SET_SORT] = 2;
+    draw(&mut c, &cx);
     assert_eq!(
         firsts(&c),
         [&b"Max"[..], b"Zed", b"Bea", b"Amy"],
         "by company, any case, the last name within; no company last"
     );
-    let p = |c: &Contacts, f: &[u8]| {
-        c.people
-            .iter()
-            .flatten()
-            .find(|p| p.first.get() == f)
-            .copied()
-            .unwrap()
-    };
-    assert_eq!(
-        c.group_of(&p(&c, b"Zed")),
-        c.group_of(&p(&c, b"Bea")),
-        "one company card"
-    );
-    let (g, n) = c.group_of(&p(&c, b"Amy"));
+    // (one company card for Zed and Bea, whatever the case)
+    let firsts: std::vec::Vec<bool> = c.found[..4].iter().map(|f| f & FIRST != 0).collect();
+    assert_eq!(firsts, [true, true, false, true]);
+    let (g, n) = group_of(2, [b"Amy", b"", b""]);
     assert_eq!(&g[..n], b"NO COMPANY");
     // Names only: slimmer rows, so more of them on the list.
     draw(&mut c, &cx);
@@ -2404,7 +2612,7 @@ fn accented_names_are_found_filed_and_typed_whole() {
     draw(&mut c, &cx);
     let lasts: Vec<Vec<u8>> = c.rows_at[..c.n_rows]
         .iter()
-        .map(|&(_, i)| c.people[usize::from(i)].unwrap().last.get().to_vec())
+        .map(|&(_, i)| c.person(&cx, i).unwrap().last.get().to_vec())
         .collect();
     // (the fifth is under the fold)
     let want = ["Ebro", "Écran", "Eden", "Müller"].map(|s| s.as_bytes().to_vec());
@@ -2421,12 +2629,10 @@ fn accented_names_are_found_filed_and_typed_whole() {
     ] {
         assert_eq!(search(&mut c, &cx, q.as_bytes()), n, "{q}");
     }
-    let z = c
-        .people
-        .iter()
-        .flatten()
-        .find(|p| p.first.get() == "Łukasz".as_bytes());
-    assert_eq!(c.group_of(z.unwrap()).0[0], b'Z', "Ż under Z on the strip");
+    let z = (0..c.n_people)
+        .find(|&i| c.person(&cx, i as u16).unwrap().first.get() == "Łukasz".as_bytes())
+        .unwrap();
+    assert_eq!(c.people[z].letter, b'Z', "Ż under Z on the strip");
     assert_eq!(
         rp_app::kit::initials("émile Écran".as_bytes()).get(),
         "ÉÉ".as_bytes()
@@ -2497,4 +2703,397 @@ fn a_dragged_list_s_rows_stay_the_same_rows() {
         // the drag's 7 px, and a letter's word where its card begins
         assert!(rows_new_as_dragged(n).0 <= 40, "{n} a letter");
     }
+}
+
+/// A phone's own label while it is typed, in both looks: its letters stay
+/// in their box however many they are, its number in view beside it; a tap
+/// in the box types on, one on the number moves to it.
+#[test]
+fn a_label_is_typed_with_its_number_in_view() {
+    use EditField as E;
+    use rp_app::Cmd;
+    static WIDE: [rp_draw::Glyph; 95] = [rp_draw::Glyph {
+        w: 1,
+        h: 1,
+        left: 0,
+        top: 1,
+        advance: 14,
+        cover: &[255],
+        sub: 0,
+    }; 95];
+    static LETTERS: Font = Font {
+        line: 20,
+        ascent: 16,
+        first: 32,
+        glyphs: &WIDE,
+        glow: None,
+        glows: false,
+        more: None,
+    };
+    let mut cx = ctx(store());
+    cx.fonts = Box::leak(Box::new(Fonts {
+        ui: &LETTERS,
+        label: &LETTERS,
+        big: &LETTERS,
+        num: &LETTERS,
+        title: &LETTERS,
+    }));
+    for (light, label) in [
+        (false, &b"Cabin"[..]),
+        (true, b"Cabin"),
+        (false, b"Summer house on the lake"),
+        (true, b"Summer house on the lake"),
+    ] {
+        cx.look = Box::leak(Box::new(Look { light, ..LOOK }));
+        let mut c = Contacts::new();
+        c.extras[0].phone = true;
+        c.n_extras = 1;
+        c.view = View::Edit(E::Extra(0));
+        type_in(&mut c, &cx, b"3605550199");
+        c.view = View::Edit(E::Label(0));
+        type_in(&mut c, &cx, label);
+        assert_eq!(c.extras[0].label(), label);
+        let mut f = Box::new(Frame::new());
+        rp_app::guard::draw_through(&mut c, &mut f, &cx);
+        let r = c.form_at[..c.n_form]
+            .iter()
+            .find(|t| t.1 == E::Extra(0))
+            .expect("its row shown")
+            .0;
+        let end = r.x + LABEL_TYPED;
+        let mut typed = Vec::new();
+        let mut number = Vec::new();
+        for cmd in f.cmds() {
+            let Cmd::Text {
+                x,
+                baseline,
+                font,
+                text,
+                ..
+            } = *cmd
+            else {
+                continue;
+            };
+            if baseline <= r.y || baseline > r.bottom() {
+                continue;
+            }
+            let s = f.text_of(text);
+            let to = x + font.width(s);
+            if x < end {
+                assert!(to <= end, "{label:?} runs over its number: {x} to {to}");
+                typed.extend_from_slice(s);
+            } else {
+                assert!(to <= r.right(), "the number runs off its row: {to}");
+                number.extend_from_slice(s);
+            }
+        }
+        // (a long label shows its end, where it is typed)
+        assert!(!typed.is_empty() && label.ends_with(&typed), "{typed:?}");
+        assert_eq!(number, b"(360) 555-0199", "{light}");
+        let tap = |c: &mut Contacts, x| c.event(Event::PenUp { x, y: r.y + 20 }, &cx);
+        tap(&mut c, r.x + 150);
+        assert_eq!(c.view, View::Edit(E::Label(0)), "a tap in its box");
+        tap(&mut c, end + 40);
+        assert_eq!(c.view, View::Edit(E::Extra(0)), "a tap on the number");
+        // (not typed: its label is the row's first 100 px again)
+        tap(&mut c, r.x + 150);
+        assert_eq!(c.view, View::Edit(E::Extra(0)));
+    }
+}
+
+/// R1174, the pick C: in the dark look a person's disc has 80% of its
+/// color's light and dark initials; the light look's are as they were. The
+/// look changed from the shade while Contacts is open paints them anew, in
+/// the same room.
+#[test]
+fn a_person_s_disc_follows_the_look_and_its_initials_read() {
+    let mut cx = ctx(store());
+    with_pics(&mut cx);
+    let pics = cx.pics.unwrap();
+    let mut c = Contacts::new();
+    let mut used = None;
+    for light in [false, true, false, true] {
+        cx.look = Box::leak(Box::new(Look { light, ..LOOK }));
+        draw(&mut c, &cx);
+        assert_eq!(*used.get_or_insert(pics.used()), pics.used(), "{light}");
+        let ink = kit::person_ink(&cx);
+        for (k, &color) in kit::IDENTITY.iter().enumerate() {
+            // (the middle row's color is the disc's own)
+            let got = pics.read(c.bigs[k].unwrap(), |px| px[32 * 64 + 8]).unwrap();
+            let part = |c: u32, at: u32| (c >> at) & 0xFF;
+            for at in [0, 8, 16] {
+                let want = part(color, at) * if light { 100 } else { 80 } / 100;
+                assert!(
+                    part(got, at).abs_diff(want) <= 24,
+                    "{k}: {got:08X} {color:08X}"
+                );
+            }
+            if !light {
+                assert!(contrast(ink, got) >= 4.2, "{k}: {}", contrast(ink, got));
+            }
+        }
+    }
+}
+
+/// WCAG's contrast of two colors.
+fn contrast(a: u32, b: u32) -> f64 {
+    let lum = |c: u32| {
+        [(16, 0.2126), (8, 0.7152), (0, 0.0722)]
+            .iter()
+            .map(|&(at, part)| {
+                let v = f64::from((c >> at) & 0xFF) / 255.0;
+                part * if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            })
+            .sum::<f64>()
+            + 0.05
+    };
+    let (a, b) = (lum(a), lum(b));
+    a.max(b) / a.min(b)
+}
+
+/// R477: + past the town, to single blocks; no streets to be had, the town
+/// again; and the area kept and let go by D-pad and stylus.
+fn streets_and_their_area(c: &mut Contacts, town: rp_app::MapAsk, cx: &Ctx) {
+    // (the page's own pictures aren't looked at here: any will do)
+    let classes = rp_app::kit::PIC_CLASSES;
+    let pics = rp_draw::pics::Pics::new(
+        vec![0u32; rp_draw::pics::Pics::words(&classes)].leak(),
+        &classes,
+    );
+    let pic = pics.alloc(classes[0].0, classes[0].1).expect("a picture");
+    let said = |c: &mut Contacts, body: &[u8]| {
+        let a = c.card_ask().expect("the area asked about");
+        assert_eq!(a.what, b"CARDAREA");
+        assert_eq!(c.net_answer(true, body, cx), Reply::Redraw);
+        a.arg
+    };
+    c.event(Event::Key(Key::Up), cx);
+    let closer = c.map_ask().unwrap();
+    assert_eq!(closer.zoom, 11);
+    assert!(c.card_ask().is_none(), "no area this wide");
+    // None: the town's map, said on the card, and + tries again.
+    c.map_answer(closer, None, cx);
+    assert_eq!(c.map_ask(), Some(town));
+    assert!(c.map.unwrap().no_streets);
+    c.map_answer(town, Some(pic), cx);
+    draw(c, cx);
+    for _ in 0..5 {
+        c.event(Event::Key(Key::Up), cx);
+        assert!(!c.map.unwrap().no_streets);
+        let ask = c.map_ask().unwrap();
+        c.map_answer(ask, Some(pic), cx);
+    }
+    // Pressed by stylus: kept, its progress asked for now and then.
+    assert_eq!(said(c, b"free").get(), b"38887100 -77094700 15 ?");
+    assert!(c.card_ask().is_none(), "asked once");
+    let (x, y) = (map::KEEP_KEY.x + 20, map::KEEP_KEY.y + 20);
+    c.event(Event::PenUp { x, y }, cx);
+    assert_eq!(said(c, b"part 3 40").get(), b"38887100 -77094700 15 press");
+    let asked = (0..64).filter(|_| c.card_ask().is_some()).count();
+    assert_eq!(asked, 1, "one waits at a time");
+    c.net_answer(true, b"kept", cx);
+    assert_eq!(c.map.unwrap().area, map::Area::Kept);
+    // By D-pad: across to it, and a kept area goes on a second press only.
+    c.event(Event::Key(Key::Right), cx);
+    draw(c, cx);
+    c.event(Event::Key(Key::Enter), cx);
+    assert!(c.card_ask().is_none(), "the first press only asks");
+    c.event(Event::Key(Key::Enter), cx);
+    assert_eq!(said(c, b"going").get(), b"38887100 -77094700 15 press");
+    draw(c, cx);
+    // Back to the address, and out to the town.
+    c.event(Event::Key(Key::Left), cx);
+    for _ in 0..5 {
+        c.event(Event::Key(Key::Down), cx);
+    }
+    assert_eq!(c.map_ask(), Some(town));
+}
+
+/// R692 (design pick A): a name held offers "Select several"; then
+/// taps choose, each chosen person's picture the check, the softkeys Cancel
+/// and Delete with the count, which asks once more.
+#[test]
+fn a_name_held_chooses_several_and_deletes_them_together() {
+    fn hold(c: &mut Contacts, cx: &mut Ctx, (x, y): (u16, u16)) {
+        assert_eq!(c.event(Event::PenDown { x, y }, cx), Reply::Animate);
+        cx.ms += 499;
+        assert_eq!(c.event(Event::Tick, cx), Reply::Animate);
+        cx.ms += 1;
+        assert_eq!(c.event(Event::Tick, cx), Reply::Redraw);
+        c.event(Event::PenUp { x, y }, cx);
+        draw(c, cx);
+    }
+    let pim = store();
+    for first in [&b"Ada"[..], b"Bob", b"Cleo", b"Dan"] {
+        pim.borrow_mut()
+            .as_mut()
+            .unwrap()
+            .put(Kind::Contact, None, &[(tag::FIRST, first)])
+            .unwrap();
+    }
+    let mut cx = ctx(pim);
+    with_pics(&mut cx);
+    let mut c = Contacts::new();
+    draw(&mut c, &cx);
+    let used = cx.pics.unwrap().used();
+    let people = || {
+        let g = pim.borrow();
+        g.as_ref().unwrap().all(Kind::Contact).count()
+    };
+    let at = |c: &Contacts, i: usize| {
+        let r = c.rows_at[i].0;
+        (r.x + 150, r.y + 20)
+    };
+    // Held, then a tap elsewhere: nothing chosen, nobody opened.
+    let first = at(&c, 0);
+    hold(&mut c, &mut cx, first);
+    assert!(c.ask.is_some());
+    let far = at(&c, 3);
+    tap_rect(&mut c, &cx, Rect::new(far.0, far.1, 2, 2));
+    assert!(c.ask.is_none() && !c.several.on() && c.view == View::List);
+    // Held, and its key.
+    hold(&mut c, &mut cx, first);
+    let key = c.ask.unwrap().1;
+    tap_rect(&mut c, &cx, key);
+    draw(&mut c, &cx);
+    assert_eq!(c.softkeys(), ("Cancel", "Delete 1"));
+    // The D-pad and the stylus choose alike.
+    let third = c.rows_at[2].0;
+    c.focus.set(third);
+    c.event(Event::Key(Key::Enter), &cx);
+    assert_eq!(c.softkeys(), ("Cancel", "Delete 2"));
+    let checks = |c: &mut Contacts, cx: &Ctx| {
+        let mut f = Frame::new();
+        c.draw(&mut f, cx);
+        let mut at = Vec::new();
+        for k in f.cmds() {
+            if let rp_app::Cmd::Pic { x, y, pic } = *k
+                && cx.pics.unwrap().read(pic, |p| p.get(25 * 40 + 17).copied())
+                    == Some(Some(0xFFFF_FFFF))
+            {
+                at.push((x, y));
+            }
+        }
+        at
+    };
+    let want: Vec<(u16, i16)> = [0, 2]
+        .map(|k| (c.rows_at[k].0.x + 12, c.rows_at[k].0.y as i16 + 7))
+        .to_vec();
+    assert_eq!(checks(&mut c, &cx), want, "the pictures are the checks");
+    // Cancel: as before, its picture's slot given back.
+    c.event(Event::Key(Key::SoftLeft), &cx);
+    assert_eq!((c.softkeys(), c.view), (("Back", "New"), View::List));
+    assert!(checks(&mut c, &cx).is_empty());
+    assert_eq!(cx.pics.unwrap().used(), used);
+    // From the menu too (the D-pad's way in), nobody chosen yet.
+    c.picked(menu::Pick::Action(3), &cx);
+    draw(&mut c, &cx);
+    assert_eq!(c.softkeys(), ("Cancel", ""));
+    c.event(Event::Key(Key::SoftRight), &cx);
+    assert_eq!(people(), 4);
+    for i in [1, 3] {
+        let r = c.rows_at[i].0;
+        tap_rect(&mut c, &cx, r);
+        draw(&mut c, &cx);
+    }
+    c.event(Event::Key(Key::SoftRight), &cx);
+    assert_eq!((c.softkeys().1, people()), ("Tap again", 4));
+    c.event(Event::Key(Key::SoftRight), &cx);
+    draw(&mut c, &cx);
+    assert_eq!((c.softkeys(), people()), (("Back", "New"), 2));
+    let left: Vec<_> = (0..c.n_people as u16)
+        .map(|i| c.person(&cx, i).unwrap().first)
+        .collect();
+    assert_eq!(
+        left.iter().map(|t| t.get()).collect::<Vec<_>>(),
+        [&b"Ada"[..], b"Cleo"]
+    );
+}
+
+/// Everyone in a real address book is there: listed, found and opened by
+/// the stylus and by the D-pad (48 were, and the rest in no list).
+#[test]
+fn seven_hundred_people_are_all_in_the_list() {
+    let pim = store();
+    {
+        let mut g = pim.borrow_mut();
+        let s = g.as_mut().unwrap();
+        for k in 0..700u32 {
+            let last = std::format!("{}{:03}", char::from(b'A' + (k % 26) as u8), k);
+            let phone = std::format!("+1206555{k:04}");
+            s.put(
+                Kind::Contact,
+                None,
+                &[
+                    (tag::FIRST, b"Pat"),
+                    (tag::LAST, last.as_bytes()),
+                    (tag::MOBILE, phone.as_bytes()),
+                ],
+            )
+            .unwrap();
+        }
+        // the last one shares a number with the first
+        s.put(
+            Kind::Contact,
+            None,
+            &[(tag::LAST, b"Zzz"), (tag::MOBILE, b"+12065550000")],
+        )
+        .unwrap();
+    }
+    let cx = ctx(pim);
+    let mut c = Contacts::new();
+    draw(&mut c, &cx);
+    assert_eq!((c.n_found, c.n_more), (701, 0));
+    let last = |c: &Contacts, k: usize| c.person(&cx, c.found[k] & !FIRST).unwrap().last;
+    assert_eq!(last(&c, 0).get(), b"A000");
+    assert_eq!(last(&c, 700).get(), b"Zzz");
+    // By the D-pad: onto a person, then a letter at a time.
+    for _ in 0..4 {
+        c.event(Event::Key(Key::Down), &cx);
+        draw(&mut c, &cx);
+    }
+    for _ in 0..25 {
+        c.event(Event::Key(Key::Right), &cx);
+        draw(&mut c, &cx);
+    }
+    assert_eq!(c.jump, Some(b'Z'));
+    c.event(Event::Key(Key::Left), &cx);
+    draw(&mut c, &cx);
+    assert_eq!(c.jump, Some(b'Y'));
+    c.event(Event::Key(Key::Right), &cx);
+    draw(&mut c, &cx);
+    c.event(Event::Key(Key::Enter), &cx);
+    let View::Card(i) = c.view else {
+        panic!("{:?}", c.view)
+    };
+    assert_eq!(c.person(&cx, i).unwrap().last.get(), b"Z025");
+    c.go(View::List);
+    c.jump = None;
+    c.count_doubles(&cx);
+    assert_eq!(c.io.n_pairs, 1, "the one double among them");
+    c.searching = true;
+    for b in b"M688" {
+        c.event(Event::Char(char::from(*b)), &cx);
+    }
+    draw(&mut c, &cx);
+    assert_eq!(c.n_found, 1);
+}
+
+/// An added number's label is reached by the D-pad too.
+#[test]
+fn an_extra_number_s_label_by_the_dpad() {
+    let pim = store();
+    let cx = ctx(pim);
+    let mut c = Contacts::new();
+    c.open_new();
+    c.press(EditField::AddPhone, &cx);
+    assert_eq!(c.view, View::Edit(EditField::Extra(0)));
+    c.event(Event::Key(Key::Left), &cx);
+    assert_eq!(c.view, View::Edit(EditField::Label(0)));
+    c.event(Event::Key(Key::Right), &cx);
+    assert_eq!(c.view, View::Edit(EditField::Extra(0)));
 }

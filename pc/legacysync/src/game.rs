@@ -67,7 +67,7 @@ pub struct Played {
 /// 30` (the player moves the sound's play position 1/30 s at each frame
 /// kept, as the device's speaker would have, and the engine mixes ahead
 /// of that position as it does on the device).
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Sound {
     /// Sample frames a second.
     pub rate: u32,
@@ -114,7 +114,27 @@ pub fn lay_out(s: &Sound, open_us: u64, heard: &[(u64, u64)]) -> (Vec<i16>, u64,
 }
 
 #[cfg(windows)]
-pub use win::play;
+pub use win::{Chip3d, play};
+
+/// Not on Windows: the 2700G's model is a Windows library.
+#[cfg(not(windows))]
+#[allow(missing_docs)]
+pub struct Chip3d(core::convert::Infallible);
+
+#[cfg(not(windows))]
+#[allow(missing_docs, clippy::missing_errors_doc)]
+impl Chip3d {
+    pub fn open(_: &Path) -> Result<Self, String> {
+        Err("the 2700G's model runs on Windows".into())
+    }
+    pub fn texels(&mut self, _: u32, _: &[u16]) {}
+    pub fn frame(&mut self, _: &[u32]) -> bool {
+        false
+    }
+    pub fn picture(&self) -> &[u8] {
+        match self.0 {}
+    }
+}
 
 /// Not on Windows: the DLLs are Windows' (`cargo xtask xash-pc`).
 ///
@@ -305,6 +325,7 @@ pub fn dll_dir(exe: &Path) -> Option<PathBuf> {
 #[allow(unsafe_code)]
 mod win {
     use super::{Play, Played, Shot, map_path, screen_rgb_look, shot_of};
+    use rp_ce_load::solid::{PICTURE, Solid, Tools};
     use rp_drv_blit2d::{MBX, reg};
     use rp_drv_mbx3d::{self as m3, ta};
     use rp_hal_api::RegisterBus;
@@ -709,25 +730,12 @@ mod win {
         render_ns: u64,
     }
 
-    /// A drawing thread: its own model (`dll`, a copy), set up as the
-    /// runner sets up the chip, then each frame it is handed drawn.
-    fn worker(
-        dll: PathBuf,
-        jobs: std::sync::Arc<Mutex<std::sync::mpsc::Receiver<Job>>>,
-        done: std::sync::mpsc::Sender<Done>,
-    ) {
-        let fail = |e: c_int| {
-            let _ = done.send(Done {
-                seq: u64::MAX,
-                screen: Err(e),
-                feed_ns: 0,
-                render_ns: 0,
-            });
-        };
+    /// The model in `dll`, loaded.
+    fn model(dll: &std::path::Path) -> Result<(*mut c_void, Model), String> {
         // SAFETY: a copy of the play's own model DLL, by its full path.
-        let h = unsafe { LoadLibraryW(wide(&dll).as_ptr()) };
+        let h = unsafe { LoadLibraryW(wide(dll).as_ptr()) };
         if h.is_null() {
-            return fail(EIO);
+            return Err(format!("{}: not loaded", dll.display()));
         }
         // SAFETY: the model's own signatures (ports/xash/pc/mbx_pc.c).
         let m = unsafe {
@@ -749,8 +757,120 @@ mod win {
                     read: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(u32) -> u32>(c),
                     advance: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(i64)>(d),
                 },
-                _ => return fail(EIO),
+                _ => return Err(format!("{}: not the 2700G's model", dll.display())),
             }
+        };
+        Ok((h, m))
+    }
+
+    /// The 2700G for an old program's recording (R1351): the model, driven
+    /// by the X51v's own code for old games ([`rp_ce_load::solid`]).
+    pub struct Chip3d {
+        solid: Option<Solid>,
+        chip: Box<Chip>,
+        vram: *mut u8,
+        dll: *mut c_void,
+    }
+
+    /// The X51v's clock and waits, on the model's time.
+    const TOOLS: Tools = Tools {
+        clock: CLOCK,
+        delay: |us| {
+            for _ in 0..us.div_ceil(10) {
+                let _ = model_now();
+            }
+        },
+        drain: || {},
+    };
+
+    impl Chip3d {
+        /// The model in `dll`, a copy no other chip uses
+        /// ([`crate::leftovers::models`]): two in one would share a memory.
+        ///
+        /// # Errors
+        /// It isn't there, or doesn't start.
+        pub fn open(dll: &std::path::Path) -> Result<Self, String> {
+            let (dll, m) = model(dll)?;
+            // SAFETY: the model's own signature.
+            let vram = unsafe { (m.start)(Some(model_said)) };
+            let mut c = Self {
+                solid: None,
+                chip: Box::new(Chip { m, us: 0 }),
+                vram,
+                dll,
+            };
+            c.solid = c.with(|_, mem| Solid::open(&mut Regs, mem, TOOLS));
+            if c.solid.is_none() {
+                return Err("it doesn't answer".into());
+            }
+            Ok(c)
+        }
+
+        /// `f` with this chip as the thread's, and its memory.
+        fn with<R>(&mut self, f: impl FnOnce(Option<&mut Solid>, &mut [u8]) -> R) -> R {
+            let before = CHIP.with(|x| x.replace(&raw mut *self.chip));
+            // SAFETY: the model's 16 MiB, this value's alone.
+            let mem = unsafe { std::slice::from_raw_parts_mut(self.vram, 16 << 20) };
+            let r = f(self.solid.as_mut(), mem);
+            CHIP.with(|x| x.set(before));
+            r
+        }
+
+        /// Texels at `at` in the textures' memory.
+        pub fn texels(&mut self, at: u32, texels: &[u16]) {
+            self.with(|s, mem| {
+                if let Some(s) = s {
+                    s.texels(&mut Regs, mem, at, texels);
+                }
+            });
+        }
+
+        /// A frame's words drawn; whether it was.
+        pub fn frame(&mut self, words: &[u32]) -> bool {
+            let mut words = words.to_vec();
+            rp_ce_load::solid::as_floats(&mut words);
+            self.with(|s, mem| {
+                s.is_some_and(|s| {
+                    let lost = s.lost;
+                    s.frame(&mut Regs, mem, &words);
+                    s.wait(&mut Regs, mem);
+                    s.lost == lost
+                })
+            })
+        }
+
+        /// The glass (RGB565).
+        #[must_use]
+        pub fn picture(&self) -> &[u8] {
+            // SAFETY: the model's 16 MiB, this value's alone.
+            unsafe { std::slice::from_raw_parts(self.vram, PICTURE) }
+        }
+    }
+
+    impl Drop for Chip3d {
+        fn drop(&mut self) {
+            // SAFETY: loaded by `open`, none of its code running.
+            unsafe { FreeLibrary(self.dll) };
+        }
+    }
+
+    /// A drawing thread: its own model (`dll`, a copy), set up as the
+    /// runner sets up the chip, then each frame it is handed drawn.
+    fn worker(
+        dll: PathBuf,
+        jobs: std::sync::Arc<Mutex<std::sync::mpsc::Receiver<Job>>>,
+        done: std::sync::mpsc::Sender<Done>,
+    ) {
+        let fail = |e: c_int| {
+            let _ = done.send(Done {
+                seq: u64::MAX,
+                screen: Err(e),
+                feed_ns: 0,
+                render_ns: 0,
+            });
+        };
+        let Ok((h, m)) = model(&dll) else {
+            return fail(EIO);
         };
         // SAFETY: as above.
         let vram = unsafe { (m.start)(Some(model_said)) };
@@ -2289,15 +2409,8 @@ mod win {
                     .saturating_sub(2)
             })
             .clamp(1, 32);
-        let copies = std::env::temp_dir().join(format!("legacysync-models-{}", std::process::id()));
-        std::fs::create_dir_all(&copies).map_err(|e| format!("{}: {e}", copies.display()))?;
-        let mut model_dlls = Vec::new();
-        for k in 0..threads {
-            let to = copies.join(format!("rp-2700g-{k}.dll"));
-            std::fs::copy(p.dlls.join("rp-2700g.dll"), &to)
-                .map_err(|e| format!("{}: {e}", to.display()))?;
-            model_dlls.push(to);
-        }
+        let model_dlls =
+            crate::leftovers::models(&std::env::temp_dir(), &p.dlls.join("rp-2700g.dll"), threads)?;
         say(&format!(
             "{threads} drawing threads, each its own 2700G model"
         ));
@@ -2439,7 +2552,6 @@ mod win {
             // SAFETY: allocated by this play for DLLs now gone.
             unsafe { VirtualFree(at as *mut c_void, 0, MEM_RELEASE) };
         }
-        let _ = std::fs::remove_dir_all(&copies);
         *HOST
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = 0;

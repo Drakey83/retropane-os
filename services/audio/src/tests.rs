@@ -328,6 +328,8 @@ fn a_jack_edge_while_up_reroutes_after_the_debounce() {
     w.borrow_mut().us += u64::from(AMP_SETTLE_US / 2);
     assert_eq!(a.poll_jack(), None, "still settling");
     w.borrow_mut().us += u64::from(AMP_SETTLE_US / 2);
+    assert_eq!(a.poll_jack(), None, "its last millisecond may be short");
+    w.borrow_mut().us += 1_000;
     assert_eq!(a.poll_jack(), Some(Output::Speaker));
     let ev = w.borrow().ev[from..].to_vec();
     // Amplifier on and settled before the speaker pair is unmuted.
@@ -772,4 +774,54 @@ fn the_microphone_is_heard_with_the_codec_kept_awake_and_the_headset_s_when_it_h
     a.down().unwrap();
     assert!(!w.borrow().recording);
     assert_eq!(a.listening(), None);
+}
+
+#[test]
+fn the_chips_sound_is_kept_through_its_sleep() {
+    let mine = Sound {
+        bass: 4,
+        treble: 2,
+        wide: 3,
+        ..Sound::default()
+    };
+    let w = world(true);
+    let mut a = audio(&w);
+    let bass = |w: &W| {
+        w.borrow()
+            .ev
+            .iter()
+            .filter(|e| matches!(e, Ev::Reg(0x0C, _)))
+            .count()
+    };
+    a.set_sound(mine).unwrap();
+    assert_eq!(bass(&w), 0, "down: nothing to write to");
+    a.up().unwrap();
+    assert_eq!(bass(&w), 1);
+    assert!(w.borrow().ev.contains(&Ev::Reg(0x0C, 3)));
+    // its room first, then the boost, and only then a level (row 7.6)
+    let at = |f: &dyn Fn(&Ev) -> bool| w.borrow().ev.iter().position(f).unwrap();
+    let room = at(&|e| *e == Ev::Reg(0x05, 0x080));
+    let boost = at(&|e| *e == Ev::Reg(0x0C, 3));
+    let level = at(&|e| matches!(e, Ev::Reg(0x02, v) if v & 0x7F != 0));
+    assert!(room < boost && boost < level, "{room} {boost} {level}");
+    // the same again writes nothing
+    a.set_sound(mine).unwrap();
+    assert_eq!(bass(&w), 1);
+    // what the samples come in short of, too (at a volume with room)
+    a.set_level(40).unwrap();
+    a.set_taken(3).unwrap();
+    // asleep and up again: given again
+    w.borrow_mut().us += u64::from(SLEEP_AFTER_MS + 1) * 1_000;
+    assert!(a.idle());
+    a.up().unwrap();
+    assert_eq!(bass(&w), 2);
+    let last = |w: &W| {
+        w.borrow().ev.iter().rev().find_map(|e| match e {
+            Ev::Reg(0x02, v) => Some(v & 0x7F),
+            _ => None,
+        })
+    };
+    let with = last(&w).unwrap();
+    a.set_taken(0).unwrap();
+    assert_eq!(last(&w).unwrap() + 3, with);
 }

@@ -82,6 +82,22 @@ cargo build --release -p rp-legacysync
 `install` puts it in your user folder, starts it with Windows and opens
 its window. It runs as a ball by the clock when closed.
 
+It also asks Windows for permission once, to give the Axim its icons in
+Explorer: the PDA in This PC, and SD Card, CF Card and Internal inside it.
+They show while the Axim is connected as a portable device, not in drive
+mode. If you say no, the rest still works. To add or remove them later:
+
+```powershell
+legacysync explorer-icons install
+```
+
+```powershell
+legacysync explorer-icons remove
+```
+
+PDA icon by [Icons-Land](http://www.icons-land.com). SD and CF card icons
+by Juanje, puntodepartida.com.
+
 ## Status
 
 RetroPane and LegacySync are work in progress. Built and in use: the

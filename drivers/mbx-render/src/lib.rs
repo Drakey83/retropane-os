@@ -142,9 +142,22 @@ const SEEN: usize = 16;
 /// Areas smaller than this (pixels) are drawn, not cached: the copy saves
 /// little.
 const CACHE_MIN_PX: u32 = 16 * 1024;
+/// Unchanged pixels worth drawing to have two areas drawn as one (`join`):
+/// each area of its own is a background copy, every command and every run
+/// of a panel's rows it meets again, four dither lines and a conversion,
+/// some 15 blits for a level meter's (~6 us of CPU a blit, measured), and
+/// a pixel through all of it ~0.15 us of the engine's.
+const JOIN_PX: u32 = 800;
 /// Glass commands a frame remembers for the next ([`Mbx2dRenderer`]'s
 /// `glass_seen`): Notes' home 40, Calendar's agenda 23.
 const SEEN_GLASS: usize = 48;
+
+/// A store picture of this many pixels or more is kept in the background as
+/// still glass is (the radio dial's glass: 70,000 px blended again in each
+/// frame its scale turned over it, 4 of the 2D engine's milliseconds).
+/// Icons stay out: each change to what the background holds copies the
+/// wallpaper there again.
+const HOIST_PIC_PX: u32 = 4096;
 
 /// Where everything lives in 2700G local memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -237,7 +250,8 @@ fn place(w: u16, h: u16, dx: i32, dy: i32, clip: Rect) -> Option<(Rect, u16, u16
 /// the stack is 16 KiB, and a 2.5 KiB row buffer per call overflowed it).
 const CHUNK: usize = 32;
 
-/// One (font, colour)'s glyphs uploaded: each one's offset in the glyph
+/// One (font, colour)'s glyphs uploaded (a mask's colour its alpha alone,
+/// [`kept_color`]): each one's offset in the glyph
 /// region in 16-byte units, plus 1 (0 = none).
 #[derive(Clone, Copy)]
 struct Atlas {
@@ -421,6 +435,33 @@ impl Pieces {
     }
 }
 
+/// The areas to draw, those near each other made one where that draws at
+/// most [`JOIN_PX`] pixels nothing changed: drawn again they are the same
+/// pixels, and cheaper than an area of its own (R1183: Now Playing's
+/// meters, eight strips 4 px apart, took 178 blits a frame). Never one the
+/// area cache would keep ([`CACHE_MIN_PX`]): its areas are found by their
+/// rectangle, which must stay the same from frame to frame.
+#[inline(never)]
+fn join(list: &mut [Rect], n: &mut usize) {
+    let area = |r: &Rect| u32::from(r.w) * u32::from(r.h);
+    let mut i = 0;
+    'next: while i < *n {
+        for j in i + 1..*n {
+            let (a, b) = (list[i], list[j]);
+            let u = a.union(&b);
+            if area(&u) < CACHE_MIN_PX && area(&u) <= area(&a) + area(&b) + JOIN_PX {
+                list[i] = u;
+                *n -= 1;
+                list[j] = list[*n];
+                // (grown: the ones before may be near it now)
+                i = 0;
+                continue 'next;
+            }
+        }
+        i += 1;
+    }
+}
+
 /// `panel_cmds`' clears of panel `r` in `art`, inside `within` (`None`:
 /// a panel smaller than its corners, drawn without them).
 fn clears(
@@ -459,13 +500,18 @@ fn clears(
 /// the same. `None`: no panel clears any of `clip`, or the pieces
 /// don't fit (drawn as before). Second: where the background shows at
 /// all, outside every panel's clears and fill drawn there. Into `covers`:
-/// those clears and fills, in order ([`Covers`]).
+/// those clears and fills, in order ([`Covers`]), and the 16-bit pictures
+/// of `solid` (by command, in the cache already): every pixel opaque, so
+/// what is under one shows nowhere. The Videos card's large picture coming
+/// out of the dark drew the wallpaper and the card's glass under it every
+/// frame (R1111: about 9 of 30 ms, priced).
 #[inline(never)]
 fn under_panel(
     frame: &Frame,
     cmds: usize,
     clip: Rect,
     hoisted: &[bool],
+    solid: &[u16],
     covers: &mut Covers,
 ) -> (Option<(usize, Pieces)>, Pieces) {
     let area = |r: &Rect| u32::from(r.w) * u32::from(r.h);
@@ -497,6 +543,12 @@ fn under_panel(
             Cmd::Fill { r, .. } | Cmd::HGradient { r, .. } if !hoisted[i] => {
                 [r.intersect(&within), Rect::default(), Rect::default()]
             }
+            // (its corners round, a picture is a few: `solid`)
+            Cmd::Pic16 { .. } if solid.contains(&(i as u16)) => [
+                c.bounds(frame).intersect(&within),
+                Rect::default(),
+                Rect::default(),
+            ],
             _ => continue,
         };
         for h in holes {
@@ -504,10 +556,7 @@ fn under_panel(
                 continue;
             }
             every.cut(h);
-            if let Some(slot) = covers.r.get_mut(covers.n) {
-                *slot = (i, h);
-                covers.n += 1;
-            }
+            covers.add(i, h);
         }
     }
     let Some((p, _, clears)) = best else {
@@ -517,8 +566,11 @@ fn under_panel(
 }
 
 /// The most fills and clears a drawn area remembers as covering what came
-/// before them ([`Covers`]); past it, the later ones cover nothing.
+/// before them ([`Covers`]); past it, the largest are kept.
 const COVERS: usize = 32;
+/// The most 16-bit pictures a frame counts as solid; past it, the later
+/// ones hide nothing.
+const SOLID: usize = 8;
 
 /// The fills, gradients and panels' clears drawn in an area (not in the
 /// background), each with its command's index and the part of the area
@@ -532,6 +584,29 @@ struct Covers {
 }
 
 impl Covers {
+    /// Command `i` writes over `h`: remembered, in place of the smallest
+    /// once full. (The carousel's stage, last over a Today of more than 32
+    /// fills, was the one left out: all of Today was drawn under it as the
+    /// ring opened, 1,200 blits and 45 ms on the X51v, today-0274.)
+    fn add(&mut self, i: usize, h: Rect) {
+        let area = |r: &Rect| u32::from(r.w) * u32::from(r.h);
+        if self.n == COVERS {
+            let Some((k, small)) = (0..COVERS)
+                .map(|k| (k, area(&self.r[k].1)))
+                .min_by_key(|&(_, a)| a)
+            else {
+                return;
+            };
+            if small >= area(&h) {
+                return;
+            }
+            self.r.copy_within(k + 1.., k);
+            self.n -= 1;
+        }
+        self.r[self.n] = (i, h);
+        self.n += 1;
+    }
+
     /// Those after command `i`.
     fn after(&self, i: usize) -> &[(usize, Rect)] {
         let all = &self.r[..self.n];
@@ -543,23 +618,40 @@ impl Covers {
 /// draw once the fills and clears after it (`later`) are written over it:
 /// a fill or gradient split into the pieces they leave (R414: Notes'
 /// paper, each rounded sheet two crossing fills and the binding under it,
-/// copied 2.1 and blended 1.7 times its damage a frame); any other
-/// command none if they hide all it shows. `None`: draw all of `t` (not
+/// copied 2.1 and blended 1.7 times its damage a frame); a panel into those
+/// the pictures of `solid` leave; any other command none if they hide all it shows. `None`: draw all of `t` (not
 /// hidden, or the pieces don't fit). The pixels are the same.
 #[inline(never)]
-fn left_of(c: &Cmd, t: Rect, seen: Rect, later: &[(usize, Rect)]) -> Option<Pieces> {
-    let mut p = Pieces::one(seen);
-    let mut cut = false;
-    for &(_, h) in later {
-        if !h.intersect(&seen).is_empty() {
-            if !p.cut(h) {
-                return None;
-            }
-            cut = true;
-        }
+fn left_of(c: &Cmd, t: Rect, seen: Rect, later: &[(usize, Rect)], solid: &[u16]) -> Option<Pieces> {
+    // (one that hides it all first: the pieces the smaller ones leave may
+    // not fit)
+    if later.iter().any(|(_, h)| h.intersect(&seen) == seen) {
+        let mut p = Pieces::one(seen);
+        p.n = 0;
+        return Some(p);
     }
+    let less = |by: &dyn Fn(usize) -> bool| {
+        let mut p = Pieces::one(seen);
+        let mut cut = false;
+        for &(_, h) in later.iter().filter(|&&(i, _)| by(i)) {
+            if !h.intersect(&seen).is_empty() {
+                if !p.cut(h) {
+                    return None;
+                }
+                cut = true;
+            }
+        }
+        (cut && !(p.n == 1 && p.r[0] == t)).then_some(p)
+    };
     let fill = matches!(c, Cmd::Fill { .. } | Cmd::HGradient { .. });
-    (cut && (fill || p.n == 0) && !(p.n == 1 && p.r[0] == t)).then_some(p)
+    let all = less(&|_| true).filter(|p| fill || p.n == 0);
+    // A panel into the pieces solid pictures leave (their round corners),
+    // never into those a later panel does: glass on glass shows what is
+    // under it (R705), though its clears are listed here.
+    if all.is_none() && matches!(c, Cmd::Panel { .. }) && !solid.is_empty() {
+        return less(&|i| solid.contains(&(i as u16)));
+    }
+    all
 }
 
 /// What one frame cost, for the run log (microseconds).
@@ -760,6 +852,9 @@ pub struct Mbx2dRenderer<R, M> {
     /// Dither each redrawn rectangle (on; tests against the CPU renderer
     /// turn it off).
     pub dither: bool,
+    /// Whether a solid 16-bit picture hides what is under it (R1111): the
+    /// same pixels either way; off to price what it saves.
+    pub solids: bool,
     /// The last frame's costs.
     pub last: FrameStats,
     delay_us: fn(u32),
@@ -881,6 +976,9 @@ pub struct Mbx2dRenderer<R, M> {
     /// screen copied into it was drawn over, and whether the frame that
     /// copied it landed whole (`None`: nothing kept, or not usable).
     kept: Option<(u32, Option<u32>, bool)>,
+    /// Which screen the kept picture holds: one up each time another is put
+    /// there ([`Self::kept_number`]).
+    kept_no: u32,
     /// The wallpaper written since the last change, named by the caller
     /// ([`Self::wallpaper_is`]; `None`: unnamed).
     wall_id: Option<u32>,
@@ -975,6 +1073,7 @@ macro_rules! renderer_start {
             dropping: false,
             pending_dropped: false,
             dither: true,
+            solids: true,
             last: FrameStats::default(),
             delay_us: |_| {},
             now: $now,
@@ -1019,6 +1118,7 @@ macro_rules! renderer_start {
             floor_gen: 0,
             floor_box: None,
             kept: None,
+            kept_no: 0,
             wall_id: None,
             keep_next: false,
             keep_landing: false,
@@ -1288,7 +1388,16 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     /// usable until it lands), or has landed (`Some(whole)`): over the
     /// wallpaper as it is now.
     pub fn kept_composed(&mut self, landed: Option<bool>) {
+        self.kept_no = self.kept_no.wrapping_add(1);
         self.kept = landed.map(|whole| (self.wall_gen, self.wall_id, whole));
+    }
+
+    /// The number of the screen the kept picture holds, while it is usable
+    /// ([`Self::kept_ok`]): another once anything else was kept or composed
+    /// there, so what is taken from it later is taken from the screen meant.
+    #[must_use]
+    pub fn kept_number(&self) -> Option<u32> {
+        self.kept_ok().then_some(self.kept_no)
     }
 
     /// The next frame starts from the kept picture: copied whole into the
@@ -1344,6 +1453,33 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         if self.pending.is_none() && self.landed.is_none() {
             self.show_picture(1 - self.front);
         }
+    }
+
+    /// Whether screen 0, the one in the chip's own memory, is the picture
+    /// shown and the only one read: the local memory can then sleep (R659).
+    /// Where screen 1 is shown, the last frame's changes are copied into
+    /// screen 0 as the next frame would, and it is shown: the same picture,
+    /// so nothing is seen. `false`: not yet (that flip, a frame in flight,
+    /// or a picture not known whole); ask again when still.
+    pub fn rest_on_screen_0(&mut self) -> bool {
+        if self.pending.is_some() || self.landed.is_some() || self.flip_posted() || !self.settled()
+        {
+            return false;
+        }
+        if self.front == 0 {
+            return true;
+        }
+        if self.fresh != 0 {
+            return false;
+        }
+        let [safe, other] = self.l.screens;
+        let (prev, n) = (self.prev, self.prev_n);
+        if n > 0 && !self.copy_screens(safe, other, &prev[..n]) {
+            return false;
+        }
+        self.prev_n = 0;
+        self.show_picture(0);
+        false
     }
 
     /// The two screens' addresses (screen 0 inside the safe region,
@@ -1405,7 +1541,8 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     /// picture (its address, stride in bytes and width, then the run's
     /// first row, the row it goes to, and its rows): the slid rows' second
     /// copies, so the CPU writes each row once (slide-9b on the X51v: the
-    /// 2700G takes the CPU's stores at about 12 MB/s).
+    /// rows went in at about 12 MB/s; the bus itself takes 32-41,
+    /// docs/hw/2700g.md).
     #[cfg_attr(target_os = "none", optimize(size))]
     pub fn behind(
         &mut self,
@@ -1493,6 +1630,208 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
             self.fresh = 2;
         }
         ok
+    }
+
+    /// A card moved up inside the screen picture at `at` and what it lay on
+    /// put back (R1197, a flick to Today): `card` is where it goes and the
+    /// row its first comes from; `strip` is filled from the RGB565 picture
+    /// `under` (its address and stride), from its pixel `uv`. Handed to the
+    /// engine, nothing waited for: it takes them in order, rows downward, so
+    /// a card copied up over itself is whole.
+    pub fn lift_card(
+        &mut self,
+        at: usize,
+        card: Option<(Rect, u16)>,
+        strip: Rect,
+        under: (usize, i32),
+        uv: (u16, u16),
+    ) {
+        let below = (Format::RGB565, under.0, under.1);
+        let own = card.map(|(to, y)| (narrow(at), (to.x, y), to));
+        let left = (strip.h > 0).then_some((below, uv, strip));
+        for (src, from, to) in own.into_iter().chain(left) {
+            match cmd::blit(narrow(at), src, from, Self::coords(to), ROP_SRCCOPY, 0, 0) {
+                Some((w, n)) => {
+                    let full = self.e.submit(&w[..n]).is_err();
+                    self.fifo_full += u32::from(full);
+                }
+                None => self.refused += 1,
+            }
+        }
+    }
+
+    /// `frame`'s damaged areas drawn into the screen picture at `at`, which
+    /// is not the renderer's to show (R1197: the bars going on in the
+    /// picture that fades as a flick goes to Today): composed over the
+    /// wallpaper in the work picture as any frame's are, so its pixels are
+    /// the same ones, but the background's glass, the screens' damage and
+    /// the kept picture stay as they are and nothing is flipped. Handed to
+    /// the engine, not waited for. `false`, nothing drawn: the last frame
+    /// is still on its way.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    pub fn draw_over(&mut self, frame: &Frame, at: usize) -> bool {
+        if !self.poll() {
+            return false;
+        }
+        let t0 = (self.now)();
+        self.count_frame(frame);
+        self.dropping = false;
+        // (nothing queued reads the row ring now)
+        self.epoch = self.epoch.wrapping_add(1);
+        let mut state = [0u32; 6];
+        state[0] = cmd::SCALE_1_TO_1;
+        state[1..4].copy_from_slice(&cmd::key(0, 0));
+        state[4..].copy_from_slice(&cmd::blend(BLEND_DELL_TEXT));
+        self.submit(&state);
+        let work = self.l.work;
+        for r in frame.dirty() {
+            let clip = r.intersect(&SCREEN);
+            if clip.is_empty() {
+                continue;
+            }
+            self.wallpaper(work, clip);
+            for (c, own) in frame.cmds_clipped().take(MAX_CMDS) {
+                let t = own.intersect(&clip);
+                if !c.bounds(frame).intersect(&t).is_empty() {
+                    self.command(frame, c, t, work);
+                }
+            }
+            if self.dither {
+                self.dither_rect(self.l.work, clip);
+            }
+            self.convert(at, clip);
+            self.last.rects += 1;
+        }
+        let n = self.seal();
+        if self.dropping {
+            // (as `draw`: what it cached may be half made)
+            self.bg_hash = None;
+            self.cached_n = 0;
+            self.fresh = 2;
+        }
+        self.pending = Some((1 - self.front, n, (self.now)()));
+        self.pending_whole = false;
+        self.pending_dropped = false;
+        self.pending_hidden = true;
+        self.last.queue_us = self.us_since(t0);
+        true
+    }
+
+    /// A moving sprite laid over what lies under it, out of sight (R860, the
+    /// globe of the startup and shutdown screens): `area` of the RGB565
+    /// picture `clean` (its address and stride; laid out from the screen's
+    /// corner) into the 32-bit room `scratch` (`stride` bytes a row, `area`'s
+    /// corner first), then the straight ARGB `sprite` (its address and
+    /// stride) over it at `at`. Handed to the engine, not waited for;
+    /// [`Self::sprite_land`] puts it on the screen.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    pub fn sprite_over(
+        &mut self,
+        clean: (usize, i32),
+        (scratch, stride): (usize, i32),
+        area: Rect,
+        sprite: (usize, i32),
+        at: Rect,
+    ) {
+        let mut state = [0u32; 6];
+        state[0] = cmd::SCALE_1_TO_1;
+        state[1..4].copy_from_slice(&cmd::key(0, 0));
+        state[4..].copy_from_slice(&cmd::blend(BLEND_DELL_TEXT));
+        let room = (Format::BPP32, scratch, stride);
+        let whole = Rect::new(0, 0, area.w, area.h);
+        let on = Rect::new(at.x - area.x, at.y - area.y, at.w, at.h);
+        let mut full = self.e.submit(&state).is_err();
+        for blit in [
+            cmd::blit(
+                room,
+                (Format::RGB565, clean.0, clean.1),
+                (area.x, area.y),
+                Self::coords(whole),
+                ROP_SRCCOPY,
+                0,
+                0,
+            ),
+            cmd::blit(
+                room,
+                (Format::BPP32, sprite.0, sprite.1),
+                (0, 0),
+                Self::coords(on),
+                ROP_SRCCOPY,
+                OP_BLEND,
+                0,
+            ),
+        ] {
+            match blit {
+                Some((w, n)) => full |= self.e.submit(&w[..n]).is_err(),
+                None => self.refused += 1,
+            }
+        }
+        self.fifo_full += u32::from(full);
+    }
+
+    /// `area` of the RGB565 screen picture at `screen` from the 32-bit room
+    /// `scratch` ([`Self::sprite_over`]). Handed to the engine: begun in the
+    /// blanking it stays ahead of the scan (~3 us a row against 26).
+    pub fn sprite_land(&mut self, screen: usize, (scratch, stride): (usize, i32), area: Rect) {
+        match cmd::blit(
+            narrow(screen),
+            (Format::BPP32, scratch, stride),
+            (0, 0),
+            Self::coords(area),
+            ROP_SRCCOPY,
+            0,
+            0,
+        ) {
+            Some((w, n)) => self.fifo_full += u32::from(self.e.submit(&w[..n]).is_err()),
+            None => self.refused += 1,
+        }
+    }
+
+    /// `area` (from the screen's corner on) of the RGB565 screen picture at
+    /// `screen` kept at `clean` ([`Self::sprite_over`]'s), and waited for.
+    /// `false`: the engine stalled.
+    pub fn sprite_keep(&mut self, clean: (usize, i32), screen: usize, area: Rect) -> bool {
+        if let Some((w, n)) = cmd::blit(
+            (Format::RGB565, clean.0, clean.1),
+            narrow(screen),
+            (area.x, area.y),
+            Self::coords(area),
+            ROP_SRCCOPY,
+            0,
+            0,
+        ) {
+            self.fifo_full += u32::from(self.e.submit(&w[..n]).is_err());
+        }
+        self.finish()
+    }
+
+    /// `px` (an even count) into the screen picture at `screen` from
+    /// `(x, y)` on, `x` even, by the CPU: for a picture made outside any
+    /// frame (R860's floor), the engine's work done.
+    pub fn screen_part(&mut self, screen: usize, (x, y): (u16, u16), px: &[u16]) {
+        let at = screen + usize::from(y) * STRIDE16 + 2 * usize::from(x & !1);
+        let mut words = [0u32; W as usize / 2];
+        let n = px.len().min(usize::from(W)) / 2;
+        for (w, two) in words.iter_mut().zip(px.as_chunks::<2>().0) {
+            *w = u32::from(two[0]) | u32::from(two[1]) << 16;
+        }
+        self.mem.store(at, &words[..n]);
+    }
+
+    /// The picture not on screen shown, whatever the renderer drew last
+    /// (R860's floor, made by [`Self::screen_part`]). The caller is on the
+    /// flip lines.
+    pub fn show_other(&mut self) {
+        self.show_picture(1 - self.front);
+    }
+
+    /// A picture made outside the renderer is on the screen: the next two
+    /// frames are drawn whole.
+    pub fn screen_taken(&mut self) {
+        self.fresh = 2;
+        self.prev_n = 0;
     }
 
     /// Copies the screen picture at `src`'s rows `y0 .. y0 + rows`, whole
@@ -2825,6 +3164,32 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         Some(at)
     }
 
+    /// The room of the store's pictures given back since: their handles
+    /// name nothing any more, so no frame can draw them.
+    ///
+    /// Iterate, don't imitate (rule 0): least recently drawn goes first is
+    /// the textbook's, and so was ours. It can't tell Music's two turning
+    /// sleeves of the last frame, dead, from the seven standing ones, all
+    /// drawn in that same frame: the holes it made fitted neither of the
+    /// next two, so the whole cache was emptied and all nine sent again,
+    /// frame after frame (the X51v's today-0275: 9 pictures a frame where 2
+    /// were new). The store knows which are dead, so they go first.
+    fn drop_freed(&mut self) {
+        let Some(pics) = self.pics else { return };
+        for slot in &mut self.images {
+            if let Some((key, ..)) = *slot
+                && key & 3 == 1
+            {
+                let pic = rp_draw::pics::Pic::of_key((key >> 2) as u32, 0, 0);
+                // (one renewed is still the base its next version's changed
+                // rows are copied over, `rows_in`)
+                if !pics.is_live(pic) && pics.newest(pic).is_none() {
+                    *slot = None;
+                }
+            }
+        }
+    }
+
     /// Room for a picture of `bytes` in the image cache, kept under `key`.
     fn reserve(&mut self, key: usize, bytes: usize) -> Option<usize> {
         let bytes = bytes.next_multiple_of(16);
@@ -2832,6 +3197,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
             return None;
         }
         let now = self.frame_no;
+        self.drop_freed();
         let off = loop {
             if let Some(off) = self.image_gap(bytes) {
                 break off;
@@ -2871,6 +3237,7 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     /// (a glyph table is never at an odd address).
     fn atlas(&mut self, font: &'static rp_draw::Font, color: Argb, glow: bool) -> Option<usize> {
         let key = font.glyphs.as_ptr() as usize | usize::from(glow);
+        let color = kept_color(glow, color);
         let now = self.frame_no;
         if let Some(k) = self
             .atlases
@@ -3049,12 +3416,13 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                 if glow {
                     g.glow_row(y, &mut row);
                 } else {
-                    // the word's own coverage to the nearest of 16 steps
+                    // the word's own coverage, at its alpha's step, to the
+                    // nearest of 16 steps
                     // (the steps the CPU's renderer draws too)
                     row.fill(0);
                     g.row_into(y, &mut row);
                     for c in &mut row[..w] {
-                        *c = rp_draw::step16(*c);
+                        *c = rp_draw::step_at(*c, (alpha / 17) as u8);
                     }
                 }
                 let words = stride4 / 4;
@@ -3090,6 +3458,14 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         Some(at)
     }
 
+    /// A frame begun: its figures from nothing, its glyphs and pictures
+    /// marked as in use.
+    fn count_frame(&mut self, frame: &Frame) {
+        self.last = FrameStats::default();
+        self.frame_no = self.frame_no.wrapping_add(1);
+        self.mark_atlases(frame);
+    }
+
     /// Stamps every atlas `frame`'s text draws with as this frame's before
     /// anything is drawn, so making room for a new pair never evicts one
     /// the frame needs later (a look switch's first new colour came before
@@ -3103,7 +3479,9 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
                 } => {
                     let key = font.glyphs.as_ptr() as usize;
                     // and its glow's pair, black or white at full alpha
-                    let glow = rp_draw::glow_ring(font, color, frame.text_of(text));
+                    let glow = rp_draw::glow_ring(font, color, frame.text_of(text))
+                        .map(|c| kept_color(true, c));
+                    let color = kept_color(false, color);
                     for a in self.atlases.iter_mut().flatten() {
                         if (a.font == key && a.color == color)
                             || (Some(a.color) == glow && a.font == key | 1)
@@ -3679,8 +4057,25 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
 /// all 16 levels (2700g.md); a 32 bpp per-pixel source was measured only
 /// onto 16 bpp, and onto a 32 bpp page it lowers the page's alpha (B6). A
 /// word with its own alpha (fading) keeps the 32 bpp path.
+///
+/// R1062: a word fading by the engine's sixteen steps too
+/// ([`rp_draw::mask_step`]).
 const fn four_bpp(glow: bool, color: Argb) -> bool {
-    glow || color >> 24 == 0xFF
+    glow || rp_draw::mask_step(color).is_some()
+}
+
+/// The color a pair is kept by: a mask holds none, the engine gives each
+/// word its own as it draws (Dell's text blend, exact on the X51v at all
+/// 16 levels), so all the colors of a font share one set, its alpha alone
+/// telling sets apart (R1062: the lyrics' fading lines).
+const fn kept_color(glow: bool, color: Argb) -> Argb {
+    if glow {
+        0xFF00_0000
+    } else if four_bpp(false, color) {
+        color & 0xFF00_0000
+    } else {
+        color
+    }
 }
 
 /// An opening in depth on the planes ([`Mbx2dRenderer::depth_layers`]).
@@ -3966,9 +4361,7 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
         // The previous frame shown, and scan-out off the picture we draw
         // into; usually long done by the time anything changes.
         let t0 = (self.now)();
-        self.last = FrameStats::default();
-        self.frame_no = self.frame_no.wrapping_add(1);
-        self.mark_atlases(frame);
+        self.count_frame(frame);
         if self.dial_seen.follow(frame.dial()) {
             // The corners were made through the old map: kept by the
             // art's place (`corner`), they would show it. Their keys end
@@ -4075,12 +4468,18 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
             cmds = i + 1;
             let b = c.bounds(frame).intersect(&clip);
             self.bounds[i] = b;
-            let glass = matches!(
+            let big = matches!(
                 c,
-                Cmd::Fill { .. } | Cmd::HGradient { .. } | Cmd::Outline { .. } | Cmd::Tint { .. }
+                Cmd::Pic { pic, .. } if u32::from(pic.w) * u32::from(pic.h) >= HOIST_PIC_PX
             );
-            let covers_earlier =
-                (0..i).any(|j| !self.hoist[j] && !self.bounds[j].intersect(&b).is_empty());
+            let glass = big
+                || matches!(
+                    c,
+                    Cmd::Fill { .. }
+                        | Cmd::HGradient { .. }
+                        | Cmd::Outline { .. }
+                        | Cmd::Tint { .. }
+                );
             self.hoist[i] = false;
             if glass && !b.is_empty() {
                 let (kind, a, b2, r) = match *c {
@@ -4088,6 +4487,12 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
                     Cmd::HGradient { left, right, r } => (2, left, right, r),
                     Cmd::Outline { color, r } => (3, color, 0, r),
                     Cmd::Tint { color, r } => (4, color, 0, r),
+                    Cmd::Pic { x, y, pic } => (
+                        5,
+                        pic.key(),
+                        u32::from(x) << 16 | u32::from(y.cast_unsigned()),
+                        b,
+                    ),
                     _ => (0, 0, 0, b),
                 };
                 let mut key = fnv(0x811C_9DC5u32, self.wall_gen);
@@ -4109,8 +4514,12 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
                     ns += 1;
                     self.glass_seen[..self.glass_n].contains(&key)
                 } else {
-                    true
+                    !big
                 };
+                // (looked for only for glass: every command against every
+                // earlier one before)
+                let covers_earlier =
+                    (0..i).any(|j| !self.hoist[j] && !self.bounds[j].intersect(&b).is_empty());
                 if !covers_earlier {
                     // Order matters only where hoisted glass overlaps.
                     for j in 0..i {
@@ -4202,6 +4611,7 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
         }
         if nr > 0 {
             let bg = self.l.background;
+            let missed = self.last.pics_missed.n;
             for &area in &redo[..nr] {
                 self.wallpaper(bg, area);
                 for (i, (c, own)) in frame.cmds_clipped().take(cmds).enumerate() {
@@ -4215,6 +4625,13 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
             self.bg_n = 0;
             for i in 0..cmds {
                 if self.hoist[i] {
+                    // (a picture that couldn't be drawn isn't there: under
+                    // no command's key, so its place is made again)
+                    if self.last.pics_missed.n != missed
+                        && let Some((Cmd::Pic { .. }, _)) = frame.cmds_clipped().nth(i)
+                    {
+                        self.keys[i] = !self.keys[i];
+                    }
                     self.bg_keys[self.bg_n] = (self.keys[i], self.bounds[i]);
                     self.bg_n += 1;
                 }
@@ -4306,6 +4723,7 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
             for r in frame.dirty().iter().chain(wall_box.iter()) {
                 rp_draw::add_damage(&mut rects, &mut n, r.intersect(&SCREEN));
             }
+            join(&mut rects, &mut n);
             // (Nothing more to bring forward when it's all coming, or the
             // kept picture is the base.)
             let prev = if nf == 0 && !seeded { self.prev_n } else { 0 };
@@ -4381,6 +4799,7 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
         if part.is_none_or(|(k, of)| k == of / 2) && core::mem::take(&mut self.keep_next) {
             if self.bands.2.iter().all(Option::is_none) {
                 self.copy_as(narrow(self.l.kept), narrow(shown), SCREEN);
+                self.kept_no = self.kept_no.wrapping_add(1);
                 self.kept = Some((self.wall_gen, self.wall_id, false));
                 self.keep_landing = true;
                 self.last.kept = true;
@@ -4404,6 +4823,22 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
             self.copy_as(narrow(dst), narrow(shown), r);
             drawn.pixels += u64::from(r.w) * u64::from(r.h);
         }
+        // The 16-bit pictures in the cache already: only those hide what is
+        // under them. One that isn't is never loaded to find out (two that
+        // don't fit together would push each other out, loaded twice a
+        // frame): the frame that loads it draws what is under it, once.
+        let mut solid = [0u16; SOLID];
+        let mut ns = 0;
+        for (i, (c, _)) in frame.cmds_clipped().take(cmds).enumerate() {
+            if let Cmd::Pic16 { pic, .. } = *c
+                && ns < SOLID
+                && self.solids
+                && self.cached((pic.key() as usize) << 2 | 1).is_some()
+            {
+                solid[ns] = i as u16;
+                ns += 1;
+            }
+        }
         for &clip in &rects[..n] {
             drawn.pixels += u64::from(clip.w) * u64::from(clip.h);
             // An area drawn before, unchanged (the same background and
@@ -4423,45 +4858,68 @@ impl<R: RegisterBus, M: LocalMem> Renderer for Mbx2dRenderer<R, M> {
             // converted into the screen (ADR-0023 Q1 A).
             // Under a panel's body nothing before it shows: the background
             // and the commands before it go only where it leaves them.
-            let bg = self.l.background;
-            let mut covers = Covers {
-                r: [(0, Rect::default()); COVERS],
-                n: 0,
-            };
-            let (under, every) = under_panel(frame, cmds, clip, &self.hoist[..cmds], &mut covers);
-            for &q in every.all() {
-                self.copy(work, bg, q);
-            }
-            for (i, (c, own)) in frame.cmds_clipped().take(cmds).enumerate() {
-                if self.hoist[i] || self.bounds[i].intersect(&clip).is_empty() {
-                    continue;
-                }
-                // Before the panel: only its pieces; else the whole area.
-                let whole = [clip];
-                let parts = match &under {
-                    Some((p, pieces)) if i < *p => pieces.all(),
-                    _ => &whole[..],
+            let mut hiding = ns;
+            loop {
+                let missed = self.last.pics_missed;
+                let mut lost = false;
+                let bg = self.l.background;
+                let mut covers = Covers {
+                    r: [(0, Rect::default()); COVERS],
+                    n: 0,
                 };
-                // What a later fill or clear writes over is never seen.
-                let later = covers.after(i);
-                let mut any = false;
-                for q in parts {
-                    let t = own.intersect(q);
-                    let seen = self.bounds[i].intersect(&t);
-                    if seen.is_empty() {
+                let (under, every) = under_panel(
+                    frame,
+                    cmds,
+                    clip,
+                    &self.hoist[..cmds],
+                    &solid[..hiding],
+                    &mut covers,
+                );
+                for &q in every.all() {
+                    self.copy(work, bg, q);
+                }
+                for (i, (c, own)) in frame.cmds_clipped().take(cmds).enumerate() {
+                    if self.hoist[i] || self.bounds[i].intersect(&clip).is_empty() {
                         continue;
                     }
-                    let left = left_of(c, t, seen, later);
-                    for &u in left.as_ref().map_or(&[t][..], Pieces::all) {
-                        self.command(frame, c, u, work);
-                        any = true;
+                    // Before the panel: only its pieces; else the whole area.
+                    let whole = [clip];
+                    let parts = match &under {
+                        Some((p, pieces)) if i < *p => pieces.all(),
+                        _ => &whole[..],
+                    };
+                    // What a later fill or clear writes over is never seen.
+                    let later = covers.after(i);
+                    let mut any = false;
+                    for q in parts {
+                        let t = own.intersect(q);
+                        let seen = self.bounds[i].intersect(&t);
+                        if seen.is_empty() {
+                            continue;
+                        }
+                        let left = left_of(c, t, seen, later, &solid[..hiding]);
+                        for &u in left.as_ref().map_or(&[t][..], Pieces::all) {
+                            let had = self.last.pics_missed.n;
+                            self.command(frame, c, u, work);
+                            lost |= self.last.pics_missed.n != had
+                                && solid[..hiding].contains(&(i as u16));
+                            any = true;
+                        }
+                    }
+                    if any {
+                        drawn.cmds += 1;
+                    } else {
+                        self.last.hidden += 1;
                     }
                 }
-                if any {
-                    drawn.cmds += 1;
-                } else {
-                    self.last.hidden += 1;
+                // A picture that hid what is under it and then couldn't be
+                // drawn (pushed out by this frame's own, gone from the store
+                // since): the area again, hiding nothing under pictures.
+                if !lost {
+                    break;
                 }
+                self.last.pics_missed = missed;
+                hiding = 0;
             }
             if self.dither {
                 self.dither_rect(work, clip);

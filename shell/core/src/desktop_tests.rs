@@ -5,8 +5,8 @@
 extern crate std;
 
 use super::*;
-use crate::START;
 use crate::tests::{drawn, shell, tap};
+use crate::{Cmd, START};
 use rp_app::system::Change;
 use std::boxed::Box;
 
@@ -22,11 +22,10 @@ fn classic() -> Shell {
     s
 }
 
-/// Desktop icon place `k`'s cell (48 px, four columns under the large
-/// widget and the music line, R810: Classic's default; three rows tighten
-/// to 83 so all twelve fit the page).
+/// Desktop icon place `k`'s cell: Classic's default has the weather on two
+/// of the grid's rows, the music on one and the twelve icons under them.
 fn cell(k: u16) -> Rect {
-    Rect::new((k % 4) * 120, 36 + 306 + (k / 4) * 83, 120, 83)
+    Rect::new((k % 4) * 120, 36 + (3 + k / 4) * 94, 120, 94)
 }
 
 #[test]
@@ -61,17 +60,156 @@ fn classic_s_start_menu_types_with_the_keyboard_and_fits_the_frame() {
     // The find line: the keyboard comes, and the frame still fits.
     tap(&mut s, Rect::new(12, 46, 280, 40));
     assert_eq!(s.kb_field(), Some(rp_app::Field::Line));
+    assert!(s.prog_field.is_some(), "up with the tap, not the next one");
     let f = drawn(&mut s);
     assert!(
         !f.overflowed(),
         "{} commands with the keyboard",
         f.cmds().count()
     );
+    // and in every size, over the home and over an app
+    for page in [false, true] {
+        let mut s = classic();
+        if page {
+            tap(&mut s, cell(0));
+        }
+        for size in rp_app::system::KeySize::ALL {
+            s.set_system(s.system().with(Change::Keys(size)).unwrap());
+            tap(&mut s, START);
+            for _ in 0..20 {
+                s.tick(s.now + 20);
+                drawn(&mut s);
+            }
+            tap(&mut s, Rect::new(12, 46, 280, 40));
+            assert!(s.prog_field.is_some(), "{size:?}, over an app {page}");
+            let n = drawn(&mut s).cmds().count();
+            assert!(n <= 240, "{size:?}, over an app {page}: {n} commands");
+            tap(&mut s, START);
+        }
+    }
     for &c in b"calc" {
         s.kb_event(rp_app::Event::Char(char::from(c)));
     }
     assert_eq!(s.kb_event(rp_app::Event::Done), Action::OpenProgram(4));
     assert!(!s.desk_start, "closed as the app opens");
+}
+
+/// Start opened, its slide over, and its find line tapped.
+fn finding(s: &mut Shell) {
+    tap(s, START);
+    for _ in 0..20 {
+        s.tick(s.now + 20);
+        drawn(s);
+    }
+    tap(s, Rect::new(12, 46, 280, 40));
+    drawn(s);
+}
+
+#[test]
+fn classic_s_find_line_has_the_keyboard_s_button() {
+    use rp_app::system::KeySize;
+    let wait = |s: &mut Shell| {
+        for _ in 0..40 {
+            s.tick(s.now + 20);
+            assert!(!drawn(s).overflowed());
+        }
+    };
+    let button = Rect::new(236, 616, 8, 8);
+    // over the home, an app, and a field of the shell's own
+    for under in 0..3 {
+        let mut s = classic();
+        match under {
+            1 => {
+                tap(&mut s, cell(0));
+            }
+            2 => s.open(Screen::AddPlace),
+            _ => {}
+        }
+        let screen = s.screen();
+        assert_eq!(s.keys_shown(), under == 2, "{under}");
+        finding(&mut s);
+        assert!(s.keys_shown(), "{under}");
+        s.typed(crate::hwkeys::Typed::Char('c'));
+        // held and slid to Large: the menu and its line stay
+        s.input(Input::PenDown { x: 240, y: 620 });
+        wait(&mut s);
+        assert!(s.sizes_up(), "{under}");
+        s.input(Input::PenMove { x: 329, y: 568 });
+        s.input(Input::PenUp { x: 329, y: 568 });
+        wait(&mut s);
+        assert_eq!(
+            (s.system().keys, s.kb.size),
+            (KeySize::Large, KeySize::Large)
+        );
+        assert!(s.desk_start && s.prog_field.is_some() && s.typed_n == 0);
+        // a tap outside the sizes only puts them away
+        s.input(Input::PenDown { x: 240, y: 620 });
+        wait(&mut s);
+        s.input(Input::PenUp { x: 240, y: 620 });
+        tap(&mut s, Rect::new(400, 200, 8, 8));
+        assert!(!s.sizes_up() && s.desk_start, "{under}");
+        // tapped: away; the D-pad comes to it past the menu's end, and back
+        tap(&mut s, button);
+        assert!(s.prog_field.is_none() && s.keys_shown() && s.desk_start);
+        for _ in 0..20 {
+            if s.focus != Some(Target::Keys) {
+                s.input(Input::Key(Key::Down));
+            }
+        }
+        assert_eq!(s.focus, Some(Target::Keys), "{under}");
+        s.input(Input::Key(Key::Enter));
+        s.input(Input::Lifted(Key::Enter));
+        assert!(s.prog_field.is_some(), "{under}");
+        // and past the keys' last row
+        s.set_focus(Some(Target::Cap(s.kb.home())));
+        for _ in 0..8 {
+            if s.focus != Some(Target::Keys) {
+                s.input(Input::Key(Key::Down));
+            }
+        }
+        assert_eq!(s.focus, Some(Target::Keys), "{under}");
+        // Start closed: the button goes with it, the page as it was
+        tap(&mut s, START);
+        assert!(!s.desk_start && s.screen() == screen);
+        assert_eq!(s.keys_shown(), under == 2, "{under}");
+        assert_ne!(s.focus, Some(Target::Keys), "{under}");
+    }
+}
+
+#[test]
+fn classic_s_bottom_keys_press_in_the_blue_bar_s_own_blue() {
+    let mut s = classic();
+    use rp_weather::settings::Appearance;
+    for (look, light) in [(Appearance::Light, true), (Appearance::Dark, false)] {
+        s.set_appearance(look);
+        assert_eq!(s.light(), light);
+        drawn(&mut s);
+        for (t, x) in [(Target::SoftLeft, 80), (Target::SoftRight, 400)] {
+            s.input(Input::PenDown { x, y: 620 });
+            assert_eq!(s.pressed, Some(t));
+            let r = s.rect_of(t);
+            let f = drawn(&mut s);
+            // (one press, over the bar and never in its place: the bar's own
+            // blue in the light look, solid slate in the dark)
+            let press: std::vec::Vec<_> = f
+                .cmds()
+                .filter_map(|c| match c {
+                    Cmd::Tint { r: q, color } if *q == r => Some(*color),
+                    Cmd::Fill { r: q, .. } if *q == r => Some(0),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(press.len(), 1, "{t:?}");
+            if light {
+                assert_eq!(press[0], rp_app::kit::keep(0x6000_0000), "{t:?}");
+            } else {
+                assert_eq!(press[0] >> 24, 0xFF, "{t:?}");
+            }
+            // (slid off: nothing opened)
+            s.input(Input::PenMove { x: 240, y: 300 });
+            s.input(Input::PenUp { x: 240, y: 300 });
+        }
+    }
 }
 
 #[test]
@@ -116,7 +254,7 @@ fn the_d_pad_goes_from_the_desktop_to_start_and_back() {
 #[test]
 fn an_arrangement_changed_is_handed_out_to_keep_and_modern_comes_back() {
     let mut s = classic();
-    assert!(s.desk_kept(&mut [0u8; 256]).is_none());
+    assert!(s.desk_kept(&mut [0u8; rp_app::desktop::KEEP]).is_none());
     // Hold Notes (place 2): its menu; Remove from desktop by the keys.
     let c = cell(2);
     let (x, y) = (c.x + c.w / 2, c.y + c.h / 2);
@@ -131,16 +269,18 @@ fn an_arrangement_changed_is_handed_out_to_keep_and_modern_comes_back() {
         s.input(Input::Key(Key::Down));
     }
     s.input(Input::Key(Key::Enter));
-    let mut b = [0u8; 256];
+    let mut b = [0u8; rp_app::desktop::KEEP];
     let n = s.desk_kept(&mut b).expect("changed");
-    assert_eq!(b[2], 11, "eleven icons kept ({n} bytes)");
+    // (after the version, flags, the recent six, fourteen counts and how
+    // many pages)
+    assert_eq!(b[23], 13, "eleven icons and two widgets ({n} bytes)");
     assert!(s.desk_kept(&mut b).is_none(), "once");
     // Restored into a new copy, as at the next start.
     s.set_desktop(Some(Box::leak(Box::new(rp_app_classic::Classic::new(
         s.system(),
     )))));
     s.restore_desk(&b[..n]);
-    let mut b2 = [0u8; 256];
+    let mut b2 = [0u8; rp_app::desktop::KEEP];
     // (Nothing changed by the restore itself.)
     assert!(s.desk_kept(&mut b2).is_none());
     // Back to Modern: the shell's own home.
@@ -150,6 +290,20 @@ fn an_arrangement_changed_is_handed_out_to_keep_and_modern_comes_back() {
     );
     assert!(!s.has_desk());
     assert!(!drawn(&mut s).overflowed());
+}
+
+#[test]
+fn only_the_user_changes_motion_never_a_look() {
+    // Finding 36: to Classic and back, and the sky stood still for good.
+    use rp_app::system::Motion;
+    let mut s = crate::tests::shell(true);
+    for m in [Motion::Full, Motion::Calm, Motion::None] {
+        s.change_system(Change::Motion(m));
+        for d in [Desktop::Classic, Desktop::Modern] {
+            s.change_system(Change::Desktop(d));
+            assert_eq!(s.system().motion, m, "{d:?}");
+        }
+    }
 }
 
 #[test]
@@ -312,7 +466,63 @@ fn every_notice_is_a_toast_above_the_bar_and_fits() {
             "{} words wider than the toast",
             k
         );
-        drawn(&mut s);
+        // over the page's own words, which don't show through it
+        let f = drawn(&mut s);
+        let under = |c: &Cmd| {
+            matches!(c, Cmd::Tint { r: g, color }
+                if g.y >= r.y && g.bottom() <= r.bottom() && g.w + 30 > r.w && color >> 24 == 0xFF)
+        };
+        assert!(f.cmds().any(under), "the page reads through the toast");
+    }
+}
+
+/// R843's pictures: Calendar's own tabs were drawn after the note at the
+/// foot, over its words. The note is over an app's page, nothing of it after.
+#[test]
+fn a_notice_is_drawn_over_the_app_s_own_page() {
+    struct Tabs;
+    impl rp_app::Program for Tabs {
+        fn title(&self) -> &'static str {
+            "Tabs"
+        }
+        fn softkeys(&self) -> (&'static str, &'static str) {
+            ("", "")
+        }
+        fn draw(&mut self, f: &mut rp_draw::Frame, cx: &rp_app::Ctx) {
+            f.text(210, 584, cx.fonts.ui, rp_app::kit::TEXT, b"Day");
+        }
+        fn event(&mut self, _: rp_app::Event, _: &rp_app::Ctx) -> rp_app::Reply {
+            rp_app::Reply::Nothing
+        }
+    }
+    for light in [false, true] {
+        let mut s = shell(true);
+        s.open_program(Box::leak(Box::new(Tabs)));
+        s.set_appearance(if light {
+            rp_weather::settings::Appearance::Light
+        } else {
+            rp_weather::settings::Appearance::Dark
+        });
+        s.radio_say(&[b"A50 connected"], 2_000);
+        let r = s.notice_rect();
+        let f = drawn(&mut s);
+        let said: std::vec::Vec<_> = f
+            .cmds()
+            .enumerate()
+            .filter_map(|(k, c)| match c {
+                Cmd::Text { .. } | Cmd::Tint { .. } => {
+                    let b = c.bounds(&f);
+                    let on =
+                        b.bottom() > r.y && b.y < r.bottom() && b.right() > r.x && b.x < r.right();
+                    on.then_some((k, matches!(c, Cmd::Tint { .. })))
+                }
+                _ => None,
+            })
+            .collect();
+        // the page's word, the note's ground over it, the note's words
+        let ground = said.iter().rposition(|w| w.1).expect("its ground");
+        assert!(ground > 0, "the page first: {said:?}");
+        assert_eq!(said.len(), ground + 2, "only its words after: {said:?}");
     }
 }
 
@@ -418,8 +628,9 @@ fn every_word_on_classic_reads_in_both_looks() {
     tap(&mut s, START);
     crate::tests::unreadable_words(&mut s, "Classic's Start menu", &mut bad, &mut words);
     // (Classic's card glass and icons are the 3D compose's: the words
-    // over its 2D panels are what this sees, ten a look)
-    assert!(words >= 20, "only {words} words checked");
+    // over its 2D panels are what this sees, eight a look: Start's
+    // mark was a letter on each of the two screens until R127 made it art)
+    assert!(words >= 16, "only {words} words checked");
     assert!(
         bad.is_empty(),
         "{} of {words} words below WCAG AA:\n{}",
@@ -473,4 +684,159 @@ fn the_drop_down_opens_over_classic_s_home() {
             }
         }
     }
+}
+
+/// R1146: the timer widget's Start, tapped, rings at its minute through
+/// the one reminder path (so from standby too), as an alarm does.
+#[test]
+fn a_timer_started_on_the_desktop_rings_through_the_shell() {
+    let mut s = classic();
+    s.give_apps(std::vec![0u8; crate::apps::MEMORY].leak());
+    s.set_year(2024);
+    let at = |h, m| crate::Time {
+        hour: h,
+        minute: m,
+        weekday: 0,
+        day: 1,
+        month: 1,
+    };
+    s.set_time(at(8, 0));
+    s.pim().unwrap().load_start(None);
+    s.pim_loaded();
+    // A page with the timer alone, at its top left.
+    let mut kept = std::vec![2u8, 0, 0, 3, 2, 12, 5, 9];
+    kept.extend([0; 13]);
+    kept.extend([1, 1, 0x40 | 9, 2 << 5, 0]);
+    s.restore_desk(&kept);
+    drawn(&mut s);
+    tap(&mut s, Rect::new(20, 163, 200, 44));
+    drawn(&mut s);
+    let day = rp_pim::date::days_from(rp_pim::date::Date {
+        year: 2024,
+        month: 1,
+        day: 1,
+    });
+    let now = rp_pim::date::start_of(day) + 8 * 60;
+    let set = rp_pim::alarm::timer(s.pim().unwrap(), now);
+    assert_eq!(set, Some(now + 10));
+    s.set_time(at(8, 9));
+    assert!(!s.reminder_shown());
+    s.set_time(at(8, 10));
+    assert!(s.reminder_shown(), "it rings");
+    assert!(s.take_chime().is_some());
+}
+
+/// A battery widget follows the charge as the shell reads it.
+#[test]
+fn the_desktop_is_told_the_battery_s_charge() {
+    let mut s = classic();
+    drawn(&mut s);
+    let b = |level, docked| crate::Battery {
+        mv: 3900,
+        docked,
+        level,
+    };
+    s.set_battery(b(82, false));
+    drawn(&mut s);
+    s.set_battery(b(81, false));
+    let f = drawn(&mut s);
+    assert!(!f.overflowed());
+    assert_eq!(s.system().charge, Some((81, false)));
+}
+
+/// R1146: the desktop's Wireless widget asks the radios through the
+/// shell's one queue, and shows them as the OS then reports them.
+#[test]
+fn the_desktop_s_wireless_widget_switches_the_radio() {
+    use rp_app::radio::{Ask, BtNow, Now, WifiNow};
+    let mut s = classic();
+    let mut kept = std::vec![2u8, 0, 0, 3, 2, 12, 5, 9];
+    kept.extend([0; 13]);
+    kept.extend([1, 1, 0x40 | 13, 2 << 5, 0]);
+    s.restore_desk(&kept);
+    drawn(&mut s);
+    tap(&mut s, Rect::new(20, 60, 200, 50));
+    assert_eq!(s.take_radio_ask(), Some(Ask::WifiPower(true)));
+    assert_eq!(s.take_radio_ask(), None);
+    s.set_radios(Now {
+        wifi: WifiNow::Looking,
+        bt: BtNow::Off,
+    });
+    let f = drawn(&mut s);
+    assert!(f.cmds().any(|c| matches!(*c, rp_app::Cmd::Text { text, .. }
+        if f.text_of(text) == b"Not connected")));
+}
+
+/// A running stopwatch goes on for as long as its page is lit, touched or
+/// not, and asks for nothing under Start, an app or the standby clock, nor
+/// with the light held out or once stopped.
+#[test]
+fn a_stopwatch_moves_only_on_a_lit_page_with_nothing_over_it() {
+    let mut s = classic();
+    let mut kept = std::vec![2u8, 0, 0, 3, 2, 12, 5, 9];
+    kept.extend([0; 13]);
+    kept.extend([1, 1, 0x40 | 16, 2 << 5, 0]);
+    s.restore_desk(&kept);
+    s.tick(100);
+    drawn(&mut s);
+    assert_eq!(s.desk_due_in(100), None, "it stands");
+    let key = Rect::new(20, 180, 60, 30);
+    tap(&mut s, key);
+    let mut now = 100;
+    let mut due = |s: &mut Shell, on: u32| {
+        now += on;
+        s.tick(now);
+        drawn(s);
+        s.desk_due_in(now)
+    };
+    assert!(due(&mut s, 10).is_some_and(|d| d <= 1000));
+    let rest = crate::skyrest::REST_MS;
+    assert!(due(&mut s, rest + 1_000).is_some_and(|d| d <= 1000));
+    assert!(!s.desk_looked, "long untouched, and it goes on");
+    s.toggle_light();
+    assert_eq!(due(&mut s, 10), None, "the light held out");
+    s.toggle_light();
+    assert!(due(&mut s, 10).is_some());
+    s.enter_standby();
+    assert_eq!(due(&mut s, 10), None, "the standby clock");
+    s.leave_standby();
+    assert!(due(&mut s, 10).is_some());
+    s.desk_start = true;
+    assert_eq!(s.desk_due_in(100), None, "under Start");
+    s.desk_start = false;
+    s.open_program(Box::leak(Box::new(crate::tests::Plain)));
+    assert_eq!(due(&mut s, 10), None, "under an app");
+    s.go_today();
+    assert!(due(&mut s, 2_000).is_some());
+    tap(&mut s, key);
+    assert_eq!(due(&mut s, 10), None, "stopped");
+}
+
+/// The desktop learns when no one is there to see it: the sky's rest gone
+/// by with no touch, an app over it, the standby clock; and at the next
+/// touch that someone is.
+#[test]
+fn the_desktop_is_told_when_no_one_looks_at_it() {
+    let rest = crate::skyrest::REST_MS;
+    let mut s = classic();
+    s.tick(100);
+    assert!(s.desk_looked);
+    s.tick(rest + 1_000);
+    assert!(!s.desk_looked, "at rest");
+    tap(&mut s, cell(0));
+    s.open_program(Box::leak(Box::new(crate::tests::Plain)));
+    assert!(!s.desk_home());
+    // (the app's own questions come first; then the desktop is told, and
+    // only then asked)
+    while s.card_ask().is_some() && !s.desk_asking {}
+    assert!(!s.desk_looked, "under an app");
+    s.go_today();
+    let _ = s.card_ask();
+    assert!(s.desk_looked, "back, and just touched");
+    s.enter_standby();
+    let _ = s.card_ask();
+    assert!(!s.desk_looked, "under the standby clock");
+    s.leave_standby();
+    let _ = s.card_ask();
+    assert!(s.desk_looked);
 }

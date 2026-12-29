@@ -30,7 +30,7 @@ use rp_hal_x51v::{
     MBX_VRAM_SIZE,
     devices::{self, RunLog},
 };
-use rp_mpeg4::Decoder;
+use rp_video::parse::Decoder;
 use rp_video::{
     clip::{Clip, ROOM},
     draw::{Turn, shown_sum},
@@ -137,6 +137,10 @@ impl Port for Gpu<'_> {
     }
     fn ticks(&mut self) -> u32 {
         rt::ticks()
+    }
+    fn store(&mut self, at: usize, bytes: &[u8]) -> bool {
+        let to = self.vram().get_mut(at..at + bytes.len());
+        to.map(|m| m.copy_from_slice(bytes)).is_some()
     }
 }
 
@@ -931,7 +935,7 @@ fn play(
             if let Some(v) = &mut voice {
                 v.reset();
             }
-            let Some(key) = player.seek(&mut file, to) else {
+            let Some(key) = player.seek(&mut file, to, false) else {
                 log!("  no seek to {to}");
                 result = Err(None);
                 break;
@@ -1179,6 +1183,9 @@ fn main() -> ! {
             "the 2700G draws"
         }
     );
+    // The clock's trim, beside Windows Mobile's own reading of it
+    // (rp-wmrest; docs/drivers/rtc.toml).
+    log!("CLOCK: trim RTTR 0x{:08x}", rp_hal_pxa27x::rtc::trim());
     let cpld = devices::take_cpld().map(|(b, t)| Cpld::adopt(b, t).0);
     let was = found(cpld.as_ref());
     if end > FRAMES || LISTS + 0x80 > vram.len() {

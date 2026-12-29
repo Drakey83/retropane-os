@@ -132,6 +132,15 @@ Facts (docs/hw/udc.md):
   the reset with nobody at the device; taking the SD card out disables it.
   `cargo xtask load` waits up to 120 s and says when an image hung, with or
   without a surviving log.
+- **A risky run with the user there (2026-12-26, Claude's call; emulator
+  only):** the watchdog's reset lands in Dell's factory-restore prompt, the
+  reset button in Windows Mobile (seen so far, not proven). So an image built
+  with `RP_OWNER_PRESENT` puts the watchdog off 20 min (`rt::owner_present`;
+  the counter wraps after 22), its check-ins keep it there, and it goes back
+  to the usual margin on the way to the loader. A freeze then stays dark
+  until the user presses reset. The soft run limit is unchanged. The image
+  says so first, and `cargo xtask load` refuses it without
+  `RP_OWNER_PRESENT=1`. Never for a run nobody watches.
 
 - **Emulator USB model (retropane-qemu `d7aa030`, `hw/misc/pxa27x-udc.c`):**
   the PXA27x UDC with a built-in host that enumerates like Windows (strict

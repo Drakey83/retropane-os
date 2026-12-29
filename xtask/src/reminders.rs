@@ -63,11 +63,45 @@ fn stray_pipes(row: &str) -> Vec<String> {
         .collect()
 }
 
+/// The line that names the numbers given to branches not joined here, or
+/// never used there: `R7 to R9, R12.` after it.
+///
+/// Iterate: a tracker that numbers centrally needs its server; sessions
+/// working side by side are given blocks of numbers instead, so a branch
+/// has holes. Allowing any hole would hide a row lost in a merge: each one
+/// has to be said, and one that is back has to be taken off.
+const ELSEWHERE: &str = "Numbers not in this copy:";
+
+fn elsewhere(text: &str) -> Result<Vec<std::ops::RangeInclusive<usize>>, String> {
+    let Some(line) = text.lines().find_map(|l| l.strip_prefix(ELSEWHERE)) else {
+        return Ok(Vec::new());
+    };
+    let list = line.split_once('.').map_or(line, |(l, _)| l);
+    list.split(',')
+        .map(|part| {
+            let mut ends = part
+                .split(" to ")
+                .map(|n| n.trim().strip_prefix('R')?.parse().ok());
+            match (ends.next().flatten(), ends.next(), ends.next()) {
+                (Some(a), None, None) => Ok(a..=a),
+                (Some(a), Some(Some(b)), None) if a < b => Ok(a..=b),
+                _ => Err(format!(
+                    "{LIST}: \"{ELSEWHERE}\" can't be read at `{}`",
+                    part.trim()
+                )),
+            }
+        })
+        .collect()
+}
+
 /// Parses the table: each `| R<n> |` row checked (five cells, numbered in
 /// order from R1, a trigger of a known form, a known status with its
-/// reason). Returns each row's status.
+/// reason). A number that isn't here must be named by the [`ELSEWHERE`]
+/// line. Returns each row's status.
 fn parse(text: &str) -> Result<Vec<Status>, String> {
     let mut out = Vec::new();
+    let away = elsewhere(text)?;
+    let mut next = 1;
     for (n, line) in text.lines().enumerate() {
         let trimmed = line.trim();
         if !trimmed.starts_with("| R") {
@@ -100,7 +134,17 @@ fn parse(text: &str) -> Result<Vec<Status>, String> {
                 cells.len()
             )));
         }
-        let want = out.len() + 1;
+        let in_order = next;
+        while away.iter().any(|r| r.contains(&next)) {
+            next += 1;
+        }
+        // (one named there that is here: the line is old)
+        let here = id.parse::<usize>().unwrap_or(0);
+        if (in_order..next).contains(&here) {
+            return Err(at(&format!("R{id} is here: take it off \"{ELSEWHERE}\"")));
+        }
+        let want = next;
+        next += 1;
         if id != want.to_string() {
             return Err(at(&format!("R{id} where R{want} comes next")));
         }
@@ -219,6 +263,28 @@ mod tests {
             parse(&t).unwrap(),
             [Status::Open, Status::Done, Status::Dropped]
         );
+    }
+
+    #[test]
+    fn a_missing_number_must_be_named_and_a_named_one_missing() {
+        let row = |n: u32| format!("| R{n} | a | Claude | session | open |");
+        let rows = [row(1), row(4), row(5), row(7)];
+        let t = |line: &str| {
+            let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+            format!("{line}\n\n{}", table(&rows))
+        };
+        let named = "Numbers not in this copy: R2 to R3, R6. Why.";
+        assert_eq!(parse(&t(named)).unwrap().len(), 4);
+        for (line, why) in [
+            ("", "R4 where R2"),
+            ("Numbers not in this copy: R2 to R3.", "R7 where R6"),
+            ("Numbers not in this copy: R3, R6.", "R4 where R2"),
+            ("Numbers not in this copy: R2 to R4, R6.", "R4 is here"),
+            ("Numbers not in this copy: R3 to R2.", "can't be read"),
+        ] {
+            let e = parse(&t(line)).unwrap_err();
+            assert!(e.contains(why), "{line}: {e}");
+        }
     }
 
     #[test]

@@ -37,6 +37,94 @@ pub const fn sleep_over(signalled: bool, ready: bool, ticked: bool, at: u32, now
     signalled || ready || ticked || at.wrapping_sub(now) as i32 <= 0
 }
 
+/// Whether an alarm already armed at `armed` serves a deadline at `want`,
+/// the counter last read as `now`: it is still ahead and comes no later.
+/// It may come early: its interrupt arms whatever is still ahead, so early
+/// costs one interrupt and late never happens.
+///
+/// Why ask at all: one read of the OS timer takes 846 ns on the X51v
+/// (docs/perf.md, `timer_read`), and arming the alarm made four around its
+/// writes, on every scheduling decision, two decisions a thread switch.
+/// Threads handing work to each other push their quantum's end later each
+/// time, so the alarm standing almost always serves.
+#[must_use]
+pub const fn alarm_serves(armed: Option<u32>, want: u32, now: u32) -> bool {
+    match armed {
+        Some(a) => a.wrapping_sub(now) as i32 > 0 && a.wrapping_sub(want) as i32 <= 0,
+        None => false,
+    }
+}
+
+/// The OS timer's time for a thread switch, off the processor's cycle
+/// counter (a few cycles) between reads of the timer itself (846 ns on the
+/// X51v; two a switch, over a quarter of it).
+///
+/// Rule 0. Windows Mobile's scheduler counts a 1 ms tick; Linux on this chip
+/// reads the timer each time. Ours reads it once, then adds the cycles
+/// since, counted as if the clock were 832 MHz (a shift, no divide): faster
+/// than any clock it is let run at, so the time is late by at most a third
+/// of a short span and **never early**, whatever the clock changed to or
+/// however long the core idled (the counter stops then). Late is safe: a
+/// deadline comes by the timer's own interrupt, and every interrupt makes
+/// the next read a real one ([`forget`](Self:forget)).
+#[derive(Clone, Copy, Debug)]
+pub struct Quick {
+    ticks: u32,
+    cycles: u32,
+    /// Answers it may still give; 0: the timer is read.
+    left: u8,
+}
+
+/// Cycles in a tick, taken high (832 MHz).
+const QUICK_SHIFT: u32 = 8;
+/// The timer read again after this many cycles (105 us at 624 MHz)
+const QUICK_SPAN: u32 = 1 << 16;
+/// or answers, so a counter that stands still can't stop time.
+const QUICK_USES: u8 = 32;
+
+impl Quick {
+    /// Nothing read yet.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            ticks: 0,
+            cycles: 0,
+            left: 0,
+        }
+    }
+
+    /// The time at cycle count `cycles`; `None`: read the timer and
+    /// [`took`](Self:took) it.
+    pub const fn at(&mut self, cycles: u32) -> Option<u32> {
+        let gone = cycles.wrapping_sub(self.cycles);
+        if self.left == 0 || gone >= QUICK_SPAN {
+            return None;
+        }
+        self.left -= 1;
+        Some(self.ticks.wrapping_add(gone >> QUICK_SHIFT))
+    }
+
+    /// The timer read `ticks`, the cycle counter `cycles` after it.
+    pub const fn took(&mut self, ticks: u32, cycles: u32) {
+        *self = Self {
+            ticks,
+            cycles,
+            left: QUICK_USES,
+        };
+    }
+
+    /// An interrupt came: the next time is the timer's own.
+    pub const fn forget(&mut self) {
+        self.left = 0;
+    }
+}
+
+impl Default for Quick {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Reads of the counter in a row with the same value after which it is
 /// taken as standing still (quality audit C126). It moves every 308 ns and
 /// a read is at least one core cycle (1.6 ns at 624 MHz), so a running
@@ -192,6 +280,27 @@ mod tests {
         assert!(sleep_over(false, false, false, u32::MAX - 5, 5));
     }
 
+    #[test]
+    fn an_alarm_serves_only_while_ahead_and_no_later() {
+        // sooner than wanted, or the same: it stands
+        assert!(alarm_serves(Some(1500), 2000, 1000));
+        assert!(alarm_serves(Some(2000), 2000, 1000));
+        // later than wanted: the deadline would be missed
+        assert!(!alarm_serves(Some(2001), 2000, 1000));
+        // reached or passed: nothing more would come from it
+        assert!(!alarm_serves(Some(1000), 2000, 1000));
+        assert!(!alarm_serves(Some(999), 2000, 1000));
+        // none armed
+        assert!(!alarm_serves(None, 2000, 1000));
+        // a deadline already passed is armed for, never left to an alarm
+        // that comes after it
+        assert!(!alarm_serves(Some(1500), 900, 1000));
+        // across the counter's wrap
+        assert!(alarm_serves(Some(u32::MAX), 5, u32::MAX - 5));
+        assert!(alarm_serves(Some(3), 5, u32::MAX - 5));
+        assert!(!alarm_serves(Some(6), 5, u32::MAX - 5));
+    }
+
     /// By the counter while it moves, across its wrap too.
     #[test]
     fn a_wait_ends_by_the_counter() {
@@ -292,5 +401,46 @@ mod tests {
             ticks += u64::from(d);
             assert_eq!(e.ms_at(now), ticks / u64::from(TICKS_PER_MS));
         }
+    }
+
+    /// A switch's time is never ahead of the timer's, at any clock up to
+    /// 832 MHz, and never more than a third of a span behind at 624.
+    #[test]
+    fn a_quick_time_is_never_early() {
+        for mhz in [13u64, 104, 208, 520, 624, 832] {
+            let (t0, c0) = (u32::MAX - 40, u32::MAX - 9_000);
+            let mut q = Quick::new();
+            assert_eq!(q.at(c0), None, "nothing read yet");
+            q.took(t0, c0);
+            let mut last = 0;
+            for c in (0..QUICK_SPAN).step_by(4_099) {
+                let real = (u64::from(c) * 13 / 4 / mhz) as u32;
+                let said = q.at(c0.wrapping_add(c)).unwrap().wrapping_sub(t0);
+                assert!(said <= real, "{mhz} MHz: {said} against {real}");
+                assert!(said >= last, "it went back");
+                last = said;
+                if mhz == 624 {
+                    assert!(real - said <= 86, "{real} - {said}");
+                }
+            }
+            assert_eq!(q.at(c0.wrapping_add(QUICK_SPAN)), None);
+        }
+    }
+
+    /// The timer is read again after an interrupt, when the cycle counter
+    /// was started over, and when it stands still.
+    #[test]
+    fn a_quick_time_reads_the_timer_when_it_must() {
+        let mut q = Quick::new();
+        q.took(100, 5_000);
+        assert_eq!(q.at(5_256), Some(101));
+        q.forget();
+        assert_eq!(q.at(5_257), None);
+        q.took(100, 5_000);
+        assert_eq!(q.at(0), None, "started over");
+        for _ in 0..QUICK_USES {
+            assert_eq!(q.at(5_000), Some(100));
+        }
+        assert_eq!(q.at(5_000), None, "standing still");
     }
 }

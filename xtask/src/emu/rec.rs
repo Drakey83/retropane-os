@@ -82,7 +82,7 @@ pub(super) fn recordings(sd: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
 
 /// The screens the tour takes, in order (the banner's left out: it is
 /// the recorder's own, after the stop).
-const SHOTS: [&str; 13] = [
+const SHOTS: [&str; 14] = [
     "today",
     "weather-now",
     "weather-hourly",
@@ -95,6 +95,7 @@ const SHOTS: [&str; 13] = [
     "carousel-turned",
     "carousel-page",
     "today-after-carousel",
+    "today-after-film",
     "banner",
 ];
 
@@ -116,13 +117,26 @@ pub fn rec(root: &Path) -> Result<(), String> {
     let release = crate::arm_release(root);
     let dir = emu_dir(root)?;
     let loader = dir.join("rp-loader.bin");
-    let bin = dir.join("rp-today.bin");
+    // (the chip's film half is stood in for: the emulator hasn't it)
+    let bin = variant_image(root, "rp-today", ("RP_TODAY_FILM_TWIN", "1"))?;
     crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
-    crate::sdkit::raw_binary(&release.join("rp-today"), &bin)?;
     let payload = std::fs::read(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
     let sd = scratch(root, "rec-card.img")?;
     std::fs::write(&sd, super::apps::card(&release, CARD_BYTES)?.0.0)
         .map_err(|e| format!("{}: {e}", sd.display()))?;
+    for (krate, stem) in [
+        ("rp-film-program", crate::usb::FILMS),
+        ("rp-decode", crate::usb::DECODERS),
+    ] {
+        let pe = release.join(format!("{krate}.pe"));
+        let bytes = std::fs::read(&pe).map_err(|e| format!("{}: {e}", pe.display()))?;
+        for (part, data) in super::apps::card_parts(stem, &bytes) {
+            super::loader::card_put(&sd, &part, &data, "rec")?;
+        }
+    }
+    for (path, data) in &films()? {
+        super::loader::card_put(&sd, path, data, "rec")?;
+    }
     let hands = super::apps::Hands {
         root,
         wsl: matches!(emulator(root)?, Emulator::Wsl),
@@ -205,6 +219,9 @@ pub fn rec(root: &Path) -> Result<(), String> {
         shot("carousel-page")?;
         hands.play(&mut qmp, &[Input::Key(Key::Home)])?;
         shot("today-after-carousel")?;
+        play_a_film(&hands, &mut qmp)?;
+        // The screens after a film come out of the replay as before it.
+        shot("today-after-film")?;
         // STOP from the shade, the banner, OK.
         hands.play(&mut qmp, &tap(rp_shell::shade::BAR))?;
         hands.hold(1000)?;
@@ -258,7 +275,177 @@ pub fn rec(root: &Path) -> Result<(), String> {
     std::fs::create_dir_all(&kept).map_err(|e| format!("{}: {e}", kept.display()))?;
     let copy = kept.join("emu-rec.rpcap");
     std::fs::write(&copy, file).map_err(|e| format!("{}: {e}", copy.display()))?;
+    film_events(file)?;
     compare(root, name, file, &shots.borrow())
+}
+
+/// The films on the card: 24 s of ffmpeg's test pattern, and 7 s of Windows
+/// Media 9 or a film of the PC's (`RP_REC_FILM`, its path), the one played.
+fn films() -> Result<[(&'static str, Vec<u8>); 2], String> {
+    let (name, film) = match std::env::var_os("RP_REC_FILM") {
+        None => ("Echo nine.wmv", super::videos::WMV.to_vec()),
+        Some(p) => {
+            let p = Path::new(&p);
+            let film = std::fs::read(p).map_err(|e| format!("rec: {}: {e}", p.display()))?;
+            match p.extension().and_then(|e| e.to_str()) {
+                Some("wmv") => ("Echo.wmv", film),
+                Some("avi") => ("Echo.avi", film),
+                Some("mkv") => ("Echo.mkv", film),
+                Some("mp4") => ("Echo.mp4", film),
+                _ => return Err(format!("rec: {}: a .wmv, .avi, .mkv or .mp4", p.display())),
+            }
+        }
+    };
+    Ok([
+        ("Films/Alpha pattern.avi", super::videos::LONG.to_vec()),
+        (name, film),
+    ])
+}
+
+/// A film while the screen is recorded: opened, held up, played on, sought,
+/// shown full and back, left by Home.
+fn play_a_film(hands: &super::apps::Hands<'_>, qmp: &mut crate::screen::Qmp) -> Result<(), String> {
+    use rp_app_videos::{BAR, ROW, VIEW, bar, bar::Key as BarKey};
+    use rp_draw::Rect;
+    let on_bar = |k: BarKey| {
+        let r = bar::PAGE.rect(k);
+        Rect::new(BAR.x + r.x, BAR.y + r.y, r.w, r.h)
+    };
+    // The nth `line` of the log, up to 60 s.
+    let logged = |line: &str, n: usize| -> Result<(), String> {
+        for _ in 0..60 {
+            if super::game::ram_log(hands.root, hands.wsl)?
+                .matches(line)
+                .count()
+                >= n
+            {
+                return Ok(());
+            }
+            hands.hold(1000)?;
+        }
+        Err(format!("rec: {n} of \"{line}\" never came in the log"))
+    };
+    let count = |line: &str| -> Result<usize, String> {
+        Ok(super::game::ram_log(hands.root, hands.wsl)?
+            .matches(line)
+            .count())
+    };
+    const PICTURE: &str = "films: the picture at";
+    hands.play(qmp, &tap(rp_shell::START))?;
+    hands.play(qmp, &tap(Shell::menu_entry(Shell::menu_row("Videos"))))?;
+    hands.hold(6000)?;
+    hands.play(qmp, &tap(Rect::new(VIEW.x, VIEW.y, VIEW.w, ROW)))?;
+    hands.hold(4000)?;
+    // Held up, and on.
+    hands.play(qmp, &tap(on_bar(BarKey::Go)))?;
+    hands.hold(1500)?;
+    hands.play(qmp, &tap(on_bar(BarKey::Go)))?;
+    // A jump back along the bar.
+    let seek = on_bar(BarKey::Seek);
+    let n = count(PICTURE)?;
+    hands.play(qmp, &tap(Rect::new(seek.x + seek.w / 8, seek.y + 8, 2, 2)))?;
+    logged(PICTURE, n + 1)?;
+    hands.play(qmp, &tap(on_bar(BarKey::Whole)))?;
+    logged("films: full screen up", 1)?;
+    hands.hold(2500)?;
+    hands.press_key(qmp, "f4")?;
+    hands.hold(1500)?;
+    hands.play(qmp, &[Input::Key(Key::Home)])
+}
+
+/// The recording says which film played, and what became of it: every step
+/// of [`play_a_film`], in its order, naming a film of the card by its path
+/// and size (`event::FILM`: 18 bytes, then the path).
+fn film_events(file: &[u8]) -> Result<(), String> {
+    const FILM: u8 = 26;
+    const HEAD: usize = 18;
+    let (closed, playing, paused, whole) = (0u8, 1u8, 2u8, 1u8);
+    let films = films()?;
+    let mut p =
+        rp_capture::player::Player::new(file).map_err(|e| format!("rec: the recording: {e:?}"))?;
+    let mut seen: Vec<(u64, u8, u8, u32, u16)> = Vec::new();
+    while let Ok(Some(i)) = p.read() {
+        let rp_capture::player::Item::Event {
+            kind: FILM,
+            data,
+            t,
+        } = i
+        else {
+            continue;
+        };
+        let Some((head, path)) = data.split_at_checked(HEAD) else {
+            return Err(format!("rec: a film event of {} bytes", data.len()));
+        };
+        let word =
+            |at: usize| u32::from_le_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
+        let half = |at: usize| u16::from_le_bytes([head[at], head[at + 1]]);
+        let path = String::from_utf8_lossy(path).into_owned();
+        eprintln!(
+            "    rec: {t} ms: film state {} flags {} at {},{} {} x {}, {} ms in, {} bytes, {path:?}",
+            head[0],
+            head[1],
+            half(2),
+            half(4),
+            half(6),
+            half(8),
+            word(10),
+            word(14)
+        );
+        if head[0] != closed {
+            let known = films.iter().any(|(name, data)| {
+                path.trim_start_matches(['/', '\\']).replace('\\', "/") == *name
+                    && usize::try_from(word(14)) == Ok(data.len())
+            });
+            if !known {
+                return Err(format!(
+                    "rec: no film of the card: {path:?}, {} bytes",
+                    word(14)
+                ));
+            }
+        }
+        seen.push((t, head[0], head[1], word(10), half(6)));
+    }
+    // Each step after the one before it.
+    let mut from = 0;
+    // (state and flags, a jump back, its width on the panel)
+    type Is<'a> = &'a dyn Fn((u8, u8), bool, u16) -> bool;
+    let steps: [(&str, Is<'_>); 7] = [
+        ("plays", &|e, _, w| e == (playing, 0) && w > 0),
+        ("is held up", &|e, _, w| e == (paused, 0) && w > 0),
+        ("plays on", &|e, _, _| e == (playing, 0)),
+        ("jumps back", &|(state, _), back, _| state != closed && back),
+        ("is full", &|(state, flags), _, w| {
+            state != closed && flags & whole != 0 && w > 0
+        }),
+        ("is on the page again", &|(state, flags), _, w| {
+            state != closed && flags & whole == 0 && w > 0
+        }),
+        // (Home puts it away: it plays on, heard)
+        ("is off the screen after Home", &|(state, _), _, w| {
+            state == closed || w == 0
+        }),
+    ];
+    for (what, is) in steps {
+        let next = (from..seen.len()).find(|&k| {
+            let (t, state, flags, ms, wide) = seen[k];
+            // (its place in time runs on by itself while it plays)
+            let back = k > 0 && {
+                let (t0, before, _, ms0, _) = seen[k - 1];
+                let on = if before == playing { t - t0 } else { 0 };
+                u64::from(ms) + 500 < u64::from(ms0) + on
+            };
+            is((state, flags & whole), back, wide)
+        });
+        let Some(k) = next else {
+            return Err(format!("rec: no event where the film {what}: {seen:?}"));
+        };
+        from = k + 1;
+    }
+    // A change is an event, not every frame.
+    if seen.len() > 60 {
+        return Err(format!("rec: {} events for one short film", seen.len()));
+    }
+    Ok(())
 }
 
 /// `file` (the recording `name`) replayed, each of `shots` matched to the
@@ -293,6 +480,16 @@ pub(super) fn compare(
 ) -> Result<(), String> {
     // `RP_REC_DUMP=1`: every screen the replay shows written with its time
     // (target/emulator/rec-dump/<ms>-<n>.ppm), to see what it drew.
+    // `RP_REC_WINDOWS=from-to,...` (ms of the recording): those times only
+    // (a long recording whole is gigabytes).
+    let windows: Vec<(u64, u64)> = std::env::var("RP_REC_WINDOWS")
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|w| {
+            let (a, b) = w.split_once('-')?;
+            Some((a.parse().ok()?, b.parse().ok()?))
+        })
+        .collect();
     let dump = (std::env::var_os("RP_REC_DUMP").is_some()
         || DUMP.load(std::sync::atomic::Ordering::Relaxed))
     .then(|| {
@@ -307,7 +504,8 @@ pub(super) fn compare(
         None,
         rp_legacysync::capture::new_pics(),
         &mut |t, s| {
-            if let Some(dir) = &dump {
+            let wanted = windows.is_empty() || windows.iter().any(|&(a, b)| (a..=b).contains(&t));
+            if let Some(dir) = dump.as_ref().filter(|_| wanted) {
                 let mut ppm = format!("P6\n{} {}\n255\n", rp_today::W, rp_today::H).into_bytes();
                 ppm.extend_from_slice(&s);
                 let _ = std::fs::write(dir.join(format!("{t:06}-{:03}.ppm", played.len())), ppm);

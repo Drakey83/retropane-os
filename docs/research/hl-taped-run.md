@@ -764,3 +764,79 @@ Ruled out: the deeper entry-floor search (changed no route). The emulator's
 chunk 1 left a corrupt tape (the run's time limit stopped the game mid
 segment); a program's end now closes its open files, and chunk 2's card
 checked clean with `cargo xtask card-check`.
+
+## 2026-12-23 night: a real inventory, the map's own level changes
+
+The bot gave itself the suit and every weapon at each map's start
+(`give item_suit`, `impulse 101`). That isn't a player's game: Barney's
+airlock in c1a0d waits for the suit to be picked up, which can't happen
+while it's worn, and the HUD the X51v draws wasn't a real run's. Now
+the user starts with nothing (god mode kept) and picks up what the
+route passes.
+
+A forced level change used the console's `changelevel`, which loads the
+next map new and drops the inventory. Now it goes through the map's own
+trigger: the user is stood inside it (the place found standing, ducked
+or mid-air, from its bottom, middle and top), or a named one is fired
+with `ent_fire <n> use` with the user inside its landmark's transition
+volume, which HL requires. Of several triggers to the same map, the one
+nearest the route's end is tried first (c1a4b's three doors to c1a4i).
+
+| Run (PC, from c0a0) | Maps | Put-ons a map | Suit kept to |
+|---|---|---|---|
+| pc11 | 74 | 3.6 | c1a4b |
+| pc13 | 41 | 3.3 | c1a4b |
+| pc14 | 49 | 3.2 | c1a4f (then a loop in c1a4's hub) |
+| pc15 | 76 | 3.9 | c2a4e (weapons taken at c2a3e, as the game does) |
+| pc16 | 62 | 3.1 | c2a2g (stopped for the next fixes) |
+
+Fixed on the way, each from a run's log: breakables hit at the part in
+reach, with the button held and the crowbar taken out (14 of 68 whole,
+then 2); ladders no longer "reached" mid-climb; things that spin or
+carry in place aren't rides (c2a4e's machinery, 240 s waits until the
+30-minute progress watchdog ended pc15); in water the route moves on to
+the furthest point the user can see (c2a4b's current); a lift rising
+under the user that the route doesn't ride is jumped off; fights take
+the best weapon that can fire (HL's own CanDeploy decides); a point
+overhead is approached facing where the route goes on (c1a2's vent
+climb).
+
+Open: falls off the route (28 in pc16; c1a1d's first ladder top still
+drops the user), walls (47 put-ons after).
+
+### The runner's own play, not the bot's steering (2026-12-24 morning)
+
+Rule 0.
+
+What others do (findings):
+
+- Movement servers' replay bots (KZ, bhop, surf; e.g.
+  [1ci/replay-bots](https://github.com/1ci/replay-bots)) record a
+  player's run every frame and play it on a bot, and "teleport using
+  position if replay goes out of sync".
+- Half-Life's TAS tools ([bxt-rs](https://github.com/YaLTeR/bxt-rs))
+  replay inputs open loop at a fixed frame time and say themselves that
+  "longer recordings, especially ones that depend on the RNG, will
+  eventually desync".
+- Valve's benchmark is `timedemo`, a demo's playback; Valve's wiki warns it
+  "may not reflect actual in-game performance" (the game's logic isn't run).
+
+What the demos hold (measured, scratch reader of the 90-file pack): 250
+frames a second (4 ms each), every frame the runner's place, speed, aim,
+buttons and keys (forward/side 400s: a keyboard). 80 of the game's maps
+have a visit; a map's visits are joined into tracks (a segment that
+starts on an earlier one's track is its reload: the earlier is cut there).
+
+Ours: the runner's track steers Gordon with the loop closed. Each frame
+the runner's frame nearest the user (0.5 s back to 3 s ahead of the
+last) is found, and the user is given the velocity that puts the user
+on the runner's place 0.15 s ahead, looking where the runner looked,
+with the runner's ducks and shots held and the jumps and uses pressed
+when Gordon reaches the place the runner made them. A drift is steered
+out every frame, never added up, so a teleport is not the method. Where
+the world differs (a floor the runner stood on not there yet: wait at
+the edge; 96 units off or 4 s with no way along: the route has the user
+for 4 s, then the track is looked for again). Why it beats both: the
+replay bots' teleport is the put-on we are getting rid of, and
+open-loop inputs drift by design; a human's whole play, steered, is
+neither.

@@ -300,6 +300,18 @@ impl Keys {
         Self::default()
     }
 
+    /// What was held at the last report, for [`crate::read_held`].
+    #[must_use]
+    pub const fn last(&self) -> &State {
+        &self.last
+    }
+
+    /// A controller's report held here too: its own actions come from its
+    /// map, not from [`Self::report`].
+    pub const fn hold(&mut self, now: &State) {
+        self.last = *now;
+    }
+
     /// The lights to send the keyboard now (its output report).
     #[must_use]
     pub fn leds(&self) -> u8 {

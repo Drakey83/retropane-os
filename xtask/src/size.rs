@@ -35,6 +35,9 @@ pub fn on_device(image: &str) -> Option<OnDevice> {
     BUDGETS.iter().find(|b| b.image == image).map(|b| b.device)
 }
 
+/// What old programs' support may take while one runs (ADR-0043).
+pub const OLD_PROGRAMS: u64 = 512 * 1024;
+
 /// Current budgets.
 ///
 /// Rules (ADR-0005 rule 7). **OS components** (what ships on the device,
@@ -95,8 +98,8 @@ pub const BUDGETS: &[Budget] = &[
         // (R88, R78 item 3: `rp-mbx3d- render` whole, its frames into a stand-in bus); 96.6 KiB measured, +~8%. Ratcheted 104 -> 106 KiB on 2026-12-04 (test image): the 3D renderer's perspective quads and row-order textures (SPB-3a, the carousel: `Paint::Projected`, `Texture::rows_at`, the
         // modulate word for tinted opaque textures; Claude's call); 107,648 B measured. 106 -> 107 KiB on 2026-12-13 (test image, R761): every crash report flushed to the cards before its box, so a crash that goes on to hang keeps its report; 109,268 B measured. 107 -> 109 KiB on 2026-12-15
         // (test image, R813): the 1 KiB table that blends a list's see-through pixels without a divide (rp_gfx:layer), and fill_over's runs; 110,988 B measured. 109 -> 110 KiB on 2026-12-16 (test image, R817; Claude's call): the region array written by the tiles that changed alone, each
-        // tile's list kept (2,400 B of RAM); 112,212 B measured.
-        max_load: 110 * 1024,
+        // tile's list kept (2,400 B of RAM); 112,212 B measured. +1 KiB on 2026-12-26 (test image): every start clears an FIQ left waiting and a stray one is named in the report (~230 B).
+        max_load: 111 * 1024,
         // Zeroed RAM ratcheted to 32 KiB on 2026-10-22 (test image): LZ4's
         // table kept in static memory as the kernel keeps it (8 KiB, ADR-0001
         // "Why, and what was fixed"); 27.7 KiB measured, +~15%.
@@ -232,19 +235,22 @@ pub const BUDGETS: &[Budget] = &[
     // more refusals). 3,428 B measured + ~10%. Raised 3776 -> 4416 B on
     // 2026-12-11 (test image, ratcheted freely): no code of its own
     // changed; its shared crates at opt-level "z" (R690); 4,012 B
-    // measured + ~10%.
+    // measured + ~10%. Raised 4416 -> 5056 B on 2026-12-28 (test image):
+    // 4,576 B measured + ~10%.
     Budget {
         image: "rp-game-probe",
-        max_load: 4416,
+        max_load: 5056,
         max_zero: 256,
         device: OnDevice::NeverReturns,
     },
     // The Windows Mobile personality (ADR-0043), a file on storage read
-    // only when an old program starts, never part of the OS image. A
-    // first budget, set from what it measures.
+    // only when an old program starts, never part of the OS image. 512 KiB
+    // with what it zeroes (the decision of 2026-12-28; 128 before 3D,
+    // sound and a program's recording were in it), held only while an old
+    // program runs: `emu-game --ce` compares the free memory after.
     Budget {
         image: "rp-ce",
-        max_load: 64 * 1024,
+        max_load: OLD_PROGRAMS - 4096,
         max_zero: 4096,
         device: OnDevice::NeverReturns,
     },
@@ -361,13 +367,16 @@ pub const BUDGETS: &[Budget] = &[
     // 74); 22.2 KiB measured, +~10%.
     Budget {
         image: "rp-usb",
-        // Ratcheted 25 -> 34 KiB on 2026-10-21 (test image): quality
-        // audit C38, every crash through rp-image (the card-log line, the
-        // crash box, the fault's word and SPSR). 30.2 KiB measured, +~10%.
-        // 34 -> 36 KiB on 2026-12-07 (test image): it presents itself by
-        // the host controller's SE0 unplug, as the loader does (R572; GPIO2
-        // does nothing on the X51v), 34,860 B measured.
-        max_load: 36 * 1024,
+        // Ratcheted 25 -> 34 KiB on 2026-10-21 (test image): quality audit
+        // C38, every crash through rp-image (the card-log line, the crash
+        // box, the fault's word and SPSR). 30.2 KiB measured, +~10%. 34 ->
+        // 36 KiB on 2026-12-07 (test image): it presents itself by the host
+        // controller's SE0 unplug, as the loader does (R572; GPIO2 does
+        // nothing on the X51v), 34,860 B measured. 36 -> 37 KiB on
+        // 2026-12-28 (test image; Claude's call): the running OS's own
+        // product id and the device side it shares with the cards on the PC
+        // (finding 25), 36,868 B measured, 4 over.
+        max_load: 37 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::NeverReturns,
     },
@@ -1399,8 +1408,16 @@ pub const BUDGETS: &[Budget] = &[
         // 2026-12-19 (test image; Claude's call): the renderer draws a renewed picture's newest version
         // (R906, Notes' ink blinking); 244,880 B measured. 242 KiB on 2026-12-25 (test image): letters
         // past ASCII in both renderers (R1128, `Font::more`) met kit 20's code (246,512 B measured),
-        // then kit 21's corners (R1172); 247,472 B measured.
-        max_load: 242 * 1024,
+        // then kit 21's corners (R1172); 247,472 B measured. 243 KiB on 2026-12-26 (test image;
+        // Claude's call): the 2D renderer's changed areas a few pixels apart drawn as one (`join`,
+        // R1183); 248,528 B measured. 243 KiB on 2026-12-26 (test image; Claude's call): the 2700G's
+        // pool filled from both ends (R1185); 248,232 B measured. 243 KiB on 2026-12-26 (test image;
+        // Claude's call): nothing is drawn under a solid 16-bit picture (edb2f5485); 248,348 B
+        // measured, 540 over. 244 KiB on 2026-12-26 (test image; Claude's call): the three met in kit
+        // 22's join. 246 KiB on 2026-12-26 (test image; Claude's call): 249,832 B measured with kit
+        // 22's join, 24 short of the limit. 246 to 250 KB, 2026-12-28: 188 bytes over with the next
+        // kit's code (a test image).
+        max_load: 250 * 1024,
         // RAM 58 -> 59 KiB on 2026-12-15 (test image; the same call):
         // K9's copy waits and their window in the service; 59,400 B.
         // 62 KiB on 2026-12-16 (test image; the same call): where a list
@@ -1574,7 +1591,9 @@ pub const BUDGETS: &[Budget] = &[
     // (2026-10-25), + ~10%.
     Budget {
         image: "rp-tabench",
-        max_load: 61 * 1024,
+        // 62 KiB on 2026-12-28 (test image; Claude's call): the shared start and
+        // card code joined from the drivers' branch; 62,680 B measured.
+        max_load: 62 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -1691,7 +1710,8 @@ pub const BUDGETS: &[Budget] = &[
         // rewrite cost, the CFA erase commands, the rewrite cost by size
         // (R28); 150.9 KiB measured.
         max_load: 164 * 1024,
-        max_zero: 20 * 1024,
+        // +2 KiB on 2026-12-28 (test image): its stack, over the 75% rule.
+        max_zero: 22 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (ADR-0025 S0-S2): the MVED1 video decoder's clock, reset
@@ -1752,8 +1772,11 @@ pub const BUDGETS: &[Budget] = &[
         // flushed to the cards before its box, so a crash that goes on to
         // hang keeps its report; 36,840 B measured. 37 KiB on 2026-12-15
         // (Claude's call): the alarm that is always ahead of the counter
-        // (`OsTimer::alarm_surely`, the loop's hang).
-        max_load: 37 * 1024,
+        // (`OsTimer::alarm_surely`, the loop's hang). 38 KiB on 2026-12-28
+        // (Claude's call, a test image): 4 bytes were left, and the shared
+        // USB, card and start code joined from the drivers' branch added
+        // 64; 37,948 B measured.
+        max_load: 38 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -1795,7 +1818,25 @@ pub const BUDGETS: &[Budget] = &[
         // 28 -> 29 KiB on 2026-12-13 (test image, R761): every crash
         // report flushed to the cards before its box, so a crash that
         // goes on to hang keeps its report; 29,104 B measured.
-        max_load: 29 * 1024,
+        // +1 KiB on 2026-12-26 (test image): every start clears an FIQ left
+        // waiting and a stray one is named in the report (~230 B).
+        max_load: 30 * 1024,
+        max_zero: 20 * 1024,
+        device: OnDevice::Returns,
+    },
+    // R740 (2026-12-26): one board bit changed and put back, a test image
+    // (35,332 bytes: 0.8 KB of it the way back from a fault in the change,
+    // 1.3 KB the card's lines low before its power goes).
+    Budget {
+        image: "rp-boardbit",
+        max_load: 36 * 1024,
+        max_zero: 20 * 1024,
+        device: OnDevice::Returns,
+    },
+    // R740 (2026-12-26): three registers read as found, a test image.
+    Budget {
+        image: "rp-asfound",
+        max_load: 27 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -1810,7 +1851,9 @@ pub const BUDGETS: &[Budget] = &[
         // 26 -> 27 KiB on 2026-12-13 (test image, R761): every crash
         // report flushed to the cards before its box, so a crash that
         // goes on to hang keeps its report; 26,924 B measured.
-        max_load: 27 * 1024,
+        // +1 KiB on 2026-12-26 (test image): every start clears an FIQ left
+        // waiting and a stray one is named in the report (~230 B).
+        max_load: 28 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -1848,7 +1891,9 @@ pub const BUDGETS: &[Budget] = &[
     // first build: measured, +~10%.
     Budget {
         image: "rp-wifiprobe",
-        max_load: 29 * 1024,
+        // +1 KiB on 2026-12-26 (test image): every start clears an FIQ left
+        // waiting and a stray one is named in the report (~230 B).
+        max_load: 30 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -1876,7 +1921,9 @@ pub const BUDGETS: &[Budget] = &[
         // goes on to hang keeps its report; 91,292 B measured.
         // +2 KiB on 2026-12-16: the radio's bring-up a step at a time
         // (R805), shared with the OS.
-        max_load: 92 * 1024,
+        // +1 KiB on 2026-12-26 (test image): every start clears an FIQ left
+        // waiting and a stray one is named in the report (~230 B).
+        max_load: 93 * 1024,
         // 24 KiB on 2026-12-10 (test image): its stack 16 -> 20 KiB, TI's
         // script read under the bring-up (the stack rule); 24,480 B. 26 KiB
         // on 2026-12-11 (M7a): the two 512-byte send buffers; 25,560 B.
@@ -1884,7 +1931,8 @@ pub const BUDGETS: &[Budget] = &[
         // buffers; 26,656 B measured.
         // +2 KiB on 2026-12-12 (R743): the radio's send buffers are two of
         // 2,112 B (everything queued leaves as one transfer), 2,112 B more.
-        max_zero: 29 * 1024,
+        // +2 KiB on 2026-12-28 (test image): its stack, over the 75% rule.
+        max_zero: 31 * 1024,
         device: OnDevice::Returns,
     },
     // Bluetooth's keyboard step (ADR-0033 P-S3): rp-btstart's set-up
@@ -1918,8 +1966,12 @@ pub const BUDGETS: &[Budget] = &[
         // 2026-12-25 (test image; the ruling: the device lists inside the
         // OS, never on the card): the controllers' and Bluetooth quirks'
         // lists, 8,727 B, are part of the image now, the card's streaming
-        // reader gone; 217,848 B measured.
-        max_load: 216 * 1024,
+        // reader gone; 217,848 B measured. 217 KiB on 2026-12-27 (test
+        // image; Claude's call): the SD card's driver sends a run its DMA
+        // failed at once more without it, shared with the OS; 221,332 B
+        // measured. 218 KiB on 2026-12-28 (test image; Claude's call): as
+        // rp-tabench; 222,376 B measured.
+        max_load: 218 * 1024,
         // 27 KiB on 2026-12-11 (test image, R731): the six DMA send
         // buffers; 26,708 B measured.
         // +2 KiB on 2026-12-12 (R743): the radio's send buffers are two of
@@ -2109,7 +2161,11 @@ pub const BUDGETS: &[Budget] = &[
         // Ratcheted 41 -> 46 KiB on 2026-10-21 (test image): quality
         // audit C38, every crash through rp-image (the card-log line, the
         // crash box, the fault's word and SPSR). 41.1 KiB measured, +~10%.
-        max_load: 46 * 1024,
+        // Ratcheted 46 -> 50 KiB on 2026-12-26 (test image): the check that
+        // raises the core's voltage before a faster clock or a sound or
+        // card device (ADR-0031, R659), in every image. 47,124 B measured
+        // (16 B were left before it), +~9%.
+        max_load: 50 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -2129,7 +2185,9 @@ pub const BUDGETS: &[Budget] = &[
         // 54 -> 56 KiB on 2026-12-16 (test image, R801): the codec brought
         // up in steps; 55,284 B measured, 12 B under the old line.
         max_load: 56 * 1024,
-        max_zero: 20 * 1024,
+        // +1 KiB on 2026-12-26 (test image): every start clears an FIQ left
+        // waiting and a stray one is named in the report (~230 B).
+        max_zero: 21 * 1024,
         device: OnDevice::Returns,
     },
     // Test image: audio service step S2 (ADR-0032), the mixer through
@@ -2148,7 +2206,10 @@ pub const BUDGETS: &[Budget] = &[
         // goes on to hang keeps its report; 102,568 B measured.
         // 101 -> 104 KiB on 2026-12-16 (test image, R801): the codec brought
         // up in steps; 105,536 B measured.
-        max_load: 104 * 1024,
+        // 104 -> 114 KiB on 2026-12-26 (test image, R1330): the audio
+        // service's headphone and wide-sound paths from the drivers' branch;
+        // 106,560 B measured, +~7%.
+        max_load: 114 * 1024,
         // 20 -> 21 KiB on 2026-12-25 (test image, R847: one shared path
         // for every lock, as rp-refresh); 20,488 B measured.
         max_zero: 21 * 1024,
@@ -2158,10 +2219,12 @@ pub const BUDGETS: &[Budget] = &[
     // (`RP_FILM` packs them in). Set at its first build on 2026-12-25:
     // 81.9 KiB loaded, +~10%; 237.0 KiB zeroed (AAC's decoder and arena,
     // MP3's and the film's decoder, all made in place), +~8%.
+    // 280 KiB zeroed from 256 (2026-12-27): Windows Media's decoders beside
+    // them (B5, B6): 264.6 KiB.
     Budget {
         image: "rp-film",
         max_load: 90 * 1024,
-        max_zero: 256 * 1024,
+        max_zero: 280 * 1024,
         device: OnDevice::Returns,
     },
     // Test image: display calibration C1 (docs/design/display-calibration.md),
@@ -2261,15 +2324,36 @@ pub const BUDGETS: &[Budget] = &[
     // R1111 (2026-12-25): the film engine as its own program, its ring
     // (384 KB), the decoder's 60 KB of tables and the mail in its `.bss`.
     // Never started by the loader.
+    // 176 KiB from 128 (2026-12-27): Windows Media Video 7 and 8, MP42 and
+    // MP43 (ADR-0042 B5), 42,552 B after making them small (54,684 at first):
+    // 172,888 B measured.
+    // 248 KiB from 176 (2026-12-27): Windows Media Video 9 (B6), 76 KB of
+    // which 7 are tables, the pixel loops alone built for speed (92 KB
+    // before); its decoder's 18 KB of state zeroed. Its pictures take none.
+    // 276 KiB from 248 the same day: what the chip can't draw of Windows
+    // Media 7 and 8 (B7), 27.8 KB; 276,480 B measured.
+    // 324 KiB from 276 the same day: H.263, Flash's kind and QuickTime's and
+    // the WAV format's old sounds (B8) 7.3 KB, Motion JPEG (B9) 13, MKV and
+    // FLV files (B10) 31, their readers and the join; 328,680 B measured.
+    // Zeroed 496 from 488: Motion JPEG's tables and a unit's words, 11.5 KB.
+    // Zeroed 560 from 496 the same day (B11): the ring is 448 KB, 48 of it a
+    // Windows Media film's sound alone, which the pictures had kept from
+    // being read; RAM taken only while Videos is open.
     Budget {
         image: "rp-film-program",
-        max_load: 128 * 1024,
-        max_zero: 480 * 1024,
+        max_load: 332 * 1024,
+        max_zero: 560 * 1024,
         device: OnDevice::NeverReturns,
     },
+    // R1111 (2026-12-25, kit 20's size a yardstick, not a wall): Windows
+    // Media Audio 1 and 2 (29,424 B loaded, a third of it tables; 656 B of
+    // state, its work in the block the others share): 328 KiB, 3.8 KB spare.
+    // 2026-12-27 (ADR-0042 B11, B12): Windows Media Audio Professional and
+    // Lossless, which the X51v's own player takes, for 26.5 KB of the two
+    // together, no memory of their own: 358,504 B measured, 352 KiB.
     Budget {
         image: "rp-decode",
-        max_load: 296 * 1024,
+        max_load: 352 * 1024,
         max_zero: 264 * 1024,
         device: OnDevice::NeverReturns,
     },
@@ -2512,7 +2596,7 @@ fn measure_as(elf: &[u8], packed: bool) -> Result<Sizes, String> {
 /// (the no-float rule: the PXA270 has no FPU, so a float operation costs
 /// tens to over a hundred cycles; hot code uses fixed point, and floats
 /// the 3D core consumes are built from integers or folded at compile
-/// time). Empty: no image needs one (checked 2026-10-15).
+/// time).
 const FLOAT_ALLOWED: &[(&str, &str)] = &[
     (
         "rp-port-runner",
@@ -2523,6 +2607,32 @@ const FLOAT_ALLOWED: &[(&str, &str)] = &[
         "the carousel's ring (rp-ring, SPB-3e) is the f32 geometry runs CR1-CR4 timed on the X51v, bit for bit with the 3D core's model: a few hundred float operations a frame while it moves (~0.2 ms), none at rest; its fixed-point form is quality audit C108",
     ),
 ];
+
+/// Images where only the named functions may use floats: the image, a part of
+/// each such function's name, and the reason. A float anywhere else in the
+/// image is still refused, which `FLOAT_ALLOWED` can't do. The image must be
+/// linked with `--emit-relocs` ([`crate::callers`]).
+const FLOAT_CALLERS: &[(&str, &[&str], &str)] = &[(
+    "rp-ce",
+    &[
+        "compiler_builtins",
+        "rp_hal_ce6floats",
+        "rp_hal_ce7numbers5split",
+        "rp_ce_load3sys3crt",
+        "rp_ce_load3sys4scan",
+        "ldexp",
+        "floor",
+    ],
+    "an old program's own floats: its compiler's helpers and coredll's (sqrtf, fmod, sscanf's %f), asked for by name (ADR-0043); our drawing, 3D and sound for it are fixed point",
+)];
+
+/// The functions among `callers` that `image` may not use floats in; `None`
+/// when the image has no list of its own.
+fn stray_floats(image: &str, callers: &[String]) -> Option<Vec<String>> {
+    let (_, may, _) = FLOAT_CALLERS.iter().find(|(i, ..)| *i == image)?;
+    let stray = |c: &&String| !may.iter().any(|m| c.contains(m));
+    Some(callers.iter().filter(stray).cloned().collect())
+}
 
 /// Whether `name` is a software floating-point helper (EABI or
 /// compiler-rt names) or float formatting (`core::fmt` printing an `f32`
@@ -2616,6 +2726,10 @@ pub fn check(release_dir: &Path, images: &[&str]) -> Result<(), String> {
         };
         if b.image == "rp-today" {
             crate::builds::keep(&crate::workspace_root(), &path);
+            if let Err(e) = crate::builds::one_file_system(&path) {
+                eprintln!("    {}: {e}", b.image);
+                over.push(b.image);
+            }
         }
         eprintln!(
             "    {}: {} B loaded (budget {}), {} B zeroed RAM (budget {})",
@@ -2680,7 +2794,21 @@ pub fn check(release_dir: &Path, images: &[&str]) -> Result<(), String> {
                 b.image
             );
         }
-        let floats = float_helpers(&elf)?;
+        let floats = match stray_floats(b.image, &[]) {
+            Some(_) => {
+                let from = crate::callers::callers(&elf, is_float_helper)?;
+                let stray = stray_floats(b.image, &from).unwrap_or_default();
+                if !stray.is_empty() {
+                    return Err(format!(
+                        "{} uses floats outside the functions that may ({}): the PXA270 has no FPU. Use fixed point there, or add the function to FLOAT_CALLERS with a reason",
+                        b.image,
+                        stray.join(", ")
+                    ));
+                }
+                Vec::new()
+            }
+            None => float_helpers(&elf)?,
+        };
         if !floats.is_empty() && FLOAT_ALLOWED.iter().all(|(i, _)| *i != b.image) {
             return Err(format!(
                 "{} links software floating point ({}): the PXA270 has no FPU. Use fixed point, or fold it at compile time, or add the image to FLOAT_ALLOWED with a reason",
@@ -2739,6 +2867,7 @@ pub fn check_variant(elf_path: &Path, image: &str) -> Result<(), String> {
     // the two had drifted apart, and a check's variant 5.5 KB over the OS
     // failed here while `check` passed it, 2026-12-17)
     let steps = if record != 0 { 8 * 1024 } else { 0 };
+    // Some builds are nearly programs of their own.
     // The films' builds carry two small ones, and what plays them: the
     // decoder bench its 60 KB of state; `rp-film` the engine and the three
     // decoders with their tables, which its build without films leaves
@@ -2750,6 +2879,10 @@ pub fn check_variant(elf_path: &Path, image: &str) -> Result<(), String> {
             // ideal one, 242,896 B measured.
             Some("rp_mved_s10") => Some((64 * 1024, 168 * 1024)),
             Some("rp_film") => Some((record, 376 * 1024)),
+            // `rp-usb` answering the PC's file orders (R1151): the SD
+            // driver and the card's file systems, FAT and exFAT, with their
+            // writers; 98,856 B measured, +~8%, `rp-usb` itself unchanged.
+            Some("rp_usb_link") => Some((record, 68 * 1024)),
             _ => None,
         });
     let (record, steps) = films.unwrap_or((record, steps));
@@ -2933,6 +3066,16 @@ mod tests {
         d[sym_off..str_off].copy_from_slice(&symtab);
         d.extend_from_slice(&strtab);
         d
+    }
+
+    #[test]
+    fn a_float_outside_the_named_functions_is_refused() {
+        let from = |n: &[&str]| n.iter().map(|n| (*n).to_string()).collect::<Vec<_>>();
+        let own = from(&["_RNvNtNtCs8_10rp_ce_load3sys4scan4scan", "floorf"]);
+        assert_eq!(stray_floats("rp-ce", &own), Some(vec![]));
+        let bad = from(&["floorf", "_RNvNtNtCs8_10rp_ce_load3sys4wave3mix"]);
+        assert_eq!(stray_floats("rp-ce", &bad), Some(bad[1..].to_vec()));
+        assert_eq!(stray_floats("rp-kernel", &bad), None);
     }
 
     #[test]

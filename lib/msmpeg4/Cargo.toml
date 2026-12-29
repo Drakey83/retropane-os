@@ -1,0 +1,17 @@
+[package]
+name = "rp-msmpeg4"
+description = "Windows Media Video 7 and 8 and Microsoft's MPEG-4 versions 2 and 3, DivX 3 with it (ADR-0042 amendment B5): their pictures parsed to the macroblocks the 2700G draws"
+version.workspace = true
+edition.workspace = true
+# Its tables are FFmpeg's and it follows FFmpeg's decoder (src/lib.rs has the
+# notice), so the crate is under FFmpeg's terms, not the workspace's.
+license = "LGPL-2.1-or-later"
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rp-mpeg4 = { path = "../mpeg4" }
+rp-hal-mem = { path = "../../hal/mem" }
+
+[lints]
+workspace = true

@@ -152,6 +152,7 @@ mod win {
         ) -> i32;
         pub fn WinHttpReadData(r: H, buf: *mut c_void, len: u32, read: *mut u32) -> i32;
         pub fn WinHttpCloseHandle(h: H) -> i32;
+        pub fn WinHttpSetOption(h: H, option: u32, v: *const c_void, len: u32) -> i32;
     }
     pub struct Handle(pub H);
     impl Drop for Handle {
@@ -215,7 +216,7 @@ fn request(
     const AUTOMATIC_PROXY: u32 = 4;
     const SECURE: u32 = 0x0080_0000;
     const STATUS_AS_NUMBER: u32 = 19 | 0x2000_0000;
-    const CUSTOM_AS_NUMBER: u32 = 65 | 0x2000_0000;
+    const CUSTOM_AS_NUMBER: u32 = 65535 | 0x2000_0000;
     let open = |h: H, what: &str| {
         if h.is_null() {
             Err(format!(
@@ -320,6 +321,139 @@ fn request(
     }
 }
 
+/// The program as the dock's servers are told it: MET Norway, the US
+/// weather service, OpenStreetMap and MusicBrainz ask every program for its
+/// name and a page about it, and none is told who uses it.
+#[cfg(windows)]
+const DOCK_AGENT: &str = "RetroPaneOS-dev/0.1 (github.com/Drakey83/retropane-os)";
+
+/// A GET for the dock (R1141), on the one session kept for it: a server
+/// asked again answers on the connection it has, its answer compressed and
+/// over HTTP/2 where it can.
+///
+/// # Errors
+/// No answer, or a body past 4 MiB.
+#[cfg(windows)]
+pub fn kept(
+    (host, port, secure): (&str, u16, bool),
+    path: &str,
+    headers: &str,
+) -> Result<crate::dock::web::Got, String> {
+    use crate::capture::mp4::wide;
+    use std::sync::OnceLock;
+    use win::{H, Handle};
+    struct Session(H);
+    // SAFETY: WinHTTP's session handle may be used from any thread.
+    unsafe impl Send for Session {}
+    // SAFETY: as above.
+    unsafe impl Sync for Session {}
+    static SESSION: OnceLock<Session> = OnceLock::new();
+    const AUTOMATIC_PROXY: u32 = 4;
+    const SECURE: u32 = 0x0080_0000;
+    const STATUS_AS_NUMBER: u32 = 19 | 0x2000_0000;
+    const DECOMPRESSION: u32 = 118;
+    const PROTOCOLS: u32 = 133;
+    let no = std::ptr::null::<u16>();
+    let failed = |what: &str| format!("{host}: {what}: {}", std::io::Error::last_os_error());
+    // SAFETY: every string is NUL-ended and outlives its call; the session
+    // is kept for the program's life, the other handles checked and closed,
+    // children first; buffers are given with their own lengths.
+    unsafe {
+        let s = SESSION.get_or_init(|| {
+            let s = win::WinHttpOpen(wide(DOCK_AGENT).as_ptr(), AUTOMATIC_PROXY, no, no, 0);
+            if !s.is_null() {
+                win::WinHttpSetTimeouts(s, 6_000, 6_000, 10_000, 12_000);
+                // (an older Windows without either goes on plain)
+                for (option, v) in [(DECOMPRESSION, 3u32), (PROTOCOLS, 1u32)] {
+                    win::WinHttpSetOption(s, option, (&raw const v).cast(), 4);
+                }
+            }
+            Session(s)
+        });
+        if s.0.is_null() {
+            return Err(failed("WinHTTP"));
+        }
+        let open = |h: H, what: &str| {
+            if h.is_null() {
+                Err(failed(what))
+            } else {
+                Ok(Handle(h))
+            }
+        };
+        let c = open(
+            win::WinHttpConnect(s.0, wide(host).as_ptr(), port, 0),
+            "its name",
+        )?;
+        let r = open(
+            win::WinHttpOpenRequest(
+                c.0,
+                wide("GET").as_ptr(),
+                wide(path).as_ptr(),
+                no,
+                no,
+                std::ptr::null(),
+                if secure { SECURE } else { 0 },
+            ),
+            "the request",
+        )?;
+        let head = wide(headers);
+        if win::WinHttpSendRequest(r.0, head.as_ptr(), u32::MAX, std::ptr::null(), 0, 0, 0) == 0
+            || win::WinHttpReceiveResponse(r.0, std::ptr::null_mut()) == 0
+        {
+            return Err(failed("no answer"));
+        }
+        let (mut status, mut len) = (0u32, 4u32);
+        win::WinHttpQueryHeaders(
+            r.0,
+            STATUS_AS_NUMBER,
+            no,
+            (&raw mut status).cast(),
+            &raw mut len,
+            std::ptr::null_mut(),
+        );
+        let text = |level: u32| {
+            let mut b = [0u16; 256];
+            let mut n = (b.len() * 2) as u32;
+            let ok = win::WinHttpQueryHeaders(
+                r.0,
+                level,
+                no,
+                b.as_mut_ptr().cast(),
+                &raw mut n,
+                std::ptr::null_mut(),
+            );
+            if ok == 0 {
+                return String::new();
+            }
+            String::from_utf16_lossy(&b[..(n as usize / 2).min(b.len())])
+        };
+        let mut got = crate::dock::web::Got {
+            status,
+            modified: text(11),
+            cache: text(49),
+            expires: text(10),
+            body: Vec::new(),
+        };
+        let mut reading = Reading {
+            r: &r,
+            host,
+            status,
+            metaint: 0,
+        };
+        let mut buf = vec![0u8; 32 << 10];
+        loop {
+            let n = reading.read(&mut buf)?;
+            if n == 0 {
+                return Ok(got);
+            }
+            got.body.extend_from_slice(&buf[..n]);
+            if got.body.len() > MAX {
+                return Err(format!("{host}: an answer past 4 MiB"));
+            }
+        }
+    }
+}
+
 /// See the Windows `ask`.
 ///
 /// # Errors
@@ -356,4 +490,42 @@ pub fn stream_on(
     _: &mut dyn FnMut(Piece<'_>) -> bool,
 ) -> Result<(), String> {
     Err("the hub runs on Windows".into())
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::{Piece, stream_on};
+    use std::io::{Read, Write};
+
+    /// A station of our own on this PC, its titles 1,234 bytes apart.
+    #[test]
+    fn a_stations_title_spacing_is_read() {
+        let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = l.local_addr().unwrap().port();
+        let station = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let (mut asked, mut b) = (Vec::new(), [0; 512]);
+            while !asked.ends_with(b"\r\n\r\n") {
+                let n = s.read(&mut b).unwrap();
+                assert!(n > 0);
+                asked.extend(&b[..n]);
+            }
+            s.write_all(b"HTTP/1.0 200 OK\r\nicy-metaint: 1234\r\n\r\nsound")
+                .unwrap();
+        });
+        let mut head = None;
+        let _ = stream_on(
+            ("127.0.0.1", port, false),
+            "/",
+            "Icy-MetaData: 1\r\n",
+            &mut |p| {
+                if let Piece::Head(status, every) = p {
+                    head = Some((status, every));
+                }
+                false
+            },
+        );
+        station.join().unwrap();
+        assert_eq!(head, Some((200, 1234)));
+    }
 }

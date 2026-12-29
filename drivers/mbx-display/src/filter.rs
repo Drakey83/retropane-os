@@ -37,6 +37,42 @@ pub const ONE: i32 = 64;
 // inherited: iv-A10 C73, Linux mbxfb (drivers/video/fbdev/mbx/mbxfb.c, mbxfb_setup)
 pub const SVCTRL_MBXFB: u32 = (1 << 10) << 16 | 1 << 10;
 
+/// Where the scaler must take the first output pixel from so that a picture
+/// `src` pixels long shown `out` long lies where it should, in 1/2048 of a
+/// source pixel: under 0, before the picture's first pixel.
+///
+/// An output pixel's middle belongs at `(k + 1/2) * src / out - 1/2`. The
+/// chip takes it from `k * step + start`, rounded **down** to the eighth
+/// (read from the X51v 2026-12-26, `tools/scaler-filter/places.py`, 52 of
+/// 52 lines), its step cut to 1/2048: half an eighth is added for the one,
+/// and half of what the other loses over the picture. Linux's start is one
+/// number for every scale, which put a picture shown at 2x 1.5 screen
+/// pixels low and half a pixel right.
+///
+/// # Panics
+/// If a size is 0 or over 2,048.
+#[must_use]
+pub fn start(src: u32, out: u32) -> i32 {
+    assert!(
+        (1..=2048).contains(&src) && (1..=2048).contains(&out),
+        "a size out of range"
+    );
+    let lost = (src << 11) % out * (out - 1) / (2 * out);
+    (((src << 11) + out) / (2 * out) + lost) as i32 - 1024 + 128
+}
+
+/// `SVCTRL` for a picture `src` lines high shown `out` high: [`start`] in
+/// both its halves, as Linux writes one number to both. The register can't
+/// say a start above the picture (it drops whole lines), and a line fetched
+/// from there would be memory that isn't the picture's: a picture enlarged
+/// so much that it wants one starts at its first line, half a screen pixel
+/// low at 2x.
+#[must_use]
+pub fn svctrl(src: u32, out: u32) -> u32 {
+    let s = start(src, out).max(0) as u32 & 0x7FF;
+    s << 16 | s
+}
+
 /// The scaler's two half kernels (see the module's notes on the format).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Filter {
@@ -52,6 +88,22 @@ pub struct Filter {
 pub const FIT_2X_H: [i8; 8] = [50, 13, 0, 0, 1, 1, -1, 0];
 /// R79's fitted 2x values down, at 0.25 ... 1.75 pixels.
 pub const FIT_2X_V: [i8; 4] = [52, 11, 0, 1];
+
+/// Enlarging tables computed for this chip's taps (source: output,
+/// `tools/scaler-filter/enlarge.py`): the weights with the least expected
+/// error for a picture whose pixels are averages, where mbxfb's are a
+/// sinc's. On four photographs shrunk and enlarged again they come closer
+/// than mbxfb's in 32 of 32 (0.1 to 0.6 dB across, 0.6 to 1.1 dB down).
+/// The X51v uses a table's weights as written (`rp-blend`, 2026-12-26), so
+/// [`Filter::designed`] takes them; a film shown with them there is still
+/// to be seen.
+#[rustfmt::skip]
+pub const UP: [((u16, u16), Filter); 4] = [
+    ((2, 3), Filter { vertical: [1, -1, -3, -5, -7, -8, -8, -7, -4, 4, 14, 26, 39, 51, 61, 68, 70], horizontal: [0, 0, 0, 0, -1, -1, -1, 0, 0, 0, 1, 2, 3, 3, 3, 2, 1, -1, -4, -7, -10, -12, -11, -9, -4, 4, 14, 27, 40, 52, 62, 68, 70] }),
+    ((3, 4), Filter { vertical: [1, -1, -3, -5, -7, -8, -8, -6, -3, 5, 15, 27, 39, 50, 60, 66, 68], horizontal: [0, 0, 0, 0, 0, -1, -1, -1, 0, 0, 1, 2, 2, 3, 3, 2, 1, -1, -4, -7, -9, -11, -11, -8, -3, 5, 15, 27, 39, 51, 61, 67, 68] }),
+    ((4, 5), Filter { vertical: [1, -1, -3, -5, -7, -8, -7, -6, -3, 5, 15, 27, 39, 50, 59, 66, 68], horizontal: [0, 0, 0, 0, 0, -1, -1, 0, 0, 0, 1, 2, 2, 3, 3, 2, 1, -1, -4, -7, -9, -10, -10, -8, -3, 5, 15, 27, 39, 50, 60, 66, 68] }),
+    ((8, 9), Filter { vertical: [0, -1, -3, -5, -6, -7, -7, -5, -1, 6, 16, 27, 38, 49, 58, 64, 66], horizontal: [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 2, 2, 0, -2, -4, -7, -9, -10, -9, -7, -1, 6, 16, 27, 39, 49, 58, 64, 66] }),
+];
 
 impl Filter {
     /// mbxfb's start-up set, unpacked.
@@ -145,12 +197,13 @@ impl Filter {
     /// `tools/scaler-filter/design.py`) for `src` shown at `out`: each
     /// shrinking direction takes the table of the largest designed ratio
     /// not above its own (never filtering less than its scale needs); a
-    /// direction enlarged exactly 2x takes R79's fitted half
-    /// ([`FIT_2X_H`], [`FIT_2X_V`]: the ruling 2026-10-29, from the
-    /// labelled photos `gpubench-0218`: the cleanest edges on the flat
-    /// frame, smooth on the textured; fitted to game frames, +0.3 dB flat
-    /// and +0.9 dB textured over mbxfb's); any other enlarging or 1:1
-    /// direction keeps mbxfb's half (the fit holds only at 2x's phases).
+    /// direction enlarged exactly 2x takes R79's fitted half ([`FIT_2X_H`],
+    /// [`FIT_2X_V`]: the ruling 2026-10-29, from the labelled photos
+    /// `gpubench-0218`: the cleanest edges on the flat frame, smooth on the
+    /// textured; fitted to game frames, +0.3 dB flat and +0.9 dB textured
+    /// over mbxfb's); any other enlarging direction takes the nearest of
+    /// [`UP`]; a 1:1 direction, whose scaler is bypassed, keeps mbxfb's
+    /// half.
     ///
     /// # Panics
     /// If a size is 0 or a direction shrinks past 2:1.
@@ -172,15 +225,28 @@ impl Filter {
                 .map(|(_, f)| *f)
         };
         let fit = Self::from_2x(FIT_2X_H, FIT_2X_V);
+        // The table whose scale is nearest this one's.
+        let up = |s: u32, o: u32| {
+            if s == o {
+                return Self::MBXFB;
+            }
+            let off = |&((n, d), _): &((u16, u16), Self)| {
+                let (n, d) = (u32::from(n), u32::from(d));
+                (s * d).abs_diff(o * n) * 360 / d
+            };
+            UP.iter()
+                .min_by_key(|t| off(t))
+                .map_or(Self::MBXFB, |t| t.1)
+        };
         let horizontal = match pick(src.0, out.0) {
             Some(f) => f.horizontal,
             None if out.0 == 2 * src.0 => fit.horizontal,
-            None => Self::MBXFB.horizontal,
+            None => up(src.0, out.0).horizontal,
         };
         let vertical = match pick(src.1, out.1) {
             Some(f) => f.vertical,
             None if out.1 == 2 * src.1 => fit.vertical,
-            None => Self::MBXFB.vertical,
+            None => up(src.1, out.1).vertical,
         };
         Self {
             horizontal,

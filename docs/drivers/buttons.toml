@@ -1,0 +1,112 @@
+# Buttons and D-pad: Dell's figures and ours. Format: docs/drivers/README.md
+title = "Buttons and D-pad"
+dell = ["keybddr.dll"]
+code = [
+    "drivers/pxa-keypad/",
+    "drivers/pxa-gpio/",
+    "shell/today/src/keytrack.rs",
+    "drivers/switches/",
+    "shell/today/src/image/switches.rs",
+]
+
+[[measure]]
+id = "delay"
+what = "From the key's interrupt to a program receiving it"
+unit = "ms"
+better = "lower"
+noise = 5
+note = "Two runs gave 46.5 and 44.3 ms, single presses 43.2 to 46.3 in the second"
+test = "20 presses of the D-pad's centre, the controller seeing the key to the press handed on, the median: rp-wmdrivers button_delay; RetroPane's run log, a button's edge to its press"
+
+[[measure.dell]]
+value = 46.478
+date = "2026-12-25"
+run = "docs/reports/runs/2026-12-25-wmdrivers.md"
+log = "local/rp-wm-drivers-20261225.txt"
+quote = "BENCH button_delay 46478 us"
+
+[[measure.dell]]
+value = 44.304
+date = "2026-12-25"
+run = "docs/reports/runs/2026-12-25-wmredo.md"
+log = "local/rp-wm-redo-20261225.txt"
+quote = "BENCH button_delay 44304 us"
+
+[[measure.ours]]
+value = 0.556
+date = "2026-12-27"
+run = "docs/reports/runs/2026-12-27-kit22-logs.md"
+log = "local/cardlog/today-0303.txt"
+whole_os = true
+quote = "a button's edge to its press: 317 times, median 556 us, worst 221000 us"
+
+[[measure]]
+id = "misses"
+what = "Presses lost or doubled in 40 quick presses"
+unit = "presses"
+better = "lower"
+noise = 0
+test = "40 quick presses, the controller's count against the presses handed on: rp-wmdrivers button_misses (2026-12-25's counted both keys Windows Mobile sends for one press: no figure); RetroPane's run log, button taps missed between scans"
+note = "14 of 120 RetroPane runs lost 1 to 4 taps in a long pass of the loop, kits os-0007 to os-0038 (2026-12-06 to 2026-12-15); no kept log since shows one, kit 20's included, but its code still could. a06e76568 reads the buttons off the loop, every 5 ms while it is busy, and names every tap; on this branch only (not in kits 20 and 21), not yet run on the X51v. Past eight taps inside one pass the oldest state gives way, counted in the log"
+
+[[measure.dell]]
+value = 0
+date = "2026-12-25"
+run = "docs/reports/runs/2026-12-25-wmredo.md"
+log = "local/rp-wm-redo-20261225.txt"
+quote = "BENCH button_misses 0 presses"
+
+[[job]]
+id = "4.1"
+what = "The D-pad, Enter and the front buttons"
+read = "read"
+source = "docs/hw/keypad.md"
+state = "proven"
+code = ["drivers/pxa-keypad"]
+note = "`drivers/pxa-keypad`"
+
+[[job]]
+id = "4.2"
+what = "Hold a key to repeat it"
+read = "read"
+source = "docs/hw/keypad.md"
+state = "proven"
+code = ["drivers/pxa-keypad"]
+note = "`drivers/pxa-keypad`: the same rates; no setting to change them yet"
+
+[[job]]
+id = "4.3"
+what = "The hold switch: keys and touches ignored while it is on"
+read = "read"
+source = "docs/hw/keypad.md (GPIO52, low = on)"
+state = "emulator"
+code = ["drivers/switches", "shell/today/src/image/switches.rs"]
+note = "`drivers/switches`, `shell/today/src/image/switches.rs`: GPIO52, high at rest in all 82 saved readings; a line never seen at rest locks nothing"
+
+[[job]]
+id = "4.4"
+what = "The Record and Wireless side buttons"
+read = "read"
+source = "docs/hw/keypad.md"
+state = "proven"
+code = ["shell/today/src/main.rs"]
+note = "`shell/today/src/main.rs`"
+
+[[job]]
+id = "4.5"
+what = "A key wakes the device, and which one is told"
+read = "read"
+source = "`keybddr.dll`; `nk.exe`"
+state = "missing"
+code = []
+note = "with 1.5"
+reminder = "R740"
+
+[[job]]
+id = "4.6"
+what = "Two buttons at once: the device's screen off while a monitor shows it, align the screen"
+read = "read"
+source = "docs/hw/keypad.md"
+state = "part"
+code = ["drivers/switches", "shell/today/src/image/switches.rs"]
+note = "`drivers/switches` `Pair`, `shell/today/src/image/switches.rs`: power and the centre open Align screen; tested, not built into an image yet. The monitor's pair waits for mirroring (R668)"

@@ -96,7 +96,11 @@ pub struct System<'a, D: BlockDevice, const N: usize, C: Console> {
     /// Who hears what each path looked up cost, where the image counts.
     looks: Option<Looks>,
     /// The card's own upkeep, where the image has one ([`System::set_upkeep`]).
-    upkeep: Option<fn(&mut D, bool)>,
+    upkeep: Option<fn(&mut D, bool) -> bool>,
+    /// Who hears whether the last save is whole on the card
+    /// ([`System::set_saved`]), and what was last said.
+    saved: Option<fn(bool)>,
+    saved_told: bool,
     /// When the card last had its turn (the clock's microseconds).
     upkeep_at: u64,
     /// Whether the OS asks the program to end (R570: Power held), where
@@ -242,6 +246,8 @@ impl<'a, D: BlockDevice, const N: usize, C: Console> System<'a, D, N, C> {
             cwd: ([0; CWD], 0),
             looks: None,
             upkeep: None,
+            saved: None,
+            saved_told: false,
             upkeep_at: 0,
             quit: None,
             quit_told: false,
@@ -299,9 +305,31 @@ impl<'a, D: BlockDevice, const N: usize, C: Console> System<'a, D, N, C> {
     /// at most every [`UPKEEP_US`] (`false`), and once at the program's
     /// end (`true`): the card's own work a frame at a time (R431:
     /// `behind::Behind`'s writes held back while the game plays, a piece
-    /// a turn, all that is left at the end).
-    pub fn set_upkeep(&mut self, upkeep: fn(&mut D, bool)) {
+    /// a turn, all that is left at the end). It answers whether the card
+    /// has everything it was given.
+    pub fn set_upkeep(&mut self, upkeep: fn(&mut D, bool) -> bool) {
         self.upkeep = Some(upkeep);
+    }
+
+    /// Has `said` told, each time it changes, whether the program's last
+    /// save is whole on the card (R482: what the OS may tell the person when
+    /// a game stops answering). Not while a save is only in the ring of
+    /// writes held back: a game that hangs never sends it.
+    pub fn set_saved(&mut self, said: fn(bool)) {
+        self.saved = Some(said);
+    }
+
+    /// (Once said, a save on the card stays there until the next is begun:
+    /// nothing is looked at until then.)
+    fn tell_saved(&mut self, on_card: bool) {
+        if !self.saved_told
+            && on_card
+            && self.files.save_whole()
+            && let Some(said) = self.saved
+        {
+            self.saved_told = true;
+            said(true);
+        }
     }
 
     /// Has `asked` say whether the OS asks the program to end (R570: Game
@@ -457,6 +485,13 @@ impl<D: BlockDevice, const N: usize, C: Console> Sys for System<'_, D, N, C> {
                 .reopen(path, how & flags::APPEND != 0, how & flags::CREATE != 0),
         }
         .map_err(errno)?;
+        // (a new save begun: the last one is no longer the one on the card)
+        if how & flags::ACCESS != 0 && self.saved_told && !self.files.save_whole() {
+            self.saved_told = false;
+            if let Some(said) = self.saved {
+                said(false);
+            }
+        }
         let fd = i32::from(fd) + FIRST;
         if let (Some(l), 0) = (self.looks, how & flags::ACCESS) {
             (l.opened)(fd, path);
@@ -700,7 +735,8 @@ impl<D: BlockDevice, const N: usize, C: Console> Sys for System<'_, D, N, C> {
             && (us < self.upkeep_at || us - self.upkeep_at >= UPKEEP_US)
         {
             self.upkeep_at = us;
-            upkeep(self.files.device(), false);
+            let on_card = upkeep(self.files.device(), false);
+            self.tell_saved(on_card);
             self.pump_took(3, at);
         }
         us
@@ -948,7 +984,7 @@ impl<D: BlockDevice, const N: usize, C: Console> Sys for System<'_, D, N, C> {
         );
         // What the card still owes of the program's files, first (R431).
         if let Some(upkeep) = self.upkeep {
-            upkeep(self.files.device(), true);
+            let _ = upkeep(self.files.device(), true);
         }
         if let Some(v) = self.sound.as_mut() {
             v.report(&mut Line(&mut self.console));
@@ -1054,6 +1090,58 @@ mod tests {
             assert_eq!(s.remove(b"valve/save.sav"), Ok(()));
             assert_eq!(s.remove(b"valve/save.sav"), Err(Errno::NoEntry));
             assert_eq!(s.open(b"valve/save.sav", R), Err(Errno::NoEntry));
+        });
+    }
+
+    /// R482: "Your last save is safe" is said by the OS only while this is:
+    /// not before a save, not while one is written or still owed the card.
+    #[test]
+    fn a_save_is_said_to_be_on_the_card_only_once_it_is() {
+        use std::cell::Cell;
+        std::thread_local! {
+            static OWED: Cell<bool> = const { Cell::new(false) };
+            static SAID: Cell<(u32, bool)> = const { Cell::new((0, false)) };
+            static US: Cell<u32> = const { Cell::new(0) };
+        }
+        let said = || SAID.get();
+        each(|vol, kind| {
+            OWED.set(false);
+            SAID.set((0, false));
+            US.set(0);
+            let scratch = &mut vec![0u8; 8192][..];
+            let room = &mut vec![0u8; 1024][..];
+            let mut out = Said(Vec::new());
+            let files: Files<'_, Disk, 3> = Files::new(vol, scratch, room);
+            let mut s = System::new(files, &mut out, Break::new(0, 0), || US.get());
+            s.set_upkeep(|_, _| !OWED.get());
+            s.set_saved(|w| SAID.set((SAID.get().0 + 1, w)));
+            // a frame later
+            let frame = |s: &mut System<'_, Disk, 3, _>| {
+                US.set(US.get() + 325_000);
+                let _ = s.now_us();
+            };
+            frame(&mut s);
+            let w = s.open(b"a.cfg", W).unwrap();
+            assert_eq!(s.close(w), Ok(()));
+            frame(&mut s);
+            assert_eq!(said(), (0, false), "{kind}: no save yet");
+            let w = s.open(b"Quick.SAV", W).unwrap();
+            assert_eq!(s.write(w, b"saved"), Ok(5));
+            frame(&mut s);
+            OWED.set(true);
+            assert_eq!(s.close(w), Ok(()));
+            frame(&mut s);
+            assert_eq!(said(), (0, false), "{kind}: still owed the card");
+            OWED.set(false);
+            frame(&mut s);
+            frame(&mut s);
+            assert_eq!(said(), (1, true), "{kind}: said once");
+            // the next one begun: at once, no frame needed
+            let w = s.open(b"quick.sav", W).unwrap();
+            assert_eq!(said(), (2, false), "{kind}");
+            // more than there is room for: the save isn't whole
+            assert_eq!(s.write(w, &[0; 2048]), Err(Errno::NoSpace));
+            drop(s);
         });
     }
 

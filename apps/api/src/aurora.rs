@@ -989,7 +989,13 @@ pub struct Painter {
     grain: Grain,
     /// Rows not painted ([`rows_round`]).
     hidden: core::ops::Range<usize>,
+    /// Solid's whole picture: one color, so its dither's four rows of four
+    /// pixels, over and over.
+    flat: Option<[[u16; 4]; 4]>,
 }
+
+/// The kinds of row [`Painter::kind`] counts.
+pub const KINDS: usize = 16;
 
 impl Painter {
     /// `b`, nothing painted yet.
@@ -999,13 +1005,44 @@ impl Painter {
         for (gx, n) in above.iter_mut().enumerate() {
             *n = node(gx, 0, b);
         }
+        let flat = (b.style == Style::Solid).then(|| {
+            let v = above[0].map(|c| c * CELL as i32);
+            let none = ([0i8; CELL], [0i8; CELL]);
+            DITHER.map(|d| {
+                let mut px = [0u16; CELL];
+                let d = d.map(|d| i32::from(d) << 8);
+                cell::<false, false>(&mut px, &v, &v, (&none.0, &none.1), &d);
+                [px[0], px[1], px[2], px[3]]
+            })
+        });
         Self {
             b,
             gy: 0,
             above,
             grain: Grain::new(b),
             hidden: 0..0,
+            flat,
         }
+    }
+
+    /// Its picture when it is one color: row `y`'s pixel `x` is
+    /// `[y & 3][x & 3]` of it.
+    #[must_use]
+    pub const fn flat(&self) -> Option<[[u16; 4]; 4]> {
+        self.flat
+    }
+
+    /// For a caller that makes a one-color picture ([`Self::flat`]) not
+    /// down the screen but a kind of row at a time ([`KINDS`]): the next
+    /// kind, painted once this has said it. Not to be mixed with
+    /// [`Self::bands`].
+    pub const fn kind(&mut self) -> Option<usize> {
+        if self.done() {
+            return None;
+        }
+        let k = self.gy / (BANDS / KINDS);
+        self.gy += BANDS / KINDS;
+        Some(k)
     }
 
     /// What it paints.
@@ -1028,6 +1065,11 @@ impl Painter {
             if self.done() {
                 return;
             }
+            if let Some(four) = &self.flat {
+                flat_band(four, self.gy, &self.hidden, emit);
+                self.gy += 1;
+                continue;
+            }
             for (gx, node_below) in below.iter_mut().enumerate() {
                 *node_below = node(gx, self.gy + 1, self.b);
             }
@@ -1044,6 +1086,25 @@ impl Painter {
         }
     }
 }
+
+/// Eight rows of one color.
+#[inline(never)]
+fn flat_band(
+    four: &[[u16; 4]; 4],
+    gy: usize,
+    hidden: &core::ops::Range<usize>,
+    emit: &mut dyn FnMut(usize, &[u16; W]),
+) {
+    let mut row = [0u16; W];
+    for y in gy * CELL..(gy + 1) * CELL {
+        if !hidden.contains(&y) {
+            row.as_chunks_mut().0.fill(four[y & 3]);
+            emit(y, &row);
+        }
+    }
+}
+
+const _: () = assert!(BANDS.is_multiple_of(KINDS));
 
 /// The eight rows between two rows of nodes.
 // Out of line: its rows are its own frame (no frame of 4 KB, `cargo xtask
@@ -1292,6 +1353,42 @@ mod tests {
                     n += 1;
                 });
                 assert_eq!(n, H - 462);
+            }
+        }
+    }
+
+    /// Solid is one color at every Lightness and in both looks: its four
+    /// rows are the whole picture, and its kinds are counted once each.
+    #[test]
+    fn solid_is_four_rows_over_and_over_and_no_other_style_is() {
+        for style in Style::ALL {
+            for (light, lightness) in [(false, 50), (true, 50), (false, 0), (true, 100)] {
+                let b = Backdrop {
+                    tint: crate::kit::tint::WEATHER,
+                    light,
+                    style,
+                    lightness,
+                    streaks: 50,
+                };
+                let mut p = Painter::new(b);
+                let Some(four) = p.flat() else {
+                    assert_ne!(style, Style::Solid);
+                    continue;
+                };
+                assert_eq!(style, Style::Solid);
+                let (mut above, mut grain) = (p.above, Grain::new(b));
+                for gy in 0..BANDS {
+                    let mut below = [[0i32; 3]; GW];
+                    for (gx, n) in below.iter_mut().enumerate() {
+                        *n = node(gx, gy + 1, b);
+                    }
+                    band_plain(&above, &below, gy, &mut grain, &mut |y, r| {
+                        assert!(r.iter().enumerate().all(|(x, c)| *c == four[y & 3][x & 3]));
+                    });
+                    above = below;
+                }
+                let kinds: Vec<usize> = core::iter::from_fn(|| p.kind()).collect();
+                assert!(kinds.iter().copied().eq(0..KINDS) && p.done());
             }
         }
     }

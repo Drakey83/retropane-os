@@ -35,3 +35,4 @@ modern feature, even the ones apps-and-packs.md already planned, under
 | Settings | docs/design/settings-rule0.md | apps/settings/ |
 | Classic | docs/design/classic-rule0.md | apps/classic/ |
 | Weather | docs/design/weather-rule0.md | shell/core/src/weather_app.rs |
+| LegacySync | docs/design/legacysync-app.md | apps/legacysync/ |

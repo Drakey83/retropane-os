@@ -698,6 +698,24 @@ pub fn set_clock_enables(value: u32) {
     unsafe { (va(CKEN) as *mut u32).write_volatile(value) }
 }
 
+/// The day clock's trim (`RTTR`), the reset's cause (`RCSR`) and, with the
+/// keypad's clock on, the buttons' settling time (`KPKDI`), as found (R740).
+/// Read only: nothing of ours writes any of them, so they are what ran
+/// before our loader left. That is Windows Mobile or, after a reset with
+/// none of it, Dell's start code alone: these can't say which.
+#[must_use]
+pub fn trims_found() -> (u32, u32, Option<u32>) {
+    // SAFETY: registers mapped as `CKEN` is; a read of any has no side
+    // effect, and the keypad's only answers with its clock on.
+    let rd = |a: usize| unsafe { (va(a) as *const u32).read_volatile() };
+    let keypad = clock_enables() & 1 << CKEN_KEYPAD != 0;
+    (
+        rd(0x4090_000C),
+        rd(0x40F0_0030),
+        keypad.then(|| rd(KEYPAD_BASE + 0x48)),
+    )
+}
+
 /// Hands out the keypad controller once, with its clock enabled.
 pub fn take_keypad() -> Option<Mmio> {
     // SAFETY: single core, IRQs masked by `_start` and not yet re-enabled.
@@ -1031,6 +1049,9 @@ pub enum Fault {
     RunLimit,
     /// A panic inside a guarded call ([`abandon_guarded`]).
     Panic,
+    /// An FIQ that wasn't the run limit ([`fiq_left`]); called an undefined
+    /// instruction until 2026-12-26, which sent the search the wrong way.
+    StrayFiq,
 }
 
 impl Fault {
@@ -1044,6 +1065,7 @@ impl Fault {
             Self::DataAbort => "DataAbort",
             Self::RunLimit => "RunLimit",
             Self::Panic => "Panic",
+            Self::StrayFiq => "StrayFiq",
         }
     }
 }
@@ -1064,6 +1086,22 @@ static mut ALARM_MODE: bool = false;
 /// deadline. Written with IRQs masked.
 static mut SLEEP_AT: Option<u32> = None;
 static mut SCHED_AT: Option<u32> = None;
+/// What match 1 is armed for while its interrupt is enabled at the timer
+/// and the controller (`None`: not armed, or not known), so a deadline it
+/// already serves costs no register access
+/// ([`crate::elapsed::alarm_serves`]). Every write of match 1 in this file
+/// goes with one of this, IRQs masked. If the timer moved a missed match a
+/// little later, this holds the earlier time, which then no longer counts
+/// as ahead: the next deadline arms it again.
+static mut ALARM_AT: Option<u32> = None;
+
+/// Notes what match 1 is armed for ([`ALARM_AT`]).
+#[inline]
+fn alarm_is(at: Option<u32>) {
+    // SAFETY: a plain word; every caller has IRQs masked (the handler, or
+    // under `irq_save`), and one core.
+    unsafe { core::ptr::addr_of_mut!(ALARM_AT).write(at) };
+}
 
 /// The sooner of `at` and `other` that is still ahead of `now` (`at` if
 /// neither is: arming it reports that it has passed).
@@ -1151,6 +1189,45 @@ pub fn cycle_counter_start() {
     unsafe {
         core::arch::asm!("mcr p14, 0, {v}, c0, c1, 0", v = in(reg) 0b101u32, options(nostack, nomem))
     }
+    let was = irq_save();
+    // SAFETY: IRQs masked, as for every use of the two words.
+    unsafe {
+        (*core::ptr::addr_of_mut!(QUICK)).forget();
+        core::ptr::addr_of_mut!(QUICK_ON).write(true);
+    }
+    irq_restore(was);
+}
+
+/// The switch's time between two reads of the timer; IRQs masked.
+static mut QUICK: crate::elapsed::Quick = crate::elapsed::Quick::new();
+/// The cycle counter runs: [`switch_ticks`] may use it.
+static mut QUICK_ON: bool = false;
+
+/// The OS timer's time for a scheduling decision ([`crate::elapsed::Quick`]:
+/// a little late at most, never early); with no cycle counter started, the
+/// timer itself. Not for timing: that is [`ticks`].
+#[must_use]
+pub fn switch_ticks() -> u32 {
+    let was = irq_save();
+    // SAFETY: IRQs masked: the handler, the only other user, can't run.
+    let (on, q) = unsafe {
+        (
+            core::ptr::addr_of!(QUICK_ON).read(),
+            &mut *core::ptr::addr_of_mut!(QUICK),
+        )
+    };
+    let now = match on.then(|| q.at(cycles())).flatten() {
+        Some(t) => t,
+        None => {
+            let t = ticks();
+            // (the counter after the timer: the wait between is left out,
+            // so late, not early)
+            q.took(t, cycles());
+            t
+        }
+    };
+    irq_restore(was);
+    now
 }
 
 /// The XScale's cycle counter (CP14 `CCNT`, c1, c1): core clock cycles
@@ -1244,7 +1321,10 @@ fn route_run_limit() {
 /// its starter.
 #[unsafe(no_mangle)]
 extern "C" fn rp_fiq() -> ! {
-    let expired = ost_block().read32(crate::soc::ost_reg::OSSR) & 1 << 4 != 0;
+    let left = crate::soc::FiqLeft::read(&mut ost_block(), &mut intc().0);
+    // SAFETY: as `clear_fiq_left`.
+    unsafe { core::ptr::addr_of_mut!(FIQ_LEFT).write(left) };
+    let expired = left.matched & 1 << 4 != 0;
     disarm_run_limit();
     // SAFETY: a plain word the FIQ entry wrote just before this call.
     let pc = unsafe { core::ptr::addr_of!(FAULT_PC).read_volatile() };
@@ -1252,7 +1332,7 @@ extern "C" fn rp_fiq() -> ! {
         if expired {
             Fault::RunLimit
         } else {
-            Fault::Undefined
+            Fault::StrayFiq
         },
         pc,
     )
@@ -1333,6 +1413,53 @@ pub fn run_limit_ms() -> Option<u32> {
 /// hung with interrupts off. As the loader arms them at launch.
 pub const WATCHDOG_MARGIN_MS: u32 = 30_000;
 
+/// Built with `RP_OWNER_PRESENT`: a risky run watched.
+pub const OWNER_PRESENT: bool = option_env!("RP_OWNER_PRESENT").is_some();
+
+/// What such an image says first, on the screen and in its log. `cargo
+/// xtask load` refuses an image that holds it unless told the user is
+/// there.
+pub const PRESENT_LINE: &str = "OWNER PRESENT: the safety reset is put off 20 min. If the screen freezes or stays dark for 1 minute after it should have ended, press reset. Windows Mobile starts.";
+
+static mut PUT_OFF: bool = false;
+
+fn put_off() -> bool {
+    // SAFETY: one word, the image's main line its only writer.
+    OWNER_PRESENT && unsafe { core::ptr::addr_of!(PUT_OFF).read() }
+}
+
+/// The watchdog put off 20 min, and kept there by every [`check_in`]: its
+/// reset lands the X51v on Dell's factory-restore prompt, the reset button
+/// in Windows Mobile (seen so far, not proven). The soft run limit stays as
+/// it is. The line to say first, or `None`, nothing changed, in a build
+/// without `RP_OWNER_PRESENT`. Called again after a sleep it does no harm.
+#[must_use = "said on the screen and in the log before anything else"]
+pub fn owner_present() -> Option<&'static str> {
+    if !OWNER_PRESENT {
+        return None;
+    }
+    // SAFETY: as in `put_off`.
+    unsafe { core::ptr::addr_of_mut!(PUT_OFF).write(true) };
+    let mut wd = watchdog();
+    if wd.armed() {
+        wd.feed(crate::soc::PRESENT_TICKS);
+    }
+    Some(PRESENT_LINE)
+}
+
+/// The watchdog back at its usual margin: the last thing before the loader
+/// has the Axim again.
+pub fn owner_present_over() {
+    if put_off() {
+        // SAFETY: as in `put_off`.
+        unsafe { core::ptr::addr_of_mut!(PUT_OFF).write(false) };
+        let mut wd = watchdog();
+        if wd.armed() {
+            wd.feed(WATCHDOG_MARGIN_MS * (TICK_HZ / 1000));
+        }
+    }
+}
+
 /// The longest a program under a starter's deadlines may go without
 /// [`check_in`]: half the run limit (or of the watchdog's margin when no
 /// run limit is armed). Programs that sleep cap their sleeps to it.
@@ -1363,6 +1490,11 @@ pub fn check_in() {
     keep_alive();
     let mut wd = watchdog();
     if wd.armed() {
+        // the user is there: never pulled back while the run goes on
+        if put_off() {
+            wd.feed(crate::soc::PRESENT_TICKS);
+            return;
+        }
         let ms = run_limit_ms()
             .unwrap_or(0)
             .saturating_add(WATCHDOG_MARGIN_MS);
@@ -1714,6 +1846,7 @@ pub(crate) fn report_fault(kind: Fault, addr: u32) -> ! {
         Fault::DataAbort => 4,
         Fault::RunLimit => 5,
         Fault::Panic => 6,
+        Fault::StrayFiq => 7,
     };
     rp_fault(code, addr)
 }
@@ -1726,6 +1859,7 @@ extern "C" fn rp_fault(kind: u32, addr: u32) -> ! {
         4 => Fault::DataAbort,
         5 => Fault::RunLimit,
         6 => Fault::Panic,
+        7 => Fault::StrayFiq,
         _ => Fault::Undefined,
     };
     // SAFETY: written once during setup, before any exception can occur.
@@ -1739,6 +1873,41 @@ extern "C" fn rp_fault(kind: u32, addr: u32) -> ! {
 
 static mut PREEMPT_HOOK: Option<fn()> = None;
 static mut SIGNAL_HOOK: Option<fn(u32)> = None;
+
+/// Two lines whose interrupts are timed ([`time_line`]): each line's id
+/// (one more than it; 0 none), whether it came since [`line_came`] was
+/// last asked, and when (ticks). Written with IRQs masked.
+static mut CAME: [(u32, bool, u32); 2] = [(0, false, 0); 2];
+
+/// From now on, when `line`'s interrupt comes is kept in `slot` (0 or 1),
+/// for the time from the hardware to what answers it (docs/drivers: the
+/// pen's and the buttons'). One read of the timer an interrupt of that
+/// line's; two compares any other's.
+pub fn time_line(slot: usize, line: &IrqLine) {
+    let id = line.id() + 1;
+    let was = irq_save();
+    // SAFETY: IRQs masked: the handler, the only other user, can't run.
+    unsafe {
+        if let Some(c) = (*core::ptr::addr_of_mut!(CAME)).get_mut(slot) {
+            *c = (id, false, 0);
+        }
+    }
+    irq_restore(was);
+}
+
+/// When `slot`'s line last interrupted, once each ([`time_line`]).
+#[must_use]
+pub fn line_came(slot: usize) -> Option<u32> {
+    let was = irq_save();
+    // SAFETY: as in `time_line`.
+    let at = unsafe {
+        (*core::ptr::addr_of_mut!(CAME))
+            .get_mut(slot)
+            .and_then(|c| core::mem::replace(&mut c.1, false).then_some(c.2))
+    };
+    irq_restore(was);
+    at
+}
 
 /// The sampler ([`start_sampling`]): where its samples go, how many fit,
 /// how many are in, and how many ticks found it full. Touched by main code
@@ -2452,6 +2621,7 @@ extern "C" fn rp_irq_frame(frame: *const u32) {
     // SAFETY: IRQs are masked in the handler; the only writer.
     unsafe {
         core::ptr::addr_of_mut!(IRQ_CYCLES).write_volatile(c);
+        (*core::ptr::addr_of_mut!(QUICK)).forget();
         let n = core::ptr::addr_of!(IRQ_POOL_N).read();
         let w = &mut (*core::ptr::addr_of_mut!(IRQ_POOL))[(n & 7) as usize];
         *w = w.rotate_left(7) ^ c;
@@ -2670,7 +2840,9 @@ fn rp_irq(frame: *const u32) {
                     Some(t) => ostimer().alarm_surely(t),
                     None => ostimer().stop(),
                 }
+                alarm_is(next);
             } else {
+                alarm_is(None);
                 ostimer().rearm(core::ptr::addr_of!(TICK_PERIOD).read());
             }
             let t = core::ptr::addr_of_mut!(TICKS);
@@ -2718,6 +2890,11 @@ fn rp_irq(frame: *const u32) {
                 &mut gpio_edges(),
                 other,
                 &mut |line| {
+                    for c in &mut *core::ptr::addr_of_mut!(CAME) {
+                        if c.0 == line + 1 {
+                            (c.1, c.2) = (true, ticks());
+                        }
+                    }
                     if let Some(h) = hook {
                         h(line);
                     }
@@ -3000,11 +3177,36 @@ pub fn init_mmu() {
         // The enable itself from one aligned cache line (see rp_mmu_on).
         rp_mmu_on(ctl);
     }
+    clear_fiq_left();
     // Vectors in place: a run limit armed by this program's starter may now
     // stop it, even with IRQs masked (FIQ is never masked again).
     if run_limit_armed() {
         fiq_enable();
     }
+}
+
+static mut FIQ_LEFT: crate::soc::FiqLeft = crate::soc::FiqLeft {
+    waiting: 0,
+    waiting2: 0,
+    matched: 0,
+    allowed: 0,
+};
+
+/// The FIQ to the run limit alone, whatever ran before us.
+fn clear_fiq_left() {
+    let was = crate::soc::FiqLeft::clear(&mut ost_block(), &mut intc().0);
+    // SAFETY: one plain value, written here with interrupts masked and in
+    // the FIQ handler, which never returns.
+    unsafe { core::ptr::addr_of_mut!(FIQ_LEFT).write(was) };
+}
+
+/// The FIQ this program's start found waiting that wasn't the run limit
+/// (cleared then), or the one that stopped it: for the log.
+#[must_use]
+pub fn fiq_left() -> Option<crate::soc::FiqLeft> {
+    // SAFETY: as `clear_fiq_left`.
+    let left = unsafe { core::ptr::addr_of!(FIQ_LEFT).read() };
+    left.stray().then_some(left)
 }
 
 /// Unmasks FIQ (CPSR F bit) in the current mode.
@@ -3552,6 +3754,7 @@ pub fn note_guarded_fault(kind: Fault, pc: u32) {
         Fault::Undefined => 1,
         Fault::PrefetchAbort => 3,
         Fault::Panic => 6,
+        Fault::StrayFiq => 7,
         _ => 4,
     };
     // SAFETY: plain writes of the record's last words, which only a guarded
@@ -3576,6 +3779,7 @@ pub fn guarded_fault() -> (Fault, u32) {
         1 => Fault::Undefined,
         3 => Fault::PrefetchAbort,
         6 => Fault::Panic,
+        7 => Fault::StrayFiq,
         _ => Fault::DataAbort,
     };
     (kind, pc)
@@ -3826,7 +4030,12 @@ pub fn sleep_until(at: u32, ready: impl Fn() -> bool) {
         core::ptr::addr_of!(SCHED_AT).read()
     };
     let now = ticks();
-    let armed = (at.wrapping_sub(now) as i32) > 0 && ostimer().alarm(sooner(at, sched, now));
+    let first = sooner(at, sched, now);
+    let armed = (at.wrapping_sub(now) as i32) > 0 && {
+        // noted even if it came too late: a time passed serves nobody
+        alarm_is(Some(first));
+        ostimer().alarm(first)
+    };
     intc().enable(crate::soc::irq::OST1);
     if armed {
         loop {
@@ -3853,7 +4062,9 @@ pub fn sleep_until(at: u32, ready: impl Fn() -> bool) {
                         core::ptr::addr_of_mut!(SLEEP_AT).write(Some(at));
                         core::ptr::addr_of!(SCHED_AT).read()
                     };
-                    ostimer().alarm_surely(sooner(at, sched, ticks()));
+                    let first = sooner(at, sched, ticks());
+                    ostimer().alarm_surely(first);
+                    alarm_is(Some(first));
                 }
                 idle();
             }
@@ -3878,6 +4089,9 @@ pub fn start_tick(hz: u32) {
         core::ptr::addr_of_mut!(TICKS).write_volatile(0);
     }
     ensure_intc();
+    let was = irq_save();
+    alarm_is(None);
+    irq_restore(was);
     ostimer().start(period);
     intc().enable(crate::soc::irq::OST1);
     irq_enable();
@@ -3889,6 +4103,13 @@ pub fn start_tick(hz: u32) {
 /// [`tick_count`] advances, so [`wait_tick`] and [`wait_any_signal`]
 /// return. Replaces the periodic tick.
 pub fn set_alarm(at: u32) {
+    set_alarm_from(at, ticks());
+}
+
+/// [`set_alarm`] with the counter just read as `now`: a scheduling point
+/// has read it already, and a read takes 846 ns on the X51v. An alarm
+/// that serves `at` as it stands is left alone, no register touched.
+pub fn set_alarm_from(at: u32, now: u32) {
     ensure_intc();
     // SAFETY: written with IRQs masked (below) before the interrupt it
     // affects is enabled; read only by the IRQ handler.
@@ -3899,8 +4120,13 @@ pub fn set_alarm(at: u32) {
         core::ptr::addr_of_mut!(SCHED_AT).write(Some(at));
         core::ptr::addr_of!(SLEEP_AT).read()
     };
-    ostimer().alarm_surely(sooner(at, sleep, ticks()));
-    intc().enable(crate::soc::irq::OST1);
+    let want = sooner(at, sleep, now);
+    // SAFETY: IRQs masked, as every writer of it.
+    if !crate::elapsed::alarm_serves(unsafe { core::ptr::addr_of!(ALARM_AT).read() }, want, now) {
+        ostimer().alarm_surely(want);
+        intc().enable(crate::soc::irq::OST1);
+        alarm_is(Some(want));
+    }
     // Leaves the CPU's IRQ state as it was: this is also called from the
     // preempt hook, which must return with IRQs masked.
     irq_restore(was);
@@ -3925,12 +4151,16 @@ pub fn tick_arrives() -> bool {
 /// The tick's interrupt masked at the controller, the tick itself left
 /// running: for a test build that loses it on purpose (C126).
 pub fn lose_tick_probe() {
-    with_dispatch(|_| intc().disable(crate::soc::irq::OST1));
+    with_dispatch(|_| {
+        alarm_is(None);
+        intc().disable(crate::soc::irq::OST1);
+    });
 }
 
 /// Stops the periodic tick (so an idle system sleeps until a real event).
 pub fn stop_tick() {
     with_dispatch(|_| {
+        alarm_is(None);
         intc().disable(crate::soc::irq::OST1);
         ostimer().stop();
     });

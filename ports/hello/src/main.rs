@@ -205,12 +205,14 @@ mod image {
     }
 
     /// The SD card, as the loader starts it (power through the CPLD, then
-    /// the card); `None` if there is none.
-    fn open_card(cpld: &mut BoardCpld) -> Option<Sd> {
+    /// the card); `None` if there is none. Never written with its lock tab on.
+    fn open_card(cpld: &mut BoardCpld, gpio: &SharedGpio) -> Option<Sd> {
         let (mmc, dma) = (rt::take_mmc()?, rt::take_dma(rp_hal_pxa27x::dma_map::SD)?);
         cpld.set_sd_power(true);
         rt::delay_us(10_000);
-        SdCard::try_init(PxaMmc::with_dma(mmc, dma)).ok()
+        let mut card = SdCard::try_init(PxaMmc::with_dma(mmc, dma)).ok()?;
+        card.set_read_only(gpio.borrow_mut().read(rp_hal_x51v::board::SD_LOCK));
+        Some(card)
     }
 
     /// The card's first partition (or the whole card), mounted.
@@ -233,16 +235,19 @@ mod image {
         let _ = writeln!(uart, "\nRetroPane: starting a C program");
         let heap = Break::new(HEAP.0, HEAP.1);
         let mut cpld = devices::take_cpld().map(|(b, t)| Cpld::adopt(b, t).0);
-        let volume = cpld.as_mut().and_then(open_card).and_then(mount);
-        // Sound (the audio service, ADR-0032): the codec brought up as the
-        // service does it; its two board bits are put back at the end.
-        let board_found = found(cpld.as_ref());
         let Some(gpio) =
             rt::take_gpio().and_then(|bus| GPIO.put_with(|| RefCell::new(Gpio::new(bus))))
         else {
             rp_image::fail("no GPIO block")
         };
         let gpio: &'static SharedGpio = gpio;
+        let volume = cpld
+            .as_mut()
+            .and_then(|c| open_card(c, gpio))
+            .and_then(mount);
+        // Sound (the audio service, ADR-0032): the codec brought up as the
+        // service does it; its two board bits are put back at the end.
+        let board_found = found(cpld.as_ref());
         let mut audio = match (rt::take_i2c(), rt::take_i2s()) {
             (Some(i2c), Some(i2s)) if board_found.is_some() => {
                 Some(service(gpio, cpld, i2c, i2s, LEVEL))

@@ -24,10 +24,20 @@ pub const TEXT: usize = 4096;
 /// The timed lines kept at most.
 pub const LINES: usize = 128;
 
+/// Asked for again after this long: looked for online, and with no network.
+const LOOK_MS: u32 = 1_000;
+const AWAY_MS: u32 = 20_000;
+
 /// A song's timed lines.
 pub struct Lyrics {
     /// The card song these are for (`None`: none read).
     pub of: Option<u8>,
+    /// They are being looked for online (finding 47).
+    pub looking: bool,
+    /// Asked for again at (the app's ms), and that it is time.
+    again: Option<u32>,
+    /// It is time to ask for them again.
+    pub due: bool,
     n: u16,
     at: [u32; LINES],
     start: [u16; LINES],
@@ -75,6 +85,9 @@ pub struct Roll {
     since: u32,
     /// The pixel last drawn at.
     pub drawn: i32,
+    /// The words were set earlier or later (R1078): the next step glides to
+    /// their new place as a seek does, however near, paused too.
+    pub nudged: bool,
 }
 
 impl Roll {
@@ -86,6 +99,7 @@ impl Roll {
         err: 0,
         since: 0,
         drawn: 0,
+        nudged: false,
     };
 
     /// The roll at the app's `now`, the song at `sung` (`held`: paused).
@@ -94,12 +108,13 @@ impl Roll {
         let sung = sung.min(i32::MAX as u32 / 4) as i32;
         if !self.on {
             (self.on, self.ms, self.at, self.err) = (true, now, sung, 0);
+            self.nudged = false;
             return self;
         }
         let gone = now.wrapping_sub(self.ms).min(10_000) as i32;
         let run = if held { 0 } else { gone };
         let off = sung - (self.at + run);
-        if off.abs() >= SOUGHT_MS {
+        if off.abs() >= SOUGHT_MS || core::mem::take(&mut self.nudged) {
             let far = self.offset(l, now) - l.place(sung);
             self.err = far.clamp(-SEEK_ROWS * ROW16, SEEK_ROWS * ROW16);
             (self.at, self.since) = (sung, now);
@@ -218,6 +233,9 @@ impl Lyrics {
     pub fn make(m: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
         rp_hal_mem::in_place!(m, Lyrics {
             of: None,
+            looking: false,
+            again: None,
+            due: false,
             n: 0,
             at: @each 0,
             start: @each 0,
@@ -236,6 +254,7 @@ impl Lyrics {
     pub fn take(&mut self, of: u8, body: &[u8]) {
         (self.of, self.n, self.used, self.shown) = (Some(of), 0, 0, None);
         (self.was, self.roll) = (None, Roll::EMPTY);
+        (self.looking, self.again, self.due) = (false, None, false);
         let mut offset = 0i32;
         for line in body.split(|&c| c == b'\n') {
             let line = line.strip_suffix(b"\r").unwrap_or(line);
@@ -297,6 +316,22 @@ impl Lyrics {
         }
     }
 
+    /// Song `of` has none yet, at `now`: on their way (`why` is `looking`),
+    /// or no network to ask over; asked for again then.
+    pub fn wait(&mut self, of: u8, why: &[u8], now: u32) {
+        self.take(of, b"");
+        self.looking = why == b"looking";
+        let ms = if self.looking { LOOK_MS } else { AWAY_MS };
+        self.again = Some(now.wrapping_add(ms));
+    }
+
+    /// The app's clock: whether they are to be asked for again.
+    pub fn clock(&mut self, now: u32) {
+        if self.again.is_some_and(|t| now.wrapping_sub(t) < 1 << 31) {
+            (self.again, self.due) = (None, true);
+        }
+    }
+
     /// Nothing read: the next song's asked.
     pub fn clear(&mut self) {
         (self.of, self.n, self.used) = (None, 0, 0);
@@ -338,7 +373,11 @@ impl Lyrics {
     pub fn lit(&self, ms: u32) -> Option<usize> {
         let now = self.at(ms);
         match self.shown {
-            Some(s) if now < Some(s) && ms + SOUGHT_MS as u32 > self.time(s) => Some(s),
+            Some(s)
+                if !self.roll.nudged && now < Some(s) && ms + SOUGHT_MS as u32 > self.time(s) =>
+            {
+                Some(s)
+            }
             _ => now,
         }
     }
@@ -604,6 +643,41 @@ mod tests {
         l.roll.drawn -= 1;
         l.roll_to(12_016, 6_000, true);
         assert!(l.judge.step.unwrap().held);
+    }
+
+    /// Play after a pause (the 61 ms step of 2026-12-26): the words go by the
+    /// clock from the press, the sound starts 150 ms on, and the player's
+    /// next answer, a second later, puts that right with no step late. With
+    /// the 0.7 s a pause used to throw away it found the song half a second
+    /// ahead, and a step was.
+    #[test]
+    fn playing_on_after_a_pause_makes_no_step_late() {
+        // the worst step: the song `off` ms from the clock at the answer
+        let worst = |off: i32| {
+            // (a line each 4 s, as the check's song has)
+            let l = read(b"[00:00.00]a\n[00:04.00]b\n[00:08.00]c\n[00:12.00]d\n[00:16.00]e\n");
+            l.roll_to(4_000, 4_000, true);
+            let (mut worst, mut due) = (0, None);
+            for t in 4_001..9_000u32 {
+                let sung = if t < 5_050 {
+                    t
+                } else {
+                    t.wrapping_add_signed(off)
+                };
+                // (its frame comes 12 ms after the pixel is seen to be due)
+                if l.roll.step(l, t, sung, false).px(l, t) != l.roll.drawn {
+                    let _ = due.get_or_insert(t + 12);
+                }
+                if due == Some(t) {
+                    l.roll_to(t, sung, false);
+                    due = None;
+                    worst = worst.max(l.judge.step.take().map_or(0, |s| s.late));
+                }
+            }
+            worst
+        };
+        assert!(worst(-150) <= 33, "{} ms late", worst(-150));
+        assert!(worst(552) > 33, "the fault as it was: {}", worst(552));
     }
 
     /// A seek's glide and the stylus on the page are movements like any

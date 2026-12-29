@@ -283,6 +283,10 @@ mod tests {
             self.armed = Some((buf.to_vec(), self.polls));
             true
         }
+        fn ready_to_device(&mut self, _: Port, _: &[u8]) -> bool {
+            false
+        }
+        fn go(&mut self) {}
         fn done(&mut self) -> Option<bool> {
             let (b, left) = self.armed.as_mut()?;
             if *left > 0 {

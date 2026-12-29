@@ -79,6 +79,20 @@ pub fn address(dir: &Path, key: &str, address: Option<&str>) -> Result<bool, Str
     Ok(away)
 }
 
+/// The X51v's address for this PC changed: `to`, Tailscale's `https://`
+/// name for it, or the home network's alone again.
+///
+/// # Errors
+/// It isn't such an address, or couldn't be kept.
+pub fn set_away(dir: &Path, key: &str, to: Option<&str>) -> Result<(), String> {
+    if let Some(a) = to
+        && !a.trim().starts_with("https://")
+    {
+        return Err(format!("{a}: Tailscale's address starts with https://"));
+    }
+    address(dir, key, Some(to.unwrap_or(serve::HOME))).map(|_| ())
+}
+
 /// Whether the X51v finds this PC away from home too.
 #[must_use]
 pub fn away(dir: &Path) -> bool {
@@ -149,6 +163,25 @@ pub fn run(hub: &Service, key: &str, port: u16, program: &str) -> Result<(), Str
 
 #[cfg(test)]
 mod tests {
+    /// Away switched on, kept over a start with no address given, refused
+    /// in the clear, and off again.
+    #[test]
+    fn away_is_switched_on_and_off_again() {
+        const K: &str = "0123456789abcdef0123456789abcdef";
+        let dir = std::env::temp_dir().join(format!("legacysync-away-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let kept = || std::fs::read_to_string(dir.join(super::serve::FOR_X51V)).unwrap();
+        super::set_away(&dir, K, Some("https://pc.example.ts.net/")).unwrap();
+        assert_eq!(super::address(&dir, K, None), Ok(true));
+        assert_eq!(kept(), format!("https://pc.example.ts.net/link?k={K}"));
+        assert!(super::set_away(&dir, K, Some("http://pc.example.ts.net")).is_err());
+        assert!(super::away(&dir));
+        super::set_away(&dir, K, None).unwrap();
+        assert_eq!(super::address(&dir, K, None), Ok(false));
+        assert_eq!(kept(), format!("http://legacysync/link?k={K}"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// R836: Soloist started bare exits ("--device-name is required"); the
     /// hub finds it by its Connect name and its link's port file.
     #[test]

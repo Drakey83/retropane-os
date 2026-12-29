@@ -11,7 +11,19 @@
 pub const VENDOR_ID: u16 = 0x1209;
 /// pid.codes' testing product ID, for development only (ADR-0012: replace
 /// with an assigned ID before any release).
-pub const PRODUCT_ID: u16 = 0x0001;
+///
+/// The speed test's build (`RP_USB_LINK=1`) has a test number of its own:
+/// the PC's always-running relay takes and keeps any serial-only port of
+/// 0001, and Windows keeps the loader's old entry under that one
+/// (2026-12-26).
+pub const PRODUCT_ID: u16 = if option_env!("RP_USB_LINK").is_some() {
+    0x0003
+} else {
+    0x0001
+};
+/// The running OS's with the cards beside its serial port
+/// ([`Layout::Cards`]): pid.codes' next testing ID, on the same terms.
+pub const PRODUCT_ID_CARDS: u16 = 0x0002;
 /// Endpoint 0's packet size on the PXA27x.
 pub const EP0_SIZE: usize = 16;
 /// Bulk packet size (full speed maximum).
@@ -55,6 +67,18 @@ pub enum Layout {
     Drive,
     /// Serial port + MTP (ADR-0037, 26.02).
     Mtp,
+    /// The same from RetroPane while it runs, under a product ID of its own
+    /// ([`PRODUCT_ID_CARDS`]): the PC's tools know the loader by its
+    /// composite device, and must never take the running OS for it.
+    Cards,
+}
+
+impl Layout {
+    /// Whether it has MTP's interface.
+    #[must_use]
+    pub const fn mtp(self) -> bool {
+        matches!(self, Self::Mtp | Self::Cards)
+    }
 }
 
 const fn lo(v: u16) -> u8 {
@@ -454,6 +478,15 @@ pub const BOS: [u8; 33] = [
     0,              // no alternate enumeration
 ];
 
+/// [`Layout::Cards`]'s device descriptor: [`DEVICE_MTP`] under the running
+/// OS's product ID.
+pub const DEVICE_CARDS: [u8; 18] = {
+    let mut d = DEVICE_MTP;
+    d[10] = lo(PRODUCT_ID_CARDS);
+    d[11] = hi(PRODUCT_ID_CARDS);
+    d
+};
+
 /// The serial-only layout, byte for byte what RetroPane presented before
 /// ADR-0014 (class CDC, `bcdDevice` 26.00): the fallback when a host won't
 /// configure the composite device, matching what Windows already knows.
@@ -779,7 +812,7 @@ impl Cdc {
     pub fn handle(&mut self, s: &Setup, configuration: u8) -> Reply<'_> {
         let want = usize::from(s.length);
         let cut = |d: &'static [u8]| Reply::In(&d[..d.len().min(want)]);
-        let mtp = self.layout == Layout::Mtp;
+        let mtp = self.layout.mtp();
         let drive = self.layout == Layout::Drive;
         match (s.request_type, s.request) {
             // GET_DESCRIPTOR
@@ -787,11 +820,12 @@ impl Cdc {
                 (1, _) => cut(match self.layout {
                     Layout::Drive => &DEVICE,
                     Layout::Mtp => &DEVICE_MTP,
+                    Layout::Cards => &DEVICE_CARDS,
                     Layout::Serial => &DEVICE_SERIAL,
                 }),
                 (2, 0) => cut(match self.layout {
                     Layout::Drive => &CONFIG,
-                    Layout::Mtp => &CONFIG_MTP,
+                    Layout::Mtp | Layout::Cards => &CONFIG_MTP,
                     Layout::Serial => &CONFIG_SERIAL,
                 }),
                 (3, 0) => cut(&LANGUAGES),

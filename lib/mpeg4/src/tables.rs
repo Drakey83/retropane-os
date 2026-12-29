@@ -588,7 +588,7 @@ pub(crate) fn dc_size(chroma: bool, next: u32) -> Option<(u32, u32)> {
 
 /// The scans: zigzag, then the two an intra block with its AC predicted
 /// uses (from above: the horizontal one; from the left: the vertical).
-pub(crate) static SCANS: [[u8; 64]; 3] = [
+pub static SCANS: [[u8; 64]; 3] = [
     [
         0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27,
         20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51,

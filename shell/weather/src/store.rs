@@ -36,6 +36,8 @@ const KEY: usize = 1 + crate::settings::KEY_MAX;
 const MAGIC: &[u8; 4] = b"RPWS";
 /// The appearance byte's top bit: the living sky off.
 const SKY_OFF: u8 = 0x80;
+/// The next: its small clouds (R1274; a record from before reads as large).
+const SMALL_CLOUDS: u8 = 0x40;
 /// The units byte's bit 0: metric. Bit 1: the clock chosen (a record from
 /// before it has none, and reads as its region's clock); bit 2: 12-hour.
 const METRIC: u8 = 1;
@@ -73,7 +75,9 @@ pub fn encode(s: &Settings) -> [u8; LEN] {
     r[14] = u8::from(s.set_times);
     // The living sky's off in the appearance byte's top bit (a record
     // from before it reads as on, no new version or length).
-    r[15] = s.appearance as u8 | if s.living_sky { 0 } else { SKY_OFF };
+    r[15] = s.appearance as u8
+        | if s.living_sky { 0 } else { SKY_OFF }
+        | if s.small_clouds { SMALL_CLOUDS } else { 0 };
     for (k, p) in s.places.iter().enumerate() {
         let at = HEAD + k * PLACE;
         put_name(&mut r[at..at + 33], &p.name);
@@ -134,12 +138,13 @@ pub fn decode(r: &[u8], key: crate::settings::Secret) -> Settings {
         },
         refresh: r[12],
         pack: r[13],
-        appearance: match r[15] & !SKY_OFF {
+        appearance: match r[15] & !(SKY_OFF | SMALL_CLOUDS) {
             1 => Appearance::Light,
             2 => Appearance::Dark,
             _ => Appearance::Auto,
         },
         living_sky: r[15] & SKY_OFF == 0,
+        small_clouds: r[15] & SMALL_CLOUDS != 0,
         set_times: r[14] == 1,
         tempest_key: key,
         light_from: if n == LEN {
@@ -238,6 +243,7 @@ mod tests {
         s.refresh = 1;
         s.appearance = Appearance::Light;
         s.living_sky = false;
+        s.small_clouds = true;
         s.set_times = true;
         s.light_from = 6 * 60 + 45;
         s.dark_from = 21 * 60 + 30;
@@ -255,8 +261,18 @@ mod tests {
             (b.provider, b.station, b.refresh, b.pack)
         );
         assert_eq!(
-            (a.appearance, a.living_sky, a.set_times, a.places),
-            (b.appearance, b.living_sky, b.set_times, b.places)
+            (
+                a.appearance,
+                (a.living_sky, a.small_clouds),
+                a.set_times,
+                a.places
+            ),
+            (
+                b.appearance,
+                (b.living_sky, b.small_clouds),
+                b.set_times,
+                b.places
+            )
         );
         assert_eq!((a.light_from, a.dark_from), (b.light_from, b.dark_from));
     }

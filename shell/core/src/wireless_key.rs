@@ -337,7 +337,7 @@ impl Shell {
     }
 
     /// `a` queued for the radios, as an app's asks are.
-    fn queue_radio(&mut self, a: Ask) {
+    pub(crate) fn queue_radio(&mut self, a: Ask) {
         if let Some(s) = self.apps.radio.iter_mut().find(|s| s.is_none()) {
             *s = Some(a);
         }

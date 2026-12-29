@@ -107,7 +107,7 @@ pub struct Music<O: Os> {
     pub paused: bool,
     /// None until the stream's first block (and after a hold: a chime,
     /// a pause), so the count starts from then.
-    pub pace: Option<crate::music::Pace>,
+    pub pace: Option<crate::pace::Pace>,
     /// One block of stereo samples, being filled.
     pub pcm: [i16; 2 * 128],
     /// How much of [`Self::pcm`] is filled.
@@ -126,8 +126,10 @@ pub struct Music<O: Os> {
     /// radio dropped since the song began (the host's count then), and
     /// when the song's counts were last written.
     pub full: u32,
-    /// The most behind real time (ms).
+    /// The longest gap past what the headset holds (ms).
     pub behind_max: u32,
+    /// This song's cuts at the headset, by cause.
+    pub cuts: crate::pace::Cuts,
     /// Wi-Fi's frames sent and taken in at the last log line (R850: what
     /// Wi-Fi did on the air while the headset played).
     pub air0: (u32, u32),
@@ -144,9 +146,14 @@ pub struct Music<O: Os> {
     pub spk_pre: u8,
     /// The halves still to play out once the song has ended.
     pub spk_end: u8,
+    /// The song's frames in the ring decoded and not heard yet, as of the
+    /// speaker's last look ([`Self::speaker_at`]).
+    pub spk_left: u32,
     /// R778: the sound kept on the speaker with a headset connected
     /// (the title bar's PLAYING ON).
     pub keep_speaker: bool,
+    /// R856: whether the headset takes the song (its silence said).
+    pub untaken: crate::untaken::Untaken,
     /// R769: the speaker's last look (ticks), the longest gap between
     /// looks (us), and the looks after the engine had lapped the ring.
     pub spk_seen: u32,
@@ -184,6 +191,9 @@ pub struct Music<O: Os> {
     pub spk_moved: u32,
     /// Whether the ring goes to the speaker (its tuning applies).
     pub spk_speaker: bool,
+    /// What the ring's samples have had taken off for a strong headphone
+    /// boost (dB, [`rp_audio::phones::take`]); 0 on the speaker.
+    pub spk_taken: u8,
     /// What plays next (R756: the Music app's order, shuffle, repeat),
     /// kept here so songs go on while the app is closed.
     pub queue: &'static mut crate::queue::Queue,
@@ -226,19 +236,32 @@ pub struct Music<O: Os> {
     /// R763's speaker tuning: the X51v speaker's curve, on that road
     /// alone (the headphones' jack and a headset never hear it).
     pub spk_eq: crate::music::Eq,
+    /// The user's bass, treble and 3D sound on a Bluetooth headset's road
+    /// (Settings > Headphones, R740); the codec does a wire's.
+    pub phones: rp_audio::phones::Phones,
+    /// The setting [`Self::phones`] was last given.
+    pub phones_set: rp_app::system::Phones,
+    /// What that setting raises past the chip's own room (dB).
+    pub phones_past: u8,
     /// R763's internet radio: a station plays (song number
     /// [`RADIO`]), or why the last one stopped, for the app.
     pub radio: bool,
     /// Why the last station stopped, for the app.
     pub radio_why: Option<Why>,
+    /// Why the last song asked for can't be played, its file being of a
+    /// kind that isn't.
+    cant: Option<&'static str>,
     /// R1111: a film's sound plays ([`FILM`]): which of its streams.
     pub film: Option<u32>,
     /// A button's Play or Pause for the film, for it to take.
     pub film_key: bool,
-    /// The film was held up and its sound is still in the ring: the parts
-    /// there ([`Music::film_held`]). `Some(0)`: something else took the
-    /// ring, so the film has to find its place again.
+    /// A film or a card's song was held up and its sound is still in the
+    /// ring: the parts there ([`Music::film_held`]). `Some(0)`: something
+    /// else took the ring, so a film has to find its place again (a song
+    /// goes on without those parts).
     pub film_kept: Option<u8>,
+    /// The card's song's title, read once as it starts.
+    pub title: rp_mp3::id3::Text,
     /// The stream's dry spells already in the log, and when it began
     /// (ticks): each new one logged with what the connection heard.
     dry_logged: (u32, u32),
@@ -275,12 +298,15 @@ impl<O: Os> Music<O> {
             blocks: 0,
             full: 0,
             behind_max: 0,
+            cuts: crate::pace::Cuts::NONE,
             air0: (0, 0),
             unsent0: 0,
             logged: 0,
             spk: None,
             keep_speaker: false,
+            untaken: crate::untaken::Untaken::new(),
             spk_end: 0,
+            spk_left: 0,
             spk_seen: 0,
             spk_gap: 0,
             spk_lapped: 0,
@@ -295,6 +321,7 @@ impl<O: Os> Music<O> {
             spk_pos: usize::MAX,
             spk_moved: 0,
             spk_speaker: false,
+            spk_taken: 0,
             queue,
             volume,
             tick: false,
@@ -310,11 +337,16 @@ impl<O: Os> Music<O> {
             sleep_left: 0,
             level: 0,
             spk_eq: crate::music::Eq::OFF,
+            phones: rp_audio::phones::Phones::default(),
+            phones_set: rp_app::system::Phones::default(),
+            phones_past: 0,
             radio: false,
             radio_why: None,
+            cant: None,
             film: None,
             film_key: false,
             film_kept: None,
+            title: rp_mp3::id3::Text::EMPTY,
             dry_logged: (0, 0),
         }
     }
@@ -325,14 +357,21 @@ impl<O: Os> Music<O> {
         self.radio_why = None;
         self.os.settle_card();
         let song = crate::cardfiles::open(&mut *card, at, b"mus", usize::from(n))?;
+        self.cant = crate::cardfiles::unplayable(&mut *card, at, &song);
+        if let Some(why) = self.cant {
+            let _ = writeln!(self.os, "music: song {n} can't be played: {why}");
+            return Err(why);
+        }
         self.player.open(song.size);
         self.cache.begin(song.size);
         // R763: ReplayGain as Settings asks (0 by song, 1 by album,
         // 2 off), from the song's tags read once here
+        let (title, gain) = crate::cardfiles::name_and_gain(&mut *card, at, &song, self.level < 2);
+        self.title = title;
         let g = if self.level >= 2 {
             4096
         } else {
-            crate::cardfiles::gain_of(&mut *card, at, &song).q12(self.level == 1)
+            gain.q12(self.level == 1)
         };
         self.player.set_gain(g);
         let _ = writeln!(
@@ -345,6 +384,7 @@ impl<O: Os> Music<O> {
         (self.paused, self.pace, self.fill) = (false, None, 0);
         (self.reads, self.read_us, self.dry, self.blocks) = (0, 0, 0, 0);
         (self.full, self.behind_max, self.logged, self.spk_end) = (0, 0, 0, 0);
+        self.cuts = crate::pace::Cuts::NONE;
         Ok(())
     }
 
@@ -359,15 +399,32 @@ impl<O: Os> Music<O> {
         }
         let (fill, pace) = (self.fill, self.pace);
         self.stop("ended");
-        let next = self.queue.next(true);
         let ok = card
             .as_mut()
-            .zip(next)
-            .is_some_and(|((c, start), n)| self.start(c, *start, n).is_ok());
+            .is_some_and(|(c, start)| self.go_on(c, *start, true) == Some(Ok(())));
         if ok {
             (self.fill, self.pace) = (fill, pace);
         }
         ok
+    }
+
+    /// The queue's next song started ([`crate::queue::Queue::next`]), those
+    /// of a kind that isn't played passed over; `None` at the queue's end.
+    pub fn go_on(
+        &mut self,
+        card: &mut O::Card,
+        at: u32,
+        ended: bool,
+    ) -> Option<Result<(), &'static str>> {
+        let mut first = None;
+        loop {
+            let n = self.queue.next(ended)?;
+            let started = self.start(card, at, n);
+            if self.cant.is_none() || first == Some(n) {
+                return Some(started);
+            }
+            first = first.or(Some(n));
+        }
     }
 
     /// The speaker engine at `pos` in its ring at `now` (any clock, its
@@ -438,6 +495,7 @@ impl<O: Os> Music<O> {
         (self.paused, self.pace, self.fill, self.spk_pre) = (false, None, 0, 0);
         (self.reads, self.read_us, self.dry, self.blocks) = (0, 0, 0, 0);
         (self.full, self.behind_max, self.logged, self.spk_end) = (0, 0, 0, 0);
+        self.cuts = crate::pace::Cuts::NONE;
     }
 
     /// The film's sound let go, without a word in the log: a seek does it
@@ -451,23 +509,72 @@ impl<O: Os> Music<O> {
         }
     }
 
-    /// The film held up with the engine in the ring's part `cur` of
-    /// `part` bytes: the parts not heard yet moved to the ring's start, so
-    /// it goes on from them (a film's sound can't be asked for again
-    /// without going back to its last whole picture, seconds of decoding
-    /// away). The engine is stopped, the ring the caller's to clean.
+    /// Whether what is held up keeps its parts in the ring: a film, or a
+    /// song of the card's (a pause threw away the 0.7 s of it decoded and
+    /// not heard, so each Play went on that much further in). A live
+    /// station goes on from now.
+    #[must_use]
+    pub fn keeps(&self) -> bool {
+        self.film.is_some() || (self.song.is_some() && !self.radio)
+    }
+
+    /// What plays held up ([`Self::keeps`]) with the engine in the ring's
+    /// part `cur` of `part` bytes: the parts not heard yet moved to the
+    /// ring's start, so it goes on from them (a film's sound can't be asked
+    /// for again without going back to its last whole picture, seconds of
+    /// decoding away). The engine is stopped, the ring the caller's to clean.
     pub fn film_held(&mut self, ring: &mut [u8], cur: usize) {
-        if let (Some(_), Some(next)) = (self.film, self.spk.take()) {
+        if self.keeps()
+            && let Some(next) = self.spk.take()
+        {
             let part = ring.len() / crate::speaker::PARTS;
             ring.rotate_left(cur.min(crate::speaker::PARTS - 1) * part);
+            let kept = crate::speaker::ahead(next, cur).saturating_sub(self.silent_parts());
             self.film_kept = Some(crate::speaker::ahead(next, cur) as u8);
+            self.spk_left = (kept * part / 4) as u32;
         }
+    }
+
+    /// The ring's parts filled with silence behind a song that has ended.
+    fn silent_parts(&self) -> usize {
+        match self.spk_end {
+            0 => 0,
+            n => (crate::speaker::PARTS + 1).saturating_sub(usize::from(n)),
+        }
+    }
+
+    /// The speaker plays, its engine at `pos` of a ring of `len` bytes and
+    /// `next` the part to refill next: what of the song is still to be
+    /// heard is counted from it.
+    pub fn speaker_at(&mut self, pos: usize, len: usize, next: usize) {
+        let part = len / crate::speaker::PARTS;
+        let cur = (pos / part).min(crate::speaker::PARTS - 1);
+        let parts = crate::speaker::ahead(next, cur).saturating_sub(self.silent_parts());
+        self.spk = Some(next);
+        self.spk_left = ((parts * part).saturating_sub(pos - cur * part) / 4) as u32;
+    }
+
+    /// Where the song is heard (ms), and how long until its first note is
+    /// (0 once it sounds): what is decoded less what the ring still holds.
+    /// The ring can hold more than the song's own: the end of the one
+    /// before it.
+    fn heard_ms(&self) -> (u64, u64) {
+        let rate = u64::from(self.player.rate().max(1));
+        let decoded = self.player.played() * 1000 / rate;
+        let ring = self.spk.is_some() || self.film_kept.is_some() || self.spk_pre > 0;
+        let left = if ring {
+            // (the ring's own rate: the player's is 0 before a first frame)
+            u64::from(self.spk_left) * 1000 / crate::speaker::RATE
+        } else {
+            crate::speaker::BEHIND_MS
+        };
+        (decoded.saturating_sub(left), left.saturating_sub(decoded))
     }
 
     /// Something else is to use the ring.
     pub const fn ring_taken(&mut self) {
         if self.film_kept.is_some() {
-            self.film_kept = Some(0);
+            (self.film_kept, self.spk_left) = (Some(0), 0);
         }
     }
 
@@ -548,6 +655,13 @@ impl<O: Os> Music<O> {
                 self.hs_rescued,
                 self.idle_reads
             );
+            if self.hs_rescued > 0 || self.cuts != crate::pace::Cuts::NONE {
+                let _ = writeln!(
+                    self.os,
+                    "music: song {n}'s cuts at the headset: {}",
+                    self.cuts
+                );
+            }
         }
         if self.radio && self.film.is_none() {
             let (ms, n) = self.player.cushion();
@@ -587,6 +701,7 @@ impl<O: Os> Music<O> {
         let _ = self.os.radio_heard(true);
         (self.reads, self.read_us, self.dry, self.blocks) = (0, 0, 0, 0);
         (self.full, self.behind_max, self.logged, self.spk_end) = (0, 0, 0, 0);
+        self.cuts = crate::pace::Cuts::NONE;
         let _ = writeln!(
             self.os,
             "music: a station asked for ({} bytes of URL)",
@@ -605,8 +720,9 @@ impl<O: Os> Music<O> {
 
     /// The state as the page reads it: `P` playing, `H` held (paused)
     /// or `S` stopped; the song's number; seconds played; thousandths
-    /// of the song gone; its meters, shuffle, repeat and length; and the
-    /// place being heard in ms (R1086: a second is too coarse for lyrics).
+    /// of the song gone; its meters, shuffle, repeat and length; the
+    /// place being heard in ms (R1086: a second is too coarse for lyrics);
+    /// and, before its first note, how many ms until that is heard.
     // cold (parsing, setup): built small (H1 made room, ADR-0005)
     #[cfg_attr(target_os = "none", optimize(size))]
     pub fn state(&self, out: &mut [u8]) -> usize {
@@ -625,19 +741,22 @@ impl<O: Os> Music<O> {
                     *h = b"0123456789abcdef"[usize::from(v & 15)];
                 }
                 let (shuffle, repeat) = self.queue.modes();
-                let ms = self.player.played() * 1000 / u64::from(self.player.rate().max(1));
-                writeln!(
+                let (ms, wait) = self.heard_ms();
+                let _ = write!(
                     w,
-                    "{} {n} {} {} {} {} {} {} {}",
+                    "{} {n} {} {} {} {} {} {} {ms}",
                     if self.paused { 'H' } else { 'P' },
                     self.player.played() / u64::from(self.player.rate().max(1)),
                     self.player.part(),
                     core::str::from_utf8(&hex).unwrap_or("00000000"),
                     u8::from(shuffle),
                     repeat as u8,
-                    self.player.secs(),
-                    ms.saturating_sub(crate::speaker::BEHIND_MS)
-                )
+                    self.player.secs()
+                );
+                if wait > 0 {
+                    let _ = write!(w, " {wait}");
+                }
+                writeln!(w)
             }
             None => {
                 let (shuffle, repeat) = self.queue.modes();
@@ -756,15 +875,13 @@ pub fn ask<O: Os>(
                 })) => {}
         (_, b"next") => {
             m.stop("skipped");
-            if let Some(n) = m.queue.next(false) {
-                m.start(card, at, n)?;
-            }
+            m.go_on(card, at, false).transpose()?;
         }
         (_, b"back") => {
             let secs = m.player.played() / u64::from(m.player.rate().max(1));
             if m.song.is_some() && secs >= 3 && !m.radio {
                 m.player.seek(0);
-                m.pace = None;
+                (m.pace, m.film_kept) = (None, None);
             } else {
                 m.stop("back");
                 if let Some(n) = m.queue.back() {
@@ -774,8 +891,9 @@ pub fn ask<O: Os>(
         }
         (_, b"seek") if m.song.is_some() => {
             if m.player.seek(arg_n.unwrap_or(0).min(999)) {
-                // the stream's count begins again from here
-                m.pace = None;
+                // the stream's count begins again from here, and what a
+                // pause kept of the old place is let go
+                (m.pace, m.film_kept) = (None, None);
             }
         }
         (_, b"shuffle") => m.queue.set_shuffle(arg == b"on"),
@@ -787,12 +905,16 @@ pub fn ask<O: Os>(
         // (paused on the PC or a phone: Play here goes on, not holds)
         (_, b"pause") if m.radio && !m.paused && m.os.radio_song(&mut []).1 => {
             m.os.radio_hold(false);
+            m.player.live_again();
         }
         (_, b"pause") if m.song.is_some() => {
             m.paused = !m.paused;
             m.pace = None;
             if m.radio {
                 m.os.radio_hold(m.paused);
+                if !m.paused {
+                    m.player.live_again();
+                }
             }
             rest = m.paused;
         }
@@ -1048,6 +1170,7 @@ pub fn music_fill<O: Os>(
         *f = [0; 4];
     }
     crate::speaker::mix_tick(&mut m.mix, frames);
+    rp_audio::phones::take(frames, 0, m.spk_taken);
     m.blocks += (i / 128) as u32;
     true
 }
@@ -1076,6 +1199,7 @@ fn live_part<O: Os>(m: &mut Music<O>, out: &mut [u8], must: bool) -> bool {
     m.player.live_starved();
     out.fill(0);
     crate::speaker::mix_tick(&mut m.mix, out.as_chunks_mut::<4>().0);
+    rp_audio::phones::take(out.as_chunks_mut::<4>().0, 0, m.spk_taken);
     false
 }
 
@@ -1137,6 +1261,7 @@ pub fn rescue_fill<O: Os>(m: &mut Music<O>, out: &mut [u8], speaker: bool) -> bo
         *f = [0; 4];
     }
     crate::speaker::mix_tick(&mut m.mix, frames);
+    rp_audio::phones::take(frames, 0, m.spk_taken);
     m.blocks += (i / 128) as u32;
     true
 }

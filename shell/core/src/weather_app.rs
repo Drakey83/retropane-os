@@ -74,6 +74,11 @@ const ROWS: usize = 10;
 const ROW_Y: u16 = TOP;
 const ROW_STEP: u16 = 43;
 const ROW_H: u16 = 40;
+/// Day `k`'s row on 10 Day (the page fits: it never rests scrolled).
+pub(crate) const fn day_row(k: u8) -> Rect {
+    row(k as usize)
+}
+
 /// How far page `tab` scrolls (px): the Hourly list's last row up to the
 /// page's bottom; the pages that fit, 0 (they still give way and spring
 /// back).
@@ -87,7 +92,7 @@ pub(crate) const fn max_scroll(tab: u8) -> u16 {
     // ends as the content does, 8 px over the tabs.
     let bottom = PAGE.y + PAGE.h;
     let end = match tab {
-        0 => SMART_CARD_Y + SMART_CARD_STEP + SMART_CARD_H + 8,
+        0 => super::now_gauges::END + 8,
         1 => GRID_Y + GRID_ROWS as u16 * GRID_STEP + 4,
         2 => ROW_Y + (ROWS as u16 - 1) * ROW_STEP + ROW_H + 8,
         _ => 0,
@@ -103,7 +108,7 @@ const SLIDE: u32 = 56;
 /// The whole entrance (the last row starts after nine gaps).
 pub(crate) const ANIM_MS: u32 = ITEM_MS + STAGGER_MS * ROWS as u32;
 
-const RAIN: Argb = rp_draw::look::theme(0xFF8F_B4D2);
+const RAIN: Argb = rp_draw::look::theme(0xFFA8_CEEC);
 /// Hourly's graph and the picked hour's card (R140, the mix mock-up X2).
 pub(crate) const HOURLY_GRAPH: Rect = Rect::new(16, TOP, 448, 240);
 const HOURLY_CARD: Rect = Rect::new(16, TOP + 248, 448, 196);
@@ -135,12 +140,6 @@ pub(crate) fn graph_hour(x: u16) -> Option<u8> {
         .then(|| (x.saturating_sub(GRAPH_X0) / HOUR_W).min(GRAPH_HOURS as u16 - 1) as u8)
 }
 
-/// Whether `img` is the radar's play mark.
-#[cfg(test)]
-pub(crate) fn is_play_icon(img: &rp_draw::Image) -> bool {
-    core::ptr::eq(img, &raw const PLAY_ICON)
-}
-
 /// Hourly's graph's picture (its line and the band under it), from the
 /// panel's first inner column and [`GRAPH_CUT`] rows below its top: width,
 /// height (to the band's foot). Painted once a forecast by
@@ -152,58 +151,6 @@ pub const GRAPH_PIC: (u16, u16) = (HOURLY_GRAPH.w - 2, 120);
 /// The graph's rows above its picture: the curve's top is row 58 and a
 /// Catmull-Rom overshoot with the line's width stays below row 44.
 const GRAPH_CUT: u16 = 40;
-/// The radar's play mark: a right-pointing triangle, anti-aliased by 4 x 4
-/// samples a pixel, made when the shell is built (the 2D engine has
-/// rectangles, not triangles; the stepped one of 2 px rectangles looked
-/// broken on the panel: the run, 2026-10-31, R161).
-const PLAY_W: usize = 20;
-const PLAY_H: usize = 28;
-const PLAY_PX: [Argb; PLAY_W * PLAY_H] = {
-    let mut px = [0; PLAY_W * PLAY_H];
-    let (w, h) = (PLAY_W as i32, PLAY_H as i32);
-    let mut y = 0;
-    while y < h {
-        let mut x = 0;
-        while x < w {
-            // Inside: |y - h/2| <= h/2 (1 - x / w), in eighths of a pixel.
-            let mut hits = 0u32;
-            let mut j = 0;
-            while j < 4 {
-                let mut i = 0;
-                while i < 4 {
-                    let sx = 8 * x + 2 * i + 1;
-                    let sy = 8 * y + 2 * j + 1;
-                    let dy = sy - 4 * h;
-                    let dy = if dy < 0 { -dy } else { dy };
-                    if dy * w <= 4 * h * w - (h / 2) * sx {
-                        hits += 1;
-                    }
-                    i += 1;
-                }
-                j += 1;
-            }
-            px[(y * w + x) as usize] = (hits * 255 / 16) << 24 | (TEXT & 0x00FF_FFFF);
-            x += 1;
-        }
-        y += 1;
-    }
-    px
-};
-static PLAY_ICON: rp_draw::Image = rp_draw::Image {
-    w: PLAY_W as u16,
-    h: PLAY_H as u16,
-    px: &PLAY_PX,
-};
-
-#[cfg(test)]
-pub(crate) fn play_icon() -> rp_draw::Image {
-    rp_draw::Image {
-        w: PLAY_W as u16,
-        h: PLAY_H as u16,
-        px: &PLAY_PX,
-    }
-}
-
 /// Integer square root.
 pub(crate) const fn isqrt(v: i32) -> i32 {
     let mut r = 0;
@@ -348,7 +295,7 @@ pub enum Motion {
 /// The Now page's big panel's top (the hero card becomes it).
 pub(crate) const PANEL_Y: u16 = TOP + 2;
 /// The Now page's four cards: the first row's top, the step to the next.
-const CARD_Y: u16 = TOP + 216;
+pub(crate) const CARD_Y: u16 = TOP + 216;
 /// How high the app starts as Reveal's window opens (R469, R470): its big
 /// panel where Today's card was; it glides down into place as the window
 /// grows.
@@ -360,11 +307,6 @@ const BAR_DX: u16 = 14;
 /// the choice to try, 2026-11-01): off reverts to the forecast's cards
 /// alone.
 pub(crate) const STATION_ON_NOW: bool = true;
-/// N2's strip, and N1's cards under it (shorter, to make its room).
-const STRIP: Rect = Rect::new(16, CARD_Y, 448, 52);
-const SMART_CARD_Y: u16 = CARD_Y + 60;
-const SMART_CARD_STEP: u16 = 76;
-const SMART_CARD_H: u16 = 70;
 const BAR_DY: u16 = 66;
 /// The Now page's sunset bar, unscrolled: its length follows the clock, so
 /// a picture check masks it (emu-today; a mask of its own went stale when
@@ -413,7 +355,7 @@ impl Shell {
     }
 
     /// How far right item `i` still is.
-    fn slide(&self, i: u32) -> u16 {
+    pub(crate) fn slide(&self, i: u32) -> u16 {
         if self.motion != Motion::Stagger || self.band.is_some() {
             return 0;
         }
@@ -580,6 +522,7 @@ impl Shell {
         f.damage(Rect::new(0, 0, W, H));
         self.scene(f);
         self.look(f);
+        f.tint_the_glass(); // (as `frame` ends, R487)
         (self.anim, self.expanding) = saved;
     }
 
@@ -612,6 +555,8 @@ impl Shell {
         (self.planes
             && self.screen == super::Screen::Weather
             && self.tab < RADAR
+            // (a day open is drawn on screen 0, as the radar is)
+            && self.days.open.is_none()
             // every overlay, Classic's own Start menu included
             // (2026-12-15: under Classic it showed behind the page's
             // layer; R976: the Wireless card too)
@@ -694,6 +639,7 @@ impl Shell {
             _ => self.days_page(f),
         }
         self.look(f);
+        f.tint_the_glass(); // (as `frame` ends, R487)
         (self.tab, self.band) = saved;
     }
 
@@ -770,7 +716,7 @@ impl Shell {
 
     /// How far content laid out at `y` is drawn above it: the scroll less
     /// the rise, or in a picture the page's place below its margin.
-    fn view_off(&self) -> i32 {
+    pub(crate) fn view_off(&self) -> i32 {
         if self.band.is_some() {
             i32::from(PAGE.y) - i32::from(LAYER_MARGIN)
         } else {
@@ -787,6 +733,7 @@ impl Shell {
     pub(crate) fn open_weather(&mut self) {
         self.screen = super::Screen::Weather;
         self.tab = 0;
+        self.days.open = None;
         self.scroll = super::motion::Scroll::new(max_scroll(0));
         self.menu_open = false;
         self.place_menu = false;
@@ -795,7 +742,7 @@ impl Shell {
         if self.focus.is_some() {
             self.focus = Some(Target::Tab(0));
         }
-        self.anim = (self.motion != Motion::None).then_some(self.now);
+        self.anim = (self.motion != Motion::None && self.motion_allowed()).then_some(self.now);
         self.expanding = true;
         // On the planes Reveal draws only inside its window: Today stays
         // round it (R470).
@@ -825,14 +772,21 @@ impl Shell {
     pub(crate) fn set_tab(&mut self, t: u8) {
         let t = t.min(TAB_NAMES.len() as u8 - 1);
         if t == self.tab {
-            return;
+            // (its own tab closes the day open over it)
+            return self.close_day();
+        }
+        if self.days.open.take().is_some() {
+            self.dirty(HEAD);
         }
         let was = self.tab;
         self.tab = t;
         self.place_menu = false;
         self.weather_menu = false;
         self.scroll = super::motion::Scroll::new(max_scroll(t));
-        self.anim = (self.motion != Motion::None).then_some(self.now);
+        // (nothing on the radar moves as it comes: an entrance there drew
+        // the same page for 540 ms, R1198)
+        self.anim = (self.motion != Motion::None && t != RADAR && self.motion_allowed())
+            .then_some(self.now);
         self.expanding = false;
         // On the planes the page's picture changes, not screen 0 (only the
         // scroll bar, Hourly's alone).
@@ -844,6 +798,11 @@ impl Shell {
             self.dirty(PAGE);
         }
         self.dirty(TABS);
+        if t == RADAR {
+            // its map asked for now, not a pass later: one made ready ahead
+            // is then in the first picture
+            self.net_tick();
+        }
     }
 
     /// Scrolls the page by `rows` rows (the D-pad; clamped).
@@ -858,13 +817,13 @@ impl Shell {
 
     /// Where content laid out at `y` is drawn, scrolled (may be negative
     /// or past the page: the clip keeps it in).
-    fn sy(&self, y: u16) -> i32 {
+    pub(crate) fn sy(&self, y: u16) -> i32 {
         i32::from(y) - self.view_off()
     }
 
     /// A glass panel at a scrolled `y`, cut at the screen's top (the clip
     /// does the rest; a cut panel loses its top corners, as it should).
-    fn glass_at(&self, f: &mut Frame, x: u16, y: i32, w: u16, h: u16) {
+    pub(crate) fn glass_at(&self, f: &mut Frame, x: u16, y: i32, w: u16, h: u16) {
         if self.panels_off {
             return;
         }
@@ -896,7 +855,14 @@ impl Shell {
 
     /// Text whose baseline is at a scrolled `y` (left out when its line is
     /// above the screen: the page's clip hides it anyway).
-    fn text_at(f: &mut Frame, x: u16, y: i32, font: &'static rp_draw::Font, c: Argb, t: &[u8]) {
+    pub(crate) fn text_at(
+        f: &mut Frame,
+        x: u16,
+        y: i32,
+        font: &'static rp_draw::Font,
+        c: Argb,
+        t: &[u8],
+    ) {
         if y - i32::from(font.ascent) >= 0 && y < i32::from(H) + 64 {
             f.text(x, y as u16, font, c, t);
         }
@@ -906,8 +872,7 @@ impl Shell {
     /// are the shell's), inside `outer` when Reveal shows it through a
     /// window.
     pub(crate) fn weather_scene(&self, f: &mut Frame, outer: Option<Rect>) {
-        let (ui, label) = (self.fonts.ui, self.fonts.label);
-        let wx = &self.wx;
+        let ui = self.fonts.ui;
 
         // The band (R469): the name, the live line, the dots; the same as
         // every program's ([`kit::large_title`]).
@@ -920,6 +885,78 @@ impl Shell {
             let under = Rect::new(0, super::TITLE.h, W, H - super::TITLE.h);
             f.clip(Some(outer.map_or(under, |o| under.intersect(&o))));
         }
+        let day = self.day_open();
+        if let Some(k) = day {
+            self.day_band(f, &cx, k, i32::from(HEAD.y) - i32::from(lift));
+            self.band_dots(f, &cx, lift);
+        } else {
+            self.weather_band(f, &cx, lift);
+        }
+        if lift > 0 {
+            f.clip(outer);
+        }
+        // The page scrolls inside its own rectangle (an expanding hero card
+        // may still reach above it).
+        // On the planes Cascade is the video window's: screen 0's part of
+        // the page (the scroll bar) is drawn whole from the first frame.
+        let page = if self.reveal().is_some() || self.layer_tab().is_some() {
+            PAGE
+        } else {
+            self.page_area()
+        };
+        let page = Rect::new(page.x, page.y - lift, page.w, page.h);
+        f.clip(Some(outer.map_or(page, |o| page.intersect(&o))));
+        match (self.layer_tab(), self.tab) {
+            // On the layer: only the scroll bar is screen 0's.
+            (Some(1), _) => self.hourly_thumb(f),
+            (Some(_), _) => {}
+            (None, _) if day.is_some() => self.day_page(f, &cx, day.unwrap_or(0)),
+            (None, 0) => self.now_page(f),
+            (None, 1) => self.hourly_page(f),
+            (None, 2) => self.days_page(f),
+            (None, _) => self.radar_page(f),
+        }
+        f.clip(outer);
+
+        // The tabs: the kit's foot tabs (R469), the chosen one's line
+        // following a swipe live.
+        f.push(Cmd::Tint {
+            r: Rect::new(0, TABS.y, W, 1),
+            color: kit::alpha(TEXT, 0x30),
+        });
+        for (i, name) in TAB_NAMES.iter().enumerate() {
+            let r = tab_rect(i as u8);
+            let on = usize::from(self.tab) == i;
+            if on {
+                // The underline follows a swipe live: a full tab's width
+                // for a swipe of the turning distance and more, the way the
+                // page will go (a swipe left moves on). At most one tab
+                // either way, and never past the first or last: a swipe
+                // turns one page (2026-10-30: a long swipe slid the line
+                // two or three tabs).
+                let last = TAB_NAMES.len() as i32 - 1;
+                let (lo, hi) = (
+                    if i == 0 { 0 } else { -i32::from(r.w) },
+                    if i as i32 == last { 0 } else { i32::from(r.w) },
+                );
+                let lead = (-i32::from(self.swipe_dx()) * i32::from(r.w) / 180).clamp(lo, hi);
+                let x = (i32::from(r.x) + 12 + lead).clamp(0, i32::from(W) - i32::from(r.w - 24));
+                f.push(Cmd::Fill {
+                    r: Rect::new(x as u16, r.y + r.h - 3, r.w - 24, 3),
+                    color: FOCUS,
+                });
+            }
+            self.press_under(f, Target::Tab(i as u8));
+            self.centred(f, r, r.y + 24, ui, if on { TEXT } else { DIM }, name);
+            self.decorate(f, Target::Tab(i as u8));
+        }
+    }
+
+    /// The band over the tabs' pages, `lift` rows up: Weather's name, its
+    /// live line, the station's key, the dots.
+    fn weather_band(&self, f: &mut Frame, cx: &rp_app::Ctx, lift: u16) {
+        let (ui, label) = (self.fonts.ui, self.fonts.label);
+        let wx = &self.wx;
         if self.tab == RADAR {
             // Over the map: the menus' denser glass under the band, as the
             // radar's chips have (the band's own fades to clear at its
@@ -928,7 +965,7 @@ impl Shell {
         }
         kit::large_title_at(
             f,
-            &cx,
+            cx,
             i32::from(HEAD.y) - i32::from(lift),
             b"Weather",
             b"",
@@ -998,15 +1035,20 @@ impl Shell {
             } else {
                 kit::KeyState::Rest
             };
-            kit::key(f, &cx, k, state);
+            kit::key(f, cx, k, state);
             kit::centred(f, k, k.y + 26, label, TEXT, b"STATION");
             self.decorate(f, Target::StationKey);
         }
-        // The dots: lit while the menu is up or pressed.
+        self.band_dots(f, cx, lift);
+    }
+
+    /// The band's dots, lit while the menu is up or pressed: on every page
+    /// of Weather's, a day's own too (finding 46).
+    pub(crate) fn band_dots(&self, f: &mut Frame, cx: &rp_app::Ctx, lift: u16) {
         let m = rp_app::menu::MORE;
         let m = Rect::new(m.x, m.y - lift, m.w, m.h);
         if self.weather_menu || self.pressed == Some(Target::More) {
-            kit::key(f, &cx, m, kit::KeyState::On);
+            kit::key(f, cx, m, kit::KeyState::On);
         }
         // laid over the band (R755: a translucent fill is the wallpaper
         // under its colour, a hole in the band)
@@ -1017,63 +1059,6 @@ impl Shell {
             });
         }
         self.decorate(f, Target::More);
-        if lift > 0 {
-            f.clip(outer);
-        }
-        // The page scrolls inside its own rectangle (an expanding hero card
-        // may still reach above it).
-        // On the planes Cascade is the video window's: screen 0's part of
-        // the page (the scroll bar) is drawn whole from the first frame.
-        let page = if self.reveal().is_some() || self.layer_tab().is_some() {
-            PAGE
-        } else {
-            self.page_area()
-        };
-        let page = Rect::new(page.x, page.y - lift, page.w, page.h);
-        f.clip(Some(outer.map_or(page, |o| page.intersect(&o))));
-        match (self.layer_tab(), self.tab) {
-            // On the layer: only the scroll bar is screen 0's.
-            (Some(1), _) => self.hourly_thumb(f),
-            (Some(_), _) => {}
-            (None, 0) => self.now_page(f),
-            (None, 1) => self.hourly_page(f),
-            (None, 2) => self.days_page(f),
-            (None, _) => self.radar_page(f),
-        }
-        f.clip(outer);
-
-        // The tabs: the kit's foot tabs (R469), the chosen one's line
-        // following a swipe live.
-        f.push(Cmd::Tint {
-            r: Rect::new(0, TABS.y, W, 1),
-            color: kit::alpha(TEXT, 0x30),
-        });
-        for (i, name) in TAB_NAMES.iter().enumerate() {
-            let r = tab_rect(i as u8);
-            let on = usize::from(self.tab) == i;
-            if on {
-                // The underline follows a swipe live: a full tab's width
-                // for a swipe of the turning distance and more, the way the
-                // page will go (a swipe left moves on). At most one tab
-                // either way, and never past the first or last: a swipe
-                // turns one page (2026-10-30: a long swipe slid the line
-                // two or three tabs).
-                let last = TAB_NAMES.len() as i32 - 1;
-                let (lo, hi) = (
-                    if i == 0 { 0 } else { -i32::from(r.w) },
-                    if i as i32 == last { 0 } else { i32::from(r.w) },
-                );
-                let lead = (-i32::from(self.swipe_dx()) * i32::from(r.w) / 180).clamp(lo, hi);
-                let x = (i32::from(r.x) + 12 + lead).clamp(0, i32::from(W) - i32::from(r.w - 24));
-                f.push(Cmd::Fill {
-                    r: Rect::new(x as u16, r.y + r.h - 3, r.w - 24, 3),
-                    color: FOCUS,
-                });
-            }
-            self.press_under(f, Target::Tab(i as u8));
-            self.centred(f, r, r.y + 24, ui, if on { TEXT } else { DIM }, name);
-            self.decorate(f, Target::Tab(i as u8));
-        }
     }
 
     /// Text with a soft shadow under it (1 px down and right): the card's
@@ -1236,7 +1221,7 @@ impl Shell {
         // 2026-12-03, so Now fits its page.)
 
         if let Some(n) = live {
-            self.now_station_cards(f, &n);
+            self.now_gauges(f, &n);
             return;
         }
         // Four cards, each with a bar.
@@ -1322,200 +1307,15 @@ impl Shell {
         (self.now.wrapping_sub(self.station_at) < 60 * 60_000).then_some(n)
     }
 
-    /// N2, "what matters now": up to three of the station's readings,
-    /// picked by what is happening (a storm's lightning, rain, strong
-    /// gusts), then the steady ones (the pressure's trend, UV, dew point).
-    pub(crate) fn strip_readings(
-        &self,
-        n: &rp_weather::tempest::StationNow,
-    ) -> [Option<(&'static [u8], Line, Argb)>; 3] {
-        let rg = &self.region;
-        let us = rg.temp == rp_weather::Temp::F;
-        let wet = matches!(self.wx.now.sky.wmo, 51..=67 | 80..=82 | 95..=99);
-        let unit: &[u8] = match rg.wind {
-            rp_weather::Wind::Mph => b" mph",
-            rp_weather::Wind::Kmh => b" km/h",
-            rp_weather::Wind::Ms => b" m/s",
-        };
-        let mut out = [None, None, None];
-        let mut k = 0;
-        let mut add = |r: (&'static [u8], Line, Argb)| {
-            if k < 3 {
-                out[k] = Some(r);
-                k += 1;
-            }
-        };
-        if let Some(c) = n.strikes_3h.filter(|&c| c > 0) {
-            let mut l = Line::new().num(i32::from(c)).push(b" strikes");
-            if let Some(km) = n.strike_km {
-                l = l
-                    .push(b", ")
-                    .push(super::station::km_line(km, us).as_bytes());
-            }
-            add((b"LIGHTNING", l, super::station::BOLT));
-        }
-        if wet && let Some(r) = n.rain_today {
-            add((b"RAIN TODAY", super::station::rain_line(r, us), RAIN));
-        }
-        // 20 mph and over.
-        if let Some(g) = n.gust.filter(|&g| g >= 322) {
-            add((b"GUSTS", Line::new().num(rg.wind_speed(g)).push(unit), TEXT));
-        }
-        if n.trend.is_some() {
-            add((
-                b"PRESSURE",
-                Line::new().push(super::station::trend_word(n.trend)),
-                DIM,
-            ));
-        }
-        if let Some(u) = n.uv.filter(|&u| u >= 3) {
-            add((b"UV", Line::new().num(i32::from(u)), DIM));
-        }
-        if let Some(d) = n.dew {
-            add((b"DEW POINT", rg.temp(d), DIM));
-        }
-        if !wet && let Some(r) = n.rain_today.filter(|&r| r > 0) {
-            add((b"RAIN TODAY", super::station::rain_line(r, us), RAIN));
-        }
-        out
-    }
-
-    /// Where slot `i`'s field is on the Now page with a station live: the
-    /// big panel, the wind, pressure, humidity and sunset cards, the
-    /// strip's three.
+    /// Where slot `i`'s field is on the Now page with a station live
+    /// ([`Self::now_slots`]), scrolled.
     pub(crate) fn now_reading_rect(&self, i: u8) -> Rect {
-        let (x, y, w, h) = match i {
-            0 => (16, PANEL_Y, 448, 206),
-            1 => (16, SMART_CARD_Y, 216, SMART_CARD_H),
-            2 => (248, SMART_CARD_Y, 216, SMART_CARD_H),
-            3 => (16, SMART_CARD_Y + SMART_CARD_STEP, 216, SMART_CARD_H),
-            4 => (248, SMART_CARD_Y + SMART_CARD_STEP, 216, SMART_CARD_H),
-            // The strip's items.
-            k => (16 + (k.min(7) - 5) as u16 * 152, STRIP.y, 144, STRIP.h),
-        };
-        let top = (i32::from(y) - self.view_off()).clamp(0, i32::from(H)) as u16;
-        Rect::new(x, top, w, h)
-    }
-
-    /// N1 and N2 on the Now page: the strip, then four cards with your
-    /// station's readings where it has them (a green dot) and the
-    /// forecast's sunset.
-    fn now_station_cards(&self, f: &mut Frame, n: &rp_weather::tempest::StationNow) {
-        let (ui, label) = (self.fonts.ui, self.fonts.label);
-        let (wx, rg) = (&self.wx, &self.region);
-        let us = rg.temp == rp_weather::Temp::F;
-        let dash = Line::new().push(b"--");
-        let unit: &[u8] = match rg.wind {
-            rp_weather::Wind::Mph => b" mph",
-            rp_weather::Wind::Kmh => b" km/h",
-            rp_weather::Wind::Ms => b" m/s",
-        };
-        for (i, r) in self.strip_readings(n).iter().enumerate() {
-            let Some((name, value, color)) = r else {
-                continue;
-            };
-            let x = 16 + i as u16 * 152 + self.slide(2);
-            let y = self.sy(STRIP.y);
-            self.glass_at(f, x, y, 144, STRIP.h);
-            // The reading's colour as the card's accent bar, its name in
-            // the quiet label colour (the apps' cards, 2026-11-14).
-            self.accent_at(f, x, y, STRIP.h, *color);
-            Self::text_at(f, x + 18, y + 20, label, DIM, name);
-            Self::text_at(f, x + 18, y + 44, ui, TEXT, value.as_bytes());
-        }
-        let minutes = u32::from(self.time.hour) * 60 + u32::from(self.time.minute);
-        let (rise, set) = (u32::from(wx.sun.0), u32::from(wx.sun.1));
-        let day_gone = (minutes.clamp(rise, set) - rise) * 1024 / (set - rise).max(1);
-        let wind = n.wind.map_or(dash, |w| {
-            let mut l = Line::new().num(rg.wind_speed(w)).push(unit);
-            if let Some(d) = n.wind_from {
-                l = l.push(b" from ").push(rp_weather::compass(d));
-            }
-            if let Some(g) = n.gust {
-                l = l.push(b", gusts ").num(rg.wind_speed(g));
-            }
-            l
-        });
-        let pressure = n.pressure.map_or(dash, |p| {
-            super::station::pressure_line(p, us)
-                .push(b", ")
-                .push(super::station::trend_word(n.trend))
-        });
-        let humidity = n
-            .humidity
-            .map_or(dash, |h| Line::new().num(i32::from(h)).push(b"%"));
-        let pressure_amount =
-            u32::from(n.pressure.unwrap_or(9800).clamp(9800, 10_400) - 9800) * 1024 / 600;
-        let cards: [(&[u8], Line, u32, bool, bool); 4] = [
-            (
-                b"WIND",
-                wind,
-                u32::from(n.wind.unwrap_or(0)).min(600) * 1024 / 600,
-                false,
-                n.wind.is_some(),
-            ),
-            (
-                b"PRESSURE",
-                pressure,
-                pressure_amount,
-                false,
-                n.pressure.is_some(),
-            ),
-            (
-                b"HUMIDITY",
-                humidity,
-                u32::from(n.humidity.unwrap_or(0)) * 1024 / 100,
-                false,
-                n.humidity.is_some(),
-            ),
-            (
-                b"SUNSET",
-                rg.time((set / 60) as u8, (set % 60) as u8, true),
-                day_gone,
-                true,
-                false,
-            ),
-        ];
-        for (i, (name, value, amount, scale, live)) in cards.iter().enumerate() {
-            let e = self.ease(2 + i as u32);
-            let cx = 16 + (i as u16 % 2) * 232 + self.slide(2 + i as u32);
-            let cy = self.sy(SMART_CARD_Y + (i as u16 / 2) * SMART_CARD_STEP);
-            self.glass_at(f, cx, cy, 216, SMART_CARD_H);
-            self.accent_at(f, cx, cy, SMART_CARD_H, card_accent(name));
-            Self::text_at(f, cx + 18, cy + 22, label, DIM, name);
-            if *live && cy + 13 >= 0 {
-                f.push(Cmd::Fill {
-                    r: Rect::new(cx + 24 + label.width(name), (cy + 13) as u16, 7, 7),
-                    color: super::station::LIVE,
-                });
-            }
-            Self::text_at(f, cx + 18, cy + 48, ui, TEXT, value.as_bytes());
-            let bar_y = cy + 58;
-            if bar_y < 0 {
-                continue;
-            }
-            let track = Rect::new(cx + BAR_DX, bar_y as u16, 188, 4);
-            f.push(Cmd::Fill {
-                r: track,
-                color: TRACK,
-            });
-            let w = (u32::from(track.w) * amount / 1024 * e / 1024) as u16;
-            if w > 0 {
-                // A measure fills in its card's accent, deepening to it;
-                // a scale runs cold to warm.
-                let accent = card_accent(name);
-                let (left, right) = if *scale {
-                    (mix(COLD, WARM, 0), mix(COLD, WARM, *amount))
-                } else {
-                    (mix(TRACK, accent, 640), accent)
-                };
-                f.push(Cmd::HGradient {
-                    r: Rect::new(track.x, track.y, w, track.h),
-                    left,
-                    right,
-                });
-            }
-        }
+        let r = self
+            .smart_station()
+            .and_then(|_| Self::now_slots().get(usize::from(i)).copied())
+            .map_or(Rect::new(16, PANEL_Y, 448, 206), |(r, _)| r);
+        let top = (i32::from(r.y) - self.view_off()).clamp(0, i32::from(H)) as u16;
+        Rect::new(r.x, top, r.w, r.h)
     }
 
     pub(crate) fn hourly_page(&self, f: &mut Frame) {
@@ -2038,14 +1838,18 @@ impl Shell {
     /// wallpaper under the page while it is.
     #[must_use]
     pub fn backdrop(&self) -> Option<rp_weather::maplayers::Look> {
+        (self.screen == super::Screen::Weather && self.tab == RADAR).then(|| self.radar_look())
+    }
+
+    /// The look the radar's map is shown in, or would be.
+    #[must_use]
+    pub fn radar_look(&self) -> rp_weather::maplayers::Look {
         use rp_weather::maplayers::Look;
-        (self.screen == super::Screen::Weather && self.tab == RADAR).then(|| {
-            if self.light() {
-                Look::Paper
-            } else {
-                Look::Night
-            }
-        })
+        if self.light() {
+            Look::Paper
+        } else {
+            Look::Night
+        }
     }
 
     /// The window's backdrop round the radar's map (its tint and look),
@@ -2079,6 +1883,8 @@ impl Shell {
         if map_in && !self.radar_loading() {
             let credit: &[u8] = if self.radar_offline {
                 b"Natural Earth, Mapzen"
+            } else if self.radar_us {
+                b"Natural Earth, Mapzen, NOAA MRMS"
             } else {
                 b"Natural Earth, Mapzen, RainViewer"
             };
@@ -2124,17 +1930,21 @@ impl Shell {
         // it (R1180).
         self.press_under(f, Target::Play);
         let (px, py) = (PLAY.x + 20, PLAY.y + 20);
+        // both as black as the words in the light look, white in the dark
+        // (the pick B, 2026-12-26: the arrow stayed white there and the
+        // bars were gray, 1.8:1 on their glass; R1176)
+        let ink = if self.light() {
+            rp_app::kit::keep(super::light_text(TEXT))
+        } else {
+            TEXT
+        };
         if !self.radar_play {
-            f.push(Cmd::Image {
-                x: px,
-                y: py,
-                img: &PLAY_ICON,
-            });
+            super::marks::mark(f, px, py, ink, super::marks::PLAY);
         } else {
             for dx in [0u16, 12] {
                 f.push(Cmd::Tint {
                     r: Rect::new(px + dx, py, 6, 28),
-                    color: TEXT,
+                    color: ink,
                 });
             }
         }

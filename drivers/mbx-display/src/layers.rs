@@ -10,7 +10,7 @@
 
 use rp_hal_api::{Field, RegisterBus};
 
-use crate::filter::Filter;
+use crate::filter::{self, Filter};
 
 /// Register offsets for the layers.
 pub mod reg {
@@ -126,7 +126,8 @@ const SPOCTRL_VPITCH: Field = Field::new(0, 16);
 /// `SHCTRL`'s first-phase offset (mbxfb sets `4 << 11` at start-up;
 /// Windows Mobile's `0x20000000` holds the same: probe 2026-10-11) and its
 /// horizontal pitch, 5.11 (`SHCTRL_HPITCH`, 15 bits). The phase `4 << 11`
-/// written with it is copied:
+/// is the hardware's own: Intel's datasheet (4.14.4) asks for the centre
+/// tap, 4.000 for this filter's 8 taps.
 // inherited: C70, mbxfb and Windows Mobile (SHCTRL 0x20000000)
 const SHCTRL_HINITIAL: Field = Field::new(16, 16);
 const SHCTRL_HPITCH: Field = Field::new(0, 15);
@@ -414,11 +415,18 @@ impl VideoPlane {
             .words(),
             ScalerFilter::Given(f) => f.words(),
             ScalerFilter::Stretched(n, d) => Filter::stretched(u32::from(n), u32::from(d)).words(),
-            ScalerFilter::Designed => Filter::designed(
-                (u32::from(self.width), u32::from(self.height)),
-                (or(scale.out_w, self.width), or(scale.out_h, self.height)),
-            )
-            .words(),
+            ScalerFilter::Designed => {
+                let (h, oh) = (u32::from(self.height), or(scale.out_h, self.height));
+                let mut w = Filter::designed(
+                    (u32::from(self.width), h),
+                    (or(scale.out_w, self.width), oh),
+                )
+                .words();
+                if oh != h {
+                    w[0].1 = filter::svctrl(h, oh);
+                }
+                w
+            }
         }
     }
 
@@ -430,7 +438,8 @@ impl VideoPlane {
     /// ([`Filter::designed`]: proven on the X51v by P9e, the choice
     /// 2026-10-25: no stripes, as sharp as Linux's set), which take R79's
     /// fitted set for an exact 2x enlargement (the ruling 2026-10-29) and
-    /// keep mbxfb's set for any other enlargement.
+    /// [`crate::filter::UP`]'s for any other enlargement; both directions
+    /// start where this scale belongs ([`crate::filter::start`]).
     #[must_use]
     pub fn scale_to(&self, out_w: u16, out_h: u16, x: u16, y: u16) -> Scale {
         Scale {
@@ -561,7 +570,14 @@ impl VideoPlane {
         let shctrl = if ow == w {
             PITCH_1_TO_1
         } else {
-            SHCTRL_HPITCH.insert(SHCTRL_HINITIAL.insert(0, 4 << 11), pitch(w, ow))
+            // (the tap the hardware counts from, and for our own tables the
+            // place this scale starts at, before the first pixel or after)
+            let first = match scale.filter {
+                ScalerFilter::Designed => filter::start(w, ow),
+                _ => 0,
+            };
+            let first = ((4 << 11) + first) as u32;
+            SHCTRL_HPITCH.insert(SHCTRL_HINITIAL.insert(0, first), pitch(w, ow))
         };
         let vsctrl = VSCTRL_FMT.insert(0, fmt);
         // The colour-space conversion is for YUV; RGB is shown as it is.
@@ -1689,15 +1705,32 @@ mod tests {
         }
         assert_eq!(v.scale_to(240, 320, 1, 2).filter, ScalerFilter::Designed);
         // Enlarging 2x through scale_to loads R79's fitted set (the
-        // ruling 2026-10-29); any other enlargement mbxfb's.
+        // ruling 2026-10-29); any other enlargement our own table for it.
+        // Each starts where its scale belongs.
         let up = v.scale_to(960, 1280, 0, 0);
         assert_eq!(
-            v.filter_words(up),
-            Filter::from_2x(crate::filter::FIT_2X_H, crate::filter::FIT_2X_V).words()
+            v.filter_words(up)[1..],
+            Filter::from_2x(filter::FIT_2X_H, filter::FIT_2X_V).words()[1..]
         );
+        assert_eq!(v.filter_words(up)[0], (reg::SVCTRL, 0));
+        let first =
+            |s: Scale| SHCTRL_HINITIAL.extract(v.registers_scaled(Layer::SOLO, false, s)[6].1);
+        assert_eq!(
+            first(up),
+            (4 << 11) - 384,
+            "a quarter pixel before the first"
+        );
+        // Linux's own set, and a picture shown as it is, stay as they were.
+        let linux = Scale {
+            filter: ScalerFilter::Mbxfb,
+            ..up
+        };
+        assert_eq!(first(linux), 4 << 11);
+        assert_eq!(first(v.scale_to(480, 640, 0, 0)), 0);
+        assert_eq!(v.filter_words(v.scale_to(480, 640, 0, 0)), SCALER_FILTER);
         assert_ne!(v.filter_words(up), SCALER_FILTER);
         let up = v.scale_to(720, 960, 0, 0);
-        assert_eq!(v.filter_words(up), SCALER_FILTER);
+        assert_eq!(v.filter_words(up)[1..], filter::UP[0].1.words()[1..]);
         assert_eq!(
             (v.scale_to(240, 320, 1, 2).x, v.scale_to(240, 320, 1, 2).y),
             (1, 2)

@@ -355,14 +355,14 @@ impl Frame1 {
         for (i, (name, col)) in people.into_iter().enumerate() {
             let x = fav.x + i as u16 * cell + (cell - 64) / 2;
             let pic = self.pic(cx, 1, 64, col, 0);
-            kit::avatar(f, pic, x, fav.y + 30, 64, cx.fonts.ui, name);
+            kit::avatar(f, cx, pic, x, fav.y + 30, 64, cx.fonts.ui, name);
             let r = Rect::new(fav.x + i as u16 * cell, 0, cell, 0);
             kit::centred(f, r, fav.y + 110, cx.fonts.label, TEXT, name);
         }
         let y = fav.y + fav.h + 8;
         kit::section(f, cx, y, b"D \x80 H \x80 J \x80 K", c);
         let rows: [(&[u8], &[u8], &[u8], bool); 4] = [
-            (b"Edsger Dijkstra", b"", b"(555) 555-0133", false),
+            (b"Edsger Dijkstra", b"", b"(206) 555-0133", false),
             (b"Margaret Hamilton", b"MIT", b"(617) 555-0111", false),
             (b"Grace Hopper", b"US Navy", b"(703) 555-0107", false),
             (
@@ -389,7 +389,16 @@ impl Frame1 {
             discs[k] = self.pic(cx, 1, 40, col, 0);
         }
         grouped(f, cx, MARGIN, y + 26, w, &rows, 48, |f, k, r| {
-            kit::avatar(f, discs[k], r.x + 10, r.y + 6, 40, cx.fonts.label, names[k]);
+            kit::avatar(
+                f,
+                cx,
+                discs[k],
+                r.x + 10,
+                r.y + 6,
+                40,
+                cx.fonts.label,
+                names[k],
+            );
         });
     }
 

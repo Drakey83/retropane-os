@@ -23,7 +23,15 @@
    (`tools/githooks`, `core.hooksPath`) run the commit and push checks again as
    git acts, on Claude's commands only (`CLAUDECODE` set), so a file changed in
    the same command can't slip past. The printed reminders (`remind.py`) only
-   show the rules; the gate is what makes skipping them impossible.
+   show the rules.
+   **Proof, not words (2026-12-25):** every driver has a record in
+   [docs/drivers/](docs/drivers/README.md), Dell's figure and ours from the same
+   test on the X51v; its state is worked out from the two, never typed. A commit
+   changing a driver names its record (`Record: <part>.<measure>`), `cargo xtask
+   drivers` (in CI) refuses a claimed win with no X51v run, a driver with no
+   record, a new copied value with no verdict and a figure that got worse. The
+   gate can still be passed by a bad test or an untrue line (README, "What the
+   guard cannot catch"): never say that breaking this rule is impossible.
 1. **Read [docs/ROADMAP.md](docs/ROADMAP.md) "Now: the gate" before choosing any
    work or answering a progress question.** The gate holds the architectural lines
    (`arch N` in the ledgers of

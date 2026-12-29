@@ -24,9 +24,32 @@ pub trait Air {
     fn send(&mut self, f: &[u8]) -> bool;
     /// A finished send: whether it was acknowledged. `None`: none finished.
     fn sent(&mut self) -> Option<bool>;
+    /// Sends not finished yet.
+    fn waiting(&self) -> u16;
     /// The next received frame into `buf`: its length. `None`: the ring is
     /// empty.
     fn take(&mut self, buf: &mut [u8]) -> Option<usize>;
+}
+
+/// `f`, the last frame before the power goes, sent and waited for until it
+/// and all before it are off the air, while `more` says so (R17). Whether
+/// it was acknowledged; `None`: not taken, or time was up.
+pub fn send_last<A: Air>(air: &mut A, f: &[u8], more: &mut dyn FnMut() -> bool) -> Option<bool> {
+    if !air.send(f) {
+        return None;
+    }
+    let mut acked = None;
+    loop {
+        while let Some(a) = air.sent() {
+            acked = Some(a);
+        }
+        if air.waiting() == 0 {
+            return acked;
+        }
+        if !more() {
+            return None;
+        }
+    }
 }
 
 /// What serving changed, for the program that owns the session.
@@ -49,11 +72,56 @@ pub enum Out<'f> {
     Event(Event),
 }
 
+/// Data coming in fast enough that the chip shouldn't doze through it.
+///
+/// Rule 0. Windows Mobile's driver wakes at the fourth frame of a round,
+/// whatever its size, so small talk holds the radio awake too
+/// (docs/hw/acx100.md "When Windows Mobile's driver dozes"). Ours counts
+/// bytes: [`Burst::ENOUGH`] in [`Burst::WINDOW_MS`] is a transfer, which
+/// dozing carries at about 1 Mbit/s (893 to 1,043 kbit/s on the X51v,
+/// 2026-12-28, the setting On); less than that gets through dozing.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Burst {
+    from: u64,
+    bytes: u32,
+    until: u64,
+}
+
+impl Burst {
+    /// A beacon's interval, about.
+    pub const WINDOW_MS: u64 = 100;
+    /// Three full frames, 330 kbit/s.
+    pub const ENOUGH: u32 = 4_096;
+    /// Awake this long after the last of it.
+    pub const AFTER_MS: u64 = 300;
+
+    /// `len` bytes of payload came in at `now` (ms).
+    pub fn took(&mut self, len: usize, now: u64) {
+        if now.saturating_sub(self.from) >= Self::WINDOW_MS {
+            (self.from, self.bytes) = (now, 0);
+        }
+        self.bytes = self.bytes.saturating_add(len as u32);
+        if self.bytes >= Self::ENOUGH {
+            self.until = now + Self::AFTER_MS;
+        }
+    }
+
+    /// Whether to stay awake for it.
+    #[must_use]
+    pub const fn on(&self, now: u64) -> bool {
+        now < self.until
+    }
+}
+
 /// What serving did, counted.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct Counts {
     /// Frames taken from the ring.
     pub taken: u32,
+    /// Sends the access point acknowledged, and those it never did.
+    pub acked: u32,
+    /// (see [`Counts::acked`])
+    pub unacked: u32,
     /// Frames sent.
     pub sent: u32,
     /// Frames the air didn't take.
@@ -135,6 +203,11 @@ pub fn serve<A: Air>(
     counts: &mut Counts,
 ) {
     while let Some(acked) = air.sent() {
+        if acked {
+            counts.acked = counts.acked.wrapping_add(1);
+        } else {
+            counts.unacked = counts.unacked.wrapping_add(1);
+        }
         let a = s.on_sent(acked, now, out);
         carry(air, a, (&[], out), to, counts);
     }
@@ -224,6 +297,41 @@ const RECLAIMS: u32 = 64;
 /// [`Radio::flush`]'s looks at the ring before it goes on regardless.
 const FLUSH_LOOKS: u32 = 16;
 
+/// Which beacons the chip hands to the host (R1151).
+///
+/// Rule 0. Windows Mobile's driver shuts every beacon out once associated
+/// and leaves a lost network to the firmware; Linux's takes them all, a
+/// wake each. Ours shuts them out and opens the filter to its own network's
+/// alone, for the one beacon that says the access point is there and how
+/// strong, when [`crate::session::Session::beacon_due`] asks: the bars stay
+/// live and a lost network is still known in four seconds, for about one
+/// frame in 1.4 s where every network's came, and nothing sent.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Beacons {
+    /// Every network's (a scan, a join).
+    All,
+    /// This network's, until one is heard.
+    Ours,
+    /// None: joined and quiet.
+    None,
+}
+
+/// The receive filter's two words: `ours`, this network's frames only
+/// (R850's trial), and which beacons.
+#[must_use]
+pub const fn rx_words(ours: bool, see: Beacons) -> [u16; 2] {
+    let [w1, w2] = rp_drv_acx100::scan::RX_FILTER;
+    let only = ours || matches!(see, Beacons::Ours);
+    [
+        if only { w1 | 0x0020 } else { w1 },
+        if matches!(see, Beacons::None) {
+            rp_drv_acx100::scan::RX_JOINED
+        } else {
+            w2
+        },
+    ]
+}
+
 /// The ACX100 as a session's [`Air`].
 pub struct Radio<B> {
     chip: Window<B>,
@@ -233,6 +341,9 @@ pub struct Radio<B> {
     rate: Option<RateCtl>,
     pause: fn(),
     errors: u32,
+    /// Sends finished that went at 1, 2, 5.5 and 11 Mbit/s, and the tries
+    /// the access point didn't answer.
+    went: ([u32; 4], u32),
     /// The chip's pin direction word as the firmware left it, before
     /// [`setup`] made the light's pin an output (for the log).
     pub oe_was: u32,
@@ -246,6 +357,9 @@ pub struct Radio<B> {
     /// running average in 1/16 of the chip's step (0: none heard).
     ap: [u8; 6],
     level: u16,
+    /// The receive filter as the chip has it ([`rx_words`]).
+    ours: bool,
+    see: Beacons,
 }
 
 /// The firmware's power block (setting `0x0002`, Windows Mobile's
@@ -288,12 +402,15 @@ impl<B: RegisterBus> Radio<B> {
             rate: None,
             pause,
             errors: 0,
+            went: ([0; 4], 0),
             bt_on: false,
             dozing: false,
             every: 0,
             oe_was,
             ap: [0; 6],
             level: 0,
+            ours: false,
+            see: Beacons::All,
         })
     }
 
@@ -324,6 +441,7 @@ impl<B: RegisterBus> Radio<B> {
         self.next = 0;
         self.dozing = false;
         self.every = 0;
+        (self.ours, self.see) = (false, Beacons::All);
         let at = |e| (Stage::Rejoin, e);
         if self.bt_on {
             self.options().map_err(at)?;
@@ -499,13 +617,27 @@ impl<B: RegisterBus> Radio<B> {
     /// The chip's.
     #[inline(never)]
     pub fn rx_ours_only(&mut self, on: bool) -> Result<(), Error> {
-        const fn le(on: bool) -> [u8; 4] {
-            let [w1, w2] = rp_drv_acx100::scan::RX_FILTER;
-            let w1 = if on { w1 | 0x0020 } else { w1 };
-            [w1 as u8, (w1 >> 8) as u8, w2 as u8, (w2 >> 8) as u8]
+        self.filter(on, self.see)
+    }
+
+    /// Which beacons reach the host from now on (nothing sent to the chip
+    /// when it is so already).
+    ///
+    /// # Errors
+    ///
+    /// The chip's: what was asked is recorded all the same, so a refusal
+    /// isn't asked again every pass.
+    pub fn beacons(&mut self, see: Beacons) -> Result<(), Error> {
+        if self.see == see {
+            return Ok(());
         }
-        const FILTERS: [[u8; 4]; 2] = [le(false), le(true)];
-        self.setting(rp_drv_acx100::ie::RX_CONFIG, &FILTERS[usize::from(on)])
+        self.filter(self.ours, see)
+    }
+
+    fn filter(&mut self, ours: bool, see: Beacons) -> Result<(), Error> {
+        (self.ours, self.see) = (ours, see);
+        let [a, b] = rx_words(ours, see).map(u16::to_le_bytes);
+        self.setting(rp_drv_acx100::ie::RX_CONFIG, &[a[0], a[1], b[0], b[1]])
     }
 
     /// Whether the firmware's power save is on.
@@ -522,6 +654,8 @@ impl<B: RegisterBus> Radio<B> {
     /// The channel not taken.
     pub fn tune(&mut self, channel: u8) -> Result<(), Error> {
         self.flush()?;
+        // a scan and a join need every network's beacons
+        self.beacons(Beacons::All)?;
         let mut p = self.pause;
         self.chip.enable(channel, &mut p)
     }
@@ -607,6 +741,19 @@ impl<B: RegisterBus> Radio<B> {
         self.rate = Some(RateCtl::new(bss.rates, bss.cap & 0x20 != 0, seed));
     }
 
+    /// Whether the chip is told Bluetooth is on the air.
+    #[must_use]
+    pub const fn bt_on_air(&self) -> bool {
+        self.bt_on
+    }
+
+    /// Sends finished at 1, 2, 5.5 and 11 Mbit/s so far, and the tries not
+    /// answered: what a slow round was made of.
+    #[must_use]
+    pub const fn went(&self) -> ([u32; 4], u32) {
+        self.went
+    }
+
     /// The chip errors met serving (a take or a send).
     #[must_use]
     pub fn errors(&self) -> u32 {
@@ -641,11 +788,23 @@ impl<B: RegisterBus> Air for Radio<B> {
         }
     }
 
+    fn waiting(&self) -> u16 {
+        self.area.in_flight()
+    }
+
     fn sent(&mut self) -> Option<bool> {
         let mut p = self.pause;
         match self.chip.tx_done(&mut self.area, &mut p) {
             Ok(Some(d)) => {
                 let acked = d.result[0] == 0;
+                if let Some(n) = [10, 20, 55, 110]
+                    .iter()
+                    .position(|&r| r == d.rate)
+                    .and_then(|i| self.went.0.get_mut(i))
+                {
+                    *n = n.wrapping_add(1);
+                }
+                self.went.1 = self.went.1.wrapping_add(u32::from(d.result[1]));
                 if let Some(c) = self.rate.as_mut() {
                     c.report(d.asked, acked, d.result[1], d.rate);
                 }
@@ -679,7 +838,7 @@ impl<B: RegisterBus> Air for Radio<B> {
             self.next = (self.next + 1) % self.rings.rx_n;
             if n > 0 {
                 if f.signal > 0 && buf.get(10..16) == Some(&self.ap[..]) {
-                    self.level = averaged(self.level, f.signal);
+                    self.level = averaged(self.level, f.signal, self.see != Beacons::All);
                 }
                 return Some(n);
             }
@@ -690,11 +849,14 @@ impl<B: RegisterBus> Air for Radio<B> {
 
 /// `level` (1/16 steps, 0: none yet) with one more frame's `signal`: an
 /// eighth of the way there, so one frame's fade doesn't move the bars and
-/// a walk across a room does within a second of beacons.
-const fn averaged(level: u16, signal: u8) -> u16 {
+/// a walk across a room does within a second of beacons. `few`: a beacon
+/// every 1.4 s is all there is, so each counts half.
+const fn averaged(level: u16, signal: u8, few: bool) -> u16 {
     let s = signal as u16 * 16;
     if level == 0 {
         s
+    } else if few {
+        level.midpoint(s)
     } else {
         level - level / 8 + s / 8
     }

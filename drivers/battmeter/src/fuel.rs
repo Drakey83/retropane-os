@@ -48,6 +48,9 @@ const OCV: [(u32, u8); 12] = [
 pub const LOW: u8 = 10;
 /// Level at which the OS stops cleanly (the log closed), %.
 pub const EMPTY: u8 = 0;
+/// The least between the two readings that make a battery empty, ms (asked
+/// for 5 s apart).
+const SURE_MS: u64 = 4_000;
 
 /// A level (%) from an open-circuit voltage (mV), straight between the
 /// curve's points.
@@ -81,6 +84,9 @@ pub struct Fuel {
     level: Option<u8>,
     docked: bool,
     learned: u16,
+    /// The last reading said empty and nothing has confirmed it yet: when
+    /// it came.
+    doubt: Option<u64>,
 }
 
 impl Default for Fuel {
@@ -99,6 +105,7 @@ impl Fuel {
             level: None,
             docked: false,
             learned: 0,
+            doubt: None,
         }
     }
 
@@ -112,6 +119,7 @@ impl Fuel {
             let lv = level_of(mv).max(self.level.unwrap_or(0));
             self.level = Some(lv);
             self.docked = true;
+            self.doubt = None;
             return lv;
         }
         if let Some(p) = self.last
@@ -134,6 +142,16 @@ impl Fuel {
         }
         self.last = Some(Seen { mv, ma, at: now_ms });
         let lv = level_of(self.ocv(mv, ma));
+        // Empty takes two readings: off the dock the level never climbs, so
+        // one sag taken at its word stood until the dock. Until the second
+        // the level stays as it was, never 0.
+        if lv == EMPTY && self.level != Some(EMPTY) {
+            let first = *self.doubt.get_or_insert(now_ms);
+            if now_ms.saturating_sub(first) < SURE_MS {
+                return self.level.unwrap_or(1).max(1);
+            }
+        }
+        self.doubt = None;
         // off the dock the charge only falls: a lighter load lifts the
         // voltage, not the level (the first reading off the dock sets it)
         let lv = match (self.level, self.docked) {
@@ -155,6 +173,13 @@ impl Fuel {
     #[must_use]
     pub const fn resistance(&self) -> (u32, u16) {
         (self.r_mohm, self.learned)
+    }
+
+    /// Whether the last reading said empty and waits for a second (taken in
+    /// 5 s, not a minute).
+    #[must_use]
+    pub const fn doubt(&self) -> bool {
+        self.doubt.is_some()
     }
 
     /// The level last given.

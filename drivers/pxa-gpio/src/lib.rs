@@ -6,6 +6,8 @@
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
+pub mod mmc;
+
 use core::cell::RefCell;
 
 use rp_hal_api::{InputPin, OutputPin, RegisterBus};

@@ -1182,6 +1182,44 @@ mod stale {
         }
     }
 
+    /// Every preview page, both looks, drawn by the 2D engine's model one
+    /// after another through one renderer (its kept letters and pictures
+    /// with it), each kept raw (565) in `RP_PAGES_OUT`: run before and after
+    /// a change to how things are drawn, the two folders say which pages it
+    /// changed and by how much (`tools/pages_same.py`).
+    #[test]
+    #[ignore = "writes 600 KB a page; run it by name with RP_PAGES_OUT"]
+    fn every_page_by_the_model() {
+        let out = std::path::PathBuf::from(std::env::var_os("RP_PAGES_OUT").expect("RP_PAGES_OUT"));
+        std::fs::create_dir_all(&out).unwrap();
+        let wall: Vec<u8> = (0..480 * 640u32)
+            .flat_map(|i| (((i % 480 / 16) << 11 | (i / 480 / 12) << 5 | 12) as u16).to_le_bytes())
+            .collect();
+        let mut rig = Rig::new(&wall);
+        let mut n = 0;
+        for m in crate::app_mockups::mocks() {
+            let mut s = Box::new(rp_shell::Shell::new(
+                rp_today::shell_fonts(),
+                crate::emu::today_icons(),
+                true,
+            ));
+            (m.prepare)(&mut s);
+            for k in 0..30 {
+                let _ = s.tick(1_000 + k * 20);
+                s.frame(&mut Frame::new());
+            }
+            s.redraw_all();
+            let mut f = Box::new(Frame::new());
+            s.frame(&mut f);
+            f.damage(rp_draw::Rect::new(0, 0, 480, 640));
+            let px = rig.draw(&s, &wall, &f);
+            let raw: Vec<u8> = px.iter().flat_map(|p| p.to_le_bytes()).collect();
+            std::fs::write(out.join(format!("{}.565", m.name)), raw).unwrap();
+            n += 1;
+        }
+        println!("{n} pages in {}", out.display());
+    }
+
     /// `app` open, `steps` played (an input, or a tick alone, and whether
     /// something of the shell's own is marked): every frame alike.
     fn walk(name: &str, app: impl rp_app::Program + 'static, steps: &[(Option<Input>, bool)]) {
@@ -1197,6 +1235,7 @@ mod stale {
         let mut now = 1000u32;
         let (mut wrong, mut moved) = (0, 0);
         let mut last = Vec::new();
+        let mut cost = Vec::new();
         for (k, (input, own)) in [(None, false); 40].iter().chain(steps).enumerate() {
             if let Some(i) = input {
                 let _ = shell.input(*i);
@@ -1216,6 +1255,7 @@ mod stale {
             shell.frame(&mut f);
             assert!(!f.overflowed(), "{name} {k}: the frame is full");
             let got = a.draw(&shell, &wall, &f);
+            cost.push(super::price(&a.gpu.last));
             f.damage(rp_draw::Rect::new(0, 0, 480, 640));
             let want = b.draw(&shell, &wall, &f);
             if k < 40 {
@@ -1245,7 +1285,13 @@ mod stale {
                 );
             }
         }
-        println!("{name}: {moved} frames changed the screen");
+        // (the mean, not the median: a drag's frames are of two kinds)
+        let ms = |us: u32| f64::from(us) / 1000.0;
+        println!(
+            "{name}: {moved} frames changed the screen; priced {:.1} ms a frame, the worst {:.1}",
+            ms(cost.iter().sum::<u32>() / cost.len() as u32),
+            ms(cost.iter().copied().max().unwrap_or(0))
+        );
         assert!(moved > 20, "{name}: it never moved");
         assert_eq!(wrong, 0, "{name}: frames with stale pixels");
     }
@@ -1349,7 +1395,20 @@ mod stale {
         const PLAYER: &[u8] = b"P 0 0 214\nQ 0 \n";
         let mut lrc = String::new();
         for i in 0..40 {
-            let words = ["Blue hour, hold the light", "a bell across the bay"][i % 2];
+            const WORDS: [&str; 11] = [
+                "Morning on the water",
+                "the harbor's half asleep",
+                "Blue hour, hold the light",
+                "before the day begins",
+                "Gulls above the ferry lane",
+                "a bell across the bay",
+                "Quick, the kettle's jumping",
+                "we never fixed that door",
+                "You wave from every window",
+                "x marks an evening's rest",
+                "Zero left to pay for",
+            ];
+            let words = WORDS[i % WORDS.len()];
             lrc += &format!("[{:02}:{:02}.00]{words}\n", i * 4 / 60, i * 4 % 60);
         }
         let mut p = music();
@@ -1366,18 +1425,21 @@ mod stale {
         shell.open_program(Box::leak(Box::new(Sung { app: p, next: 1000 })));
         let mut f = Frame::new();
         let (mut n, mut worst, mut all) = (0u32, 0, [0u64; 5]);
+        // letters made in each of the song's stretches of 6.4 s
+        let mut made = [0u32; 5];
         let film = std::env::var_os("RP_LYRICS_FILM").map(std::path::PathBuf::from);
-        for k in 0..900u32 {
+        for k in 0..2000u32 {
             let _ = shell.tick(1000 + k * 16);
             if !shell.needs_frame() {
                 continue;
             }
             shell.frame(&mut f);
             let got = a.draw(&shell, &wall, &f);
-            if k < 200 {
+            let s = a.gpu.last;
+            made[(k / 400) as usize] += s.glyphs;
+            if k < 400 {
                 continue;
             }
-            let s = a.gpu.last;
             n += 1;
             worst = worst.max(s.glyphs);
             for (t, v) in all.iter_mut().zip([
@@ -1389,7 +1451,7 @@ mod stale {
             ]) {
                 *t += u64::from(v);
             }
-            if let Some(d) = &film {
+            if let Some(d) = film.as_ref().filter(|_| k < 1100) {
                 let rgb: Vec<u8> = got.iter().flat_map(|p| crate::emu::shown_565(*p)).collect();
                 let png = crate::ui_preview::png_rgb(480, 640, &rgb);
                 std::fs::write(d.join(format!("{k:04}.png")), png).unwrap();
@@ -1397,10 +1459,59 @@ mod stale {
         }
         let [glyphs, atlases, us, blits, px] = all.map(|t| t / u64::from(n.max(1)));
         assert!(n > 60, "the page rolled in {n} frames");
-        assert!(glyphs < 12, "{glyphs} letters made a frame");
+        assert!(
+            made[1..].iter().all(|&m| m < 160),
+            "{made:?}: fading made letters"
+        );
         println!(
-            "lyrics: {n} frames in 11.2 s; a frame: {glyphs} letters made (worst {worst}), \
+            "lyrics: {n} frames in 25.6 s; letters made each 6.4 s {made:?}; a frame: {glyphs} letters made (worst {worst}), \
              {atlases} colors, {blits} blits, {px} px, priced {us} us"
         );
+    }
+
+    /// R1183: Now Playing with a song playing, its label turning and its
+    /// eight meters moving: every frame the same as drawn whole, and its
+    /// changed strips drawn together (178 blits a frame drawn apart).
+    #[test]
+    fn now_playings_meters_are_drawn_together_and_the_same_as_whole() {
+        let wall = vec![0u8; 480 * 640 * 2];
+        let (mut a, mut b) = (Rig::new(&wall), Rig::new(&wall));
+        let mut shell =
+            rp_shell::Shell::new(rp_today::shell_fonts(), crate::emu::today_icons(), true);
+        shell.use_backdrops(true);
+        shell.keep_lists(vec![0u32; rp_shell::SHOWN_WORDS].leak());
+        shell.give_pics(crate::emu::preview_pics());
+        let mut p = music();
+        p.show_music_app(
+            rp_app_music::Tab::Now,
+            b"0|Blue Hour|Northwind|Harbor Lights|1|214\n1|Night Drive|Northwind|Harbor Lights|2|200\n",
+            b"P 0 42 200 13579bdf 0 0 153\nQ 0 0001\n",
+        );
+        crate::app_mockups::open_music(&mut shell, p);
+        let mut f = Frame::new();
+        let (mut moved, mut most, mut px) = (0, 0, 0);
+        for k in 0..160u32 {
+            shell.set_levels(Some(0x1357_9BDF_u32.rotate_left(k % 8 * 4)));
+            let _ = shell.tick(1000 + 33 * k);
+            if !shell.needs_frame() {
+                continue;
+            }
+            shell.frame(&mut f);
+            let got = a.draw(&shell, &wall, &f);
+            let l = a.gpu.last;
+            f.damage(rp_draw::Rect::new(0, 0, 480, 640));
+            let want = b.draw(&shell, &wall, &f);
+            let off = got.iter().zip(&want).filter(|(a, b)| a != b).count();
+            assert_eq!(off, 0, "step {k}: pixels unlike the whole frame's");
+            if k >= 60 {
+                moved += 1;
+                most = most.max(l.blits);
+                px = px.max(l.px_convert);
+            }
+        }
+        println!("now playing: {moved} frames, at most {most} blits, {px} px");
+        assert!(moved > 90, "it never moved: {moved}");
+        assert!(most <= 110, "{most} blits");
+        assert!(px < 20_000, "{px} px");
     }
 }

@@ -14,6 +14,7 @@
 //! organiser's store (pim-store.md) proved the same in-place writes.
 //! Generic over the card so the host tests run on a card image.
 
+use crate::ontime;
 use rp_app::desktop::KEEP;
 use rp_app::system::{AppBackground, System};
 use rp_fat::{AnyVolume, Error};
@@ -49,7 +50,14 @@ const BUTTONS: usize = POWER - 4;
 /// How moving lists move (R524: 1 slid by the display; a record from
 /// before the switch has a zero there, so they move as before).
 const LISTS: usize = BUTTONS - 4;
-const _: () = assert!(18 + KEEP <= LISTS);
+/// The ring's cards in the user's order ([`rp_app::system::RingOrder::record`],
+/// R1146: a record from before it has zeros there, so the default stands).
+const RING: usize = LISTS - 4;
+/// How long the device has been on ([`crate::ontime`]), counted from the
+/// sector's end like the rest, so the desktop's length can't move it;
+/// checked on its own, so a record from before it is none.
+const ON: usize = RING - ontime::LEN;
+const _: () = assert!(18 + KEEP <= ON);
 
 /// Where the file lies and which sector was written last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +67,8 @@ pub struct Kept {
     /// The newer sector's sequence number and which sector it is.
     seq: u32,
     newer: u8,
+    /// How long the device has been on, as read; written with each save.
+    pub on: [u8; ontime::LEN],
 }
 
 /// The desktop's own arrangement as kept (`rp_app::desktop::Home::keep`).
@@ -86,7 +96,7 @@ impl Desk {
 pub type Opened = (Kept, Option<(System, Desk)>);
 
 #[optimize(size)]
-fn sector_of(s: &System, desk: &Desk, seq: u32) -> [u8; SECTOR] {
+fn sector_of(s: &System, desk: &Desk, seq: u32, on: &[u8; ontime::LEN]) -> [u8; SECTOR] {
     let mut b = [0u8; SECTOR];
     b[..4].copy_from_slice(MAGIC);
     b[4..8].copy_from_slice(&seq.to_le_bytes());
@@ -94,10 +104,14 @@ fn sector_of(s: &System, desk: &Desk, seq: u32) -> [u8; SECTOR] {
     let d = desk.get();
     b[16..18].copy_from_slice(&(d.len() as u16).to_le_bytes());
     b[18..18 + d.len()].copy_from_slice(d);
+    b[ON..ON + ontime::LEN].copy_from_slice(on);
     // The apps' background, in the sector's last bytes before its check
     // (a record from before the setting has zeros there: the default).
     b[BACKDROP..SECTOR - 4].copy_from_slice(&s.backdrop.encode());
-    b[LEVEL..BACKDROP].copy_from_slice(&rp_app::system::light_level_record(s.light_level));
+    b[LEVEL..BACKDROP].copy_from_slice(&rp_app::system::light_level_record(
+        s.light_level,
+        s.light_other,
+    ));
     b[GLASS..LEVEL].copy_from_slice(&rp_app::system::glass_record(s.tints, s.streaks));
     b[PICTURE..GLASS].copy_from_slice(&rp_app::system::picture_record(s.contrast, s.original));
     b[TODAY..PICTURE].copy_from_slice(&s.today.record());
@@ -105,12 +119,14 @@ fn sector_of(s: &System, desk: &Desk, seq: u32) -> [u8; SECTOR] {
     b[POWER..SOUNDS].copy_from_slice(&s.power.record());
     b[BUTTONS..POWER].copy_from_slice(&s.buttons.record());
     b[LISTS] = u8::from(s.slide_lists);
+    b[RING..LISTS].copy_from_slice(&s.ring.record());
     // What Start leaves out, in the lists' spare bytes (zeros before it
     // was kept: nothing left out).
     b[LISTS + 1..LISTS + 3]
         .copy_from_slice(&rp_app::system::start_kept(s.start_hidden).to_le_bytes());
-    // The keyboard's size, in the last of them (zero: Small).
-    b[LISTS + 3] = s.keys as u8;
+    // The keyboard's size and its other alphabets, in the last of them
+    // (zero: Small, none).
+    b[LISTS + 3] = s.keys as u8 | s.alphabets << 2;
     let crc = rp_pim::store::crc32(&b[..SECTOR - 4]);
     b[SECTOR - 4..].copy_from_slice(&crc.to_le_bytes());
     b
@@ -123,7 +139,7 @@ type Sector<'a> = (
     u32,
     &'a [u8],
     Desk,
-    (AppBackground, u8, ([u8; 2], u8), (u8, bool)),
+    (AppBackground, (u8, (u8, bool)), ([u8; 2], u8), (u8, bool)),
     (
         rp_app::system::TodayCards,
         rp_app::system::Sounds,
@@ -131,7 +147,8 @@ type Sector<'a> = (
         rp_app::system::Buttons,
         bool,
         u16,
-        rp_app::system::KeySize,
+        (rp_app::system::KeySize, u8),
+        rp_app::system::RingOrder,
     ),
 );
 
@@ -152,7 +169,7 @@ fn read_sector(b: &[u8; SECTOR]) -> Option<Sector<'_>> {
         desk,
         (
             AppBackground::decode(&b[BACKDROP..SECTOR - 4]).unwrap_or(AppBackground::DEFAULT),
-            rp_app::system::light_level_of(&b[LEVEL..BACKDROP]).unwrap_or(100),
+            rp_app::system::light_level_of(&b[LEVEL..BACKDROP]).unwrap_or((100, (0, false))),
             rp_app::system::glass_of(&b[GLASS..LEVEL]).unwrap_or(([50, 50], 50)),
             rp_app::system::picture_of(&b[PICTURE..GLASS])
                 .unwrap_or((rp_app::system::CONTRAST_DEFAULT, false)),
@@ -167,7 +184,12 @@ fn read_sector(b: &[u8; SECTOR]) -> Option<Sector<'_>> {
                 .unwrap_or(rp_app::system::Buttons::DEFAULT),
             b[LISTS] == 1,
             rp_app::system::start_from_kept(u16::from_le_bytes([b[LISTS + 1], b[LISTS + 2]])),
-            rp_app::system::KeySize::of(b[LISTS + 3]),
+            (
+                rp_app::system::KeySize::of(b[LISTS + 3] & 3),
+                b[LISTS + 3] >> 2 & 3,
+            ),
+            rp_app::system::RingOrder::of(&b[RING..LISTS])
+                .unwrap_or(rp_app::system::RingOrder::DEFAULT),
         ),
     ))
 }
@@ -203,6 +225,7 @@ pub fn open<D: BlockDevice>(
         }
     };
     let mut best: Option<(u32, u8, System, Desk)> = None;
+    let mut on = [0; ontime::LEN];
     for k in 0..2u8 {
         let mut b = [0u8; SECTOR];
         if card.read_blocks(lba + u32::from(k), &mut b).is_err() {
@@ -212,12 +235,13 @@ pub fn open<D: BlockDevice>(
             seq,
             rec,
             desk,
-            (backdrop, light_level, (tints, streaks), (contrast, original)),
-            (today, sounds, power, buttons, slide_lists, start_hidden, keys),
+            (backdrop, (light_level, light_other), (tints, streaks), (contrast, original)),
+            (today, sounds, power, buttons, slide_lists, start_hidden, (keys, alphabets), ring),
         )) = read_sector(&b)
             && let Some(s) = System::decode(rec, wallpapers).map(|s| System {
                 backdrop,
                 light_level,
+                light_other,
                 tints,
                 streaks,
                 contrast,
@@ -229,20 +253,32 @@ pub fn open<D: BlockDevice>(
                 slide_lists,
                 start_hidden,
                 keys,
+                alphabets,
+                ring,
                 ..s
             })
             && best.is_none_or(|(q, ..)| seq.wrapping_sub(q) as i32 > 0)
         {
             best = Some((seq, k, s, desk));
+            on.copy_from_slice(&b[ON..ON + ontime::LEN]);
         }
     }
     Ok(match best {
-        Some((seq, newer, s, desk)) => (Kept { lba, seq, newer }, Some((s, desk))),
+        Some((seq, newer, s, desk)) => (
+            Kept {
+                lba,
+                seq,
+                newer,
+                on,
+            },
+            Some((s, desk)),
+        ),
         None => (
             Kept {
                 lba,
                 seq: 0,
                 newer: 1,
+                on,
             },
             None,
         ),
@@ -285,7 +321,7 @@ pub fn save<D: BlockDevice>(
     desk: &Desk,
 ) -> Result<(), &'static str> {
     let (seq, k) = (kept.seq.wrapping_add(1), kept.newer ^ 1);
-    card.write_blocks(kept.lba + u32::from(k), &sector_of(s, desk, seq))
+    card.write_blocks(kept.lba + u32::from(k), &sector_of(s, desk, seq, &kept.on))
         .map_err(|_| "the card refused the write")?;
     kept.seq = seq;
     kept.newer = k;
@@ -379,6 +415,11 @@ mod tests {
             s.sounds = rp_app::system::Sounds {
                 reminders: n % 2 == 0,
                 alarms_through_mute: n < 3,
+                start_stop: n % 3 == 1,
+                // Headphones' sound with them (R740).
+                phones: rp_app::system::Phones::default()
+                    .set(n % 3, n as i8 - 2)
+                    .chosen(n),
             };
             // When the screen goes to standby beside them (R783).
             s.power = rp_app::system::Power {
@@ -392,12 +433,19 @@ mod tests {
             // What Start leaves out beside them (Settings > Menus).
             s.start_hidden = u16::from(n) * 3;
             s.keys = rp_app::system::KeySize::ALL[usize::from(n % 3)];
+            s.alphabets = n % 4;
+            // The ring's cards in another order beside them (R1146).
+            let mut cards = [0, 1, 2, 3, 4, 5, 6, 7];
+            cards[1..].rotate_left(usize::from(n));
+            s.ring = rp_app::system::RingOrder::of_cards(&cards).unwrap();
             let mut desk = Desk::NONE;
             desk.b[..3].copy_from_slice(&[n, 7, 9]);
             desk.n = 3 + u16::from(n) * 60;
+            kept.on = [n; ontime::LEN];
             save(&mut c, &mut kept, &s, &desk).unwrap();
-            let (_, back) = open(&mut c, start, &mut scratch, 10).unwrap();
+            let (at, back) = open(&mut c, start, &mut scratch, 10).unwrap();
             assert_eq!(back, Some((s, desk)), "save {n}");
+            assert_eq!(at, kept);
         }
         // The other file on the shared card untouched.
         let mut vol = AnyVolume::mount(&mut c, start).unwrap();

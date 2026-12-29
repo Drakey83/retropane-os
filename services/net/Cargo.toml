@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 rp-crypto = { path = "../../lib/crypto" }
+rp-hal-mem = { path = "../../hal/mem" }
 
 [lints]
 workspace = true

@@ -485,3 +485,146 @@ fn a_still_press_wanders_this_far() {
         "{still_past} still presses past {DRAG_PX} px"
     );
 }
+
+/// The pen's thread's paces (rp-today, `image/pen.rs`): 5 ms, and 3 in a drag.
+const SLOW: u32 = 5;
+const FAST: u32 = 3;
+
+/// Where each touch lifted, after the landing it began with.
+type Ends = Vec<(u32, (u16, u16))>;
+
+/// The owner's recorded strokes sampled again as the pen's thread would, every
+/// `SLOW` ms and every `fast` in a drag: where the pen was in between is the
+/// line between two recorded samples. `drop`: every so many samples one reads
+/// empty; `phase`: how long after a landing its first sample is. The presses, the lifts, the positions, the ms spent dragging and
+/// where each lift was.
+fn resampled(fast: u32, drop: Option<u32>, phase: u32) -> (u32, u32, u32, u32, Ends) {
+    let mut ups = Vec::new();
+    let mut landed = 0;
+    let (mut downs, mut lifts, mut n, mut drag_ms, mut taken) = (0, 0, 0, 0, 0);
+    for file in [
+        include_str!("data/owner-2026-10-30-drags.txt"),
+        include_str!("data/owner-2026-10-31-weather.txt"),
+    ] {
+        let mut all: Vec<(u32, Option<Sample>)> = Vec::new();
+        for line in file.lines() {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            let Some(ms) = f.get(1).and_then(|v| v.parse().ok()) else {
+                continue;
+            };
+            let v = |i: usize| f.get(i).and_then(|v| v.parse::<u16>().ok());
+            all.push((
+                ms,
+                v(2).zip(v(3))
+                    .zip(v(4))
+                    .map(|((x, y), z1)| Sample { x, y, z1 }),
+            ));
+        }
+        let mut f = Filter::new();
+        let mut t = all[0].0;
+        let mut k = 0;
+        while k + 1 < all.len() {
+            if all[k + 1].0 <= t {
+                k += 1;
+                continue;
+            }
+            let ((t0, a), (t1, b)) = (all[k], all[k + 1]);
+            // the pen's interrupt wakes the thread at each landing
+            if a.is_none() && b.is_some() && !f.down() {
+                t = t1 + phase;
+                k += 1;
+                landed = t1;
+                continue;
+            }
+            // a pause between touches is jumped over, its empty samples given
+            let s = match (a, b) {
+                (Some(a), Some(b)) if t1 - t0 < 40 => {
+                    let mix = |a: u16, b: u16| {
+                        (u32::from(a) * (t1 - t) + u32::from(b) * (t - t0)) / (t1 - t0)
+                    };
+                    Some(Sample {
+                        x: mix(a.x, b.x) as u16,
+                        y: mix(a.y, b.y) as u16,
+                        z1: mix(a.z1, b.z1) as u16,
+                    })
+                }
+                (Some(a), None) if t == t0 => Some(a),
+                _ => None,
+            };
+            taken += 1;
+            let s = s.filter(|_| drop.is_none_or(|d| taken % d != 0));
+            let was = f.dragging();
+            match f.sample(s, t) {
+                Pen::Down(..) => downs += 1,
+                Pen::Up(x, y) => {
+                    lifts += 1;
+                    ups.push((landed, (x, y)));
+                }
+                Pen::Move(..) | Pen::Hold(..) if was => n += 1,
+                _ => {}
+            }
+            let step = if f.dragging() { fast } else { SLOW };
+            drag_ms += if f.dragging() { step } else { 0 };
+            t += step;
+        }
+    }
+    (downs, lifts, n, drag_ms, ups)
+}
+
+/// R1151: a drag sampled every 3 ms is the same strokes as at 5 ms, with more
+/// positions a second than Windows Mobile's 234 (its 4 ms timer,
+/// docs/hw/touch.md). Where in a landing the first sample falls changes how
+/// some of the hurried touches read at any pace, so each pace is tried at five
+/// places in it, with and without empty samples in between; the fast one breaks
+/// no more strokes than the slow one's worst. (2 ms breaks more, and the
+/// panel's settling alone takes 2.2. With one sample in 17 empty, far more than
+/// any recording has, 3 ms read 505 touches in the five tries to 493.)
+#[test]
+fn a_drag_sampled_faster_is_the_same_strokes() {
+    for drop in [None, Some(41)] {
+        let at = |pace| -> Vec<_> { (0..5).map(|p| resampled(pace, drop, p)).collect() };
+        let (slow, fast) = (at(SLOW), at(FAST));
+        let lifts =
+            |r: &[(u32, u32, u32, u32, Ends)]| -> Vec<u32> { r.iter().map(|r| r.1).collect() };
+        let (a, b) = (lifts(&slow), lifts(&fast));
+        assert!(
+            b.iter().max() <= a.iter().max().map(|m| m + 2).as_ref()
+                && b.iter().min() >= a.iter().min(),
+            "drop {drop:?}: {a:?} touches every {SLOW} ms, {b:?} every {FAST}"
+        );
+        for r in &fast {
+            let rate = r.2 * 1000 / r.3;
+            assert!(rate > 290, "drop {drop:?}: {rate} positions a second");
+        }
+        // where the strokes end, those that lifted once at both paces: half
+        // of them within what the filter calls the same place
+        let ends = |a: &[_], b: &[_], shift: usize| -> u16 {
+            let mut far: Vec<u16> = (0..a.len())
+                .flat_map(|p| {
+                    let (s, f): (&Ends, &Ends) = (&a[p], &b[(p + shift) % b.len()]);
+                    let one = |v: &Ends, l| v.iter().filter(|u| u.0 == l).count() == 1;
+                    s.iter()
+                        .filter(|u| one(s, u.0) && one(f, u.0))
+                        .filter_map(|(l, p)| {
+                            let (_, q) = f.iter().find(|(m, _)| m == l)?;
+                            Some(p.0.abs_diff(q.0).max(p.1.abs_diff(q.1)))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            assert!(far.len() > 100);
+            rp_touch_cal::median(&mut far)
+        };
+        let (s, f): (Vec<Ends>, Vec<Ends>) = (
+            slow.into_iter().map(|r| r.4).collect(),
+            fast.into_iter().map(|r| r.4).collect(),
+        );
+        // (10 and 12 raw, ~2 px; the slow pace a millisecond later: 7)
+        let apart = ends(&s, &f, 0);
+        assert!(
+            apart <= rp_touch_cal::STABLE_WITHIN,
+            "drop {drop:?}: the ends {apart} raw apart, {} by chance",
+            ends(&s, &s, 1)
+        );
+    }
+}

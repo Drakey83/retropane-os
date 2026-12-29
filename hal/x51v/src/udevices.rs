@@ -174,6 +174,12 @@ pub fn quit_asked() -> bool {
     unsafe { ((sys::BOARD_VA + 4 * sys::BOARD_QUIT_WORD) as *const u32).read_volatile() != 0 }
 }
 
+/// Whether the game's last save is whole on the card, told to the OS
+/// (`SYS_SAVED`, R482).
+pub fn saved(whole: bool) {
+    sys::saved(whole);
+}
+
 /// What's left of a line, then the game's clean end (`SYS_EXIT 0`).
 pub fn return_to_loader() {
     log_write(b"\n");

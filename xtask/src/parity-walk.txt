@@ -1,0 +1,344 @@
+# R689's parity walk: every organiser app worked the way a person works it.
+# `cargo xtask parity-walk` runs it on the PC's shell and apps, writes the
+# taps for the emulator and the X51v, and the rows their logs must name.
+#
+#   open <Start's word>   tap <word on the screen> [#2: the second from the top]
+#   reach <word>: down the page to it, then tapped     hold <word>
+#   at <x> <y>            drag <x> <y> <x> <y>
+#   type <words>, done    the on-screen keyboard
+#   key <up down left right enter home calendar contacts record>...
+#   more, left, right     the three dots, the two softkeys
+#   close: the X          want <app> <rows>: named in the log by now
+#   show: the screen's words, to write a step by
+
+# --- Calculator
+open Calculator
+tap ( )
+tap 2
+at 409 467
+tap 3
+tap ( )
+tap x
+tap 4
+tap =
+tap MS
+tap C
+tap MR
+right
+at 240 160
+at 126 577
+tap C
+tap 4
+at 53 577
+tap 4
+tap =
+at 126 577
+tap 1/x
+tap =
+tap DEL
+tap sin
+at 53 577
+tap 3
+tap 0
+tap ( )
+tap =
+tap Units
+tap 5
+tap Tip
+tap 6
+tap Dates
+at 450 206
+key left
+key left
+want Calculator w1 w2 w3 w4 w5 w6 b2 b3 b4 b5 b7 b8 b9
+close
+
+# --- Calendar
+open Calendar
+right
+type lunch with ada 1pm
+done
+right
+type gym 7am
+tap Repeat, alerts
+tap WEEKLY
+tap 15 MIN
+tap CHIME, GLASS
+tap AS AN ALARM
+tap Morning bells
+right
+tap More...
+tap TENTATIVE
+tap PRIVATE
+at 200 157
+type gym bag
+done
+at 240 268
+type sport
+done
+right
+tap Agenda
+tap Day
+tap Week
+tap Month
+more
+tap Settings
+tap Alert
+drag 200 400 200 300
+tap Week numbers
+tap Lunar dates
+tap Half hours
+tap Week view
+tap Opens on
+tap Weeks start
+left
+tap Week
+tap Day
+tap Month
+more
+tap Go to today
+more
+tap Calendars
+at 419 132
+at 419 132
+tap sport
+left
+more
+tap Calendars
+tap sport
+left
+more
+tap Find
+type dec 25
+at 377 135
+more
+tap Year
+tap Jan
+more
+tap Go to today
+tap Agenda
+tap Lunch with
+tap More...
+tap Copy
+right
+key left right down up
+key calendar calendar
+tap Agenda
+more
+tap Find
+type gym
+done
+tap Gym
+tap Delete
+tap Tap again
+want Calendar w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w18 w19 w22 w23 w24 w25 w26 w27 w28 w29 b8 b9 b13 b18 b22
+close
+
+# --- Contacts
+open Contacts
+right
+type Ada
+key down
+type Lovelace
+key down
+type Acme
+key down
+type Engineer
+key down
+type 5095550100
+done
+tap Ada Lovelace
+tap Edit
+drag 200 340 200 150
+tap name@example
+type ada@example.com
+done
+tap Ada Lovelace
+tap (509)
+tap Edit
+drag 200 340 200 150
+drag 200 340 200 150
+tap MM/DD/YYYY #2
+type 121015
+done
+tap Ada Lovelace
+tap Edit
+drag 200 340 200 150
+drag 200 340 200 150
+drag 200 340 200 150
+tap example.com
+type ada.org
+done
+tap Ada Lovelace
+tap Edit
+drag 200 340 200 150
+drag 200 340 200 150
+drag 200 340 200 150
+tap Business, Personal
+type Work
+done
+tap Ada Lovelace
+tap Edit
+drag 200 340 200 150
+drag 200 340 200 150
+drag 200 340 200 150
+tap A note
+type met at the fair
+done
+tap Ada Lovelace
+tap Edit
+drag 200 340 200 150
+drag 200 340 200 150
+drag 200 340 200 150
+tap FAVORITE
+right
+tap Ada Lovelace
+more
+tap Copy
+right
+more
+tap Find doubles
+tap Merge into one
+left
+key down right left
+tap Favorites
+tap All
+at 93 140
+type ada
+done
+want Contacts w1 w4 w5 w8 w9 w13 w14 w16 w17 w18 w23 b1 b2 b3 b6 b8 b10 b12 b17
+close
+
+# --- Tasks
+open Tasks right tap + Add a task type call bob 3pm ! done tap + Add a task type
+water plants every day done tap + Add a task type buy milk done tap Call bob tap
+WRITE... type ask about friday right tap PRIVATE tap Tomorrow tap + Add a step
+type find the number done tap COPY tap REPEAT... tap Every weekday tap SET TIME
+tap :30 tap SET tap CHIME tap AS AN ALARM tap Old phone right tap DELETE right
+tap + Add a task type buy bread done at 24 192 tap 1 done left tap DONE, 7 left
+tap Lists tap + New list type Garden done tap Garden right tap + Add a task type
+dig the bed done left key down down right enter left more tap Find type bread
+done left more tap Settings tap Sort tap Remind left want Tasks w1 w2 w4 w5 w6
+w8 w9 w10 w12 w13 w14 w15 w17 b1 b3 b4 b5 b6 b7 b8 b13 close
+
+# --- Notes
+open Notes
+right
+drag 60 200 300 260
+tap UNDO
+tap REDO
+tap MARKER
+drag 60 420 300 440
+tap ERASE
+drag 180 200 180 300
+tap ZOOM
+tap ZOOM
+tap ZOOM
+tap LIST
+type milk
+done
+done
+at 32 308
+left
+left
+tap milk
+tap TEXT
+type today
+at 132 407
+done
+left
+tap EDIT
+tap ALL
+tap COPY
+tap UNDO
+tap REDO
+tap No folder
+type Home
+done
+at 92 72
+type Shopping
+done
+more
+tap Pin
+more
+tap Paper
+more
+tap Color
+more
+tap Copy
+more
+tap Delete
+tap DELETE?
+right
+tap TEXT
+type Plan the garden
+done
+left
+left
+at 87 138
+type garden
+done
+tap Lists
+tap Ink
+tap Pinned
+tap All
+more
+tap Settings
+tap Order
+tap Paper
+tap Starts
+tap Template
+left
+right
+left
+left
+more
+tap Folders
+left
+key right down enter
+want Notes w1 w2 w3 w4 w6 w7 w8 w9 w12 w13 w14 w15 w16 b1 b2 b3 b4 b5 b7 b10
+close
+
+# --- Settings (the clock is never set and no PIN is made: those outlive the walk)
+open Settings
+tap Dark
+tap Auto
+at 340 435
+drag 14 480 14 200
+tap Calm
+tap Full
+tap Drawn
+tap Slid
+tap Original
+tap RetroPane
+at 300 334
+reach App background
+drag 300 435 330 435
+right
+reach Today's cards
+tap Down
+left
+reach Buttons
+at 415 169
+at 415 169
+reach SHOWN
+tap HIDDEN
+left
+reach Sounds
+tap Mute
+tap Mute
+reach Startup and shutdown
+left
+reach Brightness & power
+at 417 263
+left
+reach Memory
+left
+reach About
+left
+reach Owner
+tap Tap to add
+type Ada
+done
+want Settings w1 w2 w5 w6 w7 w9 w12 w13 b1 b2 b3 b4 b6
+close

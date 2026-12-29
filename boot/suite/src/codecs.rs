@@ -1,6 +1,6 @@
 //! The music player's newer decoders on the X51v (R758, the rule-0 page's
 //! "each measured on the device before it ships"): AAC-LC, HE-AAC,
-//! Vorbis, Opus in its three modes and FLAC, each on a committed fixture.
+//! Vorbis, Opus in its three modes, FLAC and WMA 2, each on a committed fixture.
 //!
 //! Each decode is integer only, so its PCM is the same bits on the PC, in
 //! the emulator and on the PXA270: the hash of every sample it puts out is
@@ -47,6 +47,8 @@ pub enum Codec {
     Opus,
     /// FLAC.
     Flac,
+    /// WMA 2, its packets alone.
+    Wma,
 }
 
 macro_rules! data {
@@ -57,7 +59,7 @@ macro_rules! data {
 
 /// The fixtures, the hashes of their PCM and their lengths (the host test
 /// pins both).
-pub const FIXTURES: [Fixture; 7] = [
+pub const FIXTURES: [Fixture; 8] = [
     // Windows' encoder, AAC-LC stereo at 44.1 kHz
     Fixture {
         name: "aac_lc_44k",
@@ -110,11 +112,19 @@ pub const FIXTURES: [Fixture; 7] = [
         frames: EXPECT[6].1,
         rate: 48_000,
     },
+    // Windows' encoder, WMA 2 stereo at 64 kbit/s
+    Fixture {
+        name: "wma2_64k",
+        file: data!("wma", "win-44100-2-64.wma2"),
+        codec: Codec::Wma,
+        frames: EXPECT[7].1,
+        rate: 44_100,
+    },
 ];
 
 /// Each fixture's PCM hash (FNV-1a over its samples, little-endian,
 /// channels interleaved) and its samples a channel, as the PC decodes it.
-pub const EXPECT: [(u32, u32); 7] = [
+pub const EXPECT: [(u32, u32); 8] = [
     (0xd671_d2d6, 22_528), // 0.511 s
     (0x06c0_ee01, 24_576), // 0.557 s
     (0x3db5_0513, 27_200), // 0.617 s
@@ -122,12 +132,13 @@ pub const EXPECT: [(u32, u32); 7] = [
     (0x713f_254e, 29_760), // 0.620 s
     (0x80c0_7df1, 29_760), // 0.620 s
     (0xa97e_41c5, 19_200), // 0.400 s
+    (0x34c8_4706, 49_152), // 1.115 s
 ];
 
 /// Words of the shared arena (the player's: AAC's, Vorbis' and Opus' fit).
 pub const ARENA: usize = 32_768;
 
-const _: () = assert!(rp_aac::ARENA <= ARENA && rp_opus::ARENA <= ARENA);
+const _: () = assert!(rp_aac::ARENA <= ARENA && rp_opus::ARENA <= ARENA && rp_wma::ROOM == ARENA);
 
 /// The decoders, as the player holds them (one at a time in use): about
 /// 29 KiB with their initial values. FLAC's block and the arena are all
@@ -137,6 +148,7 @@ pub struct Decoders {
     vorbis: rp_vorbis::Decoder,
     opus: rp_opus::Decoder,
     flac: rp_flac::Decoder,
+    wma: rp_wma::Decoder,
     pcm: [[i16; 1152]; 2],
 }
 
@@ -175,6 +187,7 @@ impl Decoders {
             vorbis: rp_vorbis::Decoder::new(),
             opus: rp_opus::Decoder::new(),
             flac: rp_flac::Decoder::new(),
+            wma: rp_wma::Decoder::new(),
             pcm: [[0; 1152]; 2],
         }
     }
@@ -207,6 +220,7 @@ pub fn decode(d: &mut Decoders, w: &mut Work, f: &Fixture) -> Option<(u32, u32)>
         Codec::Vorbis => vorbis(d, arena, f.file, &mut h)?,
         Codec::Opus => opus(d, arena, f.file, &mut h)?,
         Codec::Flac => flac(d, &mut w.block, f.file, &mut h)?,
+        Codec::Wma => wma(d, arena, f.file, &mut h)?,
     }
     Some((h.0, h.1))
 }
@@ -353,6 +367,26 @@ fn flac(d: &mut Decoders, block: &mut rp_flac::Block, b: &[u8], h: &mut Hash) ->
             }
             rp_flac::Frame::Bad => return None,
             rp_flac::Frame::Need => break,
+        }
+    }
+    Some(())
+}
+
+fn wma(d: &mut Decoders, arena: &mut [i32], b: &[u8], h: &mut Hash) -> Option<()> {
+    const BLOCK: usize = 2_973;
+    let setup = [0, 0x88, 0, 0, 0x0F, 0, 0, 0];
+    let song = rp_wma::Config::new(0x161, 2, 44_100, 8_003, BLOCK, &setup)?;
+    d.wma.start(arena, song);
+    for packet in b.as_chunks::<BLOCK>().0 {
+        for _ in 0..d.wma.packet(arena, packet) {
+            if !d.wma.frame(arena) {
+                return None;
+            }
+            for from in [0, 1024] {
+                let pcm = d.pcm.each_mut().map(|c| &mut c[..]);
+                d.wma.out16(arena, from, pcm, 1024);
+                take(h, &d.pcm, 2, 1024);
+            }
         }
     }
     Some(())

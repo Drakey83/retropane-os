@@ -230,6 +230,24 @@ pub fn relay_lock(dir: &Path) -> Result<Option<File>, String> {
     }
 }
 
+/// The relay's lock taken from LegacySync (R1141: it serves the X51v
+/// wherever no developer's relay does): asked for by holding
+/// `relay.first`, which LegacySync looks at four times a second, for as
+/// long as what is returned is kept. `None`: another relay of ours has it.
+pub fn relay_mine(dir: &Path) -> Result<Option<[File; 2]>, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let Some(first) = rp_legacysync::dock::lock(dir, rp_legacysync::dock::WANTS) else {
+        return Ok(None);
+    };
+    for _ in 0..50 {
+        if let Some(l) = relay_lock(dir)? {
+            return Ok(Some([l, first]));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(None)
+}
+
 /// `cargo xtask axim`: who holds the Axim, if anyone.
 pub fn status(dir: &Path) -> Result<String, String> {
     let path = dir.join("axim.lock");
@@ -293,6 +311,37 @@ pub fn reserve_ports(
 /// Whether nothing listens on local `port` (for [`reserve_ports`]).
 pub fn port_is_free(port: u16) -> bool {
     std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
+}
+
+/// The ports of a block kept from every other program while no emulator of
+/// ours is up (R1187). The block's lock keeps xtasks apart, but Windows
+/// gives outgoing connections any port from 1024 up, ours among them, and an
+/// emulator then found one taken and never started. A port listened on is
+/// never given out, so xtask listens on them itself and lets go only while
+/// its emulator runs. One another program has already is left out.
+pub struct PortsHeld(u16, u16, Vec<std::net::TcpListener>);
+
+impl PortsHeld {
+    /// The `len` ports from `first`, held.
+    pub fn new(first: u16, len: u16) -> Self {
+        let mut held = Self(first, len, Vec::new());
+        held.take();
+        held
+    }
+
+    /// Held again, now that the emulator has gone.
+    pub fn take(&mut self) {
+        self.2.clear();
+        self.2.extend(
+            (self.0..self.0 + self.1)
+                .filter_map(|p| std::net::TcpListener::bind(("127.0.0.1", p)).ok()),
+        );
+    }
+
+    /// Let go, for the emulator about to start.
+    pub fn free(&mut self) {
+        self.2.clear();
+    }
 }
 
 fn ago(secs: u64) -> String {
@@ -375,6 +424,25 @@ mod tests {
             "{said:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_blocks_ports_are_held_but_while_an_emulator_runs() {
+        // (a block of the PC's own choosing, so no emulator run is in it)
+        let first = std::net::TcpListener::bind(("127.0.0.1", 0))
+            .and_then(|l| l.local_addr())
+            .expect("a port")
+            .port();
+        let mut held = PortsHeld::new(first, 1);
+        assert!(!port_is_free(first), "held from the start");
+        held.free();
+        let emulator = std::net::TcpListener::bind(("127.0.0.1", first)).expect("the emulator's");
+        // taken by another meanwhile: left out, no failure
+        held.take();
+        assert!(held.2.is_empty());
+        drop(emulator);
+        held.take();
+        assert!(!port_is_free(first), "held again after it");
     }
 
     #[test]
@@ -528,9 +596,19 @@ mod tests {
                 assert!(
                     !parse.contains("Ports") && !parse.contains("& {") && !parse.contains("Invoke")
                 );
+                // The tests' other one (R159: parts of the relay run by
+                // themselves) refuses a script that names a port.
+                let portless = text.split("fn portless_powershell(").nth(1).unwrap();
+                let portless = &portless[..portless.find("\n    }").unwrap()];
+                let (refuses, runs) = (
+                    portless
+                        .find("!script.contains(\"Ports\") && !script.contains(\"SerialPort\")"),
+                    portless.find("Command::new(\"powershell"),
+                );
+                assert!(refuses.is_some() && refuses < runs);
                 assert_eq!(
-                    spawns, 2,
-                    "usb.rs: PowerShell only from fn powershell (and the parser check)"
+                    spawns, 3,
+                    "usb.rs: PowerShell only from fn powershell (and the tests' two)"
                 );
                 let whole = |name: &str| {
                     let body = text.split(name).nth(1).unwrap();

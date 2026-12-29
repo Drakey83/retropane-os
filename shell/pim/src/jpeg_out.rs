@@ -7,8 +7,9 @@
 //! was given. Ours writes the one picture it ever needs, a 96-pixel square,
 //! as a baseline 4:2:0 JPEG (what every reader takes) with the standard
 //! tables of ITU T.81 Annex K (read byte for byte from a libjpeg-written
-//! file, not typed) built at compile time into flash: no table in RAM, no
-//! frame buffer (the pixels come from the caller one at a time, Contacts
+//! file, not typed), each code found in the standard's own 360 bytes as it is
+//! written ([`code`]) where built tables were 4 KB of the program: no table
+//! in RAM, no frame buffer (the pixels come from the caller one at a time, Contacts
 //! reads them straight from its kept 6.9 KB disc), about 4 KB a person.
 //! The forward DCT is the reader's own cosine table run the other way.
 
@@ -70,14 +71,30 @@ const AC_SYMS: [[u8; 162]; 2] = [
     ],
 ];
 
-/// A table's codes by symbol: (code, length), built at compile time, with
-/// room for the symbols it has: a DC one is a size (0 to 11), an AC one a
-/// byte. (All four were 256 long: 1,952 bytes of nothing in every app that
-/// keeps a cover.)
-type Codes<const N: usize> = [(u16, u8); N];
+/// The code and length of `sym`: its place in the standard's list, which
+/// has the symbols shortest code first, so those a picture is mostly made of
+/// are found in the first few looks.
+fn code(counts: &[u8; 16], syms: &[u8], sym: u32) -> (u32, u32) {
+    let mut left = syms.iter().position(|&s| u32::from(s) == sym).unwrap_or(0) as u32;
+    let mut first = 0;
+    for (len, &n) in (1..).zip(counts) {
+        let n = u32::from(n);
+        if left < n {
+            return (first + left, len);
+        }
+        left -= n;
+        first = (first + n) << 1;
+    }
+    (0, 0)
+}
 
-const fn codes<const N: usize>(counts: &[u8; 16], syms: &[u8]) -> Codes<N> {
-    let mut out = [(0u16, 0u8); N];
+/// A table's codes by symbol: (code, length), what [`code`] is held to.
+#[cfg(test)]
+type Codes = [(u16, u8); 256];
+
+#[cfg(test)]
+const fn codes(counts: &[u8; 16], syms: &[u8]) -> Codes {
+    let mut out = [(0u16, 0u8); 256];
     let mut code = 0u16;
     let mut k = 0;
     let mut len = 0;
@@ -95,11 +112,13 @@ const fn codes<const N: usize>(counts: &[u8; 16], syms: &[u8]) -> Codes<N> {
     out
 }
 
-static DC_CODES: [Codes<12>; 2] = [
+#[cfg(test)]
+static DC_CODES: [Codes; 2] = [
     codes(&DC_COUNTS[0], &DC_SYMS),
     codes(&DC_COUNTS[1], &DC_SYMS),
 ];
-static AC_CODES: [Codes<256>; 2] = [
+#[cfg(test)]
+static AC_CODES: [Codes; 2] = [
     codes(&AC_COUNTS[0], &AC_SYMS[0]),
     codes(&AC_COUNTS[1], &AC_SYMS[1]),
 ];
@@ -202,6 +221,49 @@ impl<S: Sink + ?Sized> Out<'_, S> {
     }
 }
 
+/// A line's two ends added, and taken away.
+#[inline(always)]
+const fn ends(l: &[i32; 8]) -> [[i32; 4]; 2] {
+    [
+        [l[0] + l[7], l[1] + l[6], l[2] + l[5], l[3] + l[4]],
+        [l[0] - l[7], l[1] - l[6], l[2] - l[5], l[3] - l[4]],
+    ]
+}
+
+/// A block's coefficients in steps of `q`, in zigzag order.
+#[inline(always)]
+fn quantized(f: &[i32; 64], q: &[u8; 64]) -> [i32; 64] {
+    // The forward DCT: F(u,v) = 1/4 sum K[x][u] K[y][v] f(x,y). Its cosines
+    // mirror (K[7 - x][u] is K[x][u], or less than nothing by as much for an
+    // odd u), so the two ends of a line are added or taken away first and
+    // half the products do: the same sums to the last bit.
+    let mut tmp = [[0i32; 8]; 8];
+    for (y, row) in f.as_chunks::<8>().0.iter().enumerate() {
+        let e = ends(row);
+        for (u, col) in tmp.iter_mut().enumerate() {
+            let e = &e[u % 2];
+            col[y] = K8[0][u] * e[0] + K8[1][u] * e[1] + K8[2][u] * e[2] + K8[3][u] * e[3];
+        }
+    }
+    let cols = tmp.map(|c| ends(&c));
+    let mut z = [0i32; 64];
+    for ((z, &nat), &q) in z.iter_mut().zip(&ZIGZAG).zip(q) {
+        let (v, u) = (usize::from(nat / 8), usize::from(nat % 8));
+        let e = &cols[u][v % 2];
+        let by = |y: usize| i64::from(K8[y][v]) * i64::from(e[y]);
+        let a = by(0) + by(1) + by(2) + by(3);
+        // 1/4, the two 4096s (2^26 of it) and the step, rounded to nearest:
+        // most come to nothing and need no division, the rest a short one
+        // (64 long ones a block, and the X51v has no divider).
+        let (mag, half) = (a.unsigned_abs(), u64::from(q) << 25);
+        if mag >= half {
+            let n = (((mag + half) >> 26) as u32 / u32::from(q)) as i32;
+            *z = if a < 0 { -n } else { n };
+        }
+    }
+    z
+}
+
 /// One 8x8 block (level-shifted samples) coded: its DC from `pred`.
 fn block<S: Sink + ?Sized>(
     o: &mut Out<'_, S>,
@@ -210,41 +272,18 @@ fn block<S: Sink + ?Sized>(
     chroma: usize,
     pred: &mut i32,
 ) {
-    // The forward DCT: F(u,v) = 1/4 sum K[x][u] K[y][v] f(x,y).
-    let mut tmp = [0i64; 64];
-    for y in 0..8 {
-        for u in 0..8 {
-            let mut a = 0i64;
-            for x in 0..8 {
-                a += i64::from(K8[x][u]) * i64::from(f[y * 8 + x]);
-            }
-            tmp[y * 8 + u] = a;
-        }
-    }
-    let mut z = [0i32; 64];
-    for k in 0..64 {
-        let nat = usize::from(ZIGZAG[k]);
-        let (v, u) = (nat / 8, nat % 8);
-        let mut a = 0i64;
-        for y in 0..8 {
-            a += i64::from(K8[y][v]) * tmp[y * 8 + u];
-        }
-        // 1/4, the two 4096s and the step, rounded to nearest (integers:
-        // the PXA270 has no floating point).
-        let d = 4 * 4096 * 4096 * i64::from(q[k]);
-        z[k] = ((a + if a < 0 { -d / 2 } else { d / 2 }) / d) as i32;
-    }
+    let z = quantized(f, q);
     let size = |v: i32| 32 - v.unsigned_abs().leading_zeros();
     let amp = |v: i32, n: u32| if v < 0 { (v - 1) as u32 } else { v as u32 } & ((1u32 << n) - 1);
     // DC.
     let diff = z[0] - *pred;
     *pred = z[0];
-    // (samples of -128 to 127 differ by 2,040 at most, 11 bits)
-    let n = size(diff).min(11);
-    let (code, len) = DC_CODES[chroma][n as usize];
-    o.bits(u32::from(code), u32::from(len));
+    let n = size(diff);
+    let (c, len) = code(&DC_COUNTS[chroma], &DC_SYMS, n);
+    o.bits(c, len);
     o.bits(amp(diff, n), n);
     // AC, runs of zeros.
+    let ac = |sym: u32| code(&AC_COUNTS[chroma], &AC_SYMS[chroma], sym);
     let mut run = 0;
     for &v in &z[1..] {
         if v == 0 {
@@ -252,19 +291,19 @@ fn block<S: Sink + ?Sized>(
             continue;
         }
         while run > 15 {
-            let (code, len) = AC_CODES[chroma][0xF0];
-            o.bits(u32::from(code), u32::from(len));
+            let (c, len) = ac(0xF0);
+            o.bits(c, len);
             run -= 16;
         }
         let n = size(v).min(10);
-        let (code, len) = AC_CODES[chroma][(run << 4 | n) as usize];
-        o.bits(u32::from(code), u32::from(len));
+        let (c, len) = ac(run << 4 | n);
+        o.bits(c, len);
         o.bits(amp(v, n), n);
         run = 0;
     }
     if run > 0 {
-        let (code, len) = AC_CODES[chroma][0];
-        o.bits(u32::from(code), u32::from(len));
+        let (c, len) = ac(0);
+        o.bits(c, len);
     }
 }
 
@@ -289,81 +328,142 @@ pub fn encode_side<S: Sink + ?Sized>(
     quality: u8,
     out: &mut S,
 ) -> Option<usize> {
-    if side == 0 || !side.is_multiple_of(16) || side > 4_080 {
-        return None;
-    }
-    let ql = scaled(&Q_LUMA, quality);
-    let qc = scaled(&Q_CHROMA, quality);
-    let mut o = Out {
-        b: out,
-        n: 0,
-        full: false,
-        acc: 0,
-        bits: 0,
-    };
-    o.put(&[0xFF, 0xD8]);
-    o.put(&[
-        0xFF, 0xE0, 0, 16, b'J', b'F', b'I', b'F', 0, 1, 1, 0, 0, 1, 0, 1, 0, 0,
-    ]);
-    for (t, q) in [(0u8, &ql), (1, &qc)] {
-        o.put(&[0xFF, 0xDB, 0, 67, t]);
-        o.put(q);
-    }
-    let (hi, lo) = ((side >> 8) as u8, side as u8);
-    o.put(&[
-        0xFF, 0xC0, 0, 17, 8, hi, lo, hi, lo, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1,
-    ]);
-    for (class, t, counts, syms) in [
-        (0u8, 0u8, &DC_COUNTS[0], &DC_SYMS[..]),
-        (1, 0, &AC_COUNTS[0], &AC_SYMS[0][..]),
-        (0, 1, &DC_COUNTS[1], &DC_SYMS[..]),
-        (1, 1, &AC_COUNTS[1], &AC_SYMS[1][..]),
-    ] {
-        let len = 2 + 1 + 16 + syms.len();
-        o.put(&[0xFF, 0xC4, (len >> 8) as u8, len as u8, class << 4 | t]);
-        o.put(counts);
-        o.put(syms);
-    }
-    o.put(&[0xFF, 0xDA, 0, 12, 3, 1, 0x00, 2, 0x11, 3, 0x11, 0, 63, 0]);
-    let mut preds = [0i32; 3];
-    let ycc = |x: usize, y: usize| {
-        let (r, g, b) = px(x, y);
-        let (r, g, b) = (i32::from(r), i32::from(g), i32::from(b));
-        (
-            (19_595 * r + 38_470 * g + 7_471 * b + 32_768) >> 16,
-            ((-11_059 * r - 21_709 * g + 32_768 * b + 32_768) >> 16) + 128,
-            ((32_768 * r - 27_439 * g - 5_329 * b + 32_768) >> 16) + 128,
-        )
-    };
-    for my in 0..side / 16 {
-        for mx in 0..side / 16 {
-            // Four luma blocks, then the two colours at a quarter.
-            for b in 0..4 {
-                let mut f = [0i32; 64];
-                for (k, v) in f.iter_mut().enumerate() {
-                    let (x, y) = (mx * 16 + (b % 2) * 8 + k % 8, my * 16 + (b / 2) * 8 + k / 8);
-                    *v = ycc(x, y).0 - 128;
-                }
-                block(&mut o, &f, &ql, 0, &mut preds[0]);
-            }
-            for (c, pred) in preds.iter_mut().enumerate().skip(1) {
-                let mut f = [0i32; 64];
-                for (k, v) in f.iter_mut().enumerate() {
-                    let (x, y) = (mx * 16 + (k % 8) * 2, my * 16 + (k / 8) * 2);
-                    let mut s = 0;
-                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                        let p = ycc(x + dx, y + dy);
-                        s += if c == 1 { p.1 } else { p.2 };
-                    }
-                    *v = (s + 2) / 4 - 128;
-                }
-                block(&mut o, &f, &qc, 1, pred);
-            }
+    let mut w = Writer::start(side, quality, out)?;
+    w.go(px, out, usize::MAX);
+    w.written()
+}
+
+/// A square being written, some of it at a time: a cover is work for several
+/// frames, and a page that moves meanwhile keeps its own (R880). The caller
+/// keeps its pixels and its bytes as they are from one part to the next.
+#[derive(Clone, Copy, Debug)]
+pub struct Writer {
+    side: usize,
+    /// The next 16-pixel square, row by row.
+    at: usize,
+    ql: [u8; 64],
+    qc: [u8; 64],
+    preds: [i32; 3],
+    n: usize,
+    full: bool,
+    acc: u32,
+    bits: u32,
+}
+
+impl Writer {
+    /// The file's head written; `None` for a side it can't write.
+    #[inline(never)]
+    pub fn start<S: Sink + ?Sized>(side: usize, quality: u8, out: &mut S) -> Option<Self> {
+        if side == 0 || !side.is_multiple_of(16) || side > 4_080 {
+            return None;
         }
+        let ql = scaled(&Q_LUMA, quality);
+        let qc = scaled(&Q_CHROMA, quality);
+        let mut o = Out {
+            b: out,
+            n: 0,
+            full: false,
+            acc: 0,
+            bits: 0,
+        };
+        o.put(&[0xFF, 0xD8]);
+        o.put(&[
+            0xFF, 0xE0, 0, 16, b'J', b'F', b'I', b'F', 0, 1, 1, 0, 0, 1, 0, 1, 0, 0,
+        ]);
+        for (t, q) in [(0u8, &ql), (1, &qc)] {
+            o.put(&[0xFF, 0xDB, 0, 67, t]);
+            o.put(q);
+        }
+        let (hi, lo) = ((side >> 8) as u8, side as u8);
+        o.put(&[
+            0xFF, 0xC0, 0, 17, 8, hi, lo, hi, lo, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1,
+        ]);
+        for (class, t, counts, syms) in [
+            (0u8, 0u8, &DC_COUNTS[0], &DC_SYMS[..]),
+            (1, 0, &AC_COUNTS[0], &AC_SYMS[0][..]),
+            (0, 1, &DC_COUNTS[1], &DC_SYMS[..]),
+            (1, 1, &AC_COUNTS[1], &AC_SYMS[1][..]),
+        ] {
+            let len = 2 + 1 + 16 + syms.len();
+            o.put(&[0xFF, 0xC4, (len >> 8) as u8, len as u8, class << 4 | t]);
+            o.put(counts);
+            o.put(syms);
+        }
+        o.put(&[0xFF, 0xDA, 0, 12, 3, 1, 0x00, 2, 0x11, 3, 0x11, 0, 63, 0]);
+        Some(Self {
+            side,
+            at: 0,
+            ql,
+            qc,
+            preds: [0; 3],
+            n: o.n,
+            full: o.full,
+            acc: 0,
+            bits: 0,
+        })
     }
-    o.flush();
-    o.put(&[0xFF, 0xD9]);
-    (!o.full).then_some(o.n)
+
+    /// Up to `squares` more of its 16-pixel squares written; whether it is
+    /// whole now (or `out` full: no more will fit).
+    #[inline(never)]
+    pub fn go<S: Sink + ?Sized>(
+        &mut self,
+        px: &dyn Fn(usize, usize) -> (u8, u8, u8),
+        out: &mut S,
+        squares: usize,
+    ) -> bool {
+        let across = self.side / 16;
+        let end = (across * across).min(self.at.saturating_add(squares));
+        let mut o = Out {
+            b: out,
+            n: self.n,
+            full: self.full,
+            acc: self.acc,
+            bits: self.bits,
+        };
+        while self.at < end && !o.full {
+            let (mx, my) = (self.at % across, self.at / across);
+            // Each pixel read once: its light in its block of four, its two
+            // colours in the sums of their quarter.
+            let mut luma = [[0i32; 64]; 4];
+            let mut hues = [[2i32; 64]; 2];
+            for y in 0..16 {
+                for x in 0..16 {
+                    let (r, g, b) = px(mx * 16 + x, my * 16 + y);
+                    let (r, g, b) = (i32::from(r), i32::from(g), i32::from(b));
+                    let l = (19_595 * r + 38_470 * g + 7_471 * b + 32_768) >> 16;
+                    luma[y / 8 * 2 + x / 8][y % 8 * 8 + x % 8] = l - 128;
+                    let k = y / 2 * 8 + x / 2;
+                    hues[0][k] += ((-11_059 * r - 21_709 * g + 32_768 * b + 32_768) >> 16) + 128;
+                    hues[1][k] += ((32_768 * r - 27_439 * g - 5_329 * b + 32_768) >> 16) + 128;
+                }
+            }
+            let [light, preds @ ..] = &mut self.preds;
+            for f in &luma {
+                block(&mut o, f, &self.ql, 0, light);
+            }
+            for (f, pred) in hues.iter_mut().zip(preds) {
+                for v in &mut *f {
+                    *v = *v / 4 - 128;
+                }
+                block(&mut o, f, &self.qc, 1, pred);
+            }
+            self.at += 1;
+        }
+        let done = self.at == across * across;
+        if done {
+            o.flush();
+            o.put(&[0xFF, 0xD9]);
+        }
+        (self.n, self.full, self.acc, self.bits) = (o.n, o.full, o.acc, o.bits);
+        done || self.full
+    }
+
+    /// Its length, whole (`None`: it didn't fit).
+    #[must_use]
+    pub fn written(&self) -> Option<usize> {
+        (!self.full).then_some(self.n)
+    }
 }
 
 #[cfg(test)]
@@ -460,8 +560,7 @@ mod tests {
     #[test]
     fn its_huffman_tables_are_the_standard_prefix_codes() {
         // Every code fits its length and no two symbols share a code.
-        let dc = DC_CODES.iter().map(|t| &t[..]);
-        for t in dc.chain(AC_CODES.iter().map(|t| &t[..])) {
+        for t in DC_CODES.iter().chain(&AC_CODES) {
             let used: std::vec::Vec<_> = t.iter().filter(|c| c.1 > 0).collect();
             for (k, a) in used.iter().enumerate() {
                 assert!(u32::from(a.0) < 1 << a.1);
@@ -471,7 +570,80 @@ mod tests {
                 }
             }
         }
+        // and what a picture is written with is them, every symbol
+        for k in 0..2 {
+            for (syms, counts, all) in [
+                (&DC_SYMS[..], &DC_COUNTS[k], &DC_CODES[k]),
+                (&AC_SYMS[k][..], &AC_COUNTS[k], &AC_CODES[k]),
+            ] {
+                for &s in syms {
+                    let (c, len) = all[usize::from(s)];
+                    let want = (u32::from(c), u32::from(len));
+                    assert_eq!(code(counts, syms, u32::from(s)), want);
+                }
+            }
+        }
         assert_eq!(AC_CODES[0][0].1, 4, "EOB is 1010");
         assert_eq!(AC_CODES[0][0].0, 0b1010);
+    }
+
+    /// Written a square, a row or all at a time: the same file, and the one
+    /// the plain sums make (each coefficient's 64 products and one long
+    /// division, as it was written until R880's slices).
+    #[test]
+    fn a_square_written_in_slices_is_the_same_file() {
+        const S: usize = 48;
+        let noisy = |x: usize, y: usize| {
+            let h = ((x * 73_856_093) ^ (y * 19_349_663)) as u32;
+            let (r, _, b) = scene(x, y);
+            (r, (h >> 8) as u8 / 3, if x > y { b } else { 255 })
+        };
+        for q in [90u8, 50, 100, 1] {
+            let mut whole = std::vec![0u8; 32 * 1024];
+            let n = encode_side(S, &noisy, q, &mut whole[..]).unwrap();
+            for k in [1, 3, 5] {
+                let mut out = std::vec![0u8; 32 * 1024];
+                let mut w = Writer::start(S, q, &mut out[..]).unwrap();
+                let mut goes = 1;
+                while !w.go(&noisy, &mut out[..], k) {
+                    goes += 1;
+                }
+                assert_eq!((w.written(), goes), (Some(n), 9usize.div_ceil(k)));
+                assert!(out[..n] == whole[..n], "{q} by {k}");
+            }
+        }
+        // no room: said at once, never a cut file
+        let mut w = Writer::start(S, 90, &mut [0u8; 700][..]).unwrap();
+        assert!(w.go(&noisy, &mut [0u8; 700][..], 9));
+        assert_eq!(w.written(), None);
+    }
+
+    /// The coefficients' short way held to the plain one, block by block.
+    #[test]
+    fn a_blocks_short_sums_are_the_plain_ones() {
+        let mut seed = 7u32;
+        for round in 0..400 {
+            let mut f = [0i32; 64];
+            for v in &mut f {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *v = match round % 4 {
+                    0 => (seed >> 24) as i32 - 128,
+                    1 => ((seed >> 31) as i32) * 255 - 128,
+                    2 => (seed >> 29) as i32,
+                    _ => round / 2 - 128,
+                };
+            }
+            let q: [u8; 64] = scaled(&Q_LUMA, (round % 100 + 1) as u8);
+            let mut plain = [0i32; 64];
+            for (k, z) in plain.iter_mut().enumerate() {
+                let (v, u) = (usize::from(ZIGZAG[k] / 8), usize::from(ZIGZAG[k] % 8));
+                let a: i64 = (0..64)
+                    .map(|i| i64::from(K8[i % 8][u] * K8[i / 8][v]) * i64::from(f[i]))
+                    .sum();
+                let d = 4 * 4096 * 4096 * i64::from(q[k]);
+                *z = ((a + if a < 0 { -d / 2 } else { d / 2 }) / d) as i32;
+            }
+            assert_eq!(quantized(&f, &q), plain, "{round}");
+        }
     }
 }

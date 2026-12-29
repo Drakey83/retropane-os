@@ -12,6 +12,8 @@ lcov.info
 # (the device lists the OS carries: cargo xtask devdb writes them)
 !services/devdb/data/*.bin
 *.dll
+# (LegacySync's icon filter, as its catalog names it: R66)
+!pc/legacysync/explorer-icons/pkg/LegacySyncIcons.dll
 *.exe
 *.cab
 *.trace
@@ -19,3 +21,6 @@ lcov.info
 # Worktrees the desktop app makes for worker agents
 .claude/worktrees/
 __pycache__/
+
+# Google's registration (R247): its secret is never committed
+client_secret*.json

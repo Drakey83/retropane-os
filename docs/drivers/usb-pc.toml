@@ -1,0 +1,76 @@
+# USB to the PC: Dell's figures and ours. Format: docs/drivers/README.md
+title = "USB to the PC"
+dell = ["udc driver (ActiveSync)", "usbfndrv.dll", "rndisfn.dll", "SerialUSBFn.dll"]
+code = [
+    "drivers/pxa-udc/",
+    "drivers/usb-msc/",
+    "drivers/usb-mtp/",
+]
+
+[[measure]]
+id = "to-pc"
+what = "Copying a 16 MiB file to the PC"
+unit = "KB/s"
+better = "higher"
+noise = 5
+note = "Dell's: three runs 757, 757, 759 out and 537, 519, 537 in. Ours must be taken with the same plain transfer (usb-link.ps1's orders) before anything here says ahead: MTP, as Explorer copies, is another test. RetroPane's side is rp-usb built with RP_USB_LINK=1 (boot/usb/src/link.rs), over its own link. It ran twice on the X51v on 2026-12-26 and gave no figure: first Windows would not open its port and it waited for an order until reset by hand; then, with a number of its own, the port opened at once and Windows' serial driver refused 16 MiB in one write. Pieces of 256 KiB since, not run"
+test = "the same PC, dock and SD card, random bytes, read back identical, the median of three, timed on the PC: tools/wmbench/usb-link.ps1 (plain data over the cable's network), the same orders for both"
+
+[[measure.dell]]
+value = 757
+date = "2026-12-25"
+run = "docs/reports/runs/2026-12-25-wmredo.md"
+log = "local/rp-wm-usblink-20261225.txt"
+quote = "to the PC 757 KB/s (22150 ms)"
+
+[[measure]]
+id = "from-pc"
+what = "Copying a 16 MiB file from the PC"
+unit = "KB/s"
+better = "higher"
+noise = 5
+note = "Dell's: three runs 757, 757, 759 out and 537, 519, 537 in. Ours must be taken with the same plain transfer (usb-link.ps1's orders) before anything here says ahead: MTP, as Explorer copies, is another test. RetroPane's side is rp-usb built with RP_USB_LINK=1 (boot/usb/src/link.rs), over its own link. It ran twice on the X51v on 2026-12-26 and gave no figure: first Windows would not open its port and it waited for an order until reset by hand; then, with a number of its own, the port opened at once and Windows' serial driver refused 16 MiB in one write. Pieces of 256 KiB since, not run"
+test = "as to-pc, the other way"
+
+[[measure.dell]]
+value = 537
+date = "2026-12-25"
+run = "docs/reports/runs/2026-12-25-wmredo.md"
+log = "local/rp-wm-usblink-20261225.txt"
+quote = "from the PC 537 KB/s (31229 ms)"
+
+[[job]]
+id = "15.1"
+what = "Appear when the cable goes in, go when it comes out"
+read = "read"
+source = "docs/hw/udc.md"
+state = "proven"
+code = ["drivers/pxa-udc"]
+note = "`drivers/pxa-udc`"
+
+[[job]]
+id = "15.2"
+what = "Network over the cable (ActiveSync's link)"
+read = "read"
+source = "docs/hw/udc.md"
+state = "proven"
+code = []
+note = "our own link to LegacySync"
+
+[[job]]
+id = "15.3"
+what = "Serial over the cable"
+read = "read"
+source = "docs/hw/other-attachments.md"
+state = "proven"
+code = ["drivers/pxa-udc"]
+note = "our cable link to the PC is a serial port (a COM port on Windows): `drivers/pxa-udc`, the loader and the OS"
+
+[[job]]
+id = "15.4"
+what = "The device's cards as PC drives"
+read = "read"
+source = "docs/hw/udc.md"
+state = "proven"
+code = ["drivers/usb-msc", "drivers/usb-mtp"]
+note = "`drivers/usb-msc`, `drivers/usb-mtp`; Dell's has none"

@@ -27,7 +27,7 @@ use crate::{Action, H, Input, Key, SOFTKEYS, Screen, Shell, TITLE, Target};
 /// The picture store's owner of the desktop program's pictures (kept
 /// while apps open and close over it; the app's own are
 /// `PROGRAM_PICS`).
-pub(crate) const DESKTOP_PICS: u8 = 2;
+pub(crate) const DESKTOP_PICS: u8 = rp_draw::pics::DESKTOP;
 
 /// The system's look for Weather settings' appearance (the same three).
 const fn light_of(a: rp_weather::settings::Appearance) -> Light {
@@ -55,6 +55,8 @@ impl Shell {
             // The battery's charge and the dock (R783's Brightness &
             // power page shows them).
             charge: self.battery.map(|b| (b.level, b.docked)),
+            // The radios (Classic's Wireless widget, R1146).
+            radios: self.radios(),
             // The look as set (the shade and Weather settings set it too):
             // one answer wherever it is read or kept.
             light: light_of(self.wset.appearance),
@@ -93,20 +95,21 @@ impl Shell {
     /// desktop's program is the caller's to load ([`Self::set_desktop`]).
     pub fn set_system(&mut self, s: System) {
         // The wallpaper's hue is the shell's own finding
-        // ([`Self::set_wall_hue`]), never a setting's to change.
+        // ([`Self::set_wall`]), never a setting's to change.
         self.system = System {
             wall_hue: self.system.wall_hue,
             ..s
         };
         // The glass as set (each pair has its own art records: nothing
         // for the renderer to drop).
-        self.glass = crate::glass::Glass::at(self.glass_sets, s.tints, s.glass);
+        self.glass_set();
         self.wset.appearance = match s.light {
             Light::Auto => rp_weather::settings::Appearance::Auto,
             Light::Light => rp_weather::settings::Appearance::Light,
             Light::Dark => rp_weather::settings::Appearance::Dark,
         };
         self.kb.size = s.keys;
+        self.kb_alphabets();
         self.keys_let_go();
         self.dirty(Rect::new(0, 0, crate::W, H));
     }
@@ -121,22 +124,39 @@ impl Shell {
     /// start-up): the settings' pair drawn from now on.
     pub fn give_glass(&mut self, sets: Option<&'static crate::glass::Grid>) {
         self.glass_sets = sets;
-        self.glass = crate::glass::Glass::at(sets, self.system.tints, self.system.glass);
+        self.glass_set();
         self.dirty(Rect::new(0, 0, crate::W, H));
+    }
+
+    /// The wallpaper's darkest and lightest spots, and the transparency
+    /// drawn over it in the dark and the light look (R901): the run log's
+    /// proof on the X51v.
+    #[must_use]
+    pub fn glass_needed(&self) -> ((u8, u8), [u8; 2]) {
+        let s = &self.system;
+        let of = |k: usize| crate::glass::enough(s.tints[k], s.glass, k == 1, self.wall);
+        (self.wall, [of(0), of(1)])
+    }
+
+    /// The glass drawn from now on: as set, thickened where the picture
+    /// needs it (R901). Both looks at once, so a change of look costs
+    /// nothing.
+    pub(crate) fn glass_set(&mut self) {
+        let s = &self.system;
+        self.glass = crate::glass::Glass::over(self.glass_sets, s.tints, s.glass, self.wall);
     }
 
     /// The desktop's program, loaded by the caller for
     /// [`Desktop::Classic`] (or `None`: Modern, the shell's own home). The
     /// old desktop's pictures are given back.
     pub fn set_desktop(&mut self, home: Option<&'static mut dyn rp_app::desktop::Home>) {
+        self.desk_looked = true;
         if let Some(pics) = self.app_pics {
             pics.free_owned(DESKTOP_PICS);
+            pics.free_owned(rp_draw::pics::LENT);
         }
         *self.desk.borrow_mut() = home.map(|h| rp_app::guard::GuardedDesk::new(h, self.guard));
-        let s = self.system;
-        if let Some(d) = self.desk.borrow_mut().as_mut() {
-            d.system(&s);
-        }
+        self.tell_desk_system();
         self.desk_start = false;
         self.desk_wx.set(None);
         if self.menu_open {
@@ -174,13 +194,14 @@ impl Shell {
     /// Whether the living sky may move: never under a desktop that has
     /// none (Classic), nor with motion Calm or None (C6).
     pub(crate) fn sky_allowed(&self) -> bool {
-        self.system.motion == rp_app::system::Motion::Full
+        self.system.motion.moves(rp_app::system::Cause::Itself)
             && self.desk.borrow().as_ref().is_none_or(|d| d.sky())
     }
 
     /// Whether windows open with motion (C6: None draws them at once).
-    pub(crate) fn motion_allowed(&self) -> bool {
-        self.system.motion != rp_app::system::Motion::None
+    #[must_use]
+    pub fn motion_allowed(&self) -> bool {
+        self.system.motion.moves(rp_app::system::Cause::Hand)
     }
 
     /// `f` with the context a program is given, its pictures the
@@ -201,6 +222,7 @@ impl Shell {
             pim: Some(&self.lent.store),
             ms: self.now,
             levels: self.levels,
+            motion: self.system.motion,
         };
         if let Some(pics) = self.app_pics {
             pics.set_owner(DESKTOP_PICS);
@@ -252,9 +274,18 @@ impl Shell {
                 d.weather(&w);
             }
             f.clip(Some(AREA));
+            f.hide_below(self.start_keys());
             d.draw(f, cx);
+            f.hide_below(None);
             f.clip(None);
         });
+    }
+
+    /// Where the keyboard begins while Start's find line is typed: what is
+    /// wholly under it is left out ([`Frame::hide_below`]), or the home, the
+    /// menu and the keys were more than a frame holds.
+    pub(crate) fn start_keys(&self) -> Option<u16> {
+        (self.desk_start && self.prog_field.is_some()).then_some(crate::keyboard::PANEL.y)
     }
 
     /// The desktop's Start menu over whatever is up, and the keyboard
@@ -263,15 +294,18 @@ impl Shell {
         if !self.desk_start {
             return;
         }
+        f.hide_below(self.start_keys());
         self.desk_cx(|cx| {
             if let Some(d) = self.desk.borrow_mut().as_mut() {
                 d.start_draw(f, cx);
             }
         });
+        f.hide_below(None);
         self.with_keys(|kb, face| {
             kb.draw(f, face);
             kb.draw_over(f, face);
         });
+        self.sizes_scene(f);
     }
 
     /// What the keyboard types into: a desktop's Start menu while it is
@@ -347,7 +381,114 @@ impl Shell {
                 None => rp_app::Reply::Nothing,
             }
         });
+        // Its Wireless widget's switches, asked as the button's are.
+        if e != rp_app::Event::Tick {
+            let ask = self.desk.borrow_mut().as_mut().and_then(|d| d.radio_ask());
+            if let Some(a) = ask {
+                self.queue_radio(a);
+            }
+        }
+        if start {
+            // the keyboard with the tap on the find line, and away with its
+            // DONE, not at the next touch
+            self.program_keyboard();
+        }
+        // What it did, as a program's (R689); a tick or a moving stylus
+        // ends nothing.
+        if !matches!(e, rp_app::Event::Tick | rp_app::Event::PenMove { .. }) {
+            let mut said = [0u8; 96];
+            let n = self
+                .desk
+                .borrow_mut()
+                .as_mut()
+                .map_or(0, |d| d.log(&mut said));
+            self.say_program("Classic", &said[..n.min(96)]);
+        }
         self.desk_reply(reply, start)
+    }
+
+    /// Station `k`'s address as Radio keeps them in the store (two records
+    /// of eight lines, the address first in each, then the one played
+    /// last), in `buf`: its length.
+    pub fn station_url(&mut self, k: usize, buf: &mut [u8]) -> Option<usize> {
+        self.station_part(k, 0, buf)
+    }
+
+    /// Station `k`'s number in the directory, by which its logo is found
+    /// (R1050); `buf` is worked in.
+    pub fn station_logo(&mut self, k: usize, buf: &mut [u8]) -> Option<[u8; 36]> {
+        let n = self.station_part(k, 4, buf)?;
+        buf[..n].strip_prefix(b"radio:")?.as_array().copied()
+    }
+
+    /// Station `k`'s part `part` (its address first), into `buf`.
+    fn station_part(&mut self, k: usize, part: usize, buf: &mut [u8]) -> Option<usize> {
+        const EACH: usize = 8;
+        let record: &[u8] = match k / EACH {
+            0 => b"Music radio",
+            1 => b"Music radio 2",
+            2 => b"Music station",
+            _ => return None,
+        };
+        let store = self.pim()?;
+        buf.fill(0);
+        if !rp_app::menu::load_from(store, record, buf) {
+            return None;
+        }
+        let mut at = 0;
+        let mut lines = buf.split(|&c| c == b'\n' || c == 0).map(|l| {
+            let from = at;
+            at += l.len() + 1;
+            (from, l)
+        });
+        let (from, l) = lines
+            .by_ref()
+            .filter(|(_, l)| !l.is_empty())
+            .nth(k % EACH)?;
+        let mut parts = l.split(|&c| c == b'\t');
+        let before: usize = parts.by_ref().take(part).map(|p| p.len() + 1).sum();
+        let n = parts.next()?.len();
+        buf.copy_within(from + before..from + before + n, 0);
+        Some(n)
+    }
+
+    /// The desktop told, as it changes, whether someone is there to see it:
+    /// it is up, the screen is on, and a touch or a button came within the
+    /// living sky's rest ([`crate::skyrest::REST_MS`]).
+    pub(crate) fn desk_look(&mut self) {
+        let yes = self.desk_home()
+            && self.standby.is_none()
+            && self.lock.is_none()
+            && self.now.wrapping_sub(self.last_input) < crate::skyrest::REST_MS;
+        if self.desk_looked != yes
+            && let Some(d) = self.desk.borrow_mut().as_mut()
+        {
+            self.desk_looked = yes;
+            d.looked_at(yes);
+        } else {
+            return;
+        }
+        if !yes {
+            self.radar_widget_off();
+        }
+    }
+
+    /// How long until the desktop's next moment ([`rp_app::desktop::Home::next`]),
+    /// for the image's wait: `None` while it isn't up, lit and uncovered (an
+    /// app, Start, the standby clock, the lock, the light held out), or has
+    /// none.
+    #[must_use]
+    pub fn desk_due_in(&self, now: u32) -> Option<u32> {
+        if !self.desk_home()
+            || self.desk_start
+            || self.standby.is_some()
+            || self.lock.is_some()
+            || self.light_off
+        {
+            return None;
+        }
+        let at = self.desk.borrow().as_ref()?.next()?;
+        Some(at.wrapping_sub(now)).map(|d| if d < 1 << 31 { d } else { 0 })
     }
 
     /// The clock's step to the desktop (its motion, a press held).
@@ -432,8 +573,35 @@ impl Shell {
         if self.desk_start {
             // The keyboard, while the find line is typed.
             self.program_keyboard();
-            if let Some(a) = self.keyboard_touch(e).or_else(|| self.keyboard_key(e)) {
+            if let Some(a) = self
+                .sizes_input(e)
+                .or_else(|| self.keys_button_key(e))
+                .or_else(|| self.keyboard_touch(e))
+                .or_else(|| self.keyboard_key(e))
+            {
                 return Some(a);
+            }
+            // The bar's keyboard button: pressed, and tapped as it lifts.
+            let button = self.keys_shown().then(|| self.rect_of(Target::Keys));
+            let on = |x, y| button.is_some_and(|b| b.contains_point(x, y));
+            match e {
+                Input::PenDown { x, y } if on(x, y) => {
+                    self.set_pressed(Some(Target::Keys));
+                    return Some(Action::Redraw);
+                }
+                Input::PenMove { x, y } | Input::PenUp { x, y }
+                    if self.pressed == Some(Target::Keys) =>
+                {
+                    let lift = matches!(e, Input::PenUp { .. });
+                    if lift || !on(x, y) {
+                        self.set_pressed(None);
+                    }
+                    if lift && on(x, y) {
+                        return Some(self.activate(Target::Keys));
+                    }
+                    return Some(Action::Redraw);
+                }
+                _ => {}
             }
             // Start again, or Home: closed.
             return Some(match e {
@@ -456,17 +624,29 @@ impl Shell {
                 Input::PenMove { x, y } => self.desk_event(rp_app::Event::PenMove { x, y }, true),
                 Input::PenUp { x, y } => self.desk_event(rp_app::Event::PenUp { x, y }, true),
                 Input::Key(k) => match app_key(k) {
-                    Some(k) => self.desk_event(rp_app::Event::Key(k), true),
+                    Some(k) => {
+                        let a = self.desk_event(rp_app::Event::Key(k), true);
+                        // past the menu's end with the keys away: their
+                        // button, as in an app
+                        if a == Action::Nothing && k == rp_app::Key::Down && self.keys_shown() {
+                            self.set_focus(Some(Target::Keys));
+                            return Some(Action::Redraw);
+                        }
+                        a
+                    }
                     None => Action::Nothing,
                 },
                 _ => Action::Nothing,
             });
         }
-        if !self.desk_home() || self.shade_open() || self.volume_open() {
+        if !self.desk_home() || self.shade_open() || self.volume_open() || self.radio_map_open() {
             return None;
         }
         match e {
-            Input::PenDown { x, y } if AREA.contains_point(x, y) => {
+            // (and the bar between the softkeys: the desktop's pages' dots)
+            Input::PenDown { x, y }
+                if AREA.contains_point(x, y) || crate::NOTICE.contains_point(x, y) =>
+            {
                 self.desk_pen = true;
                 Some(self.desk_event(rp_app::Event::PenDown { x, y }, false))
             }
@@ -533,11 +713,14 @@ impl Shell {
                 self.go_today();
                 Action::Redraw
             }
-            Place::Weather => {
+            Place::Weather | Place::WeatherRadar => {
                 if self.screen == Screen::Program {
                     self.go_today();
                 }
                 self.open_weather();
+                if p == Place::WeatherRadar {
+                    self.set_tab(super::weather_app::RADAR);
+                }
                 Action::Redraw
             }
             Place::App(n) if usize::from(n) < rp_app::system::APPS.len() && self.programs => {
@@ -566,6 +749,22 @@ impl Shell {
                 self.tell_not_yet(b"Pages");
                 Action::Redraw
             }
+            // The card beside, by the D-pad (finding 42): turned to on the
+            // ring at full size, or there at once with Motion None.
+            Place::Turn(card) if card <= 7 && self.programs => {
+                if self.motion_allowed() {
+                    self.turn_ring(usize::from(card))
+                } else if card == 0 {
+                    self.go_today();
+                    Action::Redraw
+                } else {
+                    self.open_place(Place::Page(card - 1))
+                }
+            }
+            Place::Turn(_) => {
+                self.go_today();
+                Action::Redraw
+            }
             // The carousel on a card (R701), as the orb lifts it.
             Place::Ring(card) if card <= 7 && self.programs => {
                 self.lift_ring(usize::from(card), None)
@@ -580,6 +779,10 @@ impl Shell {
             }
             Place::Sounds if self.programs => {
                 self.intent = rp_app::INTENT_SOUNDS;
+                Action::OpenProgram(5)
+            }
+            Place::Clock if self.programs => {
+                self.intent = rp_app::INTENT_CLOCK;
                 Action::OpenProgram(5)
             }
             Place::MusicLibrary if self.programs => {
@@ -602,7 +805,7 @@ impl Shell {
                 self.tell_not_yet(b"Music");
                 Action::Redraw
             }
-            Place::Wallpaper | Place::Sounds => {
+            Place::Wallpaper | Place::Sounds | Place::Clock => {
                 self.tell_not_yet(b"Settings");
                 Action::Redraw
             }
@@ -730,10 +933,17 @@ impl Shell {
             self.set_desktop(None);
         }
         self.tell_program_system();
+        self.tell_desk_system();
+        Action::Changed(c)
+    }
+
+    /// The desktop told the system's settings, stamped with the sound's
+    /// level and the battery's charge as a program's are.
+    pub(crate) fn tell_desk_system(&mut self) {
+        let s = self.system();
         if let Some(d) = self.desk.borrow_mut().as_mut() {
             d.system(&s);
         }
-        Action::Changed(c)
     }
 
     /// The open program told the system's settings (after a change).

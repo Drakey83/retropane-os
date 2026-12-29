@@ -37,7 +37,9 @@ use crate::classic_mockups::{Bars, bars, icon};
 pub(crate) mod film;
 mod pages;
 mod radio;
+pub(crate) use radio::station_thumb;
 mod redesign;
+mod ring_films;
 
 const W: u16 = 480;
 const MARGIN: u16 = 16;
@@ -2121,6 +2123,7 @@ pub fn mocks() -> Vec<Mock> {
     all.extend(radio::mocks());
     all.extend(film::mocks());
     all.extend(pages::mocks());
+    all.extend(ring_films::mocks());
     for (suffix, look) in [
         ("", rp_weather::settings::Appearance::Light),
         ("-dark", rp_weather::settings::Appearance::Dark),

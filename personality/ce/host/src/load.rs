@@ -12,8 +12,19 @@
 //! Safe code, checked on the PC: the pages and the functions' addresses
 //! come through [`Memory`] and `resolve`.
 
-#![cfg_attr(not(test), no_std)]
+#![cfg_attr(not(any(test, feature = "pretend")), no_std)]
 #![forbid(unsafe_code)]
+
+extern crate alloc;
+
+pub mod disk;
+pub mod queue;
+pub mod saves;
+pub mod solid;
+pub mod sys;
+pub mod unwind;
+pub mod view;
+pub mod windows;
 
 use rp_ce_api::Key;
 use rp_kernel_pe::{FillError, Image, Import, PAGE, Relocations, dir, for_each_import};
@@ -86,30 +97,51 @@ enum Kind {
     Both,
 }
 
-/// Reads the file.
-fn reader(file: &[u8]) -> impl FnMut(u32, &mut [u8]) -> Result<(), ()> + '_ {
-    move |off, buf| {
-        let at = off as usize;
-        let from = at
-            .checked_add(buf.len())
-            .and_then(|end| file.get(at..end))
-            .ok_or(())?;
-        buf.copy_from_slice(from);
-        Ok(())
+/// The program's file, read a piece at a time: `read(at, to)` fills `to`,
+/// and says whether the file holds that much.
+pub struct Source<R> {
+    /// The file's bytes.
+    pub size: u32,
+    /// See above.
+    pub read: R,
+}
+
+impl<R: FnMut(u32, &mut [u8]) -> bool> Source<R> {
+    fn fill(&mut self, at: u32, to: &mut [u8]) -> Result<(), ()> {
+        let end = u32::try_from(to.len()).ok().and_then(|n| at.checked_add(n));
+        if end.is_some_and(|end| end <= self.size) && (self.read)(at, to) {
+            Ok(())
+        } else {
+            Err(())
+        }
+    }
+
+    /// What its first page says of it.
+    fn image(&mut self) -> Result<Image, Refused> {
+        // (in the heap: a page is more than a frame of the stack may be)
+        let mut head = alloc::vec![0; PAGE as usize];
+        let n = self.size.min(PAGE) as usize;
+        self.fill(0, &mut head[..n])
+            .map_err(|()| Refused::Damaged)?;
+        Image::parse(&head[..n]).map_err(|_| Refused::Damaged)
     }
 }
 
 /// Calls `f(place, dll, import, slot)` for every import.
-fn imports(
+fn imports<R: FnMut(u32, &mut [u8]) -> bool>(
     img: &Image,
-    file: &[u8],
+    file: &mut Source<R>,
     mut f: impl FnMut(u32, &[u8], Import<'_>, u32),
 ) -> Result<(), Refused> {
     let mut n = 0;
-    for_each_import(img, reader(file), |dll, what, slot| {
-        f(n, dll, what, slot);
-        n += 1;
-    })
+    for_each_import(
+        img,
+        |at, to| file.fill(at, to),
+        |dll, what, slot| {
+            f(n, dll, what, slot);
+            n += 1;
+        },
+    )
     .map_err(|_: FillError<()>| Refused::Damaged)
 }
 
@@ -121,41 +153,57 @@ fn key(what: Import<'_>) -> Key<'_> {
     }
 }
 
-/// The relocation table in the file (empty: none).
-fn relocations<'a>(img: &Image, file: &'a [u8]) -> Option<&'a [u8]> {
+/// Where the relocation table is in the file, and its length (0: none).
+fn relocations(img: &Image) -> Option<(u32, u32)> {
     let d = img.dirs[dir::BASERELOC];
     if d.size == 0 {
-        return Some(&[]);
+        return Some((0, 0));
     }
     let s = img
         .sections()
         .find(|s| d.rva >= s.rva && d.rva - s.rva < s.raw_size)?;
     let into = d.rva - s.rva;
-    let at = s.raw_offset.checked_add(into)? as usize;
-    let len = d.size.min(s.raw_size - into) as usize;
-    file.get(at..at.checked_add(len)?)
+    Some((
+        s.raw_offset.checked_add(into)?,
+        d.size.min(s.raw_size - into),
+    ))
 }
 
-/// Loads `file`. `pages(len)` makes the program's memory, zeroed;
+/// Loads `file`. `room(n)` lends `n` bytes until this returns;
+/// `pages(len)` makes the program's memory, zeroed;
 /// `resolve(dll, key)` is our function for an import; `guard(place)` the code an
 /// import with none points at.
 ///
 /// # Errors
 /// [`Refused`]: nothing of it may run.
-pub fn load<M: Memory>(
-    file: &[u8],
+pub fn load<'r, M: Memory, R: FnMut(u32, &mut [u8]) -> bool>(
+    file: &mut Source<R>,
+    room: impl FnOnce(usize) -> Option<&'r mut [u8]>,
     pages: impl FnOnce(u32) -> Option<M>,
     resolve: impl Fn(&[u8], Key<'_>) -> Option<u32>,
     guard: impl Fn(u32) -> [u32; 4],
 ) -> Result<Loaded<M>, Refused> {
-    let img = Image::parse(file).map_err(|_| Refused::Damaged)?;
+    let img = file.image()?;
     if img.is_dll() {
         return Err(Refused::Library);
     }
-    let table = relocations(&img, file).ok_or(Refused::Damaged)?;
-    if img.image_base != BASE && table.is_empty() {
+    let (at, len) = relocations(&img).ok_or(Refused::Damaged)?;
+    let moved = img.image_base != BASE;
+    if moved && len == 0 {
         return Err(Refused::Fixed);
     }
+    // (read only if it is to be moved, and never more than the file holds)
+    let len = if moved { len } else { 0 };
+    if len > file.size {
+        return Err(Refused::Damaged);
+    }
+    let table: &mut [u8] = match len {
+        0 => &mut [],
+        n => room(n as usize)
+            .and_then(|r| r.get_mut(..n as usize))
+            .ok_or(Refused::Memory)?,
+    };
+    file.fill(at, table).map_err(|()| Refused::Damaged)?;
     let table = Relocations::new(table).map_err(|_| Refused::Damaged)?;
     if !img
         .page_protection(img.entry / PAGE)
@@ -186,7 +234,7 @@ pub fn load<M: Memory>(
             &mut page,
             &table,
             BASE.wrapping_sub(img.image_base),
-            reader(file),
+            |at, to| file.fill(at, to),
         )
         .map_err(|_| Refused::Damaged)?;
         if !mem.write(n * PAGE, &page) {
@@ -248,8 +296,12 @@ pub fn load<M: Memory>(
 }
 
 /// Names import `number` of `file` for the log: `put` gets the pieces.
-pub fn describe(file: &[u8], number: u32, mut put: impl FnMut(&[u8])) {
-    let Ok(img) = Image::parse(file) else {
+pub fn describe<R: FnMut(u32, &mut [u8]) -> bool>(
+    file: &mut Source<R>,
+    number: u32,
+    mut put: impl FnMut(&[u8]),
+) {
+    let Ok(img) = file.image() else {
         return;
     };
     let _ = imports(&img, file, |n, dll, what, _| {
@@ -284,9 +336,65 @@ mod tests {
     use super::*;
     use rp_ce_api::{Dll, Entry, Library, entry, sorted};
 
+    /// What `hello.c` and its start-up code import.
+    const IMPORTS: u32 = 94;
+
     /// The same program, its imports by name and by number.
     const HELLO: &[u8] = include_bytes!("../../testprog/hello.wmexe");
     const BY_NUMBER: &[u8] = include_bytes!("../../testprog/hello-n.wmexe");
+
+    /// A file in memory.
+    fn from(file: &[u8]) -> Source<impl FnMut(u32, &mut [u8]) -> bool + '_> {
+        Source {
+            size: file.len() as u32,
+            read: |at, to: &mut [u8]| {
+                let at = at as usize;
+                match file.get(at..at + to.len()) {
+                    Some(b) => to.copy_from_slice(b),
+                    None => return false,
+                }
+                true
+            },
+        }
+    }
+
+    /// What a program of the asks for that isn't here: `RP_CE_SCAN`, its
+    /// file. `rp_hal_ce`'s own are printed too: it is not built on the PC.
+    #[test]
+    #[ignore = "needs RP_CE_SCAN"]
+    fn a_programs_functions_that_are_not_here() {
+        let file = std::fs::read(std::env::var("RP_CE_SCAN").unwrap()).unwrap();
+        let mut source = from(&file);
+        let img = source.image().unwrap();
+        imports(&img, &mut source, |_, dll, what, _| {
+            let k = key(what);
+            let d = Dll::named(dll);
+            if d.is_some_and(|d| crate::sys::find(d, k).is_some()) {
+                return;
+            }
+            let name = match k {
+                Key::Name(n) => String::from_utf8_lossy(n).into_owned(),
+                Key::Number(n) => d
+                    .and_then(|d| d.name_of(n))
+                    .map_or_else(|| format!("number {n}"), String::from),
+            };
+            println!(
+                "IMPORT {} {name}",
+                String::from_utf8_lossy(dll).to_lowercase()
+            );
+        })
+        .unwrap();
+    }
+
+    fn load<M: Memory>(
+        file: &[u8],
+        pages: impl FnOnce(u32) -> Option<M>,
+        resolve: impl Fn(&[u8], Key<'_>) -> Option<u32>,
+        guard: impl Fn(u32) -> [u32; 4],
+    ) -> Result<Loaded<M>, Refused> {
+        let mut room = vec![0; file.len()];
+        super::load(&mut from(file), |_| Some(&mut room), pages, resolve, guard)
+    }
 
     /// Pages as the kernel keeps them: a right given up stays so.
     #[derive(Debug, PartialEq, Eq)]
@@ -342,7 +450,10 @@ mod tests {
     fn a_real_program_is_laid_out_bound_and_guarded() {
         let img = Image::parse(HELLO).ok().unwrap();
         let got = load(HELLO, Ram::new, known, guard).unwrap();
-        assert_eq!((got.entry, got.imports, got.missing), (img.entry, 30, 29));
+        assert_eq!(
+            (got.entry, got.imports, got.missing),
+            (img.entry, IMPORTS, IMPORTS - 1)
+        );
         let ram = &got.pages;
         // CeGCC's linker asks for code that can be written: it stays so.
         assert_eq!(ram.1[(got.entry / PAGE) as usize], b'b');
@@ -350,7 +461,7 @@ mod tests {
         assert!(ram.1.contains(&b'w'), "its data");
         // Every slot holds our function, or its own guard with its number.
         let (mut bound, mut guards) = (0, 0);
-        imports(&img, HELLO, |n, _, what, slot| {
+        imports(&img, &mut from(HELLO), |n, _, what, slot| {
             let to = ram.word(slot);
             if matches!(
                 what,
@@ -368,7 +479,7 @@ mod tests {
             }
         })
         .unwrap();
-        assert_eq!((bound, guards), (1, 29));
+        assert_eq!((bound, guards), (1, got.missing));
         // The bytes are the file's.
         let text = img.sections().next().unwrap();
         let (r, f, n) = (
@@ -384,7 +495,7 @@ mod tests {
         let img = Image::parse(BY_NUMBER).ok().unwrap();
         let (mut by_number, mut malloc) = (0, 0);
         let got = load(BY_NUMBER, Ram::new, known, guard).unwrap();
-        imports(&img, BY_NUMBER, |_, _, what, slot| {
+        imports(&img, &mut from(BY_NUMBER), |_, _, what, slot| {
             by_number += u32::from(matches!(what, Import::Ordinal(_)));
             if got.pages.word(slot) == 0x7800_1000 {
                 assert!(matches!(what, Import::Ordinal(1041)));
@@ -394,7 +505,7 @@ mod tests {
         .unwrap();
         assert_eq!((by_number, malloc), (got.imports, 1));
         let mut s = Vec::new();
-        describe(BY_NUMBER, 0, |b| s.extend_from_slice(b));
+        describe(&mut from(BY_NUMBER), 0, |b| s.extend_from_slice(b));
         let s = String::from_utf8(s).unwrap();
         assert!(s.starts_with("COREDLL.dll @"), "{s}");
     }
@@ -403,12 +514,12 @@ mod tests {
     fn a_missing_function_is_named() {
         let name = |n| {
             let mut s = Vec::new();
-            describe(HELLO, n, |b| s.extend_from_slice(b));
+            describe(&mut from(HELLO), n, |b| s.extend_from_slice(b));
             String::from_utf8(s).unwrap()
         };
         assert!(name(0).starts_with("COREDLL.dll "));
         assert_ne!(name(0), name(1));
-        assert_eq!(name(30), "", "past the last");
+        assert_eq!(name(IMPORTS), "", "past the last");
     }
 
     #[test]

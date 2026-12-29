@@ -1134,6 +1134,43 @@ impl<'a> Mixer<'a> {
         }
     }
 
+    /// Frames an engine that waits (a headset's, `radio::SoftRing`) may read
+    /// before it would meet silence no program asked for: the end of the
+    /// mix, or short of where a stream's data runs out by the margin a
+    /// rewrite needs, so the program's next write joins on without a gap.
+    /// 0 with nothing written yet, or a stream already dry. `tail`: a
+    /// program that has stopped writing, its last few milliseconds and the
+    /// silence after them let out.
+    ///
+    /// The codec's engine can't wait, so a late program there is silence;
+    /// today-0248's game sent the headset 26 such stretches in a minute,
+    /// each inside what the headset itself held.
+    pub fn sound_ahead(&mut self, dma: &mut dyn DmaRing, tail: bool) -> u64 {
+        if !self.running {
+            return 0;
+        }
+        let now = self.peek_clock(dma);
+        let mut to = if self.slots.iter().any(Option::is_some) {
+            self.mixed_to
+        } else {
+            now
+        };
+        for s in self.slots.iter().flatten() {
+            if tail || s.ended || s.paused_at.is_some() {
+                continue;
+            }
+            let end = if s.anchor.is_some() {
+                s.starved_at.or_else(|| s.data_end())
+            } else {
+                Some(now)
+            };
+            if let Some(end) = end {
+                to = to.min(end.saturating_sub(MARGIN + SNAP));
+            }
+        }
+        to.saturating_sub(now)
+    }
+
     /// Frames mixed ahead of the clock.
     #[must_use]
     pub fn lead(&self) -> u64 {

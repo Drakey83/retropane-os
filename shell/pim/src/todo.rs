@@ -22,6 +22,7 @@ use crate::ics::{Lines, digits, put_rule, put_time, rrule, time, unescape};
 use crate::keep::{self, Kept};
 use crate::net::Short;
 use crate::repeat::Rule;
+use crate::store::{Kind, Store, tag};
 use crate::vcard::Folder;
 
 /// One to-do read from a file, or to be written as one. Times are the
@@ -447,6 +448,64 @@ impl Fields {
             (tag::KEEP, t.keep.get()),
         ]
     }
+}
+
+/// The repeating task `id` done on day `today`: moved to its next day,
+/// today added to its log and its steps opened again. False when it
+/// doesn't repeat, its rule has ended or the store is full: then it is
+/// done like any other.
+pub fn roll(store: &mut Store<'_>, id: u32, today: i32) -> bool {
+    let Some(r) = store.get(id) else { return false };
+    let due = r.num(tag::DUE).map_or(today, |d| d as i32);
+    let time = r.num(tag::REMIND_AT).map(|m| m % date::DAY_MIN);
+    let rule = r.num(tag::REPEAT).and_then(|v| Rule::unpack(v, due));
+    let Some((rule, next)) = rule.and_then(|u| Some((u, u.next_after(due, due, today)?))) else {
+        return false;
+    };
+    // The rule kept from its new day (its end stays the same day: `pack`
+    // counts it from the day it is given). The new day is one of its days,
+    // so the every-N beat stays the same. On its last day it is a plain
+    // task (an end on the start day packs as none).
+    let packed = rule.pack(next).to_le_bytes();
+    let packed: &[u8] = if rule.until == Some(next) {
+        &[]
+    } else {
+        &packed
+    };
+    // The log, its oldest day dropped when it is full.
+    let (mut log, mut n) = ([0u8; 2 * tag::DONE_LOG_MAX], 0);
+    let had = r.text(tag::DONE_LOG).as_chunks::<2>().0;
+    let had = &had[had.len().saturating_sub(tag::DONE_LOG_MAX - 1)..];
+    for d in had
+        .iter()
+        .chain(&[(today.clamp(0, 0xFFFF) as u16).to_le_bytes()])
+    {
+        log[n..n + 2].copy_from_slice(d);
+        n += 2;
+    }
+    let day = (next as u32).to_le_bytes();
+    let at = time.map(|m| (date::start_of(next) + m).to_le_bytes());
+    let fields = [
+        (tag::DUE, &day[..]),
+        (tag::REPEAT, packed),
+        (tag::DONE_LOG, &log[..n]),
+        (tag::REMIND_AT, at.as_ref().map_or(&[], |a| &a[..])),
+    ];
+    if store.change(id, &fields).is_err() {
+        return false;
+    }
+    // Its steps open again for the next time.
+    while let Some(s) = {
+        store
+            .all(Kind::Task)
+            .find(|r| r.num(tag::PARENT) == Some(id) && r.num(tag::DONE).is_some())
+            .map(|r| r.id)
+    } {
+        if store.change(s, &[(tag::DONE, &[])]).is_err() {
+            break;
+        }
+    }
+    true
 }
 
 /// A kept task as a to-do, into `t` (its `parent` left empty: the

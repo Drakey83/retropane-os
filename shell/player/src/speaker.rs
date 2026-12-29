@@ -10,6 +10,8 @@
 //! [`share`] a pass with the song already sounding. The sound thread steps in
 //! at [`LOW`] parts left, as before, and only back to [`SAFE`].
 
+/// The ring's frames a second, whatever the song's.
+pub const RATE: u64 = 44_100;
 /// The ring's parts.
 pub const PARTS: usize = 32;
 /// The parts decoded before the first note.
@@ -19,9 +21,11 @@ pub const LOW: usize = 4;
 /// How many parts ahead the sound thread refills to.
 pub const SAFE: usize = 12;
 
-/// How far what is heard is behind what is decoded (ms), the ring as full as
-/// the loop keeps it (28 to 32 parts of 5.8 ms): a line of lyrics comes as
-/// it is sung (R1086).
+/// How far a headset is behind what is decoded for it (ms), about. The
+/// speaker's is what its ring holds ([`crate::engine::Music::speaker_at`]):
+/// this stood for it too, reckoned from parts of 5.8 ms where they are
+/// 23.2, so the place told ran half a second ahead of the sound and a
+/// song's words with it (R1086, found 2026-12-26).
 pub const BEHIND_MS: u64 = 174;
 
 /// The parts decoded and not played, the engine in part `cur`, the next to

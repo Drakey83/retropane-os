@@ -292,7 +292,8 @@ them, and every thread starts with them closed. A thread's first touch of a
 class in a unit of work takes a domain fault; the abort handler reads the
 domain from the fault's status register (no lookup of the address), opens
 that one domain for that thread, and the touch runs again; the unit's end
-closes it (the loop's pass, storage's piece, the sound thread's wake, the pen
+closes it (the loop's, only as the core's voltage is about to go down, R659;
+storage's piece, the sound thread's wake, the pen
 thread's sample). Each thread's open hosts go with it through every switch
 (a byte a thread). So every thread's use of every class is known, and from
 P6b held to its grants: a wild pointer into another class's devices faults
@@ -389,8 +390,78 @@ through these windows, so nothing of a game changes.
   own report:* the run limit's stack was the abort stack too, so each device its report touched wrote over
   it, and a strict helper's grants refused it the serial port; rp-today has an abort stack of its own (4
   KB), an image that takes aborts without one stops at start, and a report is held to no grants. Known
-  limit: a `RefCell` borrowed by a stopped unit stays borrowed. Left: the X51v strict; a fault in the middle
-  of a card transfer, and the device set up again after it.
-- **P6c, each host's memory its own:** the drivers' state on pages of
-  their own, run in user mode as the apps are, their transfers' cache work
-  asked of the kernel. Priced first: every DMA transfer then crosses once.
+  limit: a `RefCell` borrowed by a stopped unit stays borrowed. *2026-12-28, still counted on the X51v,
+  every helper thread guarded:* the secure-connection worker, the one helper with no guarded unit, has one:
+  a connection a fault ends is a broken one (`hosts: the secure connection ended by a fault`), and the wall
+  check plants its touch too. The film thread's turns were guarded from their start (ADR-0042); an end is
+  now named in the log and planted too. Strict (a touch outside a thread's grants refused, that job ended,
+  the OS running on) is decided and waits for a run of a kit with films and https radio that shows no
+  `OUTSIDE` line. Left: a fault in the middle of a card transfer, and the device set up again after it.
+- **P6c, each host's memory its own (picked
+  2026-12-25, with no loss of speed; designed, not built).** Today a
+  driver can no longer touch another class's devices, but a wild pointer in
+  one can still write the shell's memory. P6c closes that.
+
+  *Others:* Windows Mobile keeps every driver in one process and checks
+  nothing. Linux and Windows run drivers inside the kernel. MINIX 3, QNX and
+  Fuchsia give each driver a process and send it a message a request, and
+  copy or map the data each time: 5-10% of MINIX 3's throughput, and on this
+  CPU a cache flush or two addresses for one buffer as well.
+
+  *Ours: one address space, a wall a class, one crossing a piece of work.*
+  - **The wall.** A class's state and its stack move to pages of their own,
+    in a megabyte tagged with the class's domain (the one its devices have).
+    Its entry points run in user mode on the calling thread, as the apps do
+    (`user::call_user`): the shell's pages are the kernel's alone, so the
+    driver can't write them; its own domain is shut whenever an app runs, so
+    an app can't reach the driver.
+  - **The crossing** is the migrating call the apps have: 1.15 us on the
+    X51v (2026-12-16). No thread switch, no message, no flush.
+  - **The data is never copied to cross.** Buffers a class fills or empties
+    all day (the card's kept sectors, a song's piece, the sound rings) live
+    on pages it may reach for good. Any other buffer has its whole pages lent
+    for the call; only a part page at either end goes through a page of the
+    host's own.
+  - **A fault** ends the call as it does now (`rt::guarded`): the caller gets
+    an error, the host's memory is made afresh, the device set up again.
+  - **A game pays nothing.** It has its own card and sound drivers in its own
+    program; the walls go down with the apps' wall before it starts and up
+    after it. Its file is read before that, in whole runs.
+
+  *Where the crossings are (batched from the start):*
+
+  | Class | One crossing is | Never |
+  |---|---|---|
+  | SD card | one read or write of a run of sectors | a sector, a register |
+  | Screen, touch | one drawing list; one pen sample | a rectangle |
+  | Audio | one refill of the ring | a sample, a descriptor |
+  | Wi-Fi, Bluetooth, USB | one turn of the loop or of the sound thread | a frame, a byte |
+  | Power | one reading | a register |
+
+  *Cost, worked out from the build of 2026-12-25 (not measured):* 71-107 KB:
+  stacks 36 (one a class, two where the loop and a helper thread may both be
+  inside: a shared one would have the sound thread wait), page tables 5, page
+  rounding 10-20, shared parts 5-16, code 15-30. The code is won back
+  elsewhere: kit 20's size is the ceiling. (ADR-0016's 64 KB a host was a
+  process each.)
+
+  *What it does not stop:* a wrong address given to the DMA controller. The
+  kernel keeps that controller, and checks a class's transfers against its
+  own and its lent pages when the class that uses it is walled; the shell's
+  SD card driver uses none.
+
+  *The gate:* openings, scrolling, card reads and
+  sound no slower than the same commit built without the wall
+  (`RP_TODAY_CARD_WALL=0`), each measured twice a build, a difference counted
+  when it is larger than the two runs of one build differ. The apps' wall is
+  the warning: its first form took openings from 50.6 to 38.4 fps, and only
+  fewer crossings won them back.
+  1. The emulator: crossings a frame in the motion replay, and instructions a
+     card read of 512 B, 8 KB and 64 KB, with the wall and without.
+  2. The X51v, the user there: the four things above.
+  3. Slower, and batching does not win it back: stopped, and the user is told.
+
+  *Steps:* (1) the price of lending pages measured first, as nothing here has
+  measured it, and it decides which buffers live with the card for good;
+  (2) the SD card class alone, behind the flag; (3) the gate; (4) only then
+  the other four, each with its own gate.

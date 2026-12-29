@@ -80,7 +80,7 @@ engineering with a recommendation (R1-R10).
 | **One I2S link, one clock** for playback and recording | Playback and the microphone run at one shared rate; changing rate means stopping I2S (the 645 ms rule) | PXA27x manual; `SADIV` sets both |
 | **The headphone jack (GPIO83) reads true only while the codec is powered and set up**; idle it reads 0 either way | After power-up: set the codec up, read the jack, **then** decide whether the speaker amplifier goes on (never the amplifier first: a sound meant for headphones could start on the speaker) | audio.md (Windows Mobile measured, `rp-tone` run 9) |
 | Jack changes raise an interrupt (GPIO83 both edges) | No polling: the service waits on the jack's event | interrupts.md (SYSINTR 35) |
-| Speaker amplifier: CPLD `0x14` bit 1, **70 ms to settle** | Speaker sound starts 70 ms after the amplifier; the service starts the amplifier early (on the first "about to play") | cpld.md, audio.md |
+| Speaker amplifier: CPLD `0x14` bit 1, **70 ms to settle (Dell's; 5 ms since 2026-12-26, heard on the X51v)** | Speaker sound starts 70 ms after the amplifier; the service starts the amplifier early (on the first "about to play") | cpld.md, audio.md |
 | Codec power: CPLD `0x1C` bit 1; on power-down Windows Mobile drives the I2C pins low | The power-down order matters (no signal into an unpowered chip) | audio.md "Power, from the same driver" |
 | The codec's own controls: volume in 1 dB steps at zero crossings, bass and treble, 3D widening, anti-pop ramps | Volume and tone cost no CPU when done in the codec; Dell's `WAV1:` codes `0x1D2000`/`0x1D2004` reach the bass/treble | WM8750 datasheet (public); audio.md (X50Mix) |
 | Windows Mobile runs the link at **44.1 kHz** (`SADIV` `0x0D`) and never switches I2S off between sounds | A finding, not a rule (A1 decides the rate on its merits) | audio.md (`rp-wmaudio`) |
@@ -474,6 +474,15 @@ changes a vote or a condition.
   condition 4's rule: 50.9 KiB at 44.1 kHz stereo (a 32 ms write), 12.8 KiB
   at 22.05 kHz mono, 55.7 KiB at 48 kHz stereo; a smaller ring is refused
   with the size it needs.
+- **One channel for the one speaker (2026-12-27, amends the next point):** on
+  the speaker output left and right are halved and added before the filter,
+  so the filter, the limiter and the dither run once, not twice, and the same
+  word goes out on both sides. Why: the mixer cost 317 cycles a frame in kit
+  22.1 (2.2% of the processor at 624 MHz for one 44.1 kHz stream), 174 of
+  them here, where Dell's whole sound path takes 1.3% (`sound.cpu`). The X51v
+  has one speaker, so no stereo is lost; the order and every rule stand.
+  PC-tested; the cycles are the group test's to show, and the sound itself
+  wants one listen.
 - **The chain (condition 2's order):** per-stream gain with 5.8 ms ramps,
   sum in 32 bits, the speaker's filter (second-order high-pass at 300 Hz,
   ours: below the 440 Hz the user already finds weak on this speaker; A/B
@@ -936,6 +945,89 @@ much more for a doubtful gain; D is what the protection exists to prevent.
 | Codec I2C gate GPIO82 around each transfer; I2C pins low when powered down | Board wiring (gate: shared line, measured); pins low: a good practice for an unpowered chip, kept |
 | Dell's 70 ms amplifier settle, 75 ms after codec reset, power-up waits | **Copied values**: open questions in the imitation audit, measured on the device in S1 |
 | Move to the speaker on unplug | Choice: replaced if A2-A |
+
+## Amendment (2026-12-26): bass, treble and 3D sound, the chip's on a wire and the player's on Bluetooth
+
+*How it works is Claude's call. Where the settings sit and how they look is
+the pick B, 2026-12-26: a Headphones row in Sounds & notifications opens a
+page of its own, with the curve, the ready-made sounds (Bass, Voices, Bright)
+and the bass, treble and 3D sound. R740, row 7.6.*
+
+Windows Mobile on the X51v has bass, treble and a 3D sound setting, 0 to 8.
+A4 left 3D out. It belongs to the floor, so it is added.
+
+- **Wired headphones:** the codec does all three (registers 12, 13 and 16,
+  `rp_drv_wm8750::Sound`). It costs the processor nothing.
+- **The speaker:** left alone. The page is the headphones', and Music has a
+  curve of its own for the speaker.
+- **Bluetooth:** a step on the player's way to the headset does all three
+  (`phones.rs`, from `tone.rs` and `wide.rs`), because the headset never
+  hears the codec. The OS's player sends its samples straight from the
+  decoder and never passes the mixer (`mixer.rs`), so the mixer is no place
+  for it.
+- **Never both.** Both roads get the setting, and a sound goes down one of
+  them, so nothing is raised twice.
+- **What it reaches on Bluetooth:** music, the radio, a film's sound and the
+  volume's tick over them. A chime on its own is sent as it is, and so is a
+  game's sound (the game has the audio for itself).
+- **Room for a boost.** Dell's driver writes the registers and leaves a
+  full-scale song no room. Ours halves the samples in the chip first (-6 dB)
+  and gives the 6 dB back in the analog volume, as far as 0 dB: as loud as
+  before at every volume but the top few steps, and no louder than before at
+  any moment of the change. The mute and the 6 dB share one register of the
+  chip and are always written together, so a sound changed while muted stays
+  muted. At power-up the room and the boost are set while the level is 0.
+- **What 6 dB doesn't cover** is taken off in our own mix (the coordinator's
+  reading of rule 0, 2026-12-26: beat Windows Mobile's +9 that clips, don't
+  keep it). Worked out with our own filters at full scale for every setting
+  (`phones.rs`; the chip's own are not measured): a note comes out over by the
+  stronger of bass and treble plus the 3D step (0 to 6.1 dB), within 0.02 dB.
+  So the ready-made sounds and anything else within 6 dB are left bit for
+  bit as they were. Past it, "My own" only, the song is made 1 to 10 dB
+  quieter as it goes into the ring (`phones::take`), and the headphones' volume
+  gives the same back.
+- **The volume stops at 0 dB, not at the amplifier's +6.** At 0 dB a
+  full-scale note is all the amplifier has; a boosted note given more would
+  clip there instead of in the filters. So at the top of the volume a strong
+  boost is quieter: +9 bass or treble is whole from volume 60 down, the
+  strongest with 3D as well from 40.
+  The worst sound of any kind, which is no song, may still clip.
+- **Changed while a song plays,** the parts of the ring not yet heard follow at
+  once, the quieter side first. Songs, stations, films, the volume's tick and
+  an alarm over them all pass here; a sound on its own is never made quieter.
+- **What it costs:** two multiplies a frame, only past 6 dB: about 12 cycles, or
+  0.09% of the processor (an estimate, not measured).
+- **A wire is not proven** until the user has listened on headphones.
+- **3D on Bluetooth:** half the difference of the two sides, above 300 Hz, is
+  added to the left and taken from the right. The sum stays the same to the
+  bit, so a mono song and a voice in the middle don't change. The strongest
+  step is +6 dB on the difference. A change glides in 46 ms or less.
+- **The two won't sound identical:** the chip's 3D works in its own band. If
+  its filter corners follow the sample rate, they sit about 8% lower at 44.1
+  kHz than the datasheet's figures for 48 kHz. Not measured.
+- **Off by default,** and off it leaves the sound bit-exact (A1).
+- **Kept** in the spare bits of the sounds' own record on the card. A record
+  from before it reads as off.
+
+What it costs, at 44,100 frames a second and 624 MHz. These are **estimates**.
+They are scaled from one measurement on the X51v: the speaker's filter, 165
+cycles a frame. Busy against asleep is 181 mA (docs/hw/battery.md).
+
+| Who does it | Cycles a second | Share of the CPU | Battery current |
+|---|---|---|---|
+| Bluetooth, bass and treble | 14.5 to 19.5 million | 2.3 to 3.1% | 4 to 6 mA |
+| Bluetooth, 3D sound | 1.5 to 2.4 million | 0.25 to 0.4% | 0.5 to 0.7 mA |
+| The codec, all three | 0 | 0 | its own extra current isn't known |
+
+The limiter's and the dither's cost isn't in the table.
+
+The headset's button is a separate cost: after a press the codec stays awake
+up to ten minutes with nothing playing, 10 to 35 mA (docs/hw/audio.md) and so
+6 mAh at most a pause. It is let go when the plug comes out or the device is
+turned off.
+
+**To be measured on the X51v:** the CPU and the current with each on, the
+chip's dB steps (R637), and the ears on headphones.
 
 ## Alternatives considered
 

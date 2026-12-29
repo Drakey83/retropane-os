@@ -30,6 +30,11 @@ pub mod aurora;
 pub mod call;
 pub mod clock;
 pub mod desktop;
+pub mod dial;
+#[cfg(test)]
+mod dial_picked;
+pub mod dials;
+pub mod did;
 pub mod files;
 pub mod guard;
 pub mod kit;
@@ -38,9 +43,13 @@ pub mod paced;
 pub mod page;
 pub mod radio;
 pub mod scroll;
+pub mod several;
 pub mod sheet;
+pub mod stations;
+pub mod synced;
 pub use paced::{Paced, Step};
 pub mod system;
+pub mod ticks;
 pub mod timepad;
 pub mod typed;
 /// (in `rp_draw`, so a recording's replay makes the label too: R926)
@@ -93,6 +102,11 @@ pub struct Look {
     pub key_down: &'static PanelArt,
     /// The chosen chip, the main key: the blue glow glass.
     pub on: &'static PanelArt,
+    /// A picture's place while it isn't in: the plain gel key in both
+    /// looks, never lit glass. A page of them has more than the 3D
+    /// compose's lit pieces (Classic's home with no icon file, dragged in
+    /// the light look, went by the slow 2D path).
+    pub blank: &'static PanelArt,
 }
 
 /// The wall clock as days and minutes, in the device's zone.
@@ -145,6 +159,17 @@ pub struct Ctx<'a, 's> {
     /// of the player each time, they cost a question a frame; asked once a
     /// second, they moved once a second).
     pub levels: Option<u32>,
+    /// How much the user lets move ([`Self::moves`]).
+    pub motion: system::Motion,
+}
+
+impl Ctx<'_, '_> {
+    /// Whether what `who` started may move (docs/design/motion.md): asked
+    /// before any movement begins; refused, it is at its end at once.
+    #[must_use]
+    pub const fn moves(&self, who: system::Cause) -> bool {
+        self.motion.moves(who)
+    }
 }
 
 /// One day of the forecast, in the units the user chose.
@@ -419,6 +444,12 @@ impl<const N: usize> PartialEq for Text<N> {
 
 impl<const N: usize> Eq for Text<N> {}
 
+impl<const N: usize> Default for Text<N> {
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
+
 impl<const N: usize> Text<N> {
     /// No text.
     pub const EMPTY: Self = Self { b: [0; N], n: 0 };
@@ -588,7 +619,8 @@ pub struct MapAsk {
     /// Longitude, millionths of a degree.
     pub lon: i32,
     /// The map's zoom (web Mercator: 10 is ~50 km across the picture at
-    /// mid-latitudes; the relay draws 3-10).
+    /// mid-latitudes; the relay draws 3-10,
+    /// street tiles 11-16, their place to a pixel: R477).
     pub zoom: u8,
 }
 
@@ -613,10 +645,26 @@ pub const INTENT_LIBRARY: u8 = 6;
 /// [`Opening::intent`]: Music opened on Radio's dial
 /// ([`system::Place::MusicRadio`]: the Music card's STATIONS, R1060).
 pub const INTENT_RADIO: u8 = 7;
+/// [`Opening::intent`]: Settings opened on its Clock & alarms page
+/// ([`system::Place::Clock`]: the Agenda page's clock).
+pub const INTENT_CLOCK: u8 = 8;
 /// [`Opening::intent`]: the ring's pages program opened on page `n`
 /// (`INTENT_PAGE + n`: 0 Games..= 6 System, docs/design/spb-pages.md
 /// SPB-7f).
 pub const INTENT_PAGE: u8 = 16;
+/// [`Opening::intent`]: the pages program as app `n`'s empty window
+/// (`INTENT_EMPTY + n`, [`system::APPS`]), never shown itself: its card in
+/// the open apps until the app's own picture is there (finding 20).
+pub const INTENT_EMPTY: u8 = INTENT_PAGE + system::RING_PAGES.len() as u8;
+/// How many rows of its window hold the app's icon and name; what is under
+/// them is every app's alike.
+pub const EMPTY_HEAD: u16 = 80;
+/// The ring's pages that show the radios or a connected device, a bit a
+/// page (bit `n`: `INTENT_PAGE + n`): Games, Music and Videos (where the
+/// sound goes) and System (its Wi-Fi and Bluetooth rows). The others are
+/// drawn the same whatever the radios do (a test of the pages holds it to
+/// that).
+pub const RADIO_PAGES: u8 = 1 | 1 << 2 | 1 << 3 | 1 << 6;
 
 /// Text written into a byte buffer with `write!` ([`Program::log`]'s
 /// lines): no allocation, cut short rather than overrun.
@@ -693,6 +741,18 @@ pub trait Program {
     /// R1111): the shell draws nothing and hands it every touch, at the
     /// panel's own places, and every key, the soft keys too.
     fn whole(&self) -> bool {
+        false
+    }
+    /// The panel's row the ring's film card begins on ([`system::FILM_CARD`])
+    /// while a film may lie on it: whole on the screen and still. `None`:
+    /// no film's place now.
+    fn film_at(&self) -> Option<u16> {
+        None
+    }
+    /// Whether the stylus writes or draws in it now (Notes' ink): each touch
+    /// is a stroke of its own however soon it follows the last, where
+    /// everywhere else the shell joins a stroke the panel broke (R1239).
+    fn written_on(&self) -> bool {
         false
     }
     /// Whether the program shows the radios' steps itself (the Wireless

@@ -123,6 +123,7 @@ pub struct Station<'a> {
 impl<'a> Station<'a> {
     /// A saved station read.
     #[must_use]
+    #[optimize(size)]
     pub fn read(rec: &'a [u8]) -> Self {
         let mut f = rec.split(|&c| c == b'\t');
         let url = f.next().unwrap_or(&[]);
@@ -174,6 +175,95 @@ impl<'a> Station<'a> {
     }
 }
 
+/// R1090 (pick B): silent stations in a row before the dial stops going on
+/// by itself. 33 of the 1,431 secure ones asked gave no answer: three in a
+/// row by chance is one time in 80,000, so three say the internet is down.
+pub const TRIES: usize = 3;
+
+/// The stations that gave no answer today, by their addresses' hashes:
+/// passed over by the dial until tomorrow.
+///
+/// Iterate: a radio directory asks each station from its own server once a
+/// day, and called all 33 good; ours is what this X51v heard, a mark made
+/// only once another station plays (so the internet was there), 4 bytes a
+/// station and no PC.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Silent {
+    day: i32,
+    /// 0: none.
+    urls: [u32; 24],
+}
+
+impl Silent {
+    /// None.
+    pub const NEW: Self = Self {
+        day: 0,
+        urls: [0; 24],
+    };
+    /// As it is kept.
+    pub const LEN: usize = 100;
+
+    /// Address `url`'s mark (FNV-1a, never 0).
+    #[must_use]
+    pub fn mark(url: &[u8]) -> u32 {
+        url.iter()
+            .fold(0x811C_9DC5_u32, |h, &c| {
+                (h ^ u32::from(c)).wrapping_mul(0x0100_0193)
+            })
+            .max(1)
+    }
+
+    /// Read back as it was kept.
+    #[must_use]
+    #[optimize(size)]
+    pub fn read(b: &[u8; Self::LEN]) -> Self {
+        let mut w = b.as_chunks::<4>().0.iter().copied();
+        Self {
+            day: w.next().map_or(0, i32::from_le_bytes),
+            urls: core::array::from_fn(|_| w.next().map_or(0, u32::from_le_bytes)),
+        }
+    }
+
+    /// To be kept.
+    #[must_use]
+    #[optimize(size)]
+    pub fn bytes(&self) -> [u8; Self::LEN] {
+        let mut b = [0; Self::LEN];
+        b[..4].copy_from_slice(&self.day.to_le_bytes());
+        for (to, u) in b[4..].as_chunks_mut::<4>().0.iter_mut().zip(self.urls) {
+            *to = u.to_le_bytes();
+        }
+        b
+    }
+
+    /// It is `day`: another day's are asked again.
+    pub fn today(&mut self, day: i32) {
+        if self.day != day {
+            *self = Self { day, ..Self::NEW };
+        }
+    }
+
+    /// Whether `url` gave no answer today.
+    #[must_use]
+    pub fn has(&self, url: &[u8]) -> bool {
+        self.urls.contains(&Self::mark(url))
+    }
+
+    /// Marked (the oldest goes where there is no room).
+    pub fn add(&mut self, mark: u32) {
+        if !self.urls.contains(&mark) {
+            self.urls.rotate_right(1);
+            self.urls[0] = mark;
+        }
+    }
+
+    /// It played after all; whether it was marked.
+    pub fn lose(&mut self, mark: u32) -> bool {
+        let at = self.urls.iter_mut().find(|u| **u == mark);
+        at.map(|u| *u = 0).is_some()
+    }
+}
+
 /// The tuner's state.
 #[derive(Clone, Copy)]
 pub struct Tuner {
@@ -207,6 +297,22 @@ pub struct Tuner {
     /// R1047: the dial spinning on after a flick: its speed (px a second),
     /// the last frame's time, and the part of a tick turned (px x 1000).
     pub spin: Option<(i32, u32, i32)>,
+    /// R1090: the way it was turned last (1 or -1), the way it goes on.
+    pub dir: i8,
+    /// The station played is waited on: it plays, or gives no answer.
+    pub watch: bool,
+    /// Silent ones in a row, their marks, and where the first one is.
+    pub tries: u8,
+    /// See `tries`.
+    pub pend: [u32; TRIES],
+    /// See `tries`.
+    pub first: u32,
+    /// The last silent one's name, on the card until the dial is turned.
+    pub missed: Text<48>,
+    /// [`TRIES`] in a row were silent: the dial is back at the first.
+    pub gave_up: bool,
+    /// Today's, once read from the store.
+    pub silent: Option<Silent>,
 }
 
 impl Tuner {
@@ -226,7 +332,28 @@ impl Tuner {
         pen: (0, 0),
         vel: 0,
         spin: None,
+        dir: 1,
+        watch: false,
+        tries: 0,
+        pend: [0; TRIES],
+        first: 0,
+        missed: Text::EMPTY,
+        gave_up: false,
+        silent: None,
     };
+
+    /// R1090: turned by hand, or another dial: what was silent before is
+    /// said no more, and marks nothing.
+    fn afresh(&mut self) {
+        (self.watch, self.tries, self.gave_up) = (false, 0, false);
+        self.missed = Text::EMPTY;
+    }
+
+    /// The needle put at `to` by itself, the station there tuned at once.
+    pub fn go_on(&mut self, to: u32, ms: u32) {
+        (self.needle, self.step) = (to, Step::Idle);
+        self.turned = Some(ms.wrapping_sub(SETTLE_MS));
+    }
 
     /// The needle moved `by` stations of `total` at `ms` (it stops at the
     /// dial's ends); `true` if it moved.
@@ -239,6 +366,8 @@ impl Tuner {
         self.needle = to;
         if moved && total > 0 {
             self.turned = Some(ms);
+            self.dir = if by < 0 { -1 } else { 1 };
+            self.afresh();
             // (a dial turned in the middle starts over where it rests)
             self.step = Step::Idle;
         }
@@ -299,6 +428,8 @@ impl Tuner {
 
     /// The dial set to `band` with the needle at `at`.
     pub fn set(&mut self, band: Band, at: u32) {
+        self.dir = 1;
+        self.afresh();
         (self.band, self.needle, self.turned, self.step) = (band, at, None, Step::Idle);
     }
 
@@ -344,6 +475,24 @@ mod tests {
             (old.name, old.cover),
             (&b"ice.example.com:8000"[..], &b""[..])
         );
+    }
+
+    #[test]
+    fn silent_stations_are_kept_a_day_and_the_oldest_gives_way() {
+        let mut s = Silent::NEW;
+        s.today(9);
+        for k in 0..25u8 {
+            s.add(Silent::mark(&[k]));
+            s.add(Silent::mark(&[k]));
+        }
+        assert!(!s.has(&[0]) && (1..25).all(|k| s.has(&[k])));
+        assert!(s.lose(Silent::mark(&[7])) && !s.has(&[7]));
+        assert!(!s.lose(Silent::mark(&[7])));
+        assert_eq!(Silent::read(&s.bytes()), s);
+        s.today(9);
+        assert!(s.has(&[8]));
+        s.today(10);
+        assert!(!s.has(&[8]));
     }
 
     #[test]

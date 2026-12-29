@@ -16,6 +16,7 @@ device side: [udc.md](udc.md).*
 | **The X51v's D+ pull-up is hard-wired**, so with `HXS` = 1 and nothing plugged in, port 2 reads "connected, full speed" | likely (follows from udc.md's fixed pull-up; not read with `HXS` = 1 yet) | udc.md |
 | Therefore a low-speed device (most wired keyboards and mice pull D- up) plugged in **directly** puts both lines high, which is no legal state; behind a hub it is the hub's port that sees it | expected | follows from the row above |
 | GPIO88 and GPIO89, the host power pins in Intel's list, are the charger's and Wi-Fi's reset on the X51v: **never given their USB function**. The driver sets "no power switching" and touches no GPIO | confirmed (their use) | battery.md, acx100.md |
+| Windows Mobile's USB host driver | **none in the X51v's ROM** (no OHCI or USB host program among its 510, no registry key; read 2026-12-25), so no Dell code can say how the port is powered | the ROM |
 | Whether the connector carries 5 V out (VBUS) | **unknown** | ADR-0033 P-S0: the user, with a multimeter |
 
 ## How ours works, and what it beats

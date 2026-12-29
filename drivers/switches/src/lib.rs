@@ -313,6 +313,12 @@ impl Slot {
         self.left
     }
 
+    /// Whether the card's own lock tab is on.
+    #[must_use]
+    pub const fn locked(&self) -> bool {
+        self.lock.level
+    }
+
     /// Whether the card must not be written: locked by its tab, or not
     /// surely the card the system started with.
     #[must_use]
@@ -331,7 +337,9 @@ pub enum Attached {
     SerialCradle,
     /// The snap-on keyboard.
     Keyboard,
-    /// A debug cable, by Dell's name; an X50v in its USB cradle reads this.
+    /// A debug cable, by Dell's name; what most of the X51v's saved logs read
+    /// (docs/hw/serial.md), and an X50v in its USB cradle: never the serial
+    /// port's.
     DebugCable,
 }
 
@@ -398,6 +406,39 @@ impl Dock {
     #[must_use]
     pub const fn busy(&self) -> bool {
         self.moving.is_some()
+    }
+}
+
+/// How long a headset's button goes on being heard with nothing playing.
+///
+/// The sound chip sleeps a few seconds after a song is held up, and its
+/// button can't be read without it: a press would pause a song and never
+/// start it again. A press keeps the chip awake for the next one.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Heard(Option<u32>);
+
+impl Heard {
+    /// Awake this long after a press: a stop to talk, not an evening (the
+    /// awake chip takes 10 to 35 mA, docs/hw/audio.md).
+    pub const KEEP_MS: u32 = 600_000;
+
+    /// Whether a press is being kept.
+    #[must_use]
+    pub const fn on(self) -> bool {
+        self.0.is_some()
+    }
+
+    /// Whether the sound chip is to stay awake at `now`. `pressed`: the
+    /// button just was; `gone`: the chip is awake and says no plug is in;
+    /// `off`: the device is off.
+    pub fn update(&mut self, now: u32, pressed: bool, gone: bool, off: bool) -> bool {
+        if pressed {
+            self.0 = Some(now);
+        }
+        if gone || off || self.0.is_some_and(|t| passed(now, t, Self::KEEP_MS)) {
+            self.0 = None;
+        }
+        self.0.is_some()
     }
 }
 
@@ -481,6 +522,28 @@ mod tests {
 
     fn at(ms: u32) -> u32 {
         T.wrapping_add(ms)
+    }
+
+    #[test]
+    fn a_paused_song_can_be_started_from_the_cord_for_ten_minutes() {
+        let mut h = Heard::default();
+        assert!(!h.update(at(0), false, false, false), "nothing pressed");
+        assert!(h.update(at(100), true, false, false));
+        assert!(h.update(at(599_000), false, false, false));
+        // another press begins the time again
+        assert!(h.update(at(599_500), true, false, false));
+        assert!(h.update(at(1_199_000), false, false, false));
+        assert!(!h.update(at(1_199_500), false, false, false));
+        assert!(
+            !h.update(at(1_199_600), false, false, false),
+            "and stays so"
+        );
+        // the plug pulled, or the device turned off
+        for (gone, off) in [(true, false), (false, true)] {
+            assert!(h.update(at(2_000_000), true, false, false));
+            assert!(!h.update(at(2_000_100), false, gone, off));
+            assert!(!h.update(at(2_000_200), false, false, false));
+        }
     }
 
     #[test]

@@ -224,6 +224,116 @@ pub fn boot_loader_audio_sleep(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// `rp-tone` with `RP_TONE_WAKE` (R1151): the codec put to sleep and woken
+/// eight ways, a note after each. Here every wake must find the codec and play
+/// its note; whether a wake pops is the to hear.
+pub fn boot_loader_tone_wake(root: &Path) -> Result<(), String> {
+    if !has_usb_model(root) {
+        eprintln!("    tone wake: skipped (this emulator has no USB controller model)");
+        return Ok(());
+    }
+    // R1151: the two values copied from Dell; what they come to is the
+    // device's to say. The emulator has no microphone (docs/hw/emulator.md):
+    // every boost is asked, and the run must say that nothing was recorded.
+    let boosts = |log: &str| {
+        log.lines()
+            .filter(|l| l.starts_with("boost +") && l.ends_with("NOT HEARD, set false"))
+            .count()
+    };
+    tone_variant(root, "RP_TONE_COPIED", &|log| {
+        let asked = log
+            .lines()
+            .filter(|l| l.contains(" us before the first word: 3 of 3 answered at once"))
+            .count();
+        if asked != 4 || boosts(log) != 4 || !log.contains("SOUND CHECKS DONE") {
+            return Err(format!(
+                "tone copied: {asked} waits and {} boosts of 4 each:{log}",
+                boosts(log)
+            ));
+        }
+        Ok(())
+    })?;
+    // The microphone alone, as the next X51v run asks it.
+    tone_variant(root, "RP_TONE_MIC", &|log| {
+        if boosts(log) != 4
+            || !log.contains("TONE-MIC: FAIL - 0 of 4 boosts recorded whole, the note heard at 0")
+            || !log.contains("SOUND CHECKS DONE")
+        {
+            return Err(format!("tone mic: {} boosts of 4:{log}", boosts(log)));
+        }
+        Ok(())
+    })?;
+    tone_variant(root, "RP_TONE_WAKE", &|log| {
+        let up = log
+            .lines()
+            .filter(|l| l.starts_with("wake ") && l.ends_with("asleep true up true"))
+            .count();
+        let notes = log
+            .lines()
+            .filter(|l| l.starts_with("tone 660 Hz 300 ms (14400 frames"))
+            .count();
+        if up != 8 || notes != 8 || !log.contains("WAKES DONE") {
+            return Err(format!(
+                "tone wake: {up} wakes and {notes} notes of 8 each:{log}"
+            ));
+        }
+        Ok(())
+    })
+}
+
+fn tone_variant(
+    root: &Path,
+    flag: &str,
+    judge: &dyn Fn(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    let loader = raw_image(root, "rp-loader")?;
+    let image = variant_image_with(root, "rp-tone", (flag, "1"), Some(("RP_TONE_LEVEL", "5")))?;
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let frame = rp_loadproto::frame(&payload);
+    let wav = scratch(root, "tone-wake.wav")?;
+    let _ = std::fs::remove_file(&wav);
+    let wav_path = match emulator(root)? {
+        Emulator::Wsl => to_wsl_path(&wav),
+        Emulator::Native(_) => wav.display().to_string(),
+    };
+    let mut args: Vec<String> = usb_args(2).into();
+    args.extend([
+        "-audiodev".into(),
+        format!("wav,id=snd,path={wav_path}{WAV_VOICE}"),
+        "-machine".into(),
+        "audiodev=snd".into(),
+    ]);
+    let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    let said = std::cell::RefCell::new(String::new());
+    let check = || -> Result<(), String> {
+        let mut s = usb_connect(2)?;
+        usb_read_until(&mut s, "RPLOAD1 READY", 10)?;
+        s.write_all(&frame).map_err(|e| e.to_string())?;
+        usb_read_line(&mut s, "RPL OK sha256 ", 15)?;
+        let log = usb_read_until(&mut s, "RPL END", 180)?;
+        judge(&log)?;
+        *said.borrow_mut() = log;
+        Ok(())
+    };
+    boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: None,
+            steps: &[],
+            extra: &extra,
+            input: None,
+            during: Some(&check),
+            then: None,
+            timeout: Duration::from_secs(240),
+        },
+    )?;
+    eprintln!("    {flag} OK; run log:{}", said.borrow());
+    Ok(())
+}
+
 /// ADR-0032 A6's device bench (`rp-tone` built with `RP_TONE_DMA_RESTART`):
 /// the audio DMA channel stops at its chain's STOP link while I2S runs,
 /// stays stopped 0-1,000 ms, and is restarted as option B would restart
@@ -1885,6 +1995,15 @@ fn today_sound_run(root: &Path, thread: bool, hs: bool) -> Result<Result<String,
         let behind = count(" ms behind at most");
         let sent = count(" headset blocks sent by it");
         let streamed = log.contains("sound test: headset step 4");
+        if streamed {
+            let cuts = log
+                .lines()
+                .find_map(|l| l.split_once("'s cuts at the headset: "))
+                .ok_or(format!("{name}: no line of its cuts ({})", keep.display()))?
+                .1;
+            eprintln!("    {name}: cuts: {cuts}");
+            hs_cuts(cuts, thread).map_err(|e| format!("{name}: {e} ({})", keep.display()))?;
+        }
         return Ok(if !streamed {
             Err(format!("no headset stream ({})", keep.display()))
         } else if behind < 150 && thread && sent == 0 {
@@ -1945,6 +2064,54 @@ fn today_sound_run(root: &Path, thread: bool, hs: bool) -> Result<Result<String,
         )),
         Err(e) => Err(e),
     })
+}
+
+/// The song's own count of its cuts at the headset (`rp_audio::cuts`), held
+/// to what the run did (R850): with the sound thread none; without it the
+/// loop's 2 s hold, counted once, as sent by nobody and never as the
+/// radio's fault (which lowered the quality for nothing, today-0248).
+fn hs_cuts(line: &str, thread: bool) -> Result<(), String> {
+    let after = |key: &str| -> Option<u32> {
+        let rest = line.split_once(key)?.1;
+        rest.split(|c: char| !c.is_ascii_digit())
+            .next()?
+            .parse()
+            .ok()
+    };
+    let (Some(air), Some(sound), Some(away)) = (
+        after("the air "),
+        after("no sound ready "),
+        after("nobody sent "),
+    ) else {
+        return Err(format!("its cuts can't be read: {line}"));
+    };
+    match (thread, air, sound, away) {
+        (true, 0, 0, 0) | (false, 0, 0, 1) => Ok(()),
+        (true, ..) => Err(format!("cuts with the sound thread: {line}")),
+        (false, ..) => Err(format!(
+            "the loop's hold wasn't counted as one cut that nobody sent for: {line}"
+        )),
+    }
+}
+
+#[test]
+fn hs_cuts_reads_the_songs_own_line() {
+    use rp_player::pace::Cuts;
+    let of = |n, longest_ms| {
+        Cuts {
+            n,
+            longest_ms,
+            start_ms: 12,
+        }
+        .to_string()
+    };
+    assert_eq!(hs_cuts(&of([0; 3], [0; 3]), true), Ok(()));
+    assert_eq!(hs_cuts(&of([0, 0, 1], [0, 0, 1_800]), false), Ok(()));
+    // a cut with the thread, the hold missed, and the radio blamed for it
+    assert!(hs_cuts(&of([0, 0, 1], [0, 0, 60]), true).is_err());
+    assert!(hs_cuts(&of([0; 3], [0; 3]), false).is_err());
+    assert!(hs_cuts(&of([1, 0, 0], [1_800, 0, 0]), false).is_err());
+    assert!(hs_cuts("nothing", true).is_err());
 }
 
 /// The test's recording in its three sounds: the song, the chime alone, the

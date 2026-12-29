@@ -48,6 +48,7 @@ static LOOK: Look = Look {
     key: &ART,
     key_down: &ART,
     on: &ART,
+    blank: &ART,
 };
 
 use rp_app::PanelArt;
@@ -77,6 +78,7 @@ fn ctx(pim: &'static core::cell::RefCell<Option<Store<'static>>>) -> Ctx<'static
         pim: Some(pim),
         ms: 0,
         levels: None,
+        motion: rp_app::system::Motion::Full,
     }
 }
 
@@ -1047,13 +1049,7 @@ fn a_repeating_task_ticked_moves_on_and_counts_the_day() {
     }
     // The home counts today's completion from the log.
     draw(&mut t, &cx);
-    let done_today = t
-        .tasks
-        .iter()
-        .flatten()
-        .filter(|x| x.log.has(today))
-        .count();
-    assert_eq!(done_today, 1);
+    assert_eq!((t.done_from, t.done_week[0]), (today, 1));
     // Tomorrow is its last day: ticked then, it is done.
     let mut cx2 = cx;
     cx2.now.day = today + 1;
@@ -1140,6 +1136,38 @@ fn a_task_s_alert_picker_keeps_its_ring_and_tone() {
         &cx,
     );
     assert_eq!(rp_app::Program::sound(&mut t), Some(4));
+    // (R689) the D-pad alone reaches every key of it and presses them.
+    t.focus.clear();
+    draw(&mut t, &cx);
+    let keys: std::vec::Vec<Rect> = t.pick_at.targets().collect();
+    for r in keys {
+        for _ in 0..24 {
+            if t.focus.rect() == Some(r) {
+                break;
+            }
+            let at = t.focus.rect().unwrap_or(Rect::new(0, 0, 0, 0));
+            let k = if at.y < r.y {
+                Key::Down
+            } else if at.y > r.y {
+                Key::Up
+            } else if at.x < r.x {
+                Key::Right
+            } else {
+                Key::Left
+            };
+            t.event(Event::Key(k), &cx);
+        }
+        assert_eq!(t.focus.rect(), Some(r), "the D-pad reaches {r:?}");
+    }
+    t.event(Event::Key(Key::Enter), &cx);
+    assert_eq!(
+        rp_app::Program::sound(&mut t),
+        Some(5),
+        "the last tone, heard"
+    );
+    let k = t.pick_at.tones[4];
+    let (x, y) = (k.x + 4, k.y + 4);
+    t.event(Event::PenUp { x, y }, &cx);
     t.event(Event::Key(Key::SoftRight), &cx);
     assert_eq!(t.alert_pick, None);
     let g = pim.borrow();
@@ -1679,4 +1707,93 @@ fn a_category_naming_a_list_files_an_imported_task_there() {
 fn tap_chip(t: &mut Tasks, cx: &Ctx, k: usize) {
     let r = kit::chip(t.start_row, STARTS.len(), k);
     tap(t, cx, r);
+}
+
+/// Every open task is there whatever was done before (64 were held, done
+/// ones among them, and the rest were in no list), and the newest of the
+/// done ones; the week and the streak still count them all.
+#[test]
+fn years_of_done_tasks_never_push_out_an_open_one() {
+    let pim = store();
+    let cx = ctx(pim);
+    let today = cx.now.day;
+    {
+        let mut g = pim.borrow_mut();
+        let s = g.as_mut().unwrap();
+        for k in 0..300u32 {
+            let at = (date::start_of(today - (k / 2) as i32) + 600).to_le_bytes();
+            s.put(
+                Kind::Task,
+                None,
+                &[(tag::TITLE, b"Done long ago"), (tag::DONE, &at)],
+            )
+            .unwrap();
+        }
+        let due = (today as u32).to_le_bytes();
+        for _ in 0..120 {
+            let id = s
+                .put(Kind::Task, None, &[(tag::TITLE, b"Open"), (tag::DUE, &due)])
+                .unwrap();
+            s.put(
+                Kind::Task,
+                None,
+                &[(tag::TITLE, b"A step"), (tag::PARENT, &id.to_le_bytes())],
+            )
+            .unwrap();
+        }
+    }
+    let mut t = opened(today);
+    draw(&mut t, &cx);
+    let open = |t: &Tasks| t.tasks.iter().flatten().filter(|t| !t.done).count();
+    assert_eq!(open(&t), 120);
+    assert_eq!(t.counts(today).0, 120);
+    assert!(
+        t.tasks
+            .iter()
+            .flatten()
+            .all(|t| t.done || t.steps == (0, 1))
+    );
+    // 135 places for 300: the newest, day 0 to 67.
+    let oldest = t.tasks.iter().flatten().filter_map(|t| t.done_day).min();
+    assert_eq!((oldest, t.n_old), (Some(today - 67), 165));
+    assert_eq!(t.done_week, [2; 7]);
+    assert_eq!(
+        (0..200)
+            .take_while(|b| t.done_days[b / 32] & 1 << (b % 32) != 0)
+            .count(),
+        150
+    );
+}
+
+/// Notes until not one more goes in: then nothing does.
+fn fill(pim: &core::cell::RefCell<Option<Store<'static>>>) -> u32 {
+    let mut g = pim.borrow_mut();
+    let s = g.as_mut().unwrap();
+    let mut last = 0;
+    for len in [2_000, 200, 1] {
+        while let Ok(id) = s.put(Kind::Note, None, &[(tag::TEXT, &[b'x'; 2_000][..len])]) {
+            last = if len == 2_000 { id } else { last };
+        }
+    }
+    last
+}
+
+/// A full store said on the page, the words kept to add once there is room.
+#[test]
+fn a_full_store_says_so_and_keeps_the_line() {
+    let pim = store();
+    let cx = ctx(pim);
+    let big = fill(pim);
+    let mut t = opened(19_723);
+    t.show(View::List(None));
+    draw(&mut t, &cx);
+    typed(&mut t, &cx, b"Milk");
+    assert_eq!(
+        (t.line_n, t.refused),
+        (4, (4, &b"Not added: no room, remove some first"[..]))
+    );
+    draw(&mut t, &cx);
+    pim.borrow_mut().as_mut().unwrap().remove(big).unwrap();
+    assert!(t.add_typed(&cx));
+    assert_eq!((t.line_n, t.refused.1, tasks(pim).len()), (0, &b""[..], 1));
 }

@@ -28,6 +28,9 @@
 //! stay hung, which the later TA ways then show); a render past 2 s resets
 //! the core. The 6-word vertex isn't tried: which state word selects it is
 //! unread (R38), and a guessed one could hang the TA for the ways after it.
+//!
+//! Built with `RP_TABENCH_WM` it draws Windows Mobile's own two 3D test
+//! scenes instead and returns by itself (`wm.rs`, R1151).
 
 #![cfg_attr(target_os = "none", no_std, no_main)]
 #![forbid(unsafe_code)]
@@ -49,6 +52,21 @@ mod image {
     /// Run 8 instead of run 1 (`RP_TABENCH_ISOLATE=1`; device build
     /// `RP_TABENCH_ISOLATE=1 cargo xtask codegen-variant rp-tabench isolate`).
     const ISOLATE: bool = option_env!("RP_TABENCH_ISOLATE").is_some();
+
+    #[path = "wm.rs"]
+    mod wm;
+
+    /// Windows Mobile's 3D scenes instead of run 1 (`RP_TABENCH_WM=1`).
+    const WM: bool = option_env!("RP_TABENCH_WM").is_some() || WORDS || DIRECT || SPOT;
+    /// ... or Dell's unexplained words asked for one by one, in the same
+    /// memory (`RP_TABENCH_WORDS=1`).
+    const WORDS: bool = option_env!("RP_TABENCH_WORDS").is_some();
+    /// ... or the textured frame drawn straight into the screen, and 2,000
+    /// small triangles, in the same memory (`RP_TABENCH_DIRECT=1`).
+    const DIRECT: bool = option_env!("RP_TABENCH_DIRECT").is_some();
+    /// ... or which pixels of small triangles come out wrong, at which clock
+    /// (`RP_TABENCH_SPOT=1`, `spot.rs`), alone.
+    const SPOT: bool = option_env!("RP_TABENCH_SPOT").is_some();
 
     use rp_drv_blit2d::{MBX, reg, reset_core};
     use rp_drv_mbx_display::clock::{self, MBXCLK, with_3d};
@@ -80,7 +98,7 @@ mod image {
     const W: u32 = 480;
     const H: u32 = 640;
     /// The off-screen target: 480 x 640 RGB565, outside the safe region.
-    const TARGET: u32 = 0x0020_0000;
+    const TARGET: u32 = if WM { 0x0010_0000 } else { 0x0020_0000 };
     const PICTURE: Picture = Picture::packed(TARGET, W as u16, H as u16, PixelFormat::Rgb565);
     const FULL: Target = Target {
         picture: PICTURE,
@@ -91,15 +109,20 @@ mod image {
     const TARGET_WORDS: usize = (W * H / 2) as usize;
     /// The parameter memory manager's block (16 KiB aligned).
     const PM_TABLE: u32 = 0x000F_C000;
-    /// The parameter memory: 4 MiB, below the manager's 8 MiB reach.
-    const PM: u32 = 0x0030_0000;
-    const PM_SIZE: u32 = 0x0040_0000;
+    /// The parameter memory: 4 MiB, below the manager's 8 MiB reach. Windows
+    /// Mobile's 2,000 screen-size triangles make 0.48 million list entries
+    /// if a triangle is listed in the tiles it covers (2.1 MiB with its
+    /// objects), 1.32 million if in its whole box's (5.6 MiB, the
+    /// emulator's way; the X51v's isn't known): 6 MiB there holds either,
+    /// the target, tail and region array below it.
+    const PM: u32 = if WM { 0x0020_0000 } else { 0x0030_0000 };
+    const PM_SIZE: u32 = if WM { 0x0060_0000 } else { 0x0040_0000 };
     const _: () = assert!((PM + PM_SIZE) as usize <= m3::PM_REACH);
     /// The binner's region array.
-    const REGIONS: u32 = 0x0070_0000;
+    const REGIONS: u32 = if WM { 0x00B0_0000 } else { 0x0070_0000 };
     /// The TA's tail buffer (128 KiB aligned) and region array.
-    const TAIL: u32 = 0x0072_0000;
-    const TA_REGIONS: u32 = 0x0074_0000;
+    const TAIL: u32 = if WM { 0x001A_0000 } else { 0x0072_0000 };
+    const TA_REGIONS: u32 = if WM { 0x001C_0000 } else { 0x0074_0000 };
     /// The TA window's physical address (the register window `0x0FFE0000`
     /// plus [`ta::PORT`]), for the DMA.
     const TA_WINDOW: u32 = 0x0FFE_0000 + ta::PORT as u32;
@@ -147,6 +170,24 @@ mod image {
         regions: TA_REGIONS,
         width: W,
         height: H,
+    };
+
+    /// The TA's other tail buffer and region array, in Windows Mobile's
+    /// scenes' memory: zeroed for the next frame while this one is drawn.
+    const TA_NEXT: ta::Layout = ta::Layout {
+        tail: 0x001E_0000,
+        regions: 0x001D_0000,
+        ..TA
+    };
+    const _: () = assert!(
+        !WM || TA_REGIONS + 0x4B08 <= TA_NEXT.regions
+            && TA_NEXT.regions + 0x4B08 <= TA_NEXT.tail
+            && TA_NEXT.tail + TA_NEXT.tail_bytes <= PM
+    );
+    /// The 3D stage on [`TA_NEXT`]'s region array.
+    const FROM_TA_NEXT: binner::Layout = binner::Layout {
+        regions: TA_NEXT.regions,
+        ..FROM_TA
     };
 
     /// The content sets: (quads, side in pixels).
@@ -847,6 +888,9 @@ mod image {
             "the TA set up once (the driver's ta::set_up, its own parameter memory 0x{PM:x}, the binner's 0x{BIN_PM:x}): ready {ready}; DMA channel: {}",
             g.dma.is_some()
         );
+        if WM {
+            wm::run(g, clk0);
+        }
         if ISOLATE {
             log!("RUN 8 (audit C81): fixes for the first render after the memory manager's set-up");
             let (right, all) = isolate::run8(&mut g);

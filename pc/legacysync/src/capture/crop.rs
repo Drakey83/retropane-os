@@ -15,6 +15,7 @@ use std::path::Path;
 use std::ptr::null_mut;
 
 use super::mp4::*;
+use super::video::{Kind, Video};
 
 /// What is kept of a video.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,10 +38,6 @@ const FIRST_AUDIO: u32 = 0xFFFF_FFFD;
 const ALL: u32 = 0xFFFF_FFFE;
 const READ_FAILED: u32 = 1;
 const READ_END: u32 = 2;
-/// Quality-based rate control's level for a copy (a first video's is 70):
-/// it is encoded a second time, so finer.
-const COPY_QUALITY: u32 = 90;
-const COPY_BITRATE: u32 = 8_000_000;
 const FPS: u32 = 30;
 
 /// A sample read: its time (100 ns), its bytes.
@@ -319,7 +316,7 @@ pub fn copy(video: &Path, cut: Cut, said: &dyn Fn(u32)) -> Result<Vec<u8>, Strin
     // the size read again after the first sample: the decoder may widen it
     // to its blocks once it has seen the picture
     let (mut stride, mut rows) = split(size?);
-    let mut out = Mp4::with_quality(w, h, FPS, COPY_BITRATE, COPY_QUALITY)?;
+    let mut out = Video::new(w, h, FPS, Kind::Copy)?;
     if let Some((rate, ch, _)) = &pcm {
         out.with_sound(*rate, *ch)?;
     }
@@ -350,7 +347,7 @@ pub fn copy(video: &Path, cut: Cut, said: &dyn Fn(u32)) -> Result<Vec<u8>, Strin
         {
             out.frame_nv12(px)?;
             for _ in n + 1..until {
-                out.repeat();
+                out.repeat()?;
             }
             n = until;
             said((n * 1000 / frames) as u32);
@@ -368,6 +365,82 @@ pub fn copy(video: &Path, cut: Cut, said: &dyn Fn(u32)) -> Result<Vec<u8>, Strin
         out.sound(pcm);
     }
     out.finish()
+}
+
+/// A film's pictures by Windows' own reader, for a PC without FFmpeg.
+pub struct Film {
+    r: Reader,
+    /// The one on the glass, and the one after it.
+    now: Option<Vec<u8>>,
+    next: Option<Sample>,
+    size: (usize, usize),
+    /// Its own width and height: the reader's are whole blocks.
+    part: (usize, usize),
+}
+
+impl Film {
+    /// `path` opened at `from` ms.
+    ///
+    /// # Errors
+    /// Windows can't read it.
+    pub fn open(path: &Path, from: u64) -> Result<Self, String> {
+        let r = Reader::open(path)?;
+        let t = r
+            .only(FIRST_VIDEO, &MF_MEDIA_TYPE_VIDEO, &MF_VIDEO_FORMAT_NV12)?
+            .ok_or("the film has no picture")?;
+        let size = t.get_u64(&MF_MT_FRAME_SIZE);
+        t.release();
+        let part = split(size?);
+        r.seek(from * UNITS / 1000)?;
+        let next = r.next(FIRST_VIDEO)?;
+        let t = r.current(FIRST_VIDEO)?;
+        let size = t.get_u64(&MF_MT_FRAME_SIZE);
+        t.release();
+        Ok(Self {
+            r,
+            now: None,
+            next,
+            size: split(size?),
+            part,
+        })
+    }
+
+    /// The picture on the glass at `at` ms (never an earlier one than was
+    /// asked for before), `w` x `h` RGB; `None`: past its end.
+    ///
+    /// # Errors
+    /// It can't be read on.
+    pub fn at(&mut self, at: u64, w: usize, h: usize) -> Result<Option<Vec<u8>>, String> {
+        let at = (at * UNITS / 1000) as i64;
+        while self.now.is_none() || self.next.as_ref().is_some_and(|n| n.0 <= at) {
+            let Some((_, px)) = self.next.take() else {
+                return Ok(None);
+            };
+            self.now = Some(px);
+            self.next = self.r.next(FIRST_VIDEO)?;
+        }
+        let Some(px) = &self.now else {
+            return Ok(None);
+        };
+        let ((stride, rows), (pw, ph)) = (self.size, self.part);
+        if px.len() < stride * rows * 3 / 2 || pw > stride || ph > rows {
+            return Err("the film's picture isn't whole".into());
+        }
+        let mut out = Vec::with_capacity(w * h * 3);
+        for y in 0..h {
+            let sy = (2 * y + 1) * ph / (2 * h);
+            for x in 0..w {
+                let sx = (2 * x + 1) * pw / (2 * w);
+                let c = stride * rows + sy / 2 * stride + (sx & !1);
+                let l = (i32::from(px[sy * stride + sx]) - 16) * 298;
+                let (u, v) = (i32::from(px[c]) - 128, i32::from(px[c + 1]) - 128);
+                for s in [l + 409 * v, l - 100 * u - 208 * v, l + 516 * u] {
+                    out.push(((s + 128) >> 8).clamp(0, 255) as u8);
+                }
+            }
+        }
+        Ok(Some(out))
+    }
 }
 
 fn split(size: u64) -> (usize, usize) {

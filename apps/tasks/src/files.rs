@@ -13,6 +13,7 @@
 //! every line it doesn't show whole for the way back (`rp_pim::todo`).
 //! The export is written a piece at a time from the store, never held.
 
+use rp_app::did;
 use rp_app::files::{self, Files, From, Got};
 use rp_app::kit::tint;
 use rp_app::{Ctx, Event, Frame, Key, Rect, Reply, Text};
@@ -347,6 +348,9 @@ impl Tasks {
             s.push(b" refused (full)");
         }
         self.files.status = s;
+        if added > 0 {
+            did::stored(did::w(18));
+        }
         self.said = if refused > 0 {
             "import: some refused"
         } else {

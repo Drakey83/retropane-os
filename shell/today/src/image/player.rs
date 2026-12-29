@@ -5,6 +5,8 @@
 
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use rp_player::bell::Voice;
+use rp_player::pace::Short;
 use rp_player::speaker;
 
 /// The headset's stream rate: the A2DP SBC this source offers is
@@ -93,7 +95,7 @@ pub(super) fn hs_to_game(b: &mut Bt, out: &mut [u8; rp_bt::handover::LEN]) -> us
         b.svc.stop(&mut log, port);
         let _ = rp_logln!(RunLog, "bluetooth: the search ended for the game's sound");
     }
-    b.svc.resume_sound(port);
+    b.svc.resume_sound(port, true);
     let t0 = rt::ticks();
     let at = b.scratch.len().saturating_sub(8192);
     // (today-0164: waiting for the headset to go quiet first lost the
@@ -157,6 +159,7 @@ pub(super) fn pad_to_game(b: &mut Bt, out: &mut [u8]) -> usize {
         let mut log = RunLog;
         b.svc.stop(&mut log, port);
     }
+    b.svc.pad_for_game(port);
     port.finish_sends();
     to.copy_from_slice(&r);
     let _ = rp_logln!(RunLog, "game: the controller handed to the game (R925)");
@@ -311,7 +314,11 @@ fn tick_over_song(m: &mut Music, dma: &mut dyn rp_hal_api::DmaRing, ring: &mut [
         let mut k = (pos / part + 1) % SPK_PARTS;
         while k != next && tick.is_some() {
             let p = &mut ring[k * part..(k + 1) * part];
-            rp_player::speaker::mix_tick(&mut tick, p.as_chunks_mut::<4>().0);
+            let f = p.as_chunks_mut::<4>().0;
+            // (as loud over a song made quieter for a strong boost)
+            rp_audio::phones::take(f, m.spk_taken, 0);
+            rp_player::speaker::mix_tick(&mut tick, f);
+            rp_audio::phones::take(f, 0, m.spk_taken);
             dma.filled(p);
             k = (k + 1) % SPK_PARTS;
         }
@@ -365,13 +372,107 @@ fn tick_before(
     };
 }
 
+/// Headphones' bass, treble and 3D sound as set now (R740), given to both
+/// of their roads: the codec has the wire, the player's own step the
+/// headset. No sound goes down both.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn phones_sound(
+    m: &mut Music,
+    audio: Option<&mut rp_audio_x51v::Service<'_>>,
+    p: rp_app::system::Phones,
+) {
+    let t = p.now();
+    let s = rp_audio::Sound {
+        bass: t.bass,
+        bass_high: false,
+        treble: t.treble,
+        treble_low: t.low,
+        wide: t.wide,
+    };
+    // each pass, so one brought up later has it too; the same again writes
+    // nothing
+    let wire = audio.map(|a| {
+        // a song in the ring: its samples follow in its own pass
+        // (`music_taken`); anything else sounds as it is made
+        if m.spk.is_none() && m.spk_pre == 0 {
+            // (a film held up has its samples in the ring still)
+            if m.film_kept.is_none() {
+                m.spk_taken = 0;
+            }
+            let _ = a.set_taken(0);
+        }
+        a.set_sound(s)
+    });
+    m.phones_past = s.past_room();
+    if m.phones_set == p {
+        return;
+    }
+    m.phones_set = p;
+    m.phones.set(s);
+    let _ = rp_logln!(
+        RunLog,
+        "sound: headphones bass {} treble {} 3D {} (steps); the chip {}",
+        t.bass,
+        t.treble,
+        t.wide,
+        match wire {
+            Some(Ok(())) => "has it",
+            Some(Err(_)) => "refused it",
+            None => "is not there",
+        }
+    );
+}
+
+/// The ring's song given what the headphones' boost asks for past the
+/// chip's own room ([`rp_audio::Sound::past_room`]), as soon as it is
+/// asked for: the parts made and not yet played too, 0.7 s of them. The
+/// quieter side always first, so nothing is louder on the way. `cur`: the
+/// part playing (`None`: not started, all of them wait).
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn music_taken(
+    m: &mut Music,
+    a: &mut rp_audio_x51v::Service<'_>,
+    dma: &mut dyn rp_hal_api::DmaRing,
+    ring: &mut [u8],
+    cur: Option<usize>,
+) {
+    let had = m.spk_taken;
+    let to = if m.spk_speaker { 0 } else { m.phones_past };
+    if to != had {
+        if to < had {
+            let _ = a.set_taken(to);
+        }
+        let part = ring.len() / SPK_PARTS;
+        let (mut k, end) = match (cur, m.spk) {
+            (Some(c), Some(next)) => ((c + 1) % SPK_PARTS, next),
+            _ => (0, usize::from(m.spk_pre)),
+        };
+        while k != end {
+            let p = &mut ring[k * part..(k + 1) * part];
+            rp_audio::phones::take(p.as_chunks_mut::<4>().0, had, to);
+            dma.filled(p);
+            k = (k + 1) % SPK_PARTS;
+        }
+        m.spk_taken = to;
+    }
+    let _ = a.set_taken(to);
+}
+
 /// `tone` to the headset at amplitude `level` ([`hs_chime`]).
 fn hs_notes(b: &mut Bt, tone: &[rp_audio::chime::Note], level: u16, now: u32) {
-    b.hs = Some((rp_audio::chime::Chime::new(tone, HS_RATE, level), now, 0));
-    b.hs_idle = None;
+    hs_voice(b, Voice::notes(tone, HS_RATE, level), now);
     b.hs_fill = level == 0;
+}
+
+/// `voice` to the headset from now, its stream started if paused.
+fn hs_voice(b: &mut Bt, voice: Voice, now: u32) {
+    b.hs = Some((voice, now, 0));
+    b.hs_idle = None;
+    b.hs_fill = false;
     if let Some(port) = b.port.as_mut() {
-        b.svc.resume_sound(port);
+        b.svc.resume_sound(port, false);
     }
 }
 
@@ -407,12 +508,10 @@ pub(super) fn hs_pass(b: &mut Bt, now: u32) {
     let mut ended = false;
     while *sent < due && b.svc.can_play() {
         for f in pcm.chunks_exact_mut(2) {
-            let v = chime.next().unwrap_or_else(|| {
+            f.copy_from_slice(&chime.next().unwrap_or_else(|| {
                 ended = true;
-                0
-            });
-            f[0] = v as i16;
-            f[1] = (v >> 16) as i16;
+                [0; 2]
+            }));
         }
         b.svc.play(port, &pcm);
         *sent += 128;
@@ -528,6 +627,28 @@ pub(super) use rp_player::engine::{music_fill, music_read, rescue_feed, rescue_f
 /// refilled about as fast as it frees them).
 pub(super) const MUSIC_WAKE_MS: u32 = 4;
 
+/// How long ago (ms) the speaker's ring was full, by what is left in it,
+/// while a card's song plays on it with the sound thread behind (R659:
+/// `naps::song_rides`); `None` for all else.
+#[inline(never)]
+pub(super) fn unfed_ms() -> Option<u32> {
+    if !super::SOUND_THREAD {
+        return None;
+    }
+    sound::with(|p| {
+        let m = p.music.as_ref()?;
+        (m.spk.is_some()
+            && m.pace.is_none()
+            && m.song.is_some()
+            && !m.paused
+            && !m.radio
+            && m.film.is_none()
+            && m.spk_end == 0
+            && !m.player.ended())
+        .then(|| rt::ticks().wrapping_sub(m.spk_fed) / TICKS_MS)
+    })
+}
+
 /// M4: the loop's sleep while a song plays and a program's file waits to
 /// be read (a piece needs 2 ms of a sleep after the pass's own work).
 pub(super) const MUSIC_READ_WAKE_MS: u32 = 12;
@@ -536,6 +657,39 @@ pub(super) const MUSIC_READ_WAKE_MS: u32 = 12;
 /// whose file is being read: a few pieces of it, and short enough that a
 /// stroke starting to move is seen within half a refresh.
 pub(super) const PRESS_READ_WAKE_MS: u32 = 8;
+
+/// The standby clock's line (R136, the pick 2026-12-26): the song or the
+/// station that plays; none paused, stopped or for a film's sound. The
+/// shell draws it again only when it changes.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+pub(super) fn clock_line(shell: &mut Shell) {
+    let mut name = [0u8; rp_today::stream::TITLE_MAX];
+    let radio = sound::with(|p| {
+        let m = p.music.as_ref()?;
+        (m.song.is_some() && !m.paused && m.film.is_none()).then(|| {
+            if !m.radio {
+                let t = m.title.get();
+                let n = rp_app::words::cut(t, name.len());
+                name[..n].copy_from_slice(&t[..n]);
+                return Some(n);
+            }
+            None
+        })
+    });
+    let n = match radio {
+        None => 0,
+        Some(Some(n)) => n,
+        Some(None) => crate::osradio::shown(&mut name),
+    };
+    if shell.set_playing(&name[..n]) && super::wakes::ON {
+        let _ = rp_logln!(
+            RunLog,
+            "wakes: the clock's line: \"{}\"",
+            core::str::from_utf8(&name[..n]).unwrap_or("?")
+        );
+    }
+}
 
 /// Song `n` of the card's list as its page asks of it (R749): found
 /// when first asked (its tag walked, its cover placed) and kept while
@@ -653,8 +807,83 @@ pub(super) fn card_asked(
     })
 }
 
-/// [`card_asked`]'s work (its time counted for R777).
-#[inline(always)]
+/// The Radio widget's station (R1146): its address, the first `n` bytes of
+/// `buf`, to the player, whose state is then in `buf`.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+pub(super) fn station(buf: &mut [u8], n: usize) -> Result<usize, &'static str> {
+    sound::with(|p| {
+        let m = p.music.as_mut().ok_or("no player")?;
+        m.radio(&buf[..n]);
+        Ok(m.state(buf))
+    })
+}
+
+/// The Radio widget's picture of station `id`'s logo (R1146, R1050), 80 a
+/// side, into `buf`: the card's kept one, or, with `make`, one found and
+/// made now, then kept as Music keeps its own (`1`: the first ask of it;
+/// `2`: again). `Ok(1)`: on its way.
+///
+/// Iterate, don't imitate (rule 0): a phone's widget is handed its app's
+/// picture and has none until the app has run; ours has it off the card, or
+/// made with no app opened, once for each station.
+#[inline(never)]
+#[optimize(size)]
+pub(super) fn logo_shown(
+    card: &mut Option<(Card, u32)>,
+    id: &[u8; 36],
+    how: u8,
+    now: u64,
+    buf: &mut [u8],
+) -> Result<usize, &'static str> {
+    use rp_player::logo::{SHOWN_BYTES, SIDE, kept_as, shrink};
+    let key = kept_as(id);
+    let (shown, room) = buf.split_at_mut_checked(SHOWN_BYTES).ok_or("no room")?;
+    if how != b'2'
+        && let Some((card, at)) = card
+    {
+        rp_hal_x51v::cardsink::settle_sd();
+        let had = art_lies(card, *at)
+            .and_then(|l| rp_today::coverart::get(card, l, SIDE as u16, key, room).ok());
+        if had.is_some() && shrink(room, shown) {
+            return Ok(SHOWN_BYTES);
+        }
+    }
+    if how == b'0' {
+        return Err("no logo kept");
+    }
+    let made = crate::oslogo::shown(id, how == b'1', now, |laid| {
+        if let Some((card, at)) = card {
+            rp_hal_x51v::cardsink::settle_sd();
+            let kept = art_put(card, *at, (SIDE as u16, key), &mut |from, out| {
+                let rest = laid.get(from..).unwrap_or(&[]);
+                let n = rest.len().min(out.len());
+                out[..n].copy_from_slice(&rest[..n]);
+                n
+            });
+            let _ = rp_logln!(
+                RunLog,
+                "radio widget: its logo to the card: {}",
+                kept.err().unwrap_or("being written")
+            );
+        }
+        shrink(laid, shown)
+    });
+    match made {
+        Ok(None) => {
+            buf[0] = b'-';
+            Ok(1)
+        }
+        Ok(Some(true)) => Ok(SHOWN_BYTES),
+        _ => Err("no logo to be had"),
+    }
+}
+
+/// [`card_asked`]'s work (its time counted for R777). Out of line and
+/// built for size itself: 376 bytes smaller than inlined into the timer's
+/// closure (R901, measured).
+#[inline(never)]
+#[optimize(size)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn card_asked_in(
     card: &mut Option<(Card, u32)>,
@@ -730,8 +959,10 @@ pub(super) fn card_asked_in(
         // R1051: a radio song's cover is the X51v's own finder's, always
         // (LegacySync or not): its take from it too
         static SONG_TAKE: rt::Global<bool> = rt::Global::new(false);
+        // R1050: and a station's logo
+        static LOGO_TAKE: rt::Global<bool> = rt::Global::new(false);
         let song = match verb {
-            "ask" => rest.starts_with("cover song:"),
+            "ask" => rest.starts_with("cover song:") || rest.starts_with("cover logo:"),
             "take" => SONG_TAKE.with(|o| *o),
             _ => false,
         };
@@ -740,13 +971,24 @@ pub(super) fn card_asked_in(
         }
         if song {
             let (t, n) = if verb == "ask" {
-                let words = rest.trim_start_matches("cover song:").as_bytes();
-                (
-                    b'0' + u8::from(crate::ossong::ask(words, u64::from(now))),
-                    0,
-                )
+                let id = rest.strip_prefix("cover logo:");
+                LOGO_TAKE.with(|o| *o = id.is_some());
+                let ok = match id {
+                    Some(id) => crate::oslogo::ask(id.as_bytes(), u64::from(now)),
+                    None => {
+                        let words = rest.trim_start_matches("cover song:").as_bytes();
+                        crate::ossong::ask(words, u64::from(now))
+                    }
+                };
+                (b'0' + u8::from(ok), 0)
             } else {
-                match crate::ossong::take(rest.parse().unwrap_or(0), body) {
+                let from = rest.parse().unwrap_or(0);
+                let took = if LOGO_TAKE.with(|o| *o) {
+                    crate::oslogo::take(from, body)
+                } else {
+                    crate::ossong::take(from, body)
+                };
+                match took {
                     None => (b'-', 0),
                     Some(Ok(n)) => (b'+', n),
                     Some(Err(n)) => (b'!', n),
@@ -823,6 +1065,10 @@ pub(super) fn card_asked_in(
         };
         *tag = t;
         return Ok(1 + n);
+    }
+    // R940: how the records stand with LegacySync's PC; "go": now
+    if what == b"CARDSYNC" {
+        return crate::osradio::sync_asked(words == b"go", out).ok_or("no room");
     }
     // R783's Memory & programs: "0" from the start, "1" on; the card's
     // size and free space (cardfiles::space), then the RAM free and in
@@ -924,6 +1170,30 @@ pub(super) fn card_asked_in(
             });
             *info = None;
             Ok(0)
+        }
+        // R682: "game offset length", a piece of its picture.
+        (b"CARDGAMEPIC", Some(g)) => {
+            let mut w = rest.split(|&c| c == b' ').map(|w| {
+                core::str::from_utf8(w)
+                    .ok()
+                    .and_then(|w| w.parse::<usize>().ok())
+            });
+            let (Some(Some(from)), Some(Some(len))) = (w.next(), w.next()) else {
+                return Err("not an ask");
+            };
+            let game = rp_today::program::GAMES.get(g).ok_or("no such game")?;
+            rp_hal_x51v::cardsink::settle_sd();
+            let which =
+                rp_today::cardfiles::piece_of(&mut *c, start, game.picture, from as u64, len, out)?;
+            // (its last frame, not its own picture: a byte more, so the
+            // page says only of a game really left)
+            if which == 0
+                && let Some(more) = out.get_mut(len)
+            {
+                *more = 1;
+                return Ok(len + 1);
+            }
+            Ok(len)
         }
         // Settings' Remove programs: the games in Ports, a name a line.
         (b"CARDPORTS", _) => {
@@ -1027,12 +1297,14 @@ pub(super) fn card_asked_in(
         // "n offset", "length n".
         // and a picture of the card's chosen as the album's cover,
         // copied on the card: "picture song"
-        // R1062: "n", the song's synced lyrics (its `.lrc` beside it)
+        // R1062: "n", the song's synced lyrics (its `.lrc` beside it);
+        // "n online": else those found online, looked for if need be (47)
         (b"CARDSONG" | b"CARDCOVER" | b"CARDKEEP" | b"CARDPICK" | b"CARDLYRICS", Some(k)) => {
             song_ask(info, c, start, what, k, rest, out, body)
         }
         // R1067: "side song" or "side xNAME" (16 hex digits of a cover known
-        // by a name: a radio song's title): its finished picture, else the
+        // by a name: a radio song's title; "side pN": picture N of the
+        // card's list): its finished picture, else the
         // 8 bytes of its key, by which ("side xKEY") it is then kept, its
         // pixels the body
         (b"CARDART" | b"CARDARTPUT", Some(side)) => {
@@ -1044,13 +1316,21 @@ pub(super) fn card_asked_in(
             // stem refused, so no app reads another's file this way
             // (security.md).
             match <[u8; 5]>::try_from(words) {
-                Ok(stem) if rp_today::system_pack(&stem) => match read_pack(c, start, stem, out) {
-                    Some(n) => {
-                        game_icons(c, start, stem, out, n, room);
-                        Ok(n)
+                Ok(stem) if rp_today::system_pack(&stem) => {
+                    rp_hal_x51v::cardsink::settle_sd();
+                    let end = rp_today::program::PackRead::new(stem).finish(c, start, out);
+                    match pack_len(end, stem, out.len()) {
+                        Some(n) => {
+                            game_icons(c, start, stem, out, n, room);
+                            Ok(n)
+                        }
+                        // (kept, so said only of a card that was read: R1193)
+                        None if end == rp_today::program::PackEnd::Missing => {
+                            Err(rp_today::askcache::LACKS)
+                        }
+                        None => Err("not read"),
                     }
-                    None => Err("not on the card"),
-                },
+                }
                 _ => Err("not a system picture"),
             }
         }
@@ -1115,23 +1395,19 @@ fn art_ask(
             .split_first()
             .and_then(|(_, k)| art::key_from(k))
             .ok_or("no such cover")?;
-        // (one still being written is finished first)
-        art_keep(card, usize::MAX);
-        let Some(room) = KEEP.with(|k| k.0.take()) else {
-            return Err("no room");
-        };
-        let lies = ART_AT.with(|l| *l).flatten();
-        let job = art::Keeping::begin(&mut *card, at, lies, (side, key), room, body);
-        if lies.is_none() {
-            // (made just now, perhaps)
-            ART_AT.with(|l| *l = None);
-        }
-        KEEP.with(|k| *k = (Some(room), job.ok().flatten()));
-        return job.map(|_| 0);
+        return art_put(card, at, (side, key), body).map(|()| 0);
     }
     let mut song = None;
     let key = match which.split_first() {
         Some((b'x', name)) if name.len() == 16 => art::key_named(name),
+        // (a photo of the card's list, by its own bytes as a cover is)
+        Some((b'p', n)) => {
+            let n = core::str::from_utf8(n).ok().and_then(|n| n.parse().ok());
+            let n = n.ok_or("no such picture")?;
+            art::key_of(&mut |o, b| {
+                rp_today::cardfiles::read(&mut *card, at, b"pic", n, o.into(), b)
+            })?
+        }
         _ => {
             let k = core::str::from_utf8(which)
                 .ok()
@@ -1186,6 +1462,67 @@ static KEEP: rt::Global<(
     Option<rp_today::coverart::Keeping>,
 )> = rt::Global::new((None, None));
 
+/// The finished picture kept for `key` at `side`, into `out`: its bytes, 0
+/// if it is known that there is none; `None`: not kept.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+pub(super) fn kept_picture(
+    card: &mut Card,
+    at: u32,
+    side: u16,
+    key: u64,
+    out: &mut [u8],
+) -> Option<usize> {
+    rp_hal_x51v::cardsink::settle_sd();
+    let lies = art_lies(card, at)?;
+    rp_today::coverart::get(card, lies, side, key, out).ok()
+}
+
+/// `pic` kept for `key` at `side`, a piece a pass; `None`: that there is
+/// none.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+pub(super) fn keep_picture(card: &mut Card, at: u32, side: u16, key: u64, pic: Option<&[u8]>) {
+    rp_hal_x51v::cardsink::settle_sd();
+    let r = match pic {
+        Some(pic) => art_put(card, at, (side, key), &mut |from, to| {
+            let from = pic.get(from..).unwrap_or(&[]);
+            let n = from.len().min(to.len());
+            to[..n].copy_from_slice(&from[..n]);
+            n
+        }),
+        None => art_lies(card, at).map_or(Ok(()), |l| rp_today::coverart::none(card, l, side, key)),
+    };
+    if let Err(why) = r {
+        let _ = rp_logln!(RunLog, "card files: a picture {side} px not kept: {why}");
+    }
+}
+
+/// A finished picture's bytes taken from `body` into the room, to be written
+/// a piece a pass ([`art_keep_pass`]).
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn art_put(
+    card: &mut Card,
+    at: u32,
+    (side, key): (u16, u64),
+    body: &mut dyn FnMut(usize, &mut [u8]) -> usize,
+) -> Result<(), &'static str> {
+    // (one still being written is finished first)
+    art_keep(card, usize::MAX);
+    let Some(room) = KEEP.with(|k| k.0.take()) else {
+        return Err("no room");
+    };
+    let lies = ART_AT.with(|l| *l).flatten();
+    let job = rp_today::coverart::Keeping::begin(&mut *card, at, lies, (side, key), room, body);
+    if lies.is_none() {
+        // (made just now, perhaps)
+        ART_AT.with(|l| *l = None);
+    }
+    KEEP.with(|k| *k = (Some(room), job.ok().flatten()));
+    job.map(|_| ())
+}
+
 /// The cover being kept written on: `most` bytes, or all of it
 /// (`usize::MAX`). Nothing to do costs a look.
 #[inline(never)]
@@ -1228,6 +1565,25 @@ pub(super) fn art_keep_pass(card: &mut Option<(Card, u32)>, now_ms: u64) {
         art_keep(c, 4096);
     }
 }
+
+/// Every size a cover is shown at is a size kept (Songs' was changed to 42
+/// px alone, and none of its covers was kept: kit 22.1).
+const _: () = {
+    use rp_app::kit;
+    let shown = [
+        kit::MUSIC_SLEEVE,
+        kit::MUSIC_ALBUM,
+        kit::MUSIC_CARD,
+        kit::MUSIC_ROW,
+        kit::MUSIC_SONG,
+        kit::PHOTO.0,
+    ];
+    let mut i = 0;
+    while i < shown.len() {
+        assert!(rp_today::coverart::SIDES[i] == shown[i]);
+        i += 1;
+    }
+};
 
 /// Where the kept covers' file lies on the card, once looked for (`Some`;
 /// inside, that there is none: a miss is kept too, R1109): looked for again
@@ -1283,9 +1639,24 @@ pub(super) fn song_ask(
         b"CARDSONG" => song_of(info, card, at, k).map(|s| s.lines(out)),
         b"CARDLYRICS" => {
             rp_hal_x51v::cardsink::settle_sd();
-            let file = song_of(info, card, at, k)?.file;
+            let s = song_of(info, card, at, k)?;
+            // (its length is the player's, once it plays)
+            let secs = sound::with(|p| {
+                let m = p.music.as_ref()?;
+                let ours = m.song.as_ref().is_some_and(|s| usize::from(s.1) == k);
+                ours.then(|| m.player.secs())
+            });
+            let who = (s.tags.artist.get(), s.tags.title.get(), secs.unwrap_or(0));
+            if crate::oslyrics::looking(who.0, who.1, who.2) {
+                return Err("looking");
+            }
             let room = out.len().min(rp_today::cardfiles::LYRICS_MAX);
-            rp_today::cardfiles::lyrics(&mut *card, at, &file, &mut out[..room])
+            let out = &mut out[..room];
+            // the user's own file first, whatever is found online (47)
+            match rp_today::cardfiles::lyrics(&mut *card, at, &s.file, &s.tags, out)? {
+                0 if rest == b"online" => crate::oslyrics::wanted(card, at, who, out),
+                n => Ok(n),
+            }
         }
         b"CARDCOVER" => {
             rp_hal_x51v::cardsink::settle_sd();
@@ -1534,6 +1905,8 @@ fn hosts_said() {
         ("the storage worker's piece", crate::storage::faulted()),
         ("the pen thread's sample", super::pen::faulted()),
         ("the sound thread's wake", sound::faulted()),
+        ("the secure connection", crate::ostls::faulted()),
+        ("the film's turn", super::film::faulted()),
     ]
     .into_iter()
     .enumerate()
@@ -1560,7 +1933,7 @@ fn hosts_said() {
 
 static HOSTS_MORE: rt::Global<u32> = rt::Global::new(0);
 static HOSTS_OUTSIDE: rt::Global<u32> = rt::Global::new(0);
-static HOSTS_ENDED: rt::Global<[u32; 3]> = rt::Global::new([0; 3]);
+static HOSTS_ENDED: rt::Global<[u32; 5]> = rt::Global::new([0; 5]);
 /// The wall check's one touch outside the storage worker's grants made.
 static WALL_STRAY: rt::Global<bool> = rt::Global::new(false);
 static HOSTS_GRANTS_SAID: rt::Global<bool> = rt::Global::new(false);
@@ -1642,7 +2015,7 @@ pub(super) fn storage_job(
     // loop 4-7 ms past its wake, every time. The card busy: the sleep
     // given back (polled, never waited), the read in the next.
     // (M4's sound test: what each lend with a program's read found)
-    let wanted = ahead.as_ref().is_some_and(|a| a.read.end().is_none());
+    let wanted = ahead.as_ref().is_some_and(|a| a.coming.wants());
     if wanted {
         AHEAD_SEEN.with(|s| {
             s[0] = s[0].wrapping_add(1);
@@ -1661,7 +2034,7 @@ pub(super) fn storage_job(
     if wanted
         && !ahead
             .as_ref()
-            .is_some_and(|a| a.read.fits(left, FIND_COST.with(|f| *f)))
+            .is_some_and(|a| a.coming.file().fits(left, FIND_COST.with(|f| *f)))
     {
         AHEAD_SEEN.with(|s| s[2] = s[2].wrapping_add(1));
     }
@@ -1684,8 +2057,8 @@ pub(super) fn storage_job(
     // a piece that doesn't fit the time left waits for a longer sleep;
     // the song's smaller pieces may fit it meanwhile
     if let Some(a) = ahead.as_mut()
-        && a.read.end().is_none()
-        && a.read.fits(left, FIND_COST.with(|f| *f))
+        && a.coming.wants()
+        && a.coming.file().fits(left, FIND_COST.with(|f| *f))
         && let Some((c, start)) = slot.as_mut()
     {
         crate::storage::PIECE.with(|p| p.0 = 1);
@@ -1725,6 +2098,7 @@ static PLACES: rt::Global<[Option<Option<(u32, u64)>>; rp_today::program::PROGRA
 /// slot, R1168): the programs' files and the songs' covers.
 pub(super) fn places_gone() {
     PLACES.with(|p| p.fill(None));
+    rooms::press_gone();
     covers_clear();
 }
 
@@ -1765,6 +2139,11 @@ pub(super) fn find_places(card: &mut Card, start: u32) -> usize {
 /// left.
 fn cardlog_job(slot: &mut crate::storage::Slot, left: u32) -> bool {
     if !rp_hal_x51v::cardsink::behind() {
+        return false;
+    }
+    // Locked, or another card in the slot: the lines wait. One write tried
+    // and refused gave the card up for the run, its tab opened again or not.
+    if slot.as_ref().is_some_and(|(c, _)| c.no_log()) {
         return false;
     }
     log_why(0);
@@ -1903,16 +2282,29 @@ fn pack_ahead_piece(a: &mut crate::storage::Ahead, c: &mut Card, start: u32, lef
     let bytes =
         ((u64::from(left / 2) * u64::from(rate) / 1000) as usize).clamp(1024, 64 * 1024) & !511;
     rp_hal_x51v::cardsink::settle_sd();
-    let (t0, before, found) = (rt::ticks(), a.read.read(), !a.read.direct());
-    a.read.step(c, start, a.buf, bytes);
-    let (took, got) = (rt::ticks().wrapping_sub(t0).max(1), a.read.read() - before);
+    let file = a.coming.file();
+    let (t0, before, found) = (rt::ticks(), file.read(), !file.direct());
+    let first = before == 0;
+    if let Some(n) = a.coming.program() {
+        a.coming.step(
+            (c, start),
+            &mut a.buf[..bytes],
+            rp_kernel_os::room_at(n) as u32,
+            &mut rooms::Pressed(n),
+        );
+    }
+    let (took, got) = (
+        rt::ticks().wrapping_sub(t0).max(1),
+        a.coming.file().read() - before,
+    );
     // a piece through the mount and the lookup measures what the next such
     // needs (its own read included, so an upper bound)
     if found {
         FIND_COST.with(|f| *f = (*f + took) / 2);
     }
-    // a full piece measures the rate (a part's short end says less)
-    if got == bytes {
+    // a full piece measures the rate (a part's short end says less, and
+    // the first makes the program's memory too)
+    if got == bytes && !first {
         let now = (got as u64 * 1000 / u64::from(took)) as u32;
         PACK_RATE.with(|r| *r = (*r * 3 + now) / 4);
     }
@@ -1989,6 +2381,8 @@ pub(super) mod sound {
         pub ring: &'static mut [u8],
         /// The reminder's chime sounding on the speaker (R819).
         pub bell: Option<super::Ringing>,
+        /// The OS's own sound's player, while it isn't sounding (R860).
+        pub tune: Option<&'static mut rp_player::tune::Tune>,
     }
 
     /// The thread's priority: more urgent than the shell's loop (90;
@@ -2124,6 +2518,13 @@ pub(super) mod sound {
         PARK.with(|p| p.1)
     }
 
+    /// The thread looks again now ([`super::super::wakes::be_calm`]).
+    pub fn wake() {
+        if let Some((wake, _)) = EVENTS.with(|e| *e) {
+            wake.set();
+        }
+    }
+
     /// The thread back from a park.
     pub fn resume() {
         let Some((_, resume)) = EVENTS.with(|e| *e) else {
@@ -2183,6 +2584,12 @@ pub(super) mod sound {
             };
             // O5 P6: a wake's work done: its hosts closed
             rp_hal_pxa27x::hosts::close();
+            // nothing to keep full and nobody to begin it: no timer
+            if next >= super::SPK_IDLE && super::super::wakes::calm() {
+                let _ = wake.wait(None);
+                count(2);
+                continue;
+            }
             let due = rt::ticks().wrapping_add(next);
             if wake.wait(Some(due)) {
                 count(2);
@@ -2311,8 +2718,11 @@ pub(super) fn sound_test(
     card: &mut Option<(Card, u32)>,
     card_tried: &mut bool,
     back: &mut bool,
-    pack: &mut Option<(usize, rp_today::program::PackRead)>,
+    coming: Option<&mut rp_today::program::Coming>,
 ) {
+    let Some(coming) = coming else {
+        return;
+    };
     // M4's proof (R765): an app's load on the card while the song plays,
     // the same read a press on a program starts (M3b), read by storage's
     // worker in the loop's sleeps beside the song's pieces
@@ -2322,7 +2732,8 @@ pub(super) fn sound_test(
     if step.0 == 1 && now.wrapping_sub(step.1) >= 1_000 && LOAD_SEEN.with(|s| !*s) {
         LOAD_SEEN.with(|s| *s = true);
         let (name, stem) = rp_today::program::PROGRAMS[LOAD];
-        *pack = Some((LOAD, pack_read(LOAD, stem)));
+        rooms::press_gone();
+        *coming = rp_today::program::Coming::new(LOAD, pack_read(LOAD, stem));
         let _ = rp_logln!(
             RunLog,
             "sound test: {name}'s file read during play from {now} ms"
@@ -2371,8 +2782,9 @@ pub(super) fn sound_test(
                     m.stop("stopped by the sound test");
                 }
             });
-            let _ = match pack.as_ref() {
-                Some((_, r)) => rp_logln!(
+            let r = coming.file();
+            let _ = match coming.program() {
+                Some(_) => rp_logln!(
                     RunLog,
                     "sound test: the program's file during play: {} bytes read, {:?}",
                     r.read(),
@@ -2505,12 +2917,15 @@ pub(super) fn sound_test(
     }
 }
 
+/// The sound thread's look with nothing playing (ticks).
+const SPK_IDLE: u32 = 200 * TICKS_MS;
+
 /// R779 M1b-2: the sound thread's look at the speaker: the parts the
 /// engine has left refilled from the song cache when the loop has
 /// fallen behind ([`speaker::LOW`] parts of sound ahead), never the card;
 /// the ticks until its next look.
 pub(super) fn speaker_rescue(p: &mut sound::Parts) -> u32 {
-    const IDLE: u32 = 200 * TICKS_MS;
+    const IDLE: u32 = SPK_IDLE;
     let ring_len = p.ring.len();
     let part_len = ring_len / SPK_PARTS;
     // in 64 bits: 4,096 frames x 3,250,000 wrapped 32 (the first build
@@ -2558,7 +2973,7 @@ pub(super) fn speaker_rescue(p: &mut sound::Parts) -> u32 {
         next = (next + 1) % SPK_PARTS;
         m.spk_fed = fed_at(next, cur, part_ticks);
     }
-    m.spk = Some(next);
+    m.speaker_at(pos, p.ring.len(), next);
     look
 }
 
@@ -2673,7 +3088,7 @@ fn music_event(
     card: &mut Option<(crate::image::Card, u32)>,
     now_ms: u64,
 ) {
-    if recording.live.is_none() {
+    if !recording.to_card() {
         // not recording: the next recording says the music from its start
         MUSIC_SAID.with(|m| *m = (u16::MAX, 0, 0, 0));
         super::recorder::radio_tap(None);
@@ -2801,11 +3216,13 @@ pub(super) fn headset_rescue(p: &mut sound::Parts, b: &mut Bt) -> u32 {
     // (the loop's clock, carried forward: one clock for the stream)
     let now = music_ms();
     let lead = music_lead(b);
-    if b.svc.probing() {
+    let probing = b.svc.probing();
+    if probing {
         pace.hold(now);
     }
-    let mut owed = pace.owed(now);
-    if owed < lead / 2 {
+    let mut owed = pace.due(now, &mut m.cuts);
+    if owed < lead / 2 && !probing {
+        pace.ended(None);
         m.pace = Some(pace);
         sound::count(8);
         return LOOK;
@@ -2858,9 +3275,25 @@ pub(super) fn headset_rescue(p: &mut sound::Parts, b: &mut Bt) -> u32 {
     ];
     read(b, &mut port);
     reads += 1;
+    if probing {
+        // The headset's measure is fed here too: the loop alone, 240 ms
+        // between passes as a page opened (today-0248), left the radio
+        // empty for most of it and read the loop's pace as the air's.
+        while reads < RADIO_READS {
+            read(b, &mut port);
+            reads += 1;
+        }
+        b.svc.probe(&mut port, now);
+        b.port = Some(port);
+        b.queue_lost += lost.get();
+        m.pace = Some(pace);
+        return AIR;
+    }
+    let mut short = None;
     while owed >= 128 {
         if !b.svc.can_play() {
             if reads >= RADIO_READS {
+                short = Some(Short::Air);
                 // (its buffers all out, or its link dozing)
                 let free = b.svc.host.room.free();
                 sound::count(if b.svc.host.awake() { 10 } else { 12 });
@@ -2877,8 +3310,9 @@ pub(super) fn headset_rescue(p: &mut sound::Parts, b: &mut Bt) -> u32 {
             if m.player.ended() || tries >= 2 {
                 if !m.player.ended() {
                     m.dry += 1;
+                    short = Some(Short::Sound);
                     // (R873: a live stream run out at the headset)
-                    if owed > lead + HS_RATE / 4 {
+                    if pace.run_dry(now) {
                         m.player.live_starved();
                     }
                 }
@@ -2893,9 +3327,7 @@ pub(super) fn headset_rescue(p: &mut sound::Parts, b: &mut Bt) -> u32 {
         // the thread sends as well as the loop's (today-0172: the thread
         // sent most of them bare, and the Ding came out in scraps)
         rp_player::speaker::mix_tick_pcm(&mut m.mix, &mut m.pcm);
-        for v in &mut m.pcm {
-            *v = ((i32::from(*v) * g) >> 15) as i16;
-        }
+        m.phones.play(&mut m.pcm, g);
         b.svc.play(&mut port, &m.pcm);
         pace.sent(128);
         owed -= 128;
@@ -2924,6 +3356,7 @@ pub(super) fn headset_rescue(p: &mut sound::Parts, b: &mut Bt) -> u32 {
     }
     b.port = Some(port);
     b.queue_lost += lost.get();
+    pace.ended(short);
     m.pace = Some(pace);
     next
 }
@@ -3005,14 +3438,15 @@ pub(super) fn music_speaker_in(
         if m.spk.is_some() {
             let pos = dma.position();
             dma.stop();
-            // R1111: a film held up keeps what it has decoded
-            if let (Some(pos), true) = (pos, m.film.is_some()) {
+            // R1111: a film held up keeps what it has decoded, and so does
+            // a song paused
+            if let (Some(pos), true) = (pos, m.keeps()) {
                 m.film_held(ring, pos / (ring.len() / SPK_PARTS));
                 dma.filled(ring);
             }
             m.spk = None;
             silent("speaker");
-        } else if m.film.is_some() && m.spk_pre > 0 {
+        } else if m.keeps() && m.spk_pre > 0 {
             m.film_kept = Some(m.spk_pre);
         }
         m.spk_pre = 0;
@@ -3047,11 +3481,15 @@ pub(super) fn music_speaker_in(
             let Some(to) = a.heading() else { return };
             let speaker = to == rp_audio::Output::Speaker;
             m.spk_speaker = speaker;
-            // (a film goes on from the parts it was held up with)
+            // (a film or a song goes on from the parts it was held up with)
             if let Some(k) = m.film_kept.take() {
                 m.spk_pre = k;
             }
+            music_taken(m, a, dma, ring, None);
             let pre = usize::from(m.spk_pre);
+            if pre == 0 {
+                m.spk_left = 0;
+            }
             if pre < speaker::PRE {
                 let part = &mut ring[pre * part_len..(pre + 1) * part_len];
                 // (a live stream's first parts wait for its cushion)
@@ -3060,6 +3498,7 @@ pub(super) fn music_speaker_in(
                 }
                 dma.filled(part);
                 m.spk_pre += 1;
+                m.spk_left += (part_len / 4) as u32;
             }
             if !up || usize::from(m.spk_pre) < speaker::PRE {
                 return;
@@ -3074,7 +3513,7 @@ pub(super) fn music_speaker_in(
                 return;
             }
             let pre = pre % SPK_PARTS;
-            m.spk = Some(pre);
+            m.speaker_at(0, ring.len(), pre);
             m.spk_pre = 0;
             (m.spk_seen, m.spk_gap, m.spk_lapped, m.spk_rescued) = (rt::ticks(), 0, 0, 0);
             m.spk_fed = fed_at(pre, 0, part_ticks);
@@ -3159,6 +3598,7 @@ pub(super) fn music_speaker_in(
             }
             // the parts the engine has left, refilled in order, a few a pass
             let cur = (pos / part_len).min(SPK_PARTS - 1);
+            music_taken(m, a, dma, ring, Some(cur));
             let mut next = next;
             let mut share = speaker::share(speaker::ahead(next, cur), opening);
             while next != cur && share > 0 {
@@ -3182,7 +3622,7 @@ pub(super) fn music_speaker_in(
                     break;
                 }
             }
-            m.spk = Some(next);
+            m.speaker_at(pos, ring.len(), next);
             m.spk_fed = fed_at(next, cur, part_ticks);
         }
     }
@@ -3229,6 +3669,9 @@ pub(super) fn music_pass(
 /// rp-bt and rp-bt-x51v as Thumb).
 static PASS_COST: rt::Global<(u32, u32, u32)> = rt::Global::new((0, 0, 0));
 
+/// R1207: docked or not, and the light (%), for the music's 10 s line.
+static AROUND: rt::Global<(bool, u8)> = rt::Global::new((false, 0));
+
 /// [`music_pass`]'s work (its time counted for R777).
 #[inline(always)]
 pub(super) fn music_pass_in(
@@ -3267,6 +3710,11 @@ pub(super) fn music_pass_in(
         m.pace = None;
         return;
     }
+    // (a song paused on the speaker goes on here: what the ring kept of it
+    // is never played after)
+    if m.film.is_none() {
+        m.film_kept = None;
+    }
     HS_MUSIC_AT.with(|t| *t = Some(now));
     music_read(m, card, card_tried);
     let lead = music_lead(b);
@@ -3277,9 +3725,9 @@ pub(super) fn music_pass_in(
         Some(p) => p,
         None => {
             b.hs_idle = None;
-            b.svc.resume_sound(port);
+            b.svc.resume_sound(port, true);
             m.unsent0 = b.svc.host.unsent;
-            rp_today::music::Pace::new(HS_RATE, lead, now)
+            rp_player::pace::Pace::new(HS_RATE, lead, now)
         }
     };
     // R764: the volume to the headset: where it keeps its own (AVRCP
@@ -3309,21 +3757,22 @@ pub(super) fn music_pass_in(
     };
     if b.svc.probing() {
         pace.hold(now);
-    } else if !b.svc.can_play() {
-        pace.wait(now);
     }
-    let mut owed = pace.owed(now);
+    let mut owed = pace.due(now, &mut m.cuts);
+    let mut dry = false;
     while owed >= 128 && b.svc.can_play() {
         m.fill += m.player.take(&mut m.pcm[2 * m.fill..]);
         if m.fill < 128 {
             if !m.player.ended() {
                 // the window wants the card's next bytes first; a live
-                // stream a quarter second past the headset's lead has run
-                // out there (R873): held for a larger cushion
-                if owed > lead + HS_RATE / 4 {
+                // stream run out at the headset (R873: a quarter second,
+                // or short gaps again and again) is held for a larger
+                // cushion
+                if pace.run_dry(now) {
                     m.player.live_starved();
                 }
                 m.dry += 1;
+                dry = true;
                 break;
             }
             // the next song finishes this block (gapless); else silence
@@ -3333,9 +3782,7 @@ pub(super) fn music_pass_in(
             m.pcm[2 * m.fill..].fill(0);
         }
         rp_player::speaker::mix_tick_pcm(&mut m.mix, &mut m.pcm);
-        for v in &mut m.pcm {
-            *v = ((i32::from(*v) * g) >> 15) as i16;
-        }
+        m.phones.play(&mut m.pcm, g);
         b.svc.play(port, &m.pcm);
         pace.sent(128);
         owed = owed.saturating_sub(128);
@@ -3344,19 +3791,34 @@ pub(super) fn music_pass_in(
             break;
         }
     }
-    let behind = pace.behind_ms(now);
-    let stall = pace.take_stall_ms();
+    let full = !dry && owed >= 128 && !b.svc.can_play();
+    pace.ended(if dry {
+        Some(Short::Sound)
+    } else if full && !b.svc.probing() {
+        Some(Short::Air)
+    } else {
+        None
+    });
+    // The level and Wi-Fi's wake go by the air's gaps alone (today-0248:
+    // a station with nothing to play took the headset to its lowest level
+    // and moved the wake three times, the radio idle)
+    let air = pace.gap_of(Short::Air);
+    let behind = pace.gap_ms();
+    let why = if air > 0 {
+        "the air"
+    } else if pace.gap_of(Short::Sound) > 0 {
+        "no sound ready"
+    } else {
+        "nobody sent"
+    };
     if m.song.is_some() {
         m.pace = Some(pace);
     }
-    let full = owed >= 128 && !b.svc.can_play();
-    b.svc.music_pass(port, now, full, behind);
+    b.svc.music_pass(port, now, full, air);
     m.full += u32::from(full);
-    // (a stall past a second counted too: the pace starts again after
-    // one and reads on time, which had hidden the headset check's hold)
-    m.behind_max = m.behind_max.max(behind).max(stall);
+    m.behind_max = m.behind_max.max(behind);
     // R937: this 10 s window's worst lag, for Wi-Fi's wake under it
-    WAKE.with(|w| w.2 = w.2.max(behind).max(stall));
+    WAKE.with(|w| w.2 = w.2.max(air));
     // R866: the moment the music falls behind by most of its lead (the
     // A50 holds 200 ms), what held the sound thread then, once a second
     // at most: the loop's gap since its last pass here, the thread's
@@ -3364,14 +3826,13 @@ pub(super) fn music_pass_in(
     // busy, nothing to feed, not due, radio full awake, no samples,
     // radio full dozing).
     let (said, last) = LATE_AT.with(|t| core::mem::replace(t, (t.0, now)));
-    if behind.max(stall) * 4 > lead * 3000 / HS_RATE && now.wrapping_sub(said) > 1_000 {
+    if behind * 4 > lead * 3000 / HS_RATE && now.wrapping_sub(said) > 1_000 {
         LATE_AT.with(|t| t.0 = now);
         let w = sound::WORST.with(core::mem::take);
         let c = sound::STATS.with(|s| *s);
         let _ = rp_logln!(
             RunLog,
-            "music: {} ms behind at {now}: pass gap {}, thread late {} lock {}; {} {} {} {} {} {} {}",
-            behind.max(stall),
+            "music: {behind} ms behind at {now} ({why}): pass gap {}, thread late {} lock {}; {} {} {} {} {} {} {}",
             now.wrapping_sub(last),
             w[0] / TICKS_MS,
             w[1] / TICKS_MS,
@@ -3427,6 +3888,53 @@ pub(super) fn music_pass_in(
             b.svc.level_room(),
         );
         m.air0 = (air.0, air.1);
+        let _ = writeln!(
+            RunLog,
+            "music: cuts so far: {}; at volume {}, bitpool {}",
+            m.cuts,
+            m.volume,
+            b.svc.level_now().1
+        );
+        // (kit 21, today-0291: a station chopping a little, its gaps under
+        // the 150 ms a line needs, left no trace; and what it had in hand)
+        if let Some(p) = m.pace.as_mut() {
+            let _ = write!(
+                RunLog,
+                "music: every gap in 10 s, the short ones too: {}; ",
+                p.take_shorts()
+            );
+            let _ = if m.radio {
+                write!(RunLog, "a stream, {} ms in hand", m.player.live_ms())
+            } else {
+                write!(RunLog, "a song")
+            };
+            // R1207: what the air was like then (the dock as the battery's
+            // last look had it, a minute old at most; the headset's count
+            // as the radio last answered, -1 not heard)
+            let (docked, light) = AROUND.with(|a| *a);
+            let _ = writeln!(
+                RunLog,
+                "; {}, light {light}%, Wi-Fi channel {} (-1 off, 0 none), the headset on {} of 79 channels",
+                if docked { "docked" } else { "off the dock" },
+                b.svc.wifi_channel().map_or(-1, i32::from),
+                b.svc.host.map.map_or(-1, |(_, _, used, _)| i32::from(used)),
+            );
+        }
+        if let Some((freed, ms)) = b.svc.take_probed() {
+            let _ = writeln!(
+                RunLog,
+                "bluetooth: the headset measured at the start: {freed} pieces in {ms} ms, bitpool {}",
+                b.svc.level_now().1
+            );
+        }
+        let p = b.svc.take_pad_air();
+        if p.reports > 0 {
+            let _ = writeln!(
+                RunLog,
+                "bluetooth: the controller beside the music: {} reports in 10 s, {} of the radio's pieces each, asked every {} ms (0: never asked)",
+                p.reports, p.parts, p.set
+            );
+        }
         // R1045: the music pass's CPU these 10 s (ticks to us: 4/13)
         let (all, passes, worst) = PASS_COST.with(core::mem::take);
         if passes > 0 {
@@ -3510,15 +4018,41 @@ pub(super) fn music_pass_in(
         b.svc.music_rest();
         m.stop("ended");
         // the queue's next (R756), if there is one
-        let after = m.queue.next(true);
         let next = card
             .as_mut()
-            .zip(after)
-            .is_some_and(|((c, start), n)| m.start(c, *start, n).is_ok());
+            .is_some_and(|(c, start)| m.go_on(c, *start, true) == Some(Ok(())));
         if !next {
             b.hs_idle = Some(now);
         }
     }
+}
+
+/// R856: a connected headset that takes none of the song for three seconds
+/// is said, with the speaker offered (629 refused STARTs in today-0164
+/// played nothing and said nothing).
+#[inline(never)]
+fn headset_watch(shell: &mut Shell, m: &mut Music, b: Option<&Bt>, hs: bool, now: u32) {
+    use rp_player::untaken::Told;
+    // (a chime has the stream: the song isn't due till its end)
+    let due = hs
+        && m.song.is_some()
+        && !m.paused
+        && b.is_some_and(|b| b.hs.is_none() && !b.svc.can_play());
+    let told = m.untaken.pass(now, due, m.blocks);
+    if told == Told::Nothing {
+        return;
+    }
+    shell.headset_silent(told == Told::Silent);
+    let (again, refused, why) = b.map_or((0, 0, 0), |b| b.svc.starts());
+    let _ = rp_logln!(
+        RunLog,
+        "music: the headset {} at {now} ms ({again} STARTs again, {refused} refused, code {why})",
+        if told == Told::Silent {
+            "has taken no sound for 3 s: said, the speaker offered"
+        } else {
+            "takes the song, or none is due: the note down"
+        }
+    );
 }
 
 /// The music (R708): the song's blocks due, read, decoded, sent; the
@@ -3533,6 +4067,12 @@ pub(super) fn music_loop_pass(
 ) {
     // The music (R708): the song's blocks due, read, decoded, sent.
     // The headset when one is connected, else the speaker (R755).
+    AROUND.with(|a| {
+        *a = (
+            shell.battery().is_some_and(|b| b.docked),
+            shell.backlight_level(),
+        );
+    });
     // (R779 M1b-2: its parts held from the sound thread meanwhile)
     sound::with(|p| {
         sound::bt(|mut bt| {
@@ -3541,6 +4081,7 @@ pub(super) fn music_loop_pass(
                 dma: audio_dma,
                 ring,
                 bell,
+                ..
             } = p;
             // (a chime with the ring to itself: a second at most, and a
             // song or a tick waits for its end)
@@ -3610,6 +4151,7 @@ pub(super) fn music_loop_pass(
                 let hs = linked && !m.keep_speaker;
                 let level = m.sleep_volume.unwrap_or(m.volume).min(100) as u8;
                 shell.set_volume_state(level, linked, hs);
+                phones_sound(m, audio.as_mut(), shell.system().sounds.phones);
                 if let Some((a, dma)) = audio.as_mut().zip(audio_dma.as_mut()) {
                     tick_before(m, a, dma, now_ms as u32, hs, shell.volume_open());
                 }
@@ -3668,6 +4210,7 @@ pub(super) fn music_loop_pass(
                     }
                     _ => {}
                 }
+                headset_watch(shell, m, bt.as_deref(), hs, now_ms as u32);
             }
         })
     });
@@ -3681,7 +4224,27 @@ pub(super) struct Ringing {
     /// Asked for, first heard (ms).
     asked: u32,
     heard: Option<u32>,
+    /// The speaker's level before the OS's own sound took the user's (R860).
+    was: Option<u32>,
+    /// Looks that found the sound chip run dry, and the last one's time from
+    /// when it was first heard (ms).
+    dry: (u32, u32),
 }
+
+/// The drivers' test's long sound (`sound.underruns`): 20 s, four notes that
+/// hardly fade.
+const LONG_TONE: [rp_audio::chime::Note; 4] = {
+    const fn five(at_ms: u32) -> rp_audio::chime::Note {
+        rp_audio::chime::Note {
+            hz: 1568,
+            at_ms,
+            ms: 5_000,
+            level: 32_767,
+            tau_ms: 20_000,
+        }
+    }
+    [five(0), five(5_000), five(10_000), five(15_000)]
+};
 
 /// Given up this long after it was asked for, never heard (ms): the speaker
 /// held by what never lets it go.
@@ -3697,6 +4260,10 @@ fn ring_look(p: &mut sound::Parts) -> Option<bool> {
     }
     let part = p.ring.len() / SPK_PARTS;
     let cur = (rp_hal_api::DmaRing::position(dma)? / part).min(SPK_PARTS - 1);
+    r.bell.taken = match p.music.as_ref() {
+        Some(m) if song.is_some() => m.spk_taken,
+        _ => 0,
+    };
     Some(r.bell.look(p.ring, cur, song, |b| {
         rp_hal_api::DmaRing::filled(dma, b);
     }))
@@ -3717,6 +4284,9 @@ fn ring_pass(p: &mut sound::Parts, a: &mut rp_audio_x51v::Service<'_>, now: u32)
         let _ = r.heard.get_or_insert(now);
         if r.bell.alone() {
             let _ = a.wake();
+            if a.ran_dry() {
+                r.dry = (r.dry.0 + 1, now.wrapping_sub(r.heard.unwrap_or(now)));
+            }
         }
         if ring_look(p) != Some(false) {
             return true;
@@ -3741,8 +4311,21 @@ fn ring_pass(p: &mut sound::Parts, a: &mut rp_audio_x51v::Service<'_>, now: u32)
             match up {
                 Err(_) => Some("the speaker didn't come up"),
                 Ok(Some(_)) if ready => {
+                    // (finding 48: the OS's own sound has 11 dB less than
+                    // music above 1.5 kHz, where the small speaker sounds
+                    // best: that much louder there, never in headphones,
+                    // nor past a test's level)
+                    if r.tone == OWN_TONE
+                        && TEST_VOLUME.is_none()
+                        && a.output() == Some(rp_audio::Output::Speaker)
+                    {
+                        r.level = out_level(own_level(u32::from(r.level))) as u8;
+                        let _ = a.set_level(u32::from(r.level));
+                    }
                     if rp_hal_api::DmaRing::start(dma, rp_drv_pxa_i2s::TX_PORT, p.ring) {
                         r.bell.started();
+                        // (what it ran dry before isn't this sound's)
+                        let _ = a.ran_dry();
                         let _ = r.heard.get_or_insert(now);
                         return true;
                     }
@@ -3754,6 +4337,9 @@ fn ring_pass(p: &mut sound::Parts, a: &mut rp_audio_x51v::Service<'_>, now: u32)
     };
     let Some(r) = p.bell.take() else { return false };
     let alone = r.bell.alone();
+    if let Some(was) = r.was {
+        let _ = a.set_level(was);
+    }
     if alone && let Some(dma) = p.dma.as_mut() {
         rp_hal_api::DmaRing::stop(dma);
     }
@@ -3775,17 +4361,118 @@ fn ring_pass(p: &mut sound::Parts, a: &mut rp_audio_x51v::Service<'_>, now: u32)
             None => " (over the song)",
         }
     );
+    if super::GROUP_TEST || r.dry.0 != 0 {
+        let _ = rp_logln!(
+            RunLog,
+            "sound: the chip ran dry {} times in it, the last {} ms in",
+            r.dry.0,
+            r.dry.1
+        );
+    }
+    p.tune = r.bell.into_voice().into_tune().or(p.tune.take());
+    if r.tone == OWN_TONE
+        && let Some(t) = p.tune.as_ref()
+    {
+        // (finding 48: "played" said only that the ring ran)
+        let _ = rp_logln!(
+            RunLog,
+            "sound: tone 7's loudest sample {} of 32768, {} frames not decoded, {} left",
+            t.peak,
+            t.bad,
+            t.left()
+        );
+    }
     false
 }
 
 /// The chime dropped: the audio goes to a game, or a game took it down.
 pub(super) fn ring_drop(p: &mut sound::Parts) {
-    if let Some(r) = p.bell.take()
-        && r.bell.alone()
-        && let Some(dma) = p.dma.as_mut()
-    {
-        rp_hal_api::DmaRing::stop(dma);
+    if let Some(r) = p.bell.take() {
+        if r.bell.alone()
+            && let Some(dma) = p.dma.as_mut()
+        {
+            rp_hal_api::DmaRing::stop(dma);
+        }
+        p.tune = r.bell.into_voice().into_tune().or(p.tune.take());
     }
+}
+
+/// The level 10 dB over `level` on the codec's taper (`40 log10`, so 1.78
+/// times it), at most its 0 dB; 0 stays silent.
+const fn own_level(level: u32) -> u32 {
+    let l = level * 16 / 9;
+    if l > 100 { 100 } else { l }
+}
+
+/// The run log's number for the OS's own sound, past the alerts' tones.
+const OWN_TONE: u8 = 7;
+
+/// The OS's own sound begun (R860: `mp3`, as it starts or as it stops) at
+/// the user's volume: to the headset if one is connected, else on the
+/// speaker or the wired headphones, as a chime is (nothing waits for it).
+/// Not over a song. Whether it was begun.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+pub(super) fn own_sound(mp3: &'static [u8], a: &mut rp_audio_x51v::Service<'_>, now: u32) -> bool {
+    let (tune, volume) = sound::with(|p| {
+        let m = p.music.as_ref();
+        let quiet = m.is_none_or(|m| !m.sounding());
+        ring_drop(p);
+        (
+            p.tune.take_if(|_| quiet && p.dma.is_some()),
+            p.music.as_ref().map_or(0, |m| m.volume),
+        )
+    });
+    let Some(tune) = tune else {
+        return false;
+    };
+    let level = out_level(volume.min(TEST_VOLUME.unwrap_or(100)));
+    let tune = sound::bt(|b| match b {
+        Some(b) if hs_up(b) => {
+            // (a headset that keeps its own volume is told it)
+            let own = b
+                .port
+                .as_mut()
+                .is_some_and(|port| b.svc.sink_volume(port, level as u8));
+            let gain = if own {
+                1 << 15
+            } else {
+                rp_audio::level_gain_q15(level) as u16
+            };
+            tune.play(mp3, gain);
+            hs_voice(b, Voice::Tune(tune), now);
+            None
+        }
+        _ => Some(tune),
+    });
+    if let Some(tune) = tune {
+        tune.play(mp3, 1 << 15);
+        let was = Some(a.level());
+        let _ = a.set_level(level);
+        sound::with(|p| {
+            p.bell = Some(Ringing {
+                bell: rp_player::bell::Bell::new(Voice::Tune(tune)),
+                tone: OWN_TONE,
+                level: level as u8,
+                asked: now,
+                heard: None,
+                was,
+                dry: (0, 0),
+            });
+        });
+    } else {
+        let _ = rp_logln!(
+            RunLog,
+            "sound: tone {OWN_TONE} at {level}% to the headset at {now} ms"
+        );
+    }
+    true
+}
+
+/// A look at what sounds on the speaker, from outside the loop's own pass
+/// (R860: while the OS's start or way out is drawn). Whether anything does.
+pub(super) fn ring_step(a: &mut rp_audio_x51v::Service<'_>, now: u32) -> bool {
+    sound::with(|p| p.bell.is_some() && ring_pass(p, a, now))
 }
 
 /// Whether a film with a sound is open, as [`film::sound_pass`] found it.
@@ -3811,6 +4498,7 @@ pub(super) fn chime_pass(
     now_ms: u64,
 ) -> bool {
     music_event(recording, card, now_ms);
+    super::film::event(recording, card, now_ms);
     if let Some(at) = TICK_HEARD.with(Option::take) {
         let [lo, hi] = TICK_AMPLITUDE.to_le_bytes();
         rec_event(
@@ -3853,13 +4541,23 @@ pub(super) fn chime_pass(
                 }
                 let _ = a.set_level(was);
             }
-            let tone = &rp_audio::chime::TONES[usize::from(sound.tone).min(5)];
+            let tone = if super::GROUP_TEST && sound.tone == 6 {
+                &LONG_TONE
+            } else {
+                &rp_audio::chime::TONES[usize::from(sound.tone).min(5)]
+            };
             p.bell = Some(Ringing {
-                bell: rp_player::bell::Bell::new(tone, rp_audio::LINK_RATE.hz(), level),
+                bell: rp_player::bell::Bell::new(Voice::notes(
+                    tone,
+                    rp_audio::LINK_RATE.hz(),
+                    level,
+                )),
                 tone: sound.tone,
                 level: sound.level,
                 asked: now,
                 heard: None,
+                was: None,
+                dry: (0, 0),
             });
         });
     }

@@ -141,6 +141,30 @@ fn read(addr: usize) -> u32 {
     unsafe { (crate::devmap::va(addr) as *const u32).read_volatile() }
 }
 
+/// Whether channel `ch` moves data now, whoever started it (R659: a ring
+/// plays on with no thread near it). Reads one status register.
+pub(crate) fn runs(ch: u32) -> bool {
+    let s = read(dcsr(ch));
+    s & DCSR_RUN != 0 && s & DCSR_STOPINTR == 0
+}
+
+/// `cargo xtask emu-volts` alone: the audio's channel set running with no
+/// request to move anything, or stopped. Never on the X51v, and never with
+/// a ring on it. (Not inlined: its symbol shows which images hold it.)
+#[inline(never)]
+pub fn hold_audio_for_test(on: bool) {
+    let ch = dma_map::AUDIO;
+    write(dcsr(ch), 0);
+    if on {
+        let at = phys((&raw const CHAINS) as u32);
+        write(dsadr(ch), at);
+        write(dtadr(ch), at);
+        write(dtadr(ch) + 4, DCMD_FLOWSRC | DCMD_SIZE32 | (3 << 14) | 32);
+        // (bit 30: no descriptor to fetch)
+        write(dcsr(ch), DCSR_RUN | 1 << 30);
+    }
+}
+
 impl Dma {
     /// The DMA channel `ch` (the caller owns it; see [`crate::rt::take_dma`]).
     pub(crate) const fn new(ch: u32) -> Self {
@@ -262,6 +286,15 @@ impl Dma {
     /// cleaned, the channel run from its first slot, paced by `request` or
     /// memory to memory. `false` if the shape is refused.
     fn begin(&mut self, shape: Shape, request: Option<u8>) -> bool {
+        let ok = self.prime(shape, request);
+        if ok {
+            write(dcsr(self.ch), DCSR_RUN);
+        }
+        ok
+    }
+
+    /// Everything of [`begin`](Self::begin) but the channel's start.
+    fn prime(&mut self, shape: Shape, request: Option<u8>) -> bool {
         self.halt();
         let chain = self.chain();
         let base = chain.as_ptr() as u32;
@@ -277,7 +310,6 @@ impl Dma {
             self.request = r;
         }
         write(ddadr(self.ch), base);
-        write(dcsr(self.ch), DCSR_RUN);
         self.paced = request.is_some();
         self.whole = stream.written() == stream.count();
         self.stream = Some(stream);
@@ -285,6 +317,15 @@ impl Dma {
     }
 
     fn arm(&mut self, port: Port, addr: u32, len: usize, to_device: bool) -> bool {
+        let ok = self.hold(port, addr, len, to_device);
+        if ok {
+            write(dcsr(self.ch), DCSR_RUN);
+        }
+        ok
+    }
+
+    /// Everything of [`arm`](Self::arm) but the channel's start.
+    fn hold(&mut self, port: Port, addr: u32, len: usize, to_device: bool) -> bool {
         // Whole cache lines only: a line shared with other data could be
         // dirtied by the CPU mid-transfer and written back over what the
         // device wrote. Callers fall back to programmed I/O.
@@ -336,7 +377,7 @@ impl Dma {
         // Dirty lines would overwrite what the device writes when evicted;
         // for writes, memory must hold what the CPU wrote.
         cpu::clean_invalidate_range(addr, len);
-        if !self.begin(shape, Some(port.request)) {
+        if !self.prime(shape, Some(port.request)) {
             return false;
         }
         self.armed = Some((addr, len, to_device));
@@ -644,6 +685,16 @@ impl DmaEngine for Dma {
     fn arm_to_device(&mut self, port: Port, buf: &[u8]) -> bool {
         let (addr, len) = (buf.as_ptr() as u32, buf.len());
         self.arm(port, addr, len, true)
+    }
+
+    fn ready_to_device(&mut self, port: Port, buf: &[u8]) -> bool {
+        self.hold(port, buf.as_ptr() as u32, buf.len(), true)
+    }
+
+    fn go(&mut self) {
+        if self.armed.is_some() {
+            write(dcsr(self.ch), DCSR_RUN);
+        }
     }
 
     fn done(&mut self) -> Option<bool> {

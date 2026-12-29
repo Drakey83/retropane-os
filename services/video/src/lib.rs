@@ -9,11 +9,15 @@
 
 #![cfg_attr(target_os = "none", no_std)]
 #![forbid(unsafe_code)]
+#![cfg_attr(target_os = "none", feature(optimize_attribute))]
 
 pub mod ahead;
+mod apart;
 pub mod call;
 pub mod clip;
 pub mod draw;
+pub mod feed;
+pub mod parse;
 pub mod play;
 pub mod sound;
 

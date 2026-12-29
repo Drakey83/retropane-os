@@ -70,7 +70,26 @@ def standing_text():
     )
 
 
+def drivers_owed():
+    """The drivers not yet proven to beat Dell's (drivers.py), first of all: the
+    app shows a session the first 2,000 characters of this hook's output,
+    and R740, the comparison the decision was 2026-12-12, sat 700 rows
+    below that until the user asked again."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        import drivers
+
+        return drivers.Book(ROOT).summary()
+    except Exception as e:  # said, never hidden: a hook can't fail a session
+        return f"RULE 0, DRIVERS OWED: the count could not be read ({e}): fix tools/remind/drivers.py first"
+
+
 def session():
+    owed = drivers_owed()
+    if owed:
+        print(owed)
     rules = standing_text()
     if rules:
         print(rules)

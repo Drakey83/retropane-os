@@ -43,7 +43,7 @@
 /// the device out of slots passed every check).
 /// How many of [`PIC_CLASSES`] are the shell's own (the rest are the app
 /// programs', behind the store's wall: `rp_draw::pics::Pics::wall`).
-pub const SHELL_PIC_CLASSES: usize = 7;
+pub const SHELL_PIC_CLASSES: usize = 8;
 
 /// The weather conditions a pack holds a picture of (`Shell::wanted`
 /// asks at most one picture a size of each).
@@ -101,6 +101,13 @@ const OWN_PIC_CLASSES: [(u16, u16, u8); SHELL_PIC_CLASSES] = [
     // hour's slot, one per condition, so a glyph taking a spare there found
     // none and the face showed no sky (2026-12-11).
     (rp_shell::STANDBY_GLYPH, rp_shell::STANDBY_GLYPH, 1),
+    // A drifting cloud's last pixels at each side of the weather card, its
+    // shade and its light (3.9 KB the six).
+    (
+        rp_shell::sky::EDGE_PIC.0,
+        rp_shell::sky::EDGE_PIC.1,
+        rp_shell::sky::EDGES as u8,
+    ),
 ];
 // Every slot asked for is made (past `SLOTS` the store leaves the rest out
 // in silence).
@@ -114,13 +121,21 @@ const _: () = assert!({
     n <= rp_draw::pics::SLOTS
 });
 
+pub mod again;
+pub mod ahead;
 pub mod askcache;
 // The music player, its own crate (R787a): its modules by their old names.
-pub use rp_player::{cardfiles, cardread, coverart, live, music, queue, songcache, stream};
+pub use rp_player::{
+    cardfiles, cardread, coverart, gamesigns, live, music, programs, queue, songcache, stream,
+};
+pub mod btswitch;
+pub mod bustiming;
 pub mod cardback;
+pub mod cardproof;
 pub mod claimed;
 pub mod clock;
 pub mod fonts;
+pub mod ontime;
 
 // Every shipped font within the engine's glyph tables: a font longer than
 // `rp_mbx_render::GLYPHS` is refused by the GPU renderer and its text drawn
@@ -140,17 +155,27 @@ const _: () = {
         k += 1;
     }
 };
+pub mod dayload;
+pub mod draws;
 pub mod facecard;
 pub mod fcard;
 pub mod gameicon;
+pub mod globe;
 pub mod kept;
 pub mod keytrack;
 pub mod link;
+pub mod listram;
 pub mod logpace;
 pub mod look;
+pub mod lyricload;
 pub mod naps;
+pub mod oldfiles;
+pub mod oldsaves;
 pub mod organiser;
+/// Pages' own movements.
+pub mod own;
 pub mod ownwall;
+pub mod penstat;
 pub mod pentrack;
 pub mod program;
 pub mod rain;
@@ -159,6 +184,7 @@ pub mod replay;
 pub mod roll;
 pub mod sectors;
 pub mod snap;
+pub mod streetload;
 pub mod swapfile;
 pub mod syscard;
 pub mod trail;
@@ -204,6 +230,11 @@ pub fn shell_fonts() -> rp_shell::Fonts {
 /// Undoes the build's 4-byte Paeth filter (each channel against its own
 /// left, up and up-left) in place: `px` is `w` x `h` pixels of 4 bytes.
 fn unpaeth4(px: &mut [u8], w: usize, h: usize) {
+    unpaeth4_rows(px, w, h, 0..h);
+}
+
+/// [`unpaeth4`]'s rows `rows`, those above them done already.
+fn unpaeth4_rows(px: &mut [u8], w: usize, h: usize, rows: core::ops::Range<usize>) {
     // The first row and each row's first pixel have no up-left: Paeth is
     // plainly the left, or the up (so the loop over the rest has no edge
     // tests: R178, the Paeth undo was ~1/4 of an icon's making).
@@ -211,10 +242,12 @@ fn unpaeth4(px: &mut [u8], w: usize, h: usize) {
     if w == 0 || px.len() < stride * h {
         return;
     }
-    for x in 4..stride {
-        px[x] = px[x].wrapping_add(px[x - 4]);
+    if rows.start == 0 {
+        for x in 4..stride {
+            px[x] = px[x].wrapping_add(px[x - 4]);
+        }
     }
-    for y in 1..h {
+    for y in rows.start.max(1)..rows.end.min(h) {
         let (done, rest) = px.split_at_mut(y * stride);
         let up = &done[(y - 1) * stride..];
         let row = &mut rest[..stride];
@@ -250,6 +283,25 @@ pub enum Kept {
     /// A wanted picture couldn't be made (the pack lacks it, or no slot):
     /// not tried again until the pack changes.
     Missing(Size, usize),
+    /// A wanted picture is part way made ([`Made::Later`]).
+    Later,
+}
+
+/// What came of making a picture ([`Maker::make_part`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Made {
+    /// Made.
+    Pic(Pic),
+    /// Not to be had.
+    None,
+    /// Part way: asked again, it goes on from there.
+    Later,
+}
+
+impl From<Option<Pic>> for Made {
+    fn from(p: Option<Pic>) -> Self {
+        p.map_or(Self::None, Self::Pic)
+    }
 }
 
 /// Keeps the store holding exactly the pictures the shell's screens show
@@ -288,13 +340,14 @@ impl Keeper {
     }
 
     /// One step: gives back a picture no screen shows, else makes one
-    /// that is wanted from `pack` with `make` (which puts it in `pics`).
-    pub fn step(
+    /// that is wanted from `pack` with `make` (which puts it in `pics`, or
+    /// says it is part way: the same one asked for at the next step).
+    pub fn step<M: Into<Made>>(
         &mut self,
         shell: &mut rp_shell::Shell,
         pics: &Pics,
         pack: u8,
-        mut make: impl FnMut(Size, usize, &Pics) -> Option<Pic>,
+        mut make: impl FnMut(Size, usize, &Pics) -> M,
     ) -> Kept {
         let want = shell.wanted();
         let tag = pack.saturating_add(1);
@@ -324,15 +377,20 @@ impl Keeper {
                         continue;
                     }
                     let old = shell.pic(size, i);
-                    let mut new = make(size, i, pics);
-                    if new.is_none()
+                    let mut got = make(size, i, pics).into();
+                    if got == Made::None
                         && let Some(o) = old
                     {
                         // No spare slot: the old one goes first.
                         pics.free(o);
                         shell.set_pic(size, i, None);
-                        new = make(size, i, pics);
+                        got = make(size, i, pics).into();
                     }
+                    let new = match got {
+                        Made::Pic(p) => Some(p),
+                        Made::None => None,
+                        Made::Later => return Kept::Later,
+                    };
                     if let Some(o) = old
                         && Some(o) != new
                     {
@@ -466,6 +524,11 @@ impl PackIndex {
 /// the hero's box.
 pub const BIG_WORDS: usize = 250 * rp_shell::HERO_PIC_H as usize;
 
+/// A picture part way made smaller: whose and of what size (`None` once
+/// forgotten: its slot is given back at the next make), its slot, and the
+/// rows done.
+type Part = (Option<(u8, usize, Size)>, Pic, usize);
+
 /// Makes a pack's pictures at the sizes the shell shows: a condition's big
 /// picture inflated once into the scratch (held for its other sizes), then
 /// copied (the big size) or made smaller with the fitted filter
@@ -475,6 +538,13 @@ pub struct Maker<'s> {
     shrink: &'s mut [i32],
     /// The big picture in `big`: the pack's tag, the condition, its size.
     held: Option<(u8, usize, u16, u16)>,
+    /// The big picture on its way into `big`, and how far it is.
+    coming: Option<((u8, usize, u16, u16), Stage)>,
+    unpack: rp_inflate::Unpacker,
+    /// The picture being made smaller.
+    part: Option<Part>,
+    /// The time spent so far on the one being made.
+    spent: (u32, u32),
     /// The last make's time in its parts (inflating, shrinking), in the
     /// clock's units.
     pub last: (u32, u32),
@@ -487,6 +557,111 @@ pub struct Maker<'s> {
     /// applied to each big picture as it inflates; `None` at the default.
     look: (u8, bool, Option<[u8; 256]>),
 }
+
+/// A card's pack's packed picture on its way from the card, a piece a pass,
+/// and kept while the maker works it through: at the far end of the default
+/// pack's memory, past that pack's own bytes (~160 KB spare; the shared card
+/// buffer is anyone's between two passes). So one of a card's pack is made
+/// in parts as the built-in pack's are, on no memory of its own.
+#[derive(Default)]
+pub struct Tail {
+    /// Whose bytes (the pack's tag and the picture), and how many are in.
+    of: Option<(u8, Big)>,
+    got: usize,
+    /// In, or coming in, and not yet asked for: the loop's next pass goes on.
+    pub coming: bool,
+    /// The last picture had no room here: made whole, in one pass.
+    pub whole: bool,
+}
+
+/// What [`Tail::bring`] came to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Brought {
+    /// All in: [`Tail::bytes`] has it.
+    In,
+    /// A piece more in: asked again next pass.
+    More,
+    /// The card didn't give it.
+    Failed,
+    /// No room past the default pack.
+    NoRoom,
+}
+
+/// What one pass reads of a packed picture (~8 ms at the card's rate).
+pub const TAIL_PIECE: usize = 32 << 10;
+
+impl Tail {
+    /// Nothing held (its memory written over, or another pack chosen).
+    pub const fn forget(&mut self) {
+        (self.of, self.got, self.coming) = (None, 0, false);
+    }
+
+    /// Picture `b` of the pack tagged `tag` a piece further into the end of
+    /// `room`, whose first `used` bytes are the default pack's (checked each
+    /// time: that pack may be coming in meanwhile). `read` gives the pack's
+    /// bytes from an offset.
+    pub fn bring(
+        &mut self,
+        tag: u8,
+        b: Big,
+        room: &mut [u8],
+        used: usize,
+        read: impl FnOnce(u64, &mut [u8]) -> bool,
+    ) -> Brought {
+        let len = b.len as usize;
+        let at = room.len().checked_sub(len).filter(|&at| at >= used);
+        self.whole = at.is_none();
+        let Some(at) = at else {
+            self.forget();
+            return Brought::NoRoom;
+        };
+        if self.of != Some((tag, b)) {
+            (self.of, self.got) = (Some((tag, b)), 0);
+        }
+        if self.got == len {
+            self.coming = false;
+            return Brought::In;
+        }
+        let n = (len - self.got).min(TAIL_PIECE);
+        let from = at + self.got;
+        if !read(
+            u64::from(b.off) + self.got as u64,
+            &mut room[from..from + n],
+        ) {
+            self.forget();
+            return Brought::Failed;
+        }
+        self.got += n;
+        self.coming = true;
+        Brought::More
+    }
+
+    /// Picture `b`'s bytes in `room`, once [`Self::bring`] said they are in.
+    #[must_use]
+    pub fn bytes<'r>(&self, b: Big, room: &'r [u8]) -> Option<&'r [u8]> {
+        let len = b.len as usize;
+        (self.of.is_some_and(|(_, o)| o == b) && self.got == len)
+            .then(|| room.get(room.len().checked_sub(len)?..))
+            .flatten()
+    }
+}
+
+/// How far a big picture is on its way ([`Maker::make_part`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Stage {
+    /// Unpacking its stream.
+    Unpack,
+    /// Undoing its filter, this many rows done.
+    Filter(usize),
+    /// Its colors through the contrast dial's map.
+    Look,
+}
+
+/// What [`Maker::make_part`] does between two looks at the time, 1 to 3 ms
+/// each on the X51v: bytes unpacked, rows unfiltered, rows made smaller.
+const PART_BYTES: usize = 8 << 10;
+const PART_FILTER: usize = 16;
+const PART_ROWS: usize = 6;
 
 impl<'s> Maker<'s> {
     /// The scratch words `shrink` needs at most (from 250 px to the
@@ -508,6 +683,10 @@ impl<'s> Maker<'s> {
             big,
             shrink,
             held: None,
+            coming: None,
+            unpack: rp_inflate::Unpacker::new(),
+            part: None,
+            spent: (0, 0),
             last: (0, 0),
             inflates: 0,
             clock: || 0,
@@ -525,7 +704,7 @@ impl<'s> Maker<'s> {
         let map = (step != rp_draw::look::DEFAULT_STEP || original)
             .then(|| rp_draw::look::from_default(step, original));
         self.look = (step, original, map);
-        self.held = None;
+        self.forget();
         true
     }
 
@@ -539,6 +718,35 @@ impl<'s> Maker<'s> {
     /// Forgets the big picture held (its pack's file changed).
     pub fn forget(&mut self) {
         self.held = None;
+        self.coming = None;
+        if let Some((of, ..)) = &mut self.part {
+            *of = None;
+        }
+    }
+
+    /// What is part way made dropped, its slot given back: nothing shows it
+    /// any more (left, it kept the loop awake for its next part).
+    pub fn give_up(&mut self, pics: &Pics) {
+        self.coming = None;
+        if let Some((_, p, _)) = self.part.take() {
+            pics.free(p);
+        }
+    }
+
+    /// A picture is part way made.
+    #[must_use]
+    pub const fn is_part_way(&self) -> bool {
+        self.coming.is_some() || self.part.is_some()
+    }
+
+    /// The packed picture the next [`Self::make_part`] for this one reads:
+    /// `None` if it needs none (unpacked already, or the pack lacks it).
+    #[must_use]
+    pub fn needs(&self, tag: u8, index: &PackIndex, icon: usize) -> Option<Big> {
+        let b = index.big(icon)?;
+        let key = (tag, icon, b.w, b.h);
+        let past = matches!(self.coming, Some((k, s)) if k == key && s != Stage::Unpack);
+        (self.held != Some(key) && !past).then_some(b)
     }
 
     /// `icon` (pack id less one) at `size` from the pack tagged `tag`,
@@ -555,63 +763,202 @@ impl<'s> Maker<'s> {
         pics: &Pics,
         stream: impl FnOnce(Big) -> Option<&'b [u8]>,
     ) -> Option<Pic> {
+        match self.make_part(tag, index, size, icon, pics, stream, &mut || true) {
+            Made::Pic(p) => Some(p),
+            Made::None | Made::Later => None,
+        }
+    }
+
+    /// [`Self::make`] a part at a time: `go_on` is asked every few
+    /// milliseconds' work, and at its first `false` this returns
+    /// [`Made::Later`]; asked again for the same picture (`stream` giving
+    /// the same bytes) it goes on from there. One in a piece held the loop
+    /// up to 84 ms on the X51v (48 unpacking, 36 made smaller, today-0273),
+    /// a moving sky with it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn make_part<'b>(
+        &mut self,
+        tag: u8,
+        index: &PackIndex,
+        size: Size,
+        icon: usize,
+        pics: &Pics,
+        stream: impl FnOnce(Big) -> Option<&'b [u8]>,
+        go_on: &mut dyn FnMut() -> bool,
+    ) -> Made {
+        let t0 = (self.clock)();
+        let src = self.needs(tag, index, icon).and_then(stream);
+        self.part_of((tag, index, size, icon), pics, src, t0, go_on)
+    }
+
+    /// [`Self::make_part`] with the bytes it needs (`src`; `None`: none
+    /// needed, or none came), asked for at `t0`: one copy in the image, not
+    /// one a caller.
+    #[inline(never)]
+    fn part_of(
+        &mut self,
+        (tag, index, size, icon): (u8, &PackIndex, Size, usize),
+        pics: &Pics,
+        src: Option<&[u8]>,
+        t0: u32,
+        go_on: &mut dyn FnMut() -> bool,
+    ) -> Made {
         let clock = self.clock;
-        let b = index.big(icon)?;
+        let of = Some((tag, icon, size));
+        if let Some((o, p, _)) = self.part
+            && o != of
+        {
+            pics.free(p);
+            self.part = None;
+        }
+        let Some(b) = index.big(icon) else {
+            return Made::None;
+        };
         let n = usize::from(b.w) * usize::from(b.h);
-        let t0 = clock();
-        if self.held != Some((tag, icon, b.w, b.h)) {
-            self.held = None;
-            let s = stream(b)?;
-            let out = self.big.get_mut(..n)?;
-            if !decode_big(s, b.w, b.h, out) {
-                return None;
-            }
-            if let Some(m) = &self.look.2 {
-                // Straight alpha: each color channel through the map.
-                for p in out.iter_mut() {
-                    let c = *p;
-                    *p = (c & 0xFF00_0000)
-                        | u32::from(m[(c >> 16 & 0xFF) as usize]) << 16
-                        | u32::from(m[(c >> 8 & 0xFF) as usize]) << 8
-                        | u32::from(m[(c & 0xFF) as usize]);
+        let key = (tag, icon, b.w, b.h);
+        if self.held != Some(key) {
+            let whole = self.bring(key, n, src, go_on);
+            self.spent.0 = self.spent.0.wrapping_add(clock().wrapping_sub(t0));
+            match whole {
+                Some(true) => {}
+                Some(false) => return Made::Later,
+                None => {
+                    self.coming = None;
+                    self.spent = (0, 0);
+                    return Made::None;
                 }
             }
-            self.inflates += 1;
-            self.held = Some((tag, icon, b.w, b.h));
         }
         let t1 = clock();
-        let src = self.big.get(..n)?;
-        let (dw, dh) = if size == Size::Hero {
-            (b.w, b.h)
-        } else {
-            rp_draw::shrink::size(b.w, b.h, size.side())
+        let got = self.smaller(of, (b.w, b.h), size, pics, go_on);
+        self.spent.1 = self.spent.1.wrapping_add(clock().wrapping_sub(t1));
+        if got != Made::Later {
+            self.last = core::mem::take(&mut self.spent);
+        }
+        got
+    }
+
+    /// The big picture `key` (`n` pixels) further into the scratch: whether
+    /// it is all there; `None` if it can't be.
+    fn bring(
+        &mut self,
+        key: (u8, usize, u16, u16),
+        n: usize,
+        src: Option<&[u8]>,
+        go_on: &mut dyn FnMut() -> bool,
+    ) -> Option<bool> {
+        let (w, h) = (usize::from(key.2), usize::from(key.3));
+        self.held = None;
+        let mut stage = match self.coming {
+            Some((k, s)) if k == key => s,
+            _ => {
+                self.unpack.restart();
+                self.spent = (0, 0);
+                Stage::Unpack
+            }
         };
-        let pic = pics.alloc(dw, dh)?;
+        let out = self.big.get_mut(..n)?;
+        let src = if stage == Stage::Unpack { src? } else { &[] };
+        loop {
+            match stage {
+                Stage::Unpack => {
+                    let bytes = rp_hal_mem::words_as_bytes_mut(out);
+                    match self.unpack.zlib(src, bytes, PART_BYTES).ok()? {
+                        Some(got) if got == n * 4 => stage = Stage::Filter(0),
+                        Some(_) => return None,
+                        None => {}
+                    }
+                }
+                Stage::Filter(y) if y < h => {
+                    let bytes = rp_hal_mem::words_as_bytes_mut(out);
+                    unpaeth4_rows(bytes, w, h, y..y + PART_FILTER);
+                    stage = Stage::Filter(y + PART_FILTER);
+                }
+                Stage::Filter(_) if self.look.2.is_some() => stage = Stage::Look,
+                Stage::Filter(_) | Stage::Look => {
+                    if let Some(m) = &self.look.2 {
+                        // Straight alpha: each color channel through the map.
+                        for p in out.iter_mut() {
+                            let c = *p;
+                            *p = (c & 0xFF00_0000)
+                                | u32::from(m[(c >> 16 & 0xFF) as usize]) << 16
+                                | u32::from(m[(c >> 8 & 0xFF) as usize]) << 8
+                                | u32::from(m[(c & 0xFF) as usize]);
+                        }
+                    }
+                    self.inflates += 1;
+                    self.coming = None;
+                    self.held = Some(key);
+                    return Some(true);
+                }
+            }
+            if !go_on() {
+                self.coming = Some((key, stage));
+                return Some(false);
+            }
+        }
+    }
+
+    /// The picture `of` further made from the big one (`from` its size) at
+    /// `size` into its slot.
+    fn smaller(
+        &mut self,
+        of: Option<(u8, usize, Size)>,
+        from: (u16, u16),
+        size: Size,
+        pics: &Pics,
+        go_on: &mut dyn FnMut() -> bool,
+    ) -> Made {
+        let (bw, bh) = (usize::from(from.0), usize::from(from.1));
+        let (dw, dh) = if size == Size::Hero {
+            from
+        } else {
+            rp_draw::shrink::size(from.0, from.1, size.side())
+        };
+        let Some(src) = self.big.get(..bw * bh) else {
+            return Made::None;
+        };
+        let (pic, mut y) = match self.part.take() {
+            Some((_, p, y)) => (p, y),
+            None => match pics.alloc(dw, dh) {
+                Some(p) => (p, 0),
+                None => return Made::None,
+            },
+        };
         let k = rp_draw::shrink::Kernel::for_side(size.side());
         let shrink = &mut *self.shrink;
-        let mut ok = false;
-        pics.write(pic, |px| {
-            ok = if size == Size::Hero {
-                px.copy_from_slice(src);
-                true
-            } else {
-                rp_draw::shrink::shrink(
-                    src,
-                    (usize::from(b.w), usize::from(b.h)),
-                    px,
-                    (usize::from(dw), usize::from(dh)),
-                    k,
-                    shrink,
-                )
-            };
-        });
-        self.last = (t1.wrapping_sub(t0), clock().wrapping_sub(t1));
-        if ok {
-            Some(pic)
-        } else {
-            pics.free(pic);
-            None
+        while y < usize::from(dh) {
+            // (after the first part: a part done each time asked)
+            let mut ok = false;
+            pics.write(pic, |px| {
+                ok = if size == Size::Hero {
+                    y = usize::from(dh);
+                    px.copy_from_slice(src);
+                    true
+                } else {
+                    let rows = y..y + PART_ROWS;
+                    y = rows.end;
+                    rp_draw::shrink::shrink_rows(
+                        src,
+                        (bw, bh),
+                        px,
+                        (usize::from(dw), usize::from(dh)),
+                        k,
+                        shrink,
+                        rows,
+                    )
+                };
+            });
+            if !ok {
+                pics.free(pic);
+                return Made::None;
+            }
+            if y < usize::from(dh) && !go_on() {
+                self.part = Some((of, pic, y));
+                return Made::Later;
+            }
         }
+        Made::Pic(pic)
     }
 }
 
@@ -714,6 +1061,37 @@ pub fn show_window<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
     }
 }
 
+/// The radar's window with no map in it yet: `water` where the map goes,
+/// its window's backdrop round it.
+#[optimize(size)]
+pub fn show_water<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
+    r: &mut rp_mbx_render::Mbx2dRenderer<R, M>,
+    water: u32,
+    window: Option<rp_app::aurora::Backdrop>,
+) {
+    let row = [water | 0xFF00_0000; W];
+    for y in 0..MAP_H {
+        r.wallpaper_row(MAP_TOP + y as u16, &row);
+    }
+    show_window(r, window);
+    r.wallpaper_changed();
+}
+
+/// `rows` of the map's view, coloured, into the wallpaper: a part of
+/// [`show_radar`], with [`rp_mbx_render::Mbx2dRenderer::wallpaper_changed`]
+/// the caller's after the last (until then nothing kept from before is
+/// drawn from it).
+pub fn map_rows<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
+    r: &mut rp_mbx_render::Mbx2dRenderer<R, M>,
+    map: &[u32],
+    rows: core::ops::Range<usize>,
+) {
+    let all = map.as_chunks::<W>().0.iter().enumerate().take(MAP_H);
+    for (y, row) in all.take(rows.end).skip(rows.start) {
+        r.wallpaper_row(MAP_TOP + y as u16, row);
+    }
+}
+
 /// The real radar as the page's background (the radar built for real,
 /// 2026-10-31): the map's view, coloured in its look
 /// ([`rp_weather::maplayers::colour`]), with a rain frame (RainViewer's)
@@ -798,32 +1176,76 @@ pub fn keep_chart(shell: &mut rp_shell::Shell, pics: &Pics, painted: &mut Option
     true
 }
 
-/// The Station screen's dials painted into `px` (at least
-/// [`rp_shell::station::DIAL_WORDS`]), described in `imgs`: the shell's set;
-/// too little room gives none (the screen without its dials).
+/// The Station screen's dials being painted, a piece at a time
+/// ([`DialJob::step`]): nothing on Today needs them, so its first picture
+/// doesn't wait for them.
+pub struct DialJob {
+    /// The dials not begun yet's pixels, and their descriptions.
+    rest: &'static mut [u32],
+    imgs: &'static mut [Image],
+    /// The one being painted, and its pixels done.
+    now: Option<(&'static mut [u32], usize)>,
+    set: rp_shell::station::Dials,
+}
+
+impl DialJob {
+    /// Over `px` (at least [`rp_shell::station::DIAL_WORDS`]), described in
+    /// `imgs`; `None`: too little room (the screen without its dials).
+    #[must_use]
+    pub fn new(
+        px: &'static mut [u32],
+        imgs: &'static mut [Image; rp_shell::station::DIALS.len()],
+    ) -> Option<Self> {
+        (px.len() >= rp_shell::station::DIAL_WORDS).then_some(Self {
+            rest: px,
+            imgs,
+            now: None,
+            set: rp_shell::station::Dials::NONE,
+        })
+    }
+
+    /// The next `n` pixels; the shell's set once all are painted.
+    pub fn step(&mut self, mut n: usize) -> Option<rp_shell::station::Dials> {
+        use rp_shell::station::{DIALS, dial_pixel};
+        loop {
+            let k = DIALS.len() - self.imgs.len();
+            let Some(&(d, w, h)) = DIALS.get(k) else {
+                return Some(self.set);
+            };
+            let (px, at) = self.now.take().unwrap_or_else(|| {
+                let (mine, more) =
+                    core::mem::take(&mut self.rest).split_at_mut(usize::from(w) * usize::from(h));
+                self.rest = more;
+                (mine, 0)
+            });
+            let to = at.saturating_add(n).min(px.len());
+            for (i, p) in px[at..to].iter_mut().enumerate() {
+                let i = at + i;
+                *p = dial_pixel(d, (i % usize::from(w)) as u16, (i / usize::from(w)) as u16);
+            }
+            n -= to - at;
+            if to < px.len() {
+                self.now = Some((px, to));
+                return None;
+            }
+            if let Some((img, more)) = core::mem::take(&mut self.imgs).split_first_mut() {
+                *img = Image { w, h, px };
+                self.set.imgs[k] = Some(img);
+                self.imgs = more;
+            }
+        }
+    }
+}
+
+/// The Station screen's dials painted into `px` at once ([`DialJob`]); too
+/// little room gives none.
 pub fn dials_into(
     px: &'static mut [u32],
     imgs: &'static mut [Image; rp_shell::station::DIALS.len()],
 ) -> rp_shell::station::Dials {
-    use rp_shell::station::{DIAL_WORDS, DIALS, Dials, dial_pixel};
-    let mut set = Dials::NONE;
-    if px.len() < DIAL_WORDS {
-        return set;
-    }
-    let mut rest = px;
-    for (slot, &(d, w, h)) in imgs.iter_mut().zip(DIALS.iter()) {
-        let (mine, more) = rest.split_at_mut(usize::from(w) * usize::from(h));
-        rest = more;
-        for (i, p) in mine.iter_mut().enumerate() {
-            *p = dial_pixel(d, (i % usize::from(w)) as u16, (i / usize::from(w)) as u16);
-        }
-        *slot = Image { w, h, px: mine };
-    }
-    let imgs: &'static [Image; DIALS.len()] = imgs;
-    for (s, img) in set.imgs.iter_mut().zip(imgs.iter()) {
-        *s = Some(img);
-    }
-    set
+    DialJob::new(px, imgs)
+        .and_then(|mut j| j.step(usize::MAX))
+        .unwrap_or(rp_shell::station::Dials::NONE)
 }
 
 /// Pixels [`radar_into`] needs.
@@ -883,6 +1305,36 @@ pub fn unpack_clouds(packed: &[u8], dst: &mut [u8]) -> Result<(), rp_inflate::Er
         return Err(rp_inflate::Error::Bad);
     }
     rp_inflate::unpack_planes(packed, &rp_shell::sky::CLOUD_PLANES, dst)?;
+    Ok(())
+}
+
+/// The large clouds' masks (R1274), packed by the build.
+pub static LARGE_PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/large.rppl"));
+
+/// Unpacks [`LARGE_PACKED`] into `dst` ([`rp_shell::sky::LARGE_BYTES`]).
+///
+/// # Errors
+/// A `dst` of another size, or damaged bytes.
+pub fn unpack_large(packed: &[u8], dst: &mut [u8]) -> Result<(), rp_inflate::Error> {
+    if dst.len() != rp_shell::sky::LARGE_BYTES {
+        return Err(rp_inflate::Error::Bad);
+    }
+    rp_inflate::unpack_planes(packed, &rp_shell::sky::LARGE_PLANES, dst)?;
+    Ok(())
+}
+
+/// The Bluetooth and Wi-Fi map's pictures (R843), packed by the build.
+pub static RADIO_MAP_PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/radio-map.rppl"));
+
+/// Unpacks [`RADIO_MAP_PACKED`] into `dst` ([`rp_shell::radio_map::BYTES`]).
+///
+/// # Errors
+/// A `dst` of another size, or damaged bytes.
+pub fn unpack_radio_map(packed: &[u8], dst: &mut [u8]) -> Result<(), rp_inflate::Error> {
+    if dst.len() != rp_shell::radio_map::BYTES {
+        return Err(rp_inflate::Error::Bad);
+    }
+    rp_inflate::unpack_planes(packed, &rp_shell::radio_map::PLANES, dst)?;
     Ok(())
 }
 
@@ -995,6 +1447,9 @@ pub struct WallScratch {
     /// The wallpaper's leading hue (`rp_app::system::leading_hue`), from
     /// the small copy before its blur.
     hue: u8,
+    /// Its darkest and lightest spots behind the glass
+    /// ([`rp_draw::frost::shades`], R901).
+    shades: (u8, u8),
     /// The look's streaks lit into the frost (R542: the light look's at a
     /// quarter of the dark look's).
     look: rp_draw::frost::Streaks,
@@ -1048,6 +1503,7 @@ impl WallScratch {
             small: [0; rp_draw::frost::WORDS],
             acc: [[0; 3]; rp_draw::frost::FW],
             hue: rp_app::system::NO_HUE,
+            shades: rp_shell::NO_SHADES,
             look: rp_draw::frost::Streaks::DARK,
             clock: no_clock,
             picture: (rp_draw::look::DEFAULT_STEP, false),
@@ -1070,6 +1526,7 @@ impl WallScratch {
             small: @each 0,
             acc: @each [0; 3],
             hue: rp_app::system::NO_HUE,
+            shades: rp_shell::NO_SHADES,
             look: rp_draw::frost::Streaks::DARK,
             clock: no_clock,
             picture: (rp_draw::look::DEFAULT_STEP, false),
@@ -1106,10 +1563,11 @@ impl WallScratch {
 
     /// The leading hue of the wallpaper loaded last
     /// ([`load_wallpaper`]): what an app's background takes where it
-    /// matches the wallpaper (`rp_shell::Shell::set_wall_hue`).
+    /// matches the wallpaper, and its darkest and lightest spots: what the
+    /// glass is thickened for (`rp_shell::Shell::set_wall`).
     #[must_use]
-    pub const fn hue(&self) -> u8 {
-        self.hue
+    pub const fn found(&self) -> (u8, (u8, u8)) {
+        (self.hue, self.shades)
     }
 }
 
@@ -1134,7 +1592,15 @@ pub fn load_wallpaper<R: rp_hal_api::RegisterBus, M: rp_mbx_render::LocalMem>(
     });
     let t1 = clock();
     s.hue = rp_app::system::leading_hue(&s.small);
+    // R901: what lies behind the words, found once a load from the cells
+    // summed anyway: the picture as it is under the two bars (their glass
+    // isn't frosted), blurred under every pane.
+    let bars = 4 * rp_draw::frost::FW;
+    let (a, b) = rp_draw::frost::shades(&s.small[..bars]);
+    let (c, d) = rp_draw::frost::shades(&s.small[rp_draw::frost::WORDS - bars..]);
     rp_draw::frost::blur(&mut s.small);
+    let (e, f) = rp_draw::frost::shades(&s.small);
+    s.shades = (a.min(c).min(e), b.max(d).max(f));
     let t2 = clock();
     write_frost(r, s);
     let t3 = clock();
@@ -1622,6 +2088,33 @@ mod tests {
             }
         }
         px
+    }
+
+    /// The dials painted a piece at a time are the ones painted at once.
+    #[test]
+    fn dials_in_pieces_are_the_same_dials() {
+        use rp_shell::station::{DIAL_WORDS, DIALS};
+        let room = || {
+            let px = std::vec![0u32; DIAL_WORDS].leak();
+            let imgs = std::boxed::Box::leak(std::boxed::Box::new([NO_IMAGE; DIALS.len()]));
+            (px, imgs)
+        };
+        let (px, imgs) = room();
+        let whole = dials_into(px, imgs);
+        let (px, imgs) = room();
+        let mut job = DialJob::new(px, imgs).unwrap();
+        let mut steps = 0;
+        let pieces = loop {
+            steps += 1;
+            if let Some(d) = job.step(1_000) {
+                break d;
+            }
+        };
+        assert!(steps >= DIAL_WORDS / 1_000);
+        for (a, b) in whole.imgs.iter().zip(&pieces.imgs) {
+            let (a, b) = (a.unwrap(), b.unwrap());
+            assert!((a.w, a.h) == (b.w, b.h) && a.px == b.px);
+        }
     }
 
     #[test]
@@ -2212,6 +2705,127 @@ mod tests {
         assert_eq!(hero(&mut m), a, "back to the default: today's bytes again");
     }
 
+    /// R973: a card's pack's picture, its packed bytes brought a piece a
+    /// pass to the end of the default pack's memory and made a part a pass,
+    /// is the one made whole to the pixel, though that memory is emptied (a
+    /// game), the default pack comes in under it, or its pack is chosen
+    /// again half way; each byte is read once unless it was lost. No room,
+    /// or a card gone, is said, never guessed at.
+    #[test]
+    fn a_card_s_pack_is_made_in_parts_from_the_end_of_the_default_s_memory() {
+        let (w, h) = (250u16, 176u16);
+        let mut seed = 7u32;
+        let mut noise = |_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            seed >> 8 | 0xFF00_0000
+        };
+        let n = u32::from(w) * u32::from(h);
+        let one: Vec<u32> = (0..n).map(&mut noise).collect();
+        let two: Vec<u32> = (0..n).map(&mut noise).collect();
+        let pack = v2_pack(&[(0, 5, w, h, one), (0, 6, w, h, two)]);
+        let index = PackIndex::read(&pack).expect("an index");
+        let len = index.big(4).unwrap().len as usize;
+        assert!(len > 2 * TAIL_PIECE, "more than two pieces: {len}");
+        let pics = host_store();
+        let (mut big, mut big2) = (vec![0; BIG_WORDS], vec![0; BIG_WORDS]);
+        let mut sh = vec![0; Maker::shrink_words()];
+        let mut sh2 = sh.clone();
+        let mut whole = Maker::new(&mut big, &mut sh);
+        let file = |b: Big| pack.get(b.off as usize..(b.off + b.len) as usize);
+        // what happens at a pass: nothing, a game, the default pack coming
+        // in beneath, the pack chosen again
+        for trouble in 0..4 {
+            let mut part = Maker::new(&mut big2, &mut sh2);
+            let mut tail = Tail::default();
+            let mut room = vec![0xEEu8; len + 1000 + index.big(5).unwrap().len as usize % 997];
+            let (mut used, mut read) = (0, 0usize);
+            for (icon, size) in [
+                (4, Size::Hero),
+                (4, Size::Card),
+                (5, Size::Card),
+                (5, Size::Row),
+            ] {
+                let mut passes = 0;
+                let got = loop {
+                    passes += 1;
+                    assert!(passes < 400, "{trouble}: never made");
+                    if passes % 5 == 3 && passes < 20 {
+                        match trouble {
+                            1 => {
+                                room.fill(0);
+                                tail.forget();
+                            }
+                            2 => {
+                                used = (used + 300).min(900);
+                                room[..used].fill(0xDD);
+                            }
+                            3 => {
+                                tail.forget();
+                                part.forget();
+                            }
+                            _ => {}
+                        }
+                    }
+                    if let Some(b) = part.needs(1, &index, icon) {
+                        let came = tail.bring(1, b, &mut room, used, |off, out| {
+                            assert!(out.len() <= TAIL_PIECE);
+                            read += out.len();
+                            let at = off as usize;
+                            out.copy_from_slice(&pack[at..at + out.len()]);
+                            true
+                        });
+                        match came {
+                            Brought::In => {}
+                            Brought::More => {
+                                assert!(tail.coming);
+                                continue;
+                            }
+                            other => panic!("{other:?}"),
+                        }
+                    }
+                    let r: &[u8] = &room;
+                    let bytes = |b| tail.bytes(b, r);
+                    match part.make_part(1, &index, size, icon, pics, bytes, &mut || false) {
+                        Made::Pic(p) => break p,
+                        Made::Later => assert!(part.is_part_way() && !tail.coming),
+                        Made::None => panic!("{trouble}: {size:?}"),
+                    }
+                };
+                let want = whole.make(1, &index, size, icon, pics, file).unwrap();
+                assert!(
+                    pics.read(got, <[u32]>::to_vec) == pics.read(want, <[u32]>::to_vec),
+                    "{trouble}: {icon} {size:?}"
+                );
+                pics.free(got);
+                pics.free(want);
+            }
+            if trouble % 2 == 0 {
+                let both = len + index.big(5).unwrap().len as usize;
+                assert_eq!(read, both, "each byte read once");
+            }
+            assert!(room[..used].iter().all(|&x| x == 0xDD), "the default's own");
+        }
+        // No room past the default pack; a card gone.
+        let b = index.big(4).unwrap();
+        let mut tail = Tail::default();
+        let mut room = vec![0u8; len + 10];
+        assert_eq!(
+            tail.bring(1, b, &mut room, 11, |_, _| true),
+            Brought::NoRoom
+        );
+        assert!(tail.whole && !tail.coming && tail.bytes(b, &room).is_none());
+        assert_eq!(tail.bring(1, b, &mut room, 10, |_, _| true), Brought::More);
+        assert_eq!(
+            tail.bring(1, b, &mut room, 10, |_, _| false),
+            Brought::Failed
+        );
+        assert!(!tail.whole && !tail.coming && tail.bytes(b, &room).is_none());
+        assert_eq!(
+            tail.bring(1, b, &mut room[..100], 0, |_, _| true),
+            Brought::NoRoom
+        );
+    }
+
     /// A pack of big pictures only (option C) reads into an index; the
     /// maker inflates a condition once for all its sizes, copies the big
     /// one exactly and makes the others at the shell's sizes; a damaged
@@ -2232,6 +2846,8 @@ mod tests {
         let pics = host_store();
         let mut big = vec![0; BIG_WORDS];
         let mut sh = vec![0; Maker::shrink_words()];
+        let mut big2 = vec![0; BIG_WORDS];
+        let mut sh2 = vec![0; Maker::shrink_words()];
         let mut m = Maker::new(&mut big, &mut sh);
         let stream = |b: Big| pack.get(b.off as usize..(b.off + b.len) as usize);
         for size in Size::ALL {
@@ -2252,6 +2868,47 @@ mod tests {
             }
         }
         assert_eq!(m.inflates, 1, "one inflate for four sizes");
+        // A part at a time, another one asked for amid it: the same
+        // pictures to the pixel, no slot left behind.
+        let used = pics.used();
+        let mut part = Maker::new(&mut big2, &mut sh2);
+        for size in [Size::Row, Size::Hero, Size::Card, Size::Mid] {
+            let whole = m.make(1, &index, size, 4, pics, stream).unwrap();
+            let mut asks = 0;
+            let pic = loop {
+                asks += 1;
+                if asks == 2 {
+                    let other =
+                        part.make_part(1, &index, Size::Mid, 6, pics, stream, &mut || false);
+                    assert_eq!(other, Made::None);
+                }
+                match part.make_part(1, &index, size, 4, pics, stream, &mut || false) {
+                    Made::Pic(p) => break p,
+                    Made::Later => assert!(part.is_part_way() && asks < 200),
+                    Made::None => panic!("{size:?}"),
+                }
+            };
+            assert_eq!(asks > 1, size != Size::Hero, "{size:?}: {asks}");
+            assert_eq!(
+                pics.read(pic, <[u32]>::to_vec),
+                pics.read(whole, <[u32]>::to_vec),
+                "{size:?}"
+            );
+            pics.free(pic);
+            pics.free(whole);
+        }
+        assert_eq!((part.inflates, pics.used()), (1, used));
+        // forgotten part way: its slot back at the next make
+        while part.make_part(1, &index, Size::Card, 4, pics, stream, &mut || false) != Made::Later {
+        }
+        part.give_up(pics);
+        assert!(!part.is_part_way() && pics.used() == used);
+        while part.make_part(1, &index, Size::Card, 4, pics, stream, &mut || false) != Made::Later {
+        }
+        part.forget();
+        let p = part.make(1, &index, Size::Hero, 4, pics, stream).unwrap();
+        pics.free(p);
+        assert_eq!(pics.used(), used);
         // Another pack's tag inflates again; a condition it lacks is none.
         assert!(m.make(2, &index, Size::Row, 4, pics, stream).is_some());
         assert_eq!(m.inflates, 2);
@@ -2496,7 +3153,7 @@ mod tests {
         // A pack without pictures: tried once each, none, never a loop.
         let mut misses = 0;
         loop {
-            match k.step(&mut shell, pics, 2, |_, _, _| None) {
+            match k.step(&mut shell, pics, 2, |_, _, _| Made::None) {
                 Kept::Missing(..) => misses += 1,
                 Kept::Idle => break,
                 _ => {}
@@ -2545,6 +3202,21 @@ mod tests {
         assert!(wide.is_empty(), "over {}: {wide:?}", rp_shell::NOTICE_W);
     }
 
+    /// The map's packed pictures unpack to `radio-map.planes` byte for
+    /// byte; damage is an error or other bytes, never a fault.
+    #[test]
+    fn the_radio_maps_pictures_unpack_as_made() {
+        let raw = include_bytes!("../../core/src/radio-map.planes");
+        let mut out = vec![0u8; rp_shell::radio_map::BYTES];
+        assert_eq!(unpack_radio_map(RADIO_MAP_PACKED, &mut out), Ok(()));
+        assert!(out == raw[..]);
+        let mut bad = RADIO_MAP_PACKED.to_vec();
+        let n = bad.len() / 2;
+        bad[n] ^= 0x55;
+        assert!(unpack_radio_map(&bad, &mut out).is_err() || out != raw[..]);
+        assert!(unpack_radio_map(RADIO_MAP_PACKED, &mut out[..1000]).is_err());
+    }
+
     /// The packed clouds unpack to `sky-cloud.alpha` byte for byte, and the
     /// glyphs made of them are the built-in font's: the X51v draws the
     /// clouds the PC's tests draw. Damage is refused.
@@ -2571,6 +3243,21 @@ mod tests {
         let mut out = vec![0u8; rp_shell::sky::CLOUD_BYTES];
         assert!(unpack_clouds(&bad, &mut out).is_err() || out != raw[..]);
         assert!(unpack_clouds(CLOUDS_PACKED, &mut out[..1000]).is_err());
+    }
+
+    /// The large clouds unpack byte for byte; damage and a wrong size are
+    /// refused (R1274).
+    #[test]
+    fn the_packed_large_clouds_unpack_to_the_built_in_ones() {
+        let raw = include_bytes!("../../core/src/sky-large.alpha");
+        let mut out = vec![0u8; rp_shell::sky::LARGE_BYTES];
+        assert_eq!(unpack_large(LARGE_PACKED, &mut out), Ok(()));
+        assert!(out == raw[..], "unpacked clouds differ");
+        let mut bad = LARGE_PACKED.to_vec();
+        let mid = bad.len() / 2;
+        bad[mid] ^= 0x10;
+        assert!(unpack_large(&bad, &mut out).is_err() || out != raw[..]);
+        assert!(unpack_large(LARGE_PACKED, &mut out[..1000]).is_err());
     }
 
     /// The image's own packed wallpaper unpacks to the planes it was made

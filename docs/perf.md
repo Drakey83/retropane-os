@@ -182,6 +182,7 @@ budget (`xtask/src/size.rs`). See ADR-0005 and the four lenses (🔁 iterate,
 | 2026-10-13 | `rp-mbx` becomes the first GPU-rectangle test (item 69: MBX 2D engine commands, fence, edge read-back, GPU vs CPU timing); it now links the display driver to adopt the screen and the CPU fill to time against. Budget 12 -> 19 KiB (test image rule: measured + ~10%) | `rp-mbx` loaded size | under 12,288 B (ID reads only) | 17,077 B |
 | 2026-10-13 | `rp-mbx` adds the GPU copy checks (item 69 step 2: from off-screen memory, overlapping right and down, colour-keyed, ten full-screen copies timed). Budget 19 -> 27 KiB (test image rule: measured + ~10%) | `rp-mbx` loaded size | 18,205 B | 24,297 B |
 | 2026-10-13 | `rp-mbx` adds DMA from SDRAM into 2700G memory (timed against the CPU, with the CPU's spare pace) and the probe of local addresses past 16 MiB (ADR-0022 open questions 1-2); the HAL gains memory-to-memory DMA. Budget 27 -> 38 KiB (test image rule) | `rp-mbx` loaded size | 24,297 B | 34,825 B |
+| 2026-12-26 | `rp-tone` **ratcheted 46 -> 50 KiB** (test image rule): the check that raises the core's voltage before a faster clock or a sound or card device (ADR-0031, R659), in every image; two tries at making it smaller gave 12 B | `rp-tone` loaded size | 47,088 B | 47,124 B |
 
 ## Real hardware
 

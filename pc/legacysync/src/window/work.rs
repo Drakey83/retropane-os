@@ -3,6 +3,7 @@
 //! reads what this last wrote, so it never waits for a card.
 
 use crate::capture::crop::Cut;
+use crate::capture::smaller::To;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -104,6 +105,7 @@ impl Share {
 pub(super) struct Work {
     share: Share,
     jobs: Sender<Job>,
+    videos: PathBuf,
 }
 
 /// How often the card is looked for.
@@ -112,6 +114,7 @@ const EVERY: Duration = Duration::from_secs(2);
 impl Work {
     pub(super) fn start(places: Places, set: &Settings, live: Arc<Shared>) -> Self {
         let share = Share::default();
+        let videos = places.videos.clone();
         {
             let mut l = share.lock();
             l.kinds = kept(&places);
@@ -130,6 +133,7 @@ impl Work {
             let mut last: Option<u64> = None;
             let mut seen = 0;
             let mut had_card = false;
+            let mut waiting = crate::recordings::Waiting::default();
             hand.videos();
             hand.backs("");
             loop {
@@ -156,6 +160,7 @@ impl Work {
                 // a changed video by a new address)
                 if job.is_none() {
                     hand.videos();
+                    hand.films(&mut waiting);
                 }
                 match job {
                     Some(j) => hand.job(j),
@@ -185,7 +190,11 @@ impl Work {
                 }
             }
         });
-        Self { share, jobs }
+        Self {
+            share,
+            jobs,
+            videos,
+        }
     }
 
     pub(super) fn share(&self) -> Share {
@@ -200,6 +209,44 @@ impl Work {
     pub(super) fn ask(&self, j: Job) {
         let _ = self.jobs.send(j);
     }
+
+    /// The video `name` made smaller as a copy beside it (R1270), on a
+    /// thread of its own: it takes minutes, and what is kept the same with
+    /// the X51v never waits on it.
+    pub(super) fn smaller(&self, name: String, to: To) {
+        let (at, share) = (self.videos.clone(), self.share.clone());
+        std::thread::spawn(move || {
+            if !share.lock().videos.iter().any(|v| v.file == name) {
+                return share.wrong("That video isn't here any more");
+            }
+            let r = crate::recordings::smaller_copy(&at.join(&name), to);
+            list_videos(&at, &share);
+            share.wrong(&r.err().unwrap_or_default());
+        });
+    }
+}
+
+/// The videos there are, the newest first.
+fn list_videos(at: &Path, share: &Share) {
+    let mut v: Vec<Video> = Vec::new();
+    let all = std::fs::read_dir(at);
+    for e in all.into_iter().flatten().flatten() {
+        let file = e.file_name().to_string_lossy().into_owned();
+        let low = file.to_lowercase();
+        let Ok(m) = e.metadata() else { continue };
+        if m.is_file() && (low.ends_with(".mp4") || low.ends_with(".avi")) {
+            let at = m.modified().ok();
+            let at = at.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+            v.push(Video {
+                lacks: crate::recordings::lacks(&file),
+                file,
+                at: at.map_or(0, |d| d.as_secs()),
+                size: m.len(),
+            });
+        }
+    }
+    v.sort_by_key(|v| std::cmp::Reverse(v.at));
+    share.lock().videos = v;
 }
 
 /// The backups' key, on this PC.
@@ -816,11 +863,25 @@ impl Hand {
         self.videos();
         // (R894: a Render that found nothing said nothing, and looked dead)
         match r {
-            Ok(0) if only.is_some_and(|o| o.iter().all(|n| n.contains(crate::recordings::COPY))) => Err("A cropped copy is made from its video: crop that video again instead".into()),
+            Ok(0) if only.is_some_and(|o| o.iter().all(|n| crate::recordings::is_copy(n))) => Err("A copy is made from its video: make it from that video again instead".into()),
             Ok(0) if only.is_some() => Err("The recording this video was made from isn't on this PC any more, so it can't be made again".into()),
             Ok(0) if crate::recordings::making() > 0 => Err("A video is being made now: it shows here when it's done".into()),
             Ok(0) => Err("Every recording here has its video. To make one again, select it and press Remake".into()),
             r => r.map(|_| ()),
+        }
+    }
+
+    /// The videos that waited for a film which is here now, made again. (A
+    /// try-out has no drives of the to look at.)
+    fn films(&self, waiting: &mut crate::recordings::Waiting) {
+        if self.places.tried.is_some() || crate::recordings::making() > 0 {
+            return;
+        }
+        let come = waiting.come(&self.places.videos);
+        if !come.is_empty()
+            && let Err(e) = self.render(self.card().as_deref(), Some(&come))
+        {
+            self.share.wrong(&e);
         }
     }
 
@@ -840,26 +901,8 @@ impl Hand {
             .map_err(|e| format!("The copy couldn't be saved: {e}"))
     }
 
-    /// The videos there are, the newest first.
     fn videos(&self) {
-        let mut v: Vec<Video> = Vec::new();
-        let all = std::fs::read_dir(&self.places.videos);
-        for e in all.into_iter().flatten().flatten() {
-            let file = e.file_name().to_string_lossy().into_owned();
-            let low = file.to_lowercase();
-            let Ok(m) = e.metadata() else { continue };
-            if m.is_file() && (low.ends_with(".mp4") || low.ends_with(".avi")) {
-                let at = m.modified().ok();
-                let at = at.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
-                v.push(Video {
-                    file,
-                    at: at.map_or(0, |d| d.as_secs()),
-                    size: m.len(),
-                });
-            }
-        }
-        v.sort_by_key(|v| std::cmp::Reverse(v.at));
-        self.share.lock().videos = v;
+        list_videos(&self.places.videos, &self.share);
     }
 
     /// A folder of the card's, its folders first, for the page.
@@ -938,7 +981,7 @@ fn hidden(m: &std::fs::Metadata) -> bool {
 /// was shown (a name it wasn't shown, another folder's or `..`, is left
 /// alone), with the recording it was made from (`<name>.rpcap`, and a
 /// half-received `.rpcap.part`) and that recording's game files
-/// (`rec-<date>-<time>.dem`, `.rpin`) when no video kept is made from it,
+/// (`rec-<date>-<time>.dem`, `.rpin`, `.rpop`) when no video kept is made from it,
 /// so Render now can't bring it back. `files` lists what is in `dir`.
 fn drop_list(dir: &Path, shown: &[Video], names: &[String], files: &[String]) -> Vec<PathBuf> {
     let gone: Vec<&Video> = shown.iter().filter(|v| names.contains(&v.file)).collect();
@@ -961,6 +1004,7 @@ fn drop_list(dir: &Path, shown: &[Video], names: &[String], files: &[String]) ->
             let id = format!("rec-{}-{time}", day.replace('-', ""));
             out.push(format!("{id}.dem"));
             out.push(format!("{id}.rpin"));
+            out.push(format!("{id}.rpop"));
         }
     }
     out.sort();
@@ -1021,6 +1065,7 @@ mod tests {
             file: f.into(),
             at: 0,
             size: 0,
+            lacks: String::new(),
         };
         let s = "Screen Recording 2026-12-12 145008";
         let t = "Screen Recording 2026-12-08 155835";
@@ -1034,6 +1079,7 @@ mod tests {
             format!("{s}.rpcap"),
             "rec-20261212-145008.dem".into(),
             "rec-20261212-145008.rpin".into(),
+            "rec-20261212-145008.rpop".into(),
             format!("{t}.mp4"),
             format!("{t}.rpcap"),
             format!("{t} with game.avi"),
@@ -1053,6 +1099,7 @@ mod tests {
             format!("{s}.rpcap"),
             "rec-20261212-145008.dem".into(),
             "rec-20261212-145008.rpin".into(),
+            "rec-20261212-145008.rpop".into(),
             format!("{t}.mp4"),
         ]
         .iter()

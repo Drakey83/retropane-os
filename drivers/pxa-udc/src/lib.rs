@@ -437,7 +437,7 @@ impl<B: RegisterBus + RegisterBus8> Udc<B> {
                 (found & reg::UDCCR_WRITABLE & !reg::UDE) | reg::EMCE,
             );
         }
-        let table: &[(usize, u32)] = if self.cdc.layout() == Layout::Mtp {
+        let table: &[(usize, u32)] = if self.cdc.layout().mtp() {
             &TABLE_MTP
         } else {
             &TABLE
@@ -850,7 +850,7 @@ impl<B: RegisterBus + RegisterBus8> Udc<B> {
 
     /// Whether an MTP event can be queued on the interrupt endpoint.
     pub fn mtp_event_can_write(&mut self) -> bool {
-        self.configured() && self.cdc.layout() == Layout::Mtp && self.in_room(SLOT_MTP_EVENT)
+        self.configured() && self.cdc.layout().mtp() && self.in_room(SLOT_MTP_EVENT)
     }
 
     /// Queues one MTP event (at most [`usb::EVENT_SIZE`] bytes).

@@ -559,6 +559,24 @@ fn the_running_peer_keeps_as_much_as_the_woken_one_last_used() {
     assert_eq!(s.schedule(t + 384), Some(ui));
 }
 
+/// A switch's time may be a little behind one given before it (the HAL's
+/// `switch_ticks`): that is no work done, not a whole wrap of it.
+#[test]
+fn a_time_a_little_behind_charges_nothing() {
+    let mut s = sched();
+    s.set_wake_slice(Some(SLICE));
+    let ui = s.create(2, NORMAL).unwrap();
+    let hog = s.create(2, NORMAL).unwrap();
+    let ev = s.create_event(false, false).unwrap();
+    assert_eq!(s.schedule(1_000), Some(ui));
+    assert_eq!(s.wait(ev, None), Ok(None));
+    assert_eq!(s.schedule(900), Some(hog));
+    s.set_event(ev).unwrap();
+    assert_eq!(s.schedule(1_000), Some(hog));
+    // (charged a wrap, the UI would wait the hog's whole quantum)
+    assert_eq!(s.next_deadline(), Some(1_000 + SLICE));
+}
+
 #[test]
 fn a_waker_that_used_a_whole_quantum_queues_at_the_back_as_in_ce() {
     let mut s = sched();

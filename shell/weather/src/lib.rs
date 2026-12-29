@@ -23,6 +23,7 @@
 #![cfg_attr(target_os = "none", feature(optimize_attribute))]
 
 pub mod alerts;
+pub mod dayhours;
 pub mod fcard;
 mod json;
 pub mod mapcard;
@@ -34,6 +35,10 @@ pub mod rprn;
 mod sample;
 pub mod settings;
 pub mod store;
+pub mod streetkeep;
+pub mod streetmap;
+pub mod streetnames;
+pub mod streets;
 pub mod tempest;
 pub mod tiles;
 pub use sample::sample;
@@ -268,8 +273,8 @@ const fn plain(c: u32) -> u32 {
     big as u32 + if small { 0x20 } else { 0 }
 }
 
-/// Whether the screens' fonts draw `c` (docs/design/accents.md: ASCII and
-/// Europe's Latin alphabets with their signs; the shell's
+/// Whether the screens' fonts draw `c` (docs/design/accents.md: ASCII,
+/// Europe's Latin alphabets with their signs, Greek and Cyrillic; the shell's
 /// `weather_keeps_what_the_fonts_draw` holds it to them): never a control byte, never
 /// a mark that turns the text round.
 const fn drawn(c: u32) -> bool {
@@ -280,6 +285,13 @@ const fn drawn(c: u32) -> bool {
         | 0x134..=0x148
         | 0x14A..=0x17E
         | 0x192
+        | 0x386
+        | 0x388..=0x38A
+        | 0x38C
+        | 0x38E..=0x3A1
+        | 0x3A3..=0x3CE
+        | 0x400..=0x45F
+        | 0x490..=0x491
         | 0x218..=0x21B
         | 0x1E80..=0x1E85
         | 0x1E9E

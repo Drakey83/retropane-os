@@ -243,7 +243,7 @@ pub fn measure(path: &Path) -> std::io::Result<Option<Level>> {
 fn is_song(name: &str) -> bool {
     let l = name.to_ascii_lowercase();
     [
-        ".mp3", ".flac", ".wav", ".m4a", ".aac", ".ogg", ".oga", ".opus",
+        ".mp3", ".flac", ".wav", ".m4a", ".aac", ".ogg", ".oga", ".opus", ".wma",
     ]
     .iter()
     .any(|e| l.ends_with(e))

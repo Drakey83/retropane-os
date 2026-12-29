@@ -144,11 +144,11 @@ pub enum ClockPolicy {
 pub const IRQ_MASTER: u32 = 1 << 15;
 /// The 2700G's system interrupt enable (write-only: never read).
 pub const MINTENABLE: usize = 0x018;
-/// `MINTENABLE` as Dell writes it: bit 15 the master, bit 2 routes the MBX
-/// core (version 24: 0x8004 and 0x800F edged GPIO85, 0x8001/2/8 and 0x000F
-/// didn't), bits 0, 1, 3 the display's.
-// inherited: iv-A7, Dell's ddi_2700g (bits 0, 1, 3 never needed by us)
-pub const MINTENABLE_DELL: u32 = 0x800F;
+/// `MINTENABLE` with the MBX core alone on the line: bit 15 the master, bit
+/// 2 the core (version 24 on the X51v: 0x8004 and Dell's 0x800F edged
+/// GPIO85, 0x8001/2/8 and 0x000F didn't). Dell lets the display's bits 0, 1
+/// and 3 in too, each a wake for nothing here.
+pub const MINTENABLE_MBX: u32 = 0x8004;
 
 /// Time and waiting, in microseconds (any wrapping clock).
 pub trait Clock {
@@ -2888,14 +2888,13 @@ impl Renderer {
     }
 
     /// `0x130` bit 15 (the MBX core's master enable) and `MINTENABLE`
-    /// as Dell writes it (`0x800F`: bit 15 the master, bit 2 the MBX core,
-    /// bits 0, 1, 3 the display's) when interrupts are on; bit 15 off when
+    /// ([`MINTENABLE_MBX`]) when interrupts are on; bit 15 off when
     /// not (render done still sets the status bit).
     fn write_irq_enables<B: RegisterBus>(&mut self, bus: &mut B) {
         let en = bus.read32(MBX + reg::ENABLE);
         if self.irq {
             bus.write32(MBX + reg::ENABLE, en | IRQ_MASTER | m3::RENDER_DONE);
-            bus.write32(MINTENABLE, MINTENABLE_DELL);
+            bus.write32(MINTENABLE, MINTENABLE_MBX);
         } else {
             bus.write32(MBX + reg::ENABLE, en & !IRQ_MASTER);
         }

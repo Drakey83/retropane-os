@@ -67,11 +67,19 @@ pub const RING_LEN: u32 = 11 * 4096;
 pub const I2S_FIFO: u32 = 0x4040_0080;
 /// The line the probe logs (the emulator check looks for it).
 pub const LOG_LINE: &[u8] = b"probe: the run log takes a game's line\n";
+/// What it logs of an old program's calls, in an OS built with old programs
+/// and in one without.
+pub const HOST_ONLY_LINE: &[u8] = b"probe: every old-program call refused but the first\n";
+/// See [`HOST_ONLY_LINE`].
+pub const NO_HOST_LINE: &[u8] = b"probe: every old-program call refused, the first too\n";
 /// How many seconds it stays open once its checks are done: the last byte.
 /// 0 as built; `emu-game --swap` writes its own in the copy it puts on the
 /// card, to change that card while the game runs (without it the game was
 /// over in 0.1 s, before the card moved: 2026-12-25).
 pub static HOLD: [u8; 8] = *b"HOLD-S:\0";
+/// [`HOLD`]'s bit for a game that stops answering (`emu-game --hang`, R482):
+/// it says its save is on the card, then spins with no system call.
+pub const HANG: u8 = 0x80;
 /// The line it logs as it begins to wait.
 pub const HOLD_LINE: &[u8] = b"probe: held open\n";
 /// The DMA channel the kernel grants it (`dma_map::SD`, the runner's card
@@ -168,6 +176,10 @@ pub const PROFILE_AT: usize = 0x30_0000;
 pub const PROFILE_LEN: usize = 64 * 1024;
 /// The second thread's count: a word at 3.5 MiB in the large region.
 pub const PUMPS_AT: usize = 0x38_0000;
+/// The word that stops the second thread too ([`HANG`]).
+pub const HANG_AT: usize = PUMPS_AT + 4;
+/// What it is then.
+pub const HANG_WORD: u32 = 0x4841_4E47;
 /// The timer profile's rate (Hz).
 pub const PROFILE_HZ: u32 = 2_000;
 /// Refusals expected.
@@ -197,10 +209,10 @@ mod game {
     use rp_hal_api::RegisterBus;
     use rp_hal_user::{
         BOARD_LARGE_WORD, CLOCK_GAME, CLOCK_GPU_MOVING, CLOCK_QUIET, DMA_RING_BASE, DMA_RING_START,
-        DMA_RING_STOP, Device, DmaDesc, ICACHE_LOCK_MOST, LARGE_SECTIONS, LOG_MOST, Large,
-        PROFILE_DRAIN, PROFILE_EVENT, PROFILE_STOP, PROFILE_TIMER, Window, board_word, cache,
-        clock, dma, dma_chain, dma_ctl, grants, icache, is_err, large_cache, log, log_at,
-        media_roundtrip, profile, report, sleep, thread,
+        DMA_RING_STOP, Device, DmaDesc, FAULT_READ, ICACHE_LOCK_MOST, LARGE_SECTIONS, LOG_MOST,
+        Large, PROFILE_DRAIN, PROFILE_EVENT, PROFILE_STOP, PROFILE_TIMER, PROGRAM_FAULTS,
+        PROGRAM_TIME, Window, board_word, cache, clock, dma, dma_chain, dma_ctl, grants, icache,
+        is_err, large_cache, log, log_at, media_roundtrip, profile, program, report, sleep, thread,
     };
 
     /// The second thread: the screen pump's stand-in, a 1 ms sleep and a
@@ -214,6 +226,8 @@ mod game {
             if sleep(PUMP_TICKS) == 0 {
                 big.write(PUMPS_AT, big.read(PUMPS_AT) + 1);
             }
+            // (the whole game stops answering: `HANG`)
+            while big.read(HANG_AT) == HANG_WORD {}
         }
     }
 
@@ -257,6 +271,7 @@ mod game {
 
         // 1b. The second thread, running from here to the end.
         big.write(PUMPS_AT, 0);
+        big.write(HANG_AT, 0);
         if thread(pump, 0) != 0 {
             fail |= FAIL_THREAD;
         }
@@ -571,6 +586,27 @@ mod game {
             )));
             if refused_o4c != REFUSALS_O4C {
                 fail |= FAIL_REFUSALS;
+            }
+            // And what only an old program's host may ask (ADR-0043): its
+            // threads, files, space and faults. The OS built without old
+            // programs refuses the first call too, the one that makes a
+            // process their host (0 asked: nobody).
+            let own = big.addr(0);
+            if (FAULT_READ..=PROGRAM_TIME).any(|op| program(op, own, 4096)) {
+                fail |= FAIL_REFUSALS;
+            }
+            log(if program(PROGRAM_FAULTS, 0, 4096) {
+                HOST_ONLY_LINE
+            } else {
+                NO_HOST_LINE
+            });
+
+            // It stops answering, a picture on the screen (R482).
+            if core::hint::black_box(&HOLD)[7] == HANG {
+                rp_hal_user::saved(true);
+                log(HOLD_LINE);
+                big.write(HANG_AT, HANG_WORD);
+                while big.read(HANG_AT) == HANG_WORD {}
             }
 
             // 16. The 2700G left as a game leaves it (os-build.md O4c-7): every

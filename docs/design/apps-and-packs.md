@@ -109,21 +109,18 @@ also signed and checked on the device before install, so even the host
 isn't trusted. Open: how updates are offered.
 
 **Downloads are for everyone, and nobody reaches the server (2026-10-16, the words
-found again 2026-12-25).** The idea began there. Hosting means layers
-between the server and the public,
-never downloads straight from it.
-2026-12-25. **The public side is GitHub, the pick** (2026-12-25): the server keeps
-the master copies, signed copies go out to a public page on GitHub that holds
-only finished packs, and nothing from the internet reaches in to the server. The
-Axim's store lists and downloads from there and checks the signature before
-installing, so the host is never trusted and can change later. Only what we may
-share goes there, never game files. Open: the account (it shows in public), and
-whether the X51v can download from GitHub itself. Nothing is created or
-published until the user says. Only the user adds to the store (2026-12-25):
-one publisher, one signing key. Icon packs other people make go through the
-user (the same day). A user's own icon pack on their own card (R156) is outside
-the store and stays. The full-screen store app (R1137) is the front of this
-same pack, not a new idea.
+found again 2026-12-25).** The idea began there. On hosting And 2026-12-25. **The
+public side is GitHub, the pick** (2026-12-25): the server keeps the master
+copies, signed copies go out to a public page on GitHub that holds only finished
+packs, and nothing from the internet reaches in to the server. The Axim's store
+lists and downloads from there and checks the signature before installing, so the
+host is never trusted and can change later. Only what we may share goes there,
+never game files. Open: the account (it shows in public), and whether the X51v can
+download from GitHub itself. Nothing is created or published until the user says.
+Only the user adds to the store (2026-12-25): one publisher, one signing key. Icon
+packs other people make go through the user (the same day). A user's own icon pack
+on their own card (R156) is outside the store and stays. The full-screen store app
+(R1137) is the front of this same pack, not a new idea.
 
 ## 6. Game ports built for RetroPane's GPU driver
 
@@ -619,9 +616,10 @@ stand-in for that server. Three ways for the X51v to use it, smallest first:
 | B. WireGuard to a gateway | The device is a plain WireGuard peer of a home machine that is also on the tailnet and passes traffic through | Small code (the WireGuard pieces are well specified), no Tailscale account logic on the device | The device is not a tailnet member: no per-device rules, names or revoking from the Tailscale console; keys are set by hand |
 | C. A real tailnet node | RetroPane's own client in Rust: registers with the control service, keeps the device map, talks through Tailscale's relay servers over HTTPS (no router tricks needed), and carries WireGuard inside | The proper answer: the device appears in your tailnet, gets a name, can be limited by access rules and revoked from the console | The most work: the control protocol, the relay protocol, WireGuard and a TCP/IP stack; Tailscale's terms for third-party clients to be checked first, with Headscale as the fallback |
 
-**Decided (2026-10-17): A until C exists.** A gateway at home (way
-A) is how the device reaches the library away from home until
-RetroPane's own tailnet client (way C) is built; B is not planned.
+**Decided (2026-10-17): A until C exists.** A gateway at home (way A) is how
+the device reaches the library away from home until RetroPane's own tailnet
+client (way C) is built; B is not planned. Where both stand, and the four
+picks of 2026-12-25: [tailscale.md](tailscale.md).
 
 **Recommendation: C, built as an operating-system service** (approval: a
 service), so every app benefits, not only the media ones: media servers, NAS
@@ -633,14 +631,13 @@ slow. It ships as a pack (§5, §7b), loaded when a connection is wanted, not
 always on, to save battery and RAM. Sizes (the crypto is a few tens of KB,
 the netmap is read as a stream) are to be measured, not guessed.
 
-**Terms check (2026-10-17, reading Tailscale's customer terms; not legal advice):**
-nothing in them mentions third-party clients, for or against. They forbid reverse
-engineering or copying "the Services" and commercially exploiting them; the
-client's source is open (so writing our own client from it is allowed by its
-licence), but whether an unofficial client may use Tailscale's hosted service is
-**not stated**. So before stage T2 the user (or a note from the project) asks
-Tailscale, and Headscale is the fallback that needs no one's permission. Stage T1
-(a gateway) uses the official client on a home machine and has no such question.
+**Terms check (2026-10-17, reading Tailscale's customer terms; not legal advice):** nothing in them mentions
+third-party clients, for or against. They forbid reverse engineering or copying "the Services" and commercially
+exploiting them; the client's source is open (so writing our own client from it is allowed by its licence), but
+whether an unofficial client may use Tailscale's hosted service is **not stated**. So before stage T2 the user (or a
+note from the project) asks Tailscale, and Headscale is the fallback that needs no one's permission. (**Changed
+2026-12-25:** Tailscale is not asked, approval; [tailscale.md](tailscale.md).) Stage T1 (a gateway) uses the
+official client on a home machine and has no such question.
 
 **A free tailnet for the project (2026-10-17, from Tailscale's own pages as summarised
 by a search overview; to be confirmed on tailscale.com before applying):** Tailscale
@@ -680,8 +677,9 @@ additions:
 - **Terms (searched 2026-12-25, search summaries, not the full text; not legal
   advice):** the client code is BSD; the terms define "Integrations", software
   that embeds Tailscale's functions, so embedding is foreseen; no rule for or
-  against a third-party client was found. Tailscale is asked before release, and
-  its name and logo are not used as ours. Headscale is the fallback.
+  against a third-party client was found. Tailscale is not asked (2026-12-25);
+  its name and logo are not used as ours. If its servers refuse our client,
+  the X51v goes through LegacySync's node on the PC.
 
 **Security rules specific to this** ([security.md](../security.md)):
 the device's key lives in the encrypted store; the auth key is tagged so the

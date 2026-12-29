@@ -57,6 +57,7 @@ static LOOK: Look = Look {
     key: &ART,
     key_down: &ART,
     on: &ART,
+    blank: &ART,
 };
 
 type Pim = core::cell::RefCell<Option<rp_pim::store::Store<'static>>>;
@@ -83,6 +84,7 @@ fn ctx_full(
         pim,
         ms,
         levels: None,
+        motion: rp_app::system::Motion::Full,
     }
 }
 
@@ -100,6 +102,14 @@ fn on(page: u8) -> Box<Pages> {
     let mut p = Box::new(Pages::opened(System::DEFAULT, rp_app::INTENT_PAGE + page));
     // The black-glass art not on this test's card (its own test reads it).
     p.lib.m.art = [Thumb::Failed; super::ART.len()];
+    draw(&mut p);
+    p
+}
+
+/// The Games card with Half-Life played, so it is the large one.
+fn played() -> Box<Pages> {
+    let mut p = on(GAMES);
+    p.shelf.played_at(0, 19_722 * 1440);
     draw(&mut p);
     p
 }
@@ -242,7 +252,7 @@ fn an_opening_names_its_page_and_anything_else_is_games() {
     }
     assert_eq!(Pages::opened(System::DEFAULT, 0).page(), GAMES);
     assert_eq!(
-        Pages::opened(System::DEFAULT, rp_app::INTENT_PAGE + 9).page(),
+        Pages::opened(System::DEFAULT, rp_app::INTENT_EMPTY + 11).page(),
         GAMES
     );
 }
@@ -259,6 +269,29 @@ fn the_softkeys_name_the_pages_beside_and_turn_to_them_today_past_the_ends() {
     let mut p = on(SYSTEM);
     assert_eq!(p.softkeys(), ("Agenda", "Today"));
     assert_eq!(key(&mut p, Key::SoftRight), Reply::Close);
+}
+
+/// R1146: the cards in the user's own order: the softkeys name the cards
+/// beside, turn to them, and the dots open the card in their place.
+#[test]
+fn the_pages_turn_in_the_user_s_own_order() {
+    use rp_app::system::RingOrder;
+    let mut p = on(MUSIC);
+    // Today, Music, System, Games, Applications, Videos, Pictures, Agenda.
+    let sys = System {
+        ring: RingOrder::of_cards(&[0, 3, 7, 1, 2, 4, 5, 6]).unwrap(),
+        ..System::DEFAULT
+    };
+    p.system(&sys);
+    assert_eq!(p.softkeys(), ("Today", "System"));
+    assert_eq!(p.key(Key::SoftRight), Reply::Redraw);
+    assert_eq!(p.page(), SYSTEM);
+    assert_eq!(p.softkeys(), ("Music", "Games"));
+    assert_eq!(p.key(Key::SoftRight), Reply::Redraw);
+    assert_eq!(p.page(), GAMES);
+    p.go(AGENDA);
+    assert_eq!(p.softkeys(), ("Pictures", "Today"));
+    assert_eq!(p.key(Key::SoftRight), Reply::Close);
 }
 
 /// R701 (kit os-0018: a swipe on a page): a swipe lifts the carousel
@@ -288,7 +321,8 @@ fn a_swipe_lifts_the_carousel_on_the_page_beside_and_a_short_one_does_nothing() 
     );
     let mut p = on(SYSTEM);
     assert_eq!(
-        swipe_at(&mut p, 400, 200, 450),
+        // (clear of the volume, which a drag along sets)
+        swipe_at(&mut p, 400, 200, 330),
         Reply::Open(Place::Ring(0)),
         "Today is right of System"
     );
@@ -363,18 +397,20 @@ fn every_page_s_every_target_is_reached_by_the_d_pad() {
 
 #[test]
 fn the_d_pad_past_a_side_turns_straight_to_the_card_beside() {
-    let mut p = on(GAMES);
+    let mut p = played();
     assert_eq!(key(&mut p, Key::Down), Reply::Redraw);
     assert_eq!(p.focus(), Some(Hit::Play));
     // Nothing right of Play: straight to the card on the right (R730,
     // 2026-12-11; the stylus's swipe keeps the carousel, R701).
-    assert_eq!(key(&mut p, Key::Right), Reply::Redraw);
-    assert_eq!(p.page(), APPLICATIONS);
+    assert_eq!(
+        key(&mut p, Key::Right),
+        Reply::Open(Place::Turn(APPLICATIONS + 1))
+    );
     // Past the first card's left: Today.
-    let mut p = on(GAMES);
+    let mut p = played();
     assert_eq!(key(&mut p, Key::Down), Reply::Redraw);
-    assert_eq!(key(&mut p, Key::Left), Reply::Close);
-    let mut p = on(GAMES);
+    assert_eq!(key(&mut p, Key::Left), Reply::Open(Place::Turn(0)));
+    let mut p = played();
     // The softkeys still turn straight to the page they name.
     assert_eq!(key(&mut p, Key::SoftRight), Reply::Redraw);
     assert_eq!(p.page(), APPLICATIONS);
@@ -382,15 +418,11 @@ fn the_d_pad_past_a_side_turns_straight_to_the_card_beside() {
 
 #[test]
 fn play_starts_the_game_and_its_tile_too() {
-    let mut p = on(GAMES);
+    let mut p = played();
     key(&mut p, Key::Down);
     assert_eq!(key(&mut p, Key::Enter), Reply::Open(Place::Game(0)));
     let mut p = on(GAMES);
     assert_eq!(tap_on(&mut p, Hit::Game(0)), Reply::Open(Place::Game(0)));
-    assert!(matches!(
-        tap_on(&mut p, Hit::AddGame),
-        Reply::Open(Place::NotYet(_))
-    ));
 }
 
 #[test]
@@ -417,6 +449,16 @@ fn every_program_opens_where_it_says() {
     }
 }
 
+/// R940: LegacySync is on Applications with its own icon.
+#[test]
+fn legacysync_is_on_applications() {
+    let k = PROGRAMS.iter().position(|p| p.1 == b"LegacySync").unwrap();
+    assert_eq!(PROGRAMS[k].0, I_LEGACYSYNC);
+    let mut p = on(APPLICATIONS);
+    let to = Place::App(rp_app::system::LEGACYSYNC);
+    assert_eq!(tap_on(&mut p, Hit::Program(k as u8)), Reply::Open(to));
+}
+
 /// R809 (2026-12-15): the programs ran 52 px off the bottom.
 #[test]
 fn every_program_fits_the_applications_page_whole() {
@@ -434,20 +476,30 @@ fn every_program_fits_the_applications_page_whole() {
 
 #[test]
 fn a_page_taller_than_its_window_scrolls_by_d_pad_and_pen() {
-    let page = (0..PAGES.len() as u8)
-        .find(|&k| on(k).s.tall > VIEW.h)
-        .expect("a page that scrolls");
-    let mut p = on(page);
+    // (every page fits since R682: twenty games shown are seven rows)
+    let many = || {
+        let mut p = on(GAMES);
+        p.with_games(&["A game"; 20], &[0; 20]);
+        tap_on(&mut p, Hit::AllGames);
+        land(&mut p);
+        assert!(p.s.tall > p.s.view.h);
+        p
+    };
+    let mut p = many();
     for _ in 0..12 {
         key(&mut p, Key::Down);
     }
     assert!(p.s.list.offset() > 0);
     // The pen drags the page 1:1.
-    let mut p = on(page);
+    let mut p = many();
     p.event(Event::PenDown { x: 240, y: 500 }, &ctx(0));
     p.event(Event::PenMove { x: 240, y: 440 }, &ctx(30));
     p.event(Event::PenMove { x: 240, y: 400 }, &ctx(60));
     assert!(p.s.list.offset() > 0);
+    // Let go moving, it goes on at the screen's rate, not every 30 ms.
+    assert!(!p.quick(), "still under the finger");
+    p.event(Event::PenUp { x: 240, y: 400 }, &ctx(65));
+    assert!(p.s.list.moving() && p.quick());
 }
 
 #[test]
@@ -515,7 +567,7 @@ fn the_icons_come_from_the_card_s_48s_first_then_the_page_s_files() {
     }
     let f = draw_in(&mut p, &cx);
     let t = texts(&f);
-    assert!(t.contains(&b"Playing".to_vec()) && t.contains(&b"Pause".to_vec()));
+    assert!(t.contains(&b"Playing".to_vec()) && t.contains(&b"PAUSE".to_vec()));
     assert!(t.contains(&b"Violator.mp3".to_vec()));
     // Pause; Back and Next are the OS's queue's words (R756): the queue
     // knows the order (the app's list, shuffled or not, repeat as set) and
@@ -541,7 +593,7 @@ fn the_icons_come_from_the_card_s_48s_first_then_the_page_s_files() {
         t.iter().any(|l| l.starts_with(b"Couldn't play: the card")),
         "{t:?}"
     );
-    assert!(t.contains(&b"Play".to_vec()), "{t:?}");
+    assert!(t.contains(&b"PLAY".to_vec()), "{t:?}");
 }
 
 /// The Music page with its list read and song `n` playing.
@@ -911,12 +963,12 @@ fn the_cards_covers_come_while_a_song_plays() {
 fn a_card_that_cant_be_read_says_so_and_is_not_asked_again() {
     let cx = ctx_full(0, Some(pics()), None);
     let mut p = on(VIDEOS);
-    p.card_ask();
+    assert_eq!(p.card_ask().unwrap().arg.get(), b"vid");
     p.net_answer(false, b"no card", &cx);
-    let a = p.card_ask().unwrap();
-    assert_eq!(a.arg.get(), b"vid");
-    p.net_answer(false, b"no card", &cx);
-    assert!(p.card_ask().is_none());
+    while let Some(a) = p.card_ask() {
+        assert_ne!(a.what, b"CARDFILES");
+        p.net_answer(false, b"no card", &cx);
+    }
     let f = draw_in(&mut p, &cx);
     assert!(texts(&f).contains(&b"The card can't be read".to_vec()));
 }
@@ -924,7 +976,7 @@ fn a_card_that_cant_be_read_says_so_and_is_not_asked_again() {
 #[test]
 fn a_picture_chosen_becomes_the_wallpaper() {
     let mut p = on(PICTURES);
-    p.lib.take_list(2, b"0|a.jpg\n1|b.jpg\n2|c.jpg\n");
+    p.lib.take_list(1, b"0|a.jpg\n1|b.jpg\n2|c.jpg\n");
     draw(&mut p);
     assert_eq!(
         tap_on(&mut p, Hit::MakeWallpaper),
@@ -937,7 +989,7 @@ fn a_picture_chosen_becomes_the_wallpaper() {
     assert_eq!(p.change(), Some(Change::OwnWallpaper(2)));
     // By the D-pad: a picture, Enter, up to the key, Enter.
     let mut p = on(PICTURES);
-    p.lib.take_list(2, b"0|a.jpg\n1|b.jpg\n");
+    p.lib.take_list(1, b"0|a.jpg\n1|b.jpg\n");
     draw(&mut p);
     key(&mut p, Key::Down);
     key(&mut p, Key::Down);
@@ -956,7 +1008,7 @@ fn a_picture_chosen_becomes_the_wallpaper() {
 fn a_chosen_picture_becomes_the_playing_album_s_cover() {
     let cx = ctx_full(0, Some(pics()), None);
     let mut p = on(PICTURES);
-    p.lib.take_list(2, b"0|a.jpg\n1|b.jpg\n");
+    p.lib.take_list(1, b"0|a.jpg\n1|b.jpg\n");
     tap_on(&mut p, Hit::Picture(1));
     draw_in(&mut p, &cx);
     assert!(p.spot(Hit::MakeCover).is_none(), "nothing plays: no key");
@@ -984,15 +1036,65 @@ fn the_pictures_are_read_a_piece_at_a_time_into_thumbnails() {
     let cx = ctx_full(0, Some(pics()), None);
     let mut p = on(PICTURES);
     p.lib.icons_got = Got::Yes;
-    p.lib.take_list(2, b"0|a.jpg\n");
+    p.lib.take_list(1, b"0|a.jpg\n1|b.jpg\n");
+    // One seen before is on the card, finished (ADR-0044): one question.
     let a = p.card_ask().unwrap();
-    assert_eq!((a.what, a.arg.get()), (&b"CARDFILE"[..], &b"0 pic 0"[..]));
+    assert_eq!((a.what, a.arg.get()), (&b"CARDART"[..], &b"96 p0"[..]));
+    p.net_answer(true, &vec![0x5A; 96 * 96 * 2], &cx);
+    assert!(matches!(p.lib.thumbs[0], Thumb::Made(t) if (t.w, t.h) == (48, 96)));
+    // A new one: its key comes, then its file is read.
+    let a = p.card_ask().unwrap();
+    assert_eq!((a.what, a.arg.get()), (&b"CARDART"[..], &b"96 p1"[..]));
+    p.net_answer(true, &7u64.to_le_bytes(), &cx);
+    let a = p.card_ask().unwrap();
+    assert_eq!((a.what, a.arg.get()), (&b"CARDFILE"[..], &b"1 pic 0"[..]));
     // Not a JPEG: that picture fails and is not asked again.
     let mut body = 8u32.to_le_bytes().to_vec();
     body.extend_from_slice(b"notjpeg!");
     p.net_answer(true, &body, &cx);
     assert!(p.card_ask().is_none());
-    assert_eq!(p.lib.thumbs[0], Thumb::Failed);
+    assert_eq!(p.lib.thumbs[1], Thumb::Failed);
+}
+
+/// Finding 37: a photo's thumbnail once made is kept, by the photo's key.
+#[test]
+fn a_photo_s_thumbnail_is_made_once_and_kept() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = on(PICTURES);
+    p.lib.icons_got = Got::Yes;
+    p.lib.take_list(1, b"0|a.jpg\n");
+    let mut jpeg = vec![0u8; 64 * 1024];
+    let n = rp_pim::jpeg_out::encode_side(
+        96,
+        &|x, y| (x as u8 * 2, y as u8 * 2, 90),
+        80,
+        &mut jpeg[..],
+    )
+    .unwrap();
+    let mut asked = vec![];
+    while let Some(a) = p.card_ask() {
+        assert!(asked.len() < 200, "never ends");
+        let words = std::string::String::from_utf8(a.arg.get().to_vec()).unwrap();
+        match a.what {
+            b"CARDART" => p.net_answer(true, &0xBEEFu64.to_le_bytes(), &cx),
+            b"CARDFILE" => {
+                let at: usize = words.rsplit(' ').next().unwrap().parse().unwrap();
+                let mut body = (n as u32).to_le_bytes().to_vec();
+                body.extend_from_slice(&jpeg[at..n.min(at + 4096)]);
+                p.net_answer(true, &body, &cx)
+            }
+            _ => p.net_answer(true, b"", &cx),
+        };
+        asked.push((
+            std::string::String::from_utf8(a.what.to_vec()).unwrap(),
+            words,
+        ));
+    }
+    assert!(matches!(p.lib.thumbs[0], Thumb::Made(_)), "{asked:?}");
+    assert_eq!(
+        asked.last().map(|a| (&a.0[..], &a.1[..])),
+        Some(("CARDARTPUT", "96 x000000000000beef"))
+    );
 }
 
 #[test]
@@ -1068,45 +1170,967 @@ fn the_agenda_without_a_store_says_it_is_coming() {
     assert!(texts(&f).contains(&b"Calendar loading".to_vec()));
 }
 
+/// R682 (System A): every dial and key opens where it changes, by the
+/// stylus and by the D-pad.
 #[test]
-fn system_keeps_its_status_keys_and_one_key_into_settings() {
-    // One Settings (the pick A for R586, 2026-12-07): the look, motion,
-    // glass and desktop live in Settings' home; System keeps its status
-    // keys and All settings.
-    let mut p = on(SYSTEM);
-    assert_eq!(tap_on(&mut p, Hit::Status(0)), Reply::Open(Place::App(5)));
-    let mut p = on(SYSTEM);
-    assert_eq!(tap_on(&mut p, Hit::Settings), Reply::Open(Place::App(5)));
-    // Wi-Fi and Bluetooth open Wireless (its Bluetooth page for the
-    // second); the SCREEN rows open Settings, where they change.
-    let mut p = on(SYSTEM);
-    assert_eq!(
-        tap_on(&mut p, Hit::Status(1)),
-        Reply::Open(Place::App(rp_app::system::WIRELESS))
-    );
-    let mut p = on(SYSTEM);
-    assert_eq!(
-        tap_on(&mut p, Hit::Status(2)),
-        Reply::Open(Place::Bluetooth)
-    );
-    for k in 0..3 {
-        let mut p = on(SYSTEM);
-        assert_eq!(tap_on(&mut p, Hit::Screen(k)), Reply::Open(Place::App(5)));
+fn every_part_of_system_opens_its_place_by_pen_and_d_pad() {
+    use rp_app::system::WIRELESS;
+    let settings = Reply::Open(Place::App(5));
+    for (h, to) in [
+        (Hit::Status(0), settings),
+        (Hit::Status(1), Reply::Open(Place::App(WIRELESS))),
+        (Hit::Status(2), Reply::Open(Place::Bluetooth)),
+        (Hit::Status(3), settings),
+        (Hit::Status(4), settings),
+        (Hit::Screen(0), settings),
+        (Hit::Screen(1), settings),
+        (Hit::Screen(2), settings),
+    ] {
+        assert_eq!(tap_on(&mut on(SYSTEM), h), to, "{h:?}");
+        // the D-pad: down, then along the row it is in
+        let reached = (0..5).any(|downs| {
+            (0..4).any(|rights| {
+                let mut p = on(SYSTEM);
+                for _ in 0..downs {
+                    key(&mut p, Key::Down);
+                }
+                for _ in 0..rights {
+                    if matches!(p.s.fsel, Some(Hit::Music(_))) {
+                        return false;
+                    }
+                    key(&mut p, Key::Right);
+                }
+                p.page() == SYSTEM
+                    && p.s.fsel == Some(h)
+                    && p.event(Event::Key(Key::Enter), &ctx(0)) == to
+            })
+        });
+        assert!(reached, "{h:?} by the D-pad");
     }
-    // By the D-pad too: Down from the status keys, Enter.
+}
+
+/// R682: the dials say what the OS answers, the card counted a piece a
+/// question until it is whole; no card in says so; asked again only once
+/// ten minutes have passed.
+#[test]
+fn system_s_dials_say_the_memory_and_the_card() {
+    let cx = ctx(0);
     let mut p = on(SYSTEM);
-    for _ in 0..12 {
-        p.event(Event::Key(Key::Down), &ctx(0));
-        draw(&mut p);
-        if p.s.fsel == Some(Hit::Settings) {
-            break;
+    let answer = |size: u64, free: u64, whole: bool| {
+        let mut b = std::vec::Vec::new();
+        b.extend(size.to_le_bytes());
+        b.extend(free.to_le_bytes());
+        b.push(u8::from(whole));
+        b.extend((33u32 << 20).to_le_bytes());
+        b.extend((64u32 << 20).to_le_bytes());
+        b
+    };
+    let ask = |p: &mut Pages, body: &[u8]| -> std::vec::Vec<u8> {
+        for _ in 0..8 {
+            let Some(a) = p.card_ask() else { break };
+            if a.what == b"CARDSPACE" {
+                p.net_answer(true, body, &cx);
+                return a.arg.get().to_vec();
+            }
+            p.net_answer(false, b"", &cx);
+        }
+        std::vec::Vec::new()
+    };
+    let gb = |t: u64| (t << 30) / 10;
+    assert!(texts(&draw(&mut p)).contains(&b"Reading".to_vec()));
+    assert_eq!(ask(&mut p, &answer(gb(316), 0, false)), b"0");
+    let t = texts(&draw(&mut p));
+    assert!(t.contains(&b"33 MB free".to_vec()), "{t:?}");
+    assert!(t.contains(&b"48%".to_vec()), "{t:?}");
+    assert!(t.contains(&b"Counting".to_vec()), "{t:?}");
+    assert_eq!(ask(&mut p, &answer(gb(316), gb(120) + 1, true)), b"1");
+    let t = texts(&draw(&mut p));
+    assert!(t.contains(&b"12.0 GB free".to_vec()), "{t:?}");
+    assert!(t.contains(&b"62%".to_vec()), "{t:?}");
+    assert!(ask(&mut p, b"").is_empty(), "asked once");
+    let mut p = on(SYSTEM);
+    ask(&mut p, &answer(0, 0, true));
+    let t = texts(&draw(&mut p));
+    assert!(t.contains(&b"No card in".to_vec()), "{t:?}");
+}
+
+/// R682: every dial has its arc once the page is at rest, whether what it
+/// shows was known at first or came later. A step comes only where the
+/// page asked for one, as the shell gives them: a new charge asked for
+/// none, and the battery's arc was missing in its picture (2026-12-26).
+#[test]
+fn system_s_dials_have_their_arcs_when_a_share_comes_later() {
+    let store = pics();
+    let mut p = on(SYSTEM);
+    let mut ms = 1_000;
+    for shares in [[0u8, 0, 0], [0, 48, 62], [82, 48, 62], [81, 48, 62]] {
+        let [b, m, c] = shares.map(u64::from);
+        let was = p.space.replace(Space {
+            card: (100 << 20, (100 - c) << 20),
+            whole: true,
+            free: ((100 - m as u32) << 20, 100 << 20),
+        });
+        let mut sys = p.sys;
+        sys.charge = Some((b as u8, false));
+        // (the card's figures come as an answer, which asks for its steps)
+        let news = was != p.space;
+        let mut r = p.system(&sys);
+        if news {
+            r = Reply::Animate;
+        }
+        let mut covers = Vec::new();
+        for _ in 0..80 {
+            ms += 30;
+            let cx = ctx_full(ms, Some(store), None);
+            if matches!(r, Reply::Animate | Reply::Wait) {
+                r = p.event(Event::Tick, &cx);
+            }
+            let mut f = Frame::new();
+            p.draw(&mut f, &cx);
+            covers = f
+                .cmds()
+                .filter_map(|c| match *c {
+                    rp_app::Cmd::Cover { x, pic, .. } => {
+                        let on = store.read(pic, |px| px.iter().any(|&w| w != 0));
+                        Some((x, on))
+                    }
+                    _ => None,
+                })
+                .collect();
+        }
+        assert_eq!(covers.len(), 6, "{shares:?}: {covers:?}");
+        for (k, pair) in covers.chunks(2).enumerate() {
+            assert_eq!(pair[0].1, Some(shares[k] > 0), "{shares:?}: {covers:?}");
         }
     }
-    assert_eq!(p.s.fsel, Some(Hit::Settings));
-    assert_eq!(
-        p.event(Event::Key(Key::Enter), &ctx(0)),
-        Reply::Open(Place::App(5))
+}
+
+/// System's gauges are up with every slot another program's, as the X51v
+/// asks: by the pages' own owner, which nothing is lent to (kit 22 showed
+/// the numbers alone, every time), the app just left and a film's spared.
+/// Left, the page keeps them until another picture of the pages' finds no
+/// slot. With no slot at all it says so, and they come once there is one.
+#[test]
+fn system_s_gauges_are_up_with_the_pictures_memory_full() {
+    let me = 16 + rp_app::system::PAGES;
+    let gauges = |p: &mut Pages, store: &'static Pics<'static>, from: u32| {
+        let mut n = 0;
+        for k in 0..60 {
+            let cx = ctx_full(from + 30 * k, Some(store), None);
+            p.event(Event::Tick, &cx);
+            let mut f = Frame::new();
+            p.draw(&mut f, &cx);
+            n = f
+                .cmds()
+                .filter(|c| matches!(c, rp_app::Cmd::Pic { pic, .. } if pic.h == 132))
+                .count();
+        }
+        n
+    };
+    // (a film's pictures, and the app's just left; then the shell's side,
+    // which gives none up)
+    for (other, up) in [(16 + rp_app::system::VIDEOS, 6), (1, 0)] {
+        let store = pics();
+        store.set_owner(other);
+        while store.alloc(1, 1).is_some() {}
+        store.spare(1 << other);
+        store.set_owner(me);
+        let mut p = on(SYSTEM);
+        let mut said = [0u8; 96];
+        p.log(&mut said);
+        assert_eq!(gauges(&mut p, store, 1_000), up);
+        let n = p.log(&mut said);
+        assert_eq!(said[..n].starts_with(b"no picture slot"), up == 0);
+        if up == 0 {
+            store.free_owned(other);
+            assert_eq!(gauges(&mut p, store, 9_000), 6, "once there is room");
+        }
+        assert!(store.owned(me) > 0);
+        p.event(
+            Event::Key(Key::SoftLeft),
+            &ctx_full(20_000, Some(store), None),
+        );
+        assert_ne!(p.page(), SYSTEM);
+        p.draw(&mut Frame::new(), &ctx_full(20_100, Some(store), None));
+        assert!(store.owned(me) > 0, "kept");
+        while store.alloc(1, 1).is_some() {}
+        let had = store.owned(me);
+        for ms in [20_200, 20_300] {
+            let cx = ctx_full(ms, Some(store), None);
+            p.draw(&mut Frame::new(), &cx);
+            p.event(Event::Tick, &cx);
+        }
+        assert!(store.owned(me) < had, "given up for a picture shown");
+    }
+}
+
+/// Finding 50: the gauges are painted while a page beside System's is shown,
+/// so its first frame has them whole; away and back, nothing is painted.
+#[test]
+fn system_s_gauges_are_whole_in_the_first_frame() {
+    let store = pics();
+    store.set_owner(16 + rp_app::system::PAGES);
+    let mut p = on(SYSTEM - 1);
+    let sys = p.sys;
+    p.system(&rp_app::system::System {
+        charge: Some((64, false)),
+        ..sys
+    });
+    p.space = Some(Space {
+        card: (100 << 20, 38 << 20),
+        whole: true,
+        free: (52 << 20, 100 << 20),
+    });
+    let mut ms = 1_000;
+    let mut frame = |p: &mut Pages, tick: bool| {
+        ms += 30;
+        let cx = ctx_full(ms, Some(store), None);
+        if tick {
+            p.event(Event::Tick, &cx);
+        }
+        let mut f = Frame::new();
+        p.draw(&mut f, &cx);
+        f.cmds()
+            .filter_map(|c| match *c {
+                rp_app::Cmd::Pic { pic, .. } if pic.h == 132 => Some(pic),
+                rp_app::Cmd::Cover { pic, .. } => Some(pic),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    for _ in 0..40 {
+        frame(&mut p, true);
+    }
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        p.event(Event::Key(Key::SoftRight), &ctx(0));
+        assert_eq!(p.page(), SYSTEM);
+        let now = frame(&mut p, false);
+        assert_eq!(now.len(), 12, "two for a face, an arc and its shine");
+        if !seen.is_empty() {
+            assert_eq!(now, seen, "the same pictures");
+        }
+        seen = now;
+        p.event(Event::Key(Key::SoftLeft), &ctx(0));
+        assert_ne!(p.page(), SYSTEM);
+        for _ in 0..20 {
+            frame(&mut p, true);
+        }
+    }
+}
+
+/// The Games card with ten games, played in another order than theirs.
+fn ten() -> Box<Pages> {
+    const TEN: [&str; 10] = [
+        "Half-Life",
+        "Quake III",
+        "DOOM",
+        "Enigmo",
+        "Tony Hawk 2",
+        "Heretic",
+        "Virtual Pool",
+        "Quake",
+        "DOOM II",
+        "Call of Duty 2",
+    ];
+    let mut p = on(GAMES);
+    let today = 19_723 * 1440;
+    p.with_games(&TEN, &[today - 1440, today + 60, 0, 5, 4, 3, 2, 1, 0, 0]);
+    draw(&mut p);
+    p
+}
+
+/// The ticks until nothing moves, a frame drawn each; how many.
+fn land(p: &mut Pages) -> u32 {
+    let mut n = 0;
+    while p.shelf.moves() {
+        n += 1;
+        assert!(n < 100, "it never lands");
+        p.event(Event::Tick, &ctx(n * 16));
+        assert!(!draw_in(p, &ctx(n * 16)).overflowed());
+    }
+    n
+}
+
+/// R682, Games A with ten games: the one played last is the large one, All
+/// 10 lists them last played first, a letter leaves the matches, and a
+/// tapped one starts, that very game (the pick D).
+#[test]
+fn ten_games_are_last_played_first_found_by_a_letter_and_started() {
+    let mut p = ten();
+    let t = texts(&draw(&mut p));
+    assert!(t.contains(&b"Quake III".to_vec()), "{t:?}");
+    assert!(t.contains(&b"Played today".to_vec()), "{t:?}");
+    assert!(t.contains(&b"Quake III, played today".to_vec()), "{t:?}");
+    assert!(t.contains(&b"All 10  >".to_vec()), "{t:?}");
+    assert_eq!(p.softkeys(), ("Today", "Applications"));
+    assert_eq!(tap_on(&mut p, Hit::AllGames), Reply::Animate);
+    assert_eq!(p.softkeys(), ("Back", "Find"));
+    assert!(land(&mut p) > 4);
+    let t = texts(&draw(&mut p));
+    let at = |n: &[u8]| t.iter().position(|s| s == n);
+    assert!(at(b"Quake III") < at(b"Half-Life") && at(b"Half-Life") < at(b"Enigmo"));
+    assert!(t.contains(&b"Add a game".to_vec()));
+    assert!(p.keyboard().is_none());
+    key(&mut p, Key::SoftRight);
+    assert!(p.keyboard().is_some());
+    assert_eq!(p.event(Event::Char('Q'), &ctx(0)), Reply::Redraw);
+    let t = texts(&draw(&mut p));
+    assert!(t.contains(&b"2 found".to_vec()), "{t:?}");
+    assert!(!t.contains(&b"DOOM".to_vec()), "{t:?}");
+    assert_eq!(tap_on(&mut p, Hit::Game(7)), Reply::Open(Place::Game(7)));
+    // (back from it, the page is as it was left)
+    assert_eq!(p.softkeys().0, "Back");
+}
+
+/// Every key of the Games card and every game by the D-pad, in both its
+/// places; Back leaves the games for the card, not the card for Today.
+#[test]
+fn the_games_card_is_the_d_pads_too() {
+    let mut p = ten();
+    for h in [Hit::Play, Hit::Ready(0)] {
+        key(&mut p, Key::Down);
+        assert_eq!(p.s.fsel, Some(h));
+    }
+    key(&mut p, Key::Down);
+    for _ in 0..4 {
+        assert!(matches!(p.s.fsel, Some(Hit::Game(_))), "{:?}", p.s.fsel);
+        key(&mut p, Key::Right);
+    }
+    assert_eq!(p.s.fsel, Some(Hit::AllGames));
+    assert_eq!(key(&mut p, Key::Enter), Reply::Animate);
+    let mut p = ten();
+    tap_on(&mut p, Hit::AllGames);
+    land(&mut p);
+    let mut seen = std::vec::Vec::new();
+    for _ in 0..4 {
+        key(&mut p, Key::Down);
+        for _ in 0..3 {
+            seen.extend(p.s.fsel);
+            key(&mut p, Key::Right);
+        }
+        key(&mut p, Key::Left);
+        key(&mut p, Key::Left);
+    }
+    for g in 0..10 {
+        assert!(seen.contains(&Hit::Game(g)), "game {g} of {seen:?}");
+    }
+    assert_eq!(p.page(), GAMES);
+    assert_eq!(key(&mut p, Key::SoftLeft), Reply::Animate);
+    land(&mut p);
+    assert_eq!((p.page(), p.softkeys().0), (GAMES, "Today"));
+}
+
+/// R682: a game's picture is asked for once, in pieces, and one the card
+/// hasn't is not asked for again.
+#[test]
+fn a_games_picture_is_read_once() {
+    let store = pics();
+    let cx = ctx_full(0, Some(store), None);
+    let mut p = played();
+    draw_in(&mut p, &cx);
+    let mut bytes = 0;
+    let file = vec![0x5A; super::GAME_PICTURE_BYTES];
+    for _ in 0..40 {
+        let Some(a) = p.card_ask() else { break };
+        if a.what != b"CARDGAMEPIC" {
+            p.net_answer(a.what == b"CARDGAMES", b"0 0 1\n", &cx);
+            continue;
+        }
+        let words = std::string::String::from_utf8(a.arg.get().to_vec()).unwrap();
+        let w: std::vec::Vec<usize> = words.split(' ').map(|w| w.parse().unwrap()).collect();
+        p.net_answer(true, &file[w[1]..w[1] + w[2]], &cx);
+        bytes += w[2];
+    }
+    // (the large one: the small one after it in the file is for older kits)
+    assert_eq!(bytes, 448 * 280 * 2);
+    let f = draw_in(&mut p, &cx);
+    let middle = f.cmds().filter(|c| matches!(c, Cmd::Pic16 { .. })).count();
+    let sides = f
+        .cmds()
+        .filter(|c| matches!(c, Cmd::Pic { pic, .. } if (pic.w, pic.h) == (8, 280)));
+    assert_eq!((middle, sides.count()), (1, 2), "the large picture");
+    let mut p = ten();
+    let mut asks = 0;
+    for _ in 0..60 {
+        let Some(a) = p.card_ask() else { break };
+        asks += u32::from(a.what == b"CARDGAMEPIC");
+        p.net_answer(false, b"", &cx);
+        draw(&mut p);
+    }
+    assert_eq!(asks, 1, "only the large one's, once");
+}
+
+/// The programs on two cards: number, card, title.
+type Cards = [(u32, u8, std::string::String)];
+
+std::thread_local! {
+    /// The games on the page, as the OS was last told.
+    static ON: core::cell::RefCell<Vec<u32>> = const { core::cell::RefCell::new(Vec::new()) };
+    /// Whether they are still being told apart, and the games among them.
+    static NEW: core::cell::RefCell<(bool, Vec<u32>)> =
+        const { core::cell::RefCell::new((false, Vec::new())) };
+}
+
+/// Every question of the Games card answered, as the OS would with `progs`
+/// on the cards and Half-Life's folder on `port` (1 the SD card, 2 the CF
+/// card, 3 both); the words then on it.
+fn cards(p: &mut Pages, cx: &Ctx, port: u8, progs: &Cards) -> Vec<Vec<u8>> {
+    use std::fmt::Write as _;
+    for _ in 0..200 {
+        draw_in(p, cx);
+        let Some(a) = p.card_ask() else {
+            return texts(&draw_in(p, cx));
+        };
+        let words = std::string::String::from_utf8(a.arg.get().to_vec()).unwrap();
+        match a.what {
+            b"CARDGAMES" => {
+                let mut w = words.splitn(3, ' ');
+                let from: usize = w.next().unwrap().parse().unwrap();
+                let only: u8 = w.next().unwrap().parse().unwrap();
+                let typed = w.next().unwrap_or("").to_lowercase();
+                let life = (
+                    1,
+                    u8::from(port == 2),
+                    std::string::String::from("Half-Life"),
+                );
+                let these: Vec<_> = (port != 0)
+                    .then_some(&life)
+                    .into_iter()
+                    .chain(progs)
+                    .filter(|p| !ON.with_borrow(|on| on.contains(&p.0)))
+                    .filter(|p| only == 0 || p.1 + 1 == only)
+                    .filter(|p| p.2.to_lowercase().starts_with(&typed))
+                    .collect();
+                let mut b = std::format!("0 {} {port}\n", these.len());
+                for (n, card, title) in these.iter().skip(from).take(24) {
+                    writeln!(b, "{n:08x} {card} {title}|GAME.EXE").unwrap();
+                }
+                p.net_answer(true, b.as_bytes(), cx);
+            }
+            b"CARDGAMESON" => {
+                if words.starts_with('=') {
+                    ON.take();
+                }
+                let on: Vec<u8> = words
+                    .trim_start_matches('=')
+                    .split(' ')
+                    .filter(|w| !w.is_empty())
+                    .map(|w| u32::from_str_radix(w, 16).unwrap())
+                    .inspect(|&w| ON.with_borrow_mut(|on| on.push(w)))
+                    .map(|w| b'0' + u8::from(progs.iter().any(|p| p.0 == w)))
+                    .collect();
+                p.net_answer(true, &on, cx);
+            }
+            b"CARDGAMESNEW" => {
+                // (a moment to tell them apart; no more than three at once)
+                let from: usize = words.parse().unwrap();
+                let tell = NEW.with_borrow_mut(|n| core::mem::replace(&mut n.0, false));
+                if tell {
+                    p.net_answer(true, b"1\n", cx);
+                    continue;
+                }
+                let new = NEW.with_borrow(|n| n.1.clone());
+                let games: Vec<_> = progs.iter().filter(|p| new.contains(&p.0)).collect();
+                let mut b = std::format!("0 {}\n", games.len());
+                for (n, card, title) in games.iter().skip(from).take(3) {
+                    writeln!(b, "{n:08x} {card} {title}|GAME.EXE").unwrap();
+                }
+                p.net_answer(true, b.as_bytes(), cx);
+            }
+            _ => {
+                p.net_answer(false, b"", cx);
+            }
+        }
+    }
+    panic!("it asks for ever");
+}
+
+fn has(t: &[Vec<u8>], w: &str) -> bool {
+    t.iter().any(|t| t == w.as_bytes())
+}
+
+/// His own old games, two of them on the CF card.
+fn his() -> Vec<(u32, u8, std::string::String)> {
+    [
+        "Pocket Doom",
+        "Pocket Doom 2",
+        "HereticGLES",
+        "Quake 3",
+        "thps2",
+        "cod2",
+        "vpgles",
+    ]
+    .iter()
+    .zip([0, 0, 0, 1, 0, 0, 1])
+    .zip(0x1000..)
+    .map(|((t, card), n)| (n, card, (*t).into()))
+    .collect()
+}
+
+/// 2026-12-26: with none on either card the page says which show up and how
+/// one is added, on its own glass; Half-Life shows from either card, and
+/// from the CF card a tap says what to do instead of starting it.
+#[test]
+fn games_show_from_either_card() {
+    let cx = ctx(0);
+    let mut p = on(GAMES);
+    let t = cards(&mut p, &cx, 0, &[]);
+    assert!(has(&t, "No games yet") && has(&t, "Games on your SD or CF card show up here"));
+    assert!(
+        has(&t, "Add one yourself") && has(&t, "Add a game"),
+        "{t:?}"
     );
+    assert!(!has(&t, "Half-Life") && !has(&t, "Play") && p.spot(Hit::Play).is_none());
+    let ports = |w: &Vec<u8>| w.windows(5).any(|w| w == b"Ports");
+    assert!(!t.iter().any(ports), "{t:?}");
+    assert!(
+        draw(&mut p)
+            .cmds()
+            .any(|c| matches!(c, Cmd::Panel { r, .. } if r.w == 448 && r.h == 280)),
+        "glass where a game's picture goes"
+    );
+    for port in [1, 3] {
+        p.shelf.cards_moved();
+        let t = cards(&mut p, &cx, port, &[]);
+        assert!(
+            has(&t, "Half-Life") && has(&t, "Nothing played yet"),
+            "{t:?}"
+        );
+        assert!(p.spot(Hit::Play).is_none(), "nothing to go on with");
+        assert_eq!(tap_on(&mut p, Hit::Game(0)), Reply::Open(Place::Game(0)));
+    }
+    // on the CF card it looks the same, until it is tapped
+    p.shelf.cards_moved();
+    let before = texts(&draw(&mut p));
+    assert_eq!(cards(&mut p, &cx, 2, &[]), before);
+    assert_eq!(tap_on(&mut p, Hit::Game(0)), Reply::Redraw);
+    let t = texts(&draw(&mut p));
+    assert!(
+        has(&t, "Half-Life can't start from the CF card yet.")
+            && has(&t, "Put it on the SD card to play it."),
+        "{t:?}"
+    );
+    key(&mut p, Key::Enter);
+    assert_eq!(texts(&draw(&mut p)), before);
+    // (played, it is the large one, and only where it can start)
+    p.shelf.played_at(0, 5);
+    assert!(p.shelf.hero().is_none());
+    p.shelf.cards_moved();
+    assert!(has(&cards(&mut p, &cx, 1, &[]), "Play"));
+    assert_eq!(tap_on(&mut p, Hit::Play), Reply::Open(Place::Game(0)));
+    // the card out: its game goes with it
+    p.shelf.cards_moved();
+    assert!(!has(&cards(&mut p, &cx, 0, &[]), "Half-Life"));
+}
+
+/// "Add a game" (the pick B, tiles) and the word on it (2026-12-26): it
+/// has only what is not on the page yet, every tile plain; a tap puts one
+/// on the page, where it is as any other; its menu takes it off, by the
+/// pen and by the D-pad, and it can be added again.
+#[test]
+fn a_game_is_added_and_taken_off_and_looks_like_any_other() {
+    let mem = vec![0u8; rp_pim::store::MEMORY].leak();
+    let mut store = rp_pim::store::Store::new(mem);
+    store.load_start(None);
+    let pim: &'static Pim = Box::leak(Box::new(core::cell::RefCell::new(Some(store))));
+    let cx = ctx_full(0, None, Some(pim));
+    let page = |cx: &Ctx, progs: &Cards| {
+        let mut p = on(GAMES);
+        p.shelf.come();
+        let t = cards(&mut p, cx, 1, progs);
+        (p, t)
+    };
+    let (mut p, _) = page(&cx, &his());
+    assert_eq!(tap_on(&mut p, Hit::AddGame), Reply::Redraw);
+    assert_eq!(p.softkeys(), ("Back", "Find"));
+    let t = cards(&mut p, &cx, 1, &his());
+    assert!(
+        has(&t, "7 to add from the SD card and the CF card"),
+        "{t:?}"
+    );
+    assert!(his().iter().all(|g| has(&t, &g.2)));
+    assert!(!has(&t, "Half-Life"), "on the page already");
+    for (k, says, n) in [(1, "SD card", 5), (2, "CF card", 2), (3, "Internal", 0)] {
+        assert_eq!(tap_on(&mut p, Hit::GamesOn(k)), Reply::Redraw);
+        let t = cards(&mut p, &cx, 1, &his());
+        assert!(has(&t, says));
+        assert_eq!(his().iter().filter(|g| has(&t, &g.2)).count(), n, "{says}");
+        assert_eq!(has(&t, "Nothing to add here"), n == 0);
+    }
+    // Quake 3 tapped: it leaves the list
+    tap_on(&mut p, Hit::GamesOn(2));
+    cards(&mut p, &cx, 1, &his());
+    assert_eq!(tap_on(&mut p, Hit::Tile(0)), Reply::Redraw);
+    let t = cards(&mut p, &cx, 1, &his());
+    assert!(!has(&t, "Quake 3") && has(&t, "vpgles"), "{t:?}");
+    // found by its letters; DONE with one left adds it
+    key(&mut p, Key::SoftRight);
+    assert!(p.keyboard().is_some());
+    p.shelf.tab = 0;
+    for c in "th".chars() {
+        p.event(Event::Char(c), &cx);
+    }
+    let t = cards(&mut p, &cx, 1, &his());
+    assert!(
+        has(&t, "1 found") && has(&t, "thps2") && !has(&t, "cod2"),
+        "{t:?}"
+    );
+    p.event(Event::Done, &cx);
+    let t = cards(&mut p, &cx, 1, &his());
+    assert!(has(&t, "cod2") && !has(&t, "thps2"), "{t:?}");
+    // on the page, there again after a restart
+    let (mut p, t) = page(&cx, &his());
+    assert!(has(&t, "All 3  >"), "{t:?}");
+    // the CF card out: Quake 3 with it, and back when it is
+    let sd: Vec<_> = his().into_iter().filter(|g| g.1 == 0).collect();
+    p.shelf.cards_moved();
+    assert!(has(&cards(&mut p, &cx, 1, &sd), "All 2  >"));
+    p.shelf.cards_moved();
+    assert!(has(&cards(&mut p, &cx, 1, &his()), "All 3  >"));
+    p.shelf.played_at(0, 5);
+    draw_in(&mut p, &cx);
+    // Half-Life, the large one, taken off by the D-pad: up to its menu's
+    // key, and the one row
+    for _ in 0..12 {
+        key(&mut p, Key::Up);
+    }
+    assert_eq!(p.focus(), Some(Hit::Menu));
+    key(&mut p, Key::Enter);
+    let t = texts(&draw_in(&mut p, &cx));
+    assert!(has(&t, "Take Half-Life off") && has(&t, "Its files stay on the card"));
+    assert!(!has(&t, "About"));
+    assert_eq!(p.event(Event::Key(Key::Enter), &cx), Reply::Redraw);
+    let t = cards(&mut p, &cx, 1, &his());
+    assert!(has(&t, "All 2  >") && !has(&t, "Half-Life"), "{t:?}");
+    // (none left that was ever started: no large one)
+    assert!(p.spot(Hit::Play).is_none() && has(&t, "Nothing played yet"));
+    let g = p.shelf.order[..2]
+        .iter()
+        .copied()
+        .find(|&g| p.shelf.name(g) == b"Quake 3")
+        .unwrap();
+    // held by the pen: the menu, still up as the pen lifts; a tap elsewhere
+    // closes it, its row takes the game off
+    let r = p.spot_of(Hit::Game(g)).unwrap();
+    let (x, y) = (r.x + 40, r.y + 30);
+    let hold = |p: &mut Pages| {
+        p.event(Event::PenDown { x, y }, &cx);
+        let later = ctx_full(super::music_app::HOLD_MS + 10, None, Some(pim));
+        assert_eq!(p.event(Event::Tick, &later), Reply::Redraw);
+        p.event(Event::PenUp { x, y }, &cx);
+        has(&texts(&draw_in(p, &cx)), "Take Quake 3 off")
+    };
+    assert!(hold(&mut p));
+    p.event(Event::PenDown { x: 20, y: 560 }, &cx);
+    p.event(Event::PenUp { x: 20, y: 560 }, &cx);
+    assert!(!has(&texts(&draw_in(&mut p, &cx)), "Take Quake 3 off"));
+    assert!(hold(&mut p));
+    let row = rp_app::menu::Menu::row(1, 0);
+    let (x, y) = (row.x + 20, row.y + 20);
+    p.event(Event::PenDown { x, y }, &cx);
+    p.event(Event::PenUp { x, y }, &cx);
+    // both off after a restart, and both to add again
+    let (mut p, t) = page(&cx, &his());
+    assert!(has(&t, "thps2") && !has(&t, "All 2  >"), "{t:?}");
+    p.with_picker();
+    let t = cards(&mut p, &cx, 1, &his());
+    assert!(has(&t, "Half-Life") && has(&t, "Quake 3") && !has(&t, "thps2"));
+    // the first tile is Half-Life's
+    tap_on(&mut p, Hit::Tile(0));
+    assert!(!has(&cards(&mut p, &cx, 1, &his()), "Half-Life"));
+    // every one added: said so
+    for _ in 0..6 {
+        tap_on(&mut p, Hit::Tile(0));
+        cards(&mut p, &cx, 1, &his());
+    }
+    let t = texts(&draw_in(&mut p, &cx));
+    assert!(has(&t, "Every game is on your Games page"), "{t:?}");
+}
+
+/// R1236: the games found on the cards go on the page by themselves, one of
+/// each name; one taken off stays off, after a restart too, until it is
+/// added by hand; R1283: all of it kept in the one record the page may keep.
+#[test]
+fn the_games_on_the_cards_go_on_the_page_by_themselves() {
+    let mem = vec![0u8; rp_pim::store::MEMORY].leak();
+    let mut store = rp_pim::store::Store::new(mem);
+    store.load_start(None);
+    let pim: &'static Pim = Box::leak(Box::new(core::cell::RefCell::new(Some(store))));
+    let cx = ctx_full(0, None, Some(pim));
+    let mut progs = his();
+    // a second copy of one, and one named as a port is
+    progs.push((0x2000, 1, "THPS2".into()));
+    progs.push((0x2001, 0, "half-life".into()));
+    // (cod2 is found to be none)
+    let games = progs.iter().map(|p| p.0).filter(|&n| n != 0x1005).collect();
+    NEW.replace((true, games));
+    let page = |progs: &Cards| {
+        let mut p = on(GAMES);
+        p.shelf.come();
+        let t = cards(&mut p, &cx, 1, progs);
+        (p, t)
+    };
+    let names = |p: &Pages| {
+        let n = p.shelf.count();
+        let mut v: Vec<_> = p.shelf.order[..n]
+            .iter()
+            .map(|&g| std::string::String::from_utf8(p.shelf.name(g).to_vec()).unwrap())
+            .collect();
+        v.sort();
+        v
+    };
+    let (mut p, _) = page(&progs);
+    let all = [
+        "Half-Life",
+        "HereticGLES",
+        "Pocket Doom",
+        "Pocket Doom 2",
+        "Quake 3",
+        "thps2",
+        "vpgles",
+    ];
+    assert_eq!(names(&p), all);
+    // taken off, it stays off, and its other copy with it
+    let g = p.shelf.order[..7]
+        .iter()
+        .copied()
+        .find(|&g| p.shelf.name(g) == b"thps2")
+        .unwrap();
+    p.shelf.take_off(g, &cx);
+    cards(&mut p, &cx, 1, &progs);
+    let less: Vec<_> = all.iter().filter(|n| **n != "thps2").copied().collect();
+    assert_eq!(names(&p), less);
+    p.shelf.come();
+    cards(&mut p, &cx, 1, &progs);
+    assert_eq!(names(&p), less);
+    let (mut p, _) = page(&progs);
+    assert_eq!(names(&p), less, "after a restart");
+    // by hand it goes on again, and stays
+    let back = super::games::Shelf::a_prog(0x1004, 0, b"thps2");
+    p.shelf.add(back, &cx);
+    cards(&mut p, &cx, 1, &progs);
+    assert_eq!(names(&page(&progs).0), all);
+    // one record, and no larger than the wall takes
+    let s = pim.borrow();
+    let kept: Vec<_> = s
+        .as_ref()
+        .unwrap()
+        .all(rp_pim::store::Kind::Data)
+        .map(|r| r.text(rp_pim::store::tag::NAME).to_vec())
+        .filter(|n| n.starts_with(b"settings:Games"))
+        .collect();
+    assert_eq!(kept, [b"settings:Games page".to_vec()]);
+    NEW.take();
+}
+
+/// A card with more programs than are held at once: the D-pad goes across
+/// and down through every one, each asked for as it comes into view, and a
+/// long name keeps to its tile.
+#[test]
+fn the_d_pad_reaches_every_program() {
+    let cx = ctx(0);
+    let many: Vec<_> = (0..70u32)
+        .map(|n| {
+            (
+                n + 100,
+                (n % 2) as u8,
+                std::format!("GAME WITH A VERY WIDE NAME {n:02}"),
+            )
+        })
+        .collect();
+    let mut p = on(GAMES);
+    p.with_picker();
+    cards(&mut p, &cx, 0, &many);
+    let mut seen = std::collections::BTreeSet::new();
+    key(&mut p, Key::Down);
+    for _ in 0..30 {
+        for k in [Key::Right, Key::Right, Key::Left, Key::Left] {
+            if let Some(Hit::Tile(n)) = p.focus() {
+                assert_eq!(p.shelf.prog(n).map(|p| p.number), Some(u32::from(n) + 100));
+                seen.insert(n);
+            }
+            key(&mut p, k);
+        }
+        key(&mut p, Key::Down);
+        cards(&mut p, &cx, 0, &many);
+    }
+    assert_eq!(seen.len(), 70, "{seen:?}");
+    // (in letters as wide as the ui font's)
+    static WIDE: Font = Font {
+        glyphs: &[rp_draw::Glyph {
+            w: 0,
+            h: 0,
+            left: 0,
+            top: 0,
+            advance: 9,
+            cover: &[],
+            sub: 0,
+        }; 95],
+        ..FONT
+    };
+    static WIDES: Fonts = Fonts { ui: &WIDE, ..FONTS };
+    let t = texts(&draw_in(
+        &mut p,
+        &Ctx {
+            fonts: &WIDES,
+            ..cx
+        },
+    ));
+    assert!(t.iter().any(|t| t.starts_with(b"GAME WITH")), "{t:?}");
+    assert!(
+        !many.iter().any(|g| has(&t, &g.2)),
+        "cut to the tile: {t:?}"
+    );
+}
+
+/// "Where you left off" only of a game really left (its picture is its own
+/// last frame: the OS sends a byte more); one not played yet, with its own
+/// picture or none, is ready to play.
+#[test]
+fn only_a_game_that_was_left_says_where_you_left_off() {
+    let has =
+        |p: &mut Pages, cx: &Ctx, w: &str| texts(&draw_in(p, cx)).iter().any(|t| t == w.as_bytes());
+    for (more, card, says) in [
+        (1, true, "WHERE YOU LEFT OFF"),
+        (0, true, "READY TO PLAY"),
+        (0, false, "READY TO PLAY"),
+    ] {
+        let store = pics();
+        let cx = ctx_full(0, Some(store), None);
+        let mut p = played();
+        for w in ["WHERE YOU LEFT OFF", "READY TO PLAY"] {
+            assert!(!has(&mut p, &cx, w), "nothing said before it is known");
+        }
+        let file = vec![0x5A; super::GAME_PICTURE_BYTES + more];
+        for _ in 0..40 {
+            draw_in(&mut p, &cx);
+            let Some(a) = p.card_ask() else { break };
+            let words = std::string::String::from_utf8(a.arg.get().to_vec()).unwrap();
+            let w: Vec<usize> = words.split(' ').filter_map(|w| w.parse().ok()).collect();
+            match a.what {
+                b"CARDGAMEPIC" if card => p.net_answer(true, &file[..w[2] + more], &cx),
+                b"CARDGAMES" => p.net_answer(true, b"0 0 1\n", &cx),
+                _ => p.net_answer(false, b"", &cx),
+            };
+        }
+        assert!(has(&mut p, &cx, says), "{says}");
+        let other = ["WHERE YOU LEFT OFF", "READY TO PLAY"][usize::from(more == 1)];
+        assert!(!has(&mut p, &cx, other), "{says} alone");
+    }
+}
+
+/// The pick D (2026-12-28): every game found is on the page, all alike,
+/// none marked; one that can't start says so in one message, by the stylus
+/// or the D-pad, and leaves the page as it was; nothing of it opens.
+#[test]
+fn a_game_that_cant_start_says_so_only_when_tapped() {
+    let mem = vec![0u8; rp_pim::store::MEMORY].leak();
+    let mut store = rp_pim::store::Store::new(mem);
+    store.load_start(None);
+    let pim: &'static Pim = Box::leak(Box::new(core::cell::RefCell::new(Some(store))));
+    let cx = ctx_full(0, None, Some(pim));
+    NEW.replace((false, his().iter().map(|p| p.0).collect()));
+    let mut p = on(GAMES);
+    p.shelf.come();
+    cards(&mut p, &cx, 1, &his());
+    let mark = |t: &[Vec<u8>]| {
+        let t = std::string::String::from_utf8_lossy(&t.concat()).to_lowercase();
+        ["can't", "yet.", "cf card", "not "]
+            .iter()
+            .any(|w| t.contains(w))
+    };
+    for all in [false, true] {
+        if all {
+            tap_on(&mut p, Hit::AllGames);
+            land(&mut p);
+        }
+        let before = cards(&mut p, &cx, 1, &his());
+        assert!(!mark(&before), "{before:?}");
+        // each looks as the next: a key and the icon on it
+        let g = p.shelf.order[..8]
+            .iter()
+            .copied()
+            .find(|&g| p.shelf.name(g) == b"Quake 3")
+            .unwrap();
+        if p.spot(Hit::Game(g)).is_none() {
+            assert!(!all, "all of them are among all");
+            continue;
+        }
+        let words = "Quake 3 can't start on RetroPane yet.";
+        for by_keys in [false, true] {
+            if by_keys {
+                p.s.fsel = Some(Hit::Game(g));
+                assert_eq!(p.event(Event::Key(Key::Enter), &cx), Reply::Redraw);
+            } else {
+                assert_eq!(tap_on(&mut p, Hit::Game(g)), Reply::Redraw);
+            }
+            let t = texts(&draw_in(&mut p, &cx));
+            assert!(has(&t, words) && has(&t, "OK"), "{t:?}");
+            assert_eq!(p.softkeys(), ("Back", "OK"));
+            // nothing under it takes a key or a touch
+            assert_eq!(p.event(Event::Key(Key::Down), &cx), Reply::Nothing);
+            let r = super::games::SAYS_OK;
+            let (x, y) = (r.x + 9, r.y + 9);
+            if by_keys {
+                assert_eq!(p.event(Event::Key(Key::SoftLeft), &cx), Reply::Redraw);
+            } else {
+                p.event(Event::PenDown { x, y }, &cx);
+                assert_eq!(p.event(Event::PenUp { x, y }, &cx), Reply::Redraw);
+                assert_eq!(texts(&draw_in(&mut p, &cx)), before);
+            }
+            assert!(!has(&texts(&draw_in(&mut p, &cx)), words));
+            assert_eq!(p.page(), GAMES);
+        }
+    }
+    // its card pulled while the message is up: it goes too
+    let g = p.shelf.order[..8]
+        .iter()
+        .copied()
+        .find(|&g| p.shelf.name(g) == b"Quake 3");
+    tap_on(&mut p, Hit::Game(g.unwrap()));
+    p.shelf.cards_moved();
+    assert!(!p.shelf.says());
+    NEW.take();
+}
+
+/// A full page: every game's icon is asked for once, those in view first,
+/// and kept: the list gone down and back up asks nothing again.
+#[test]
+fn a_long_list_reads_each_icon_once() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = on(GAMES);
+    p.shelf.come();
+    let many: Vec<_> = (0..43u32)
+        .map(|n| (0x3000 + n, 0, std::format!("Game {n}")))
+        .collect();
+    NEW.replace((false, many.iter().map(|m| m.0).collect()));
+    cards(&mut p, &cx, 1, &many);
+    tap_on(&mut p, Hit::AllGames);
+    land(&mut p);
+    p.shelf.forget_faces(&cx);
+    let icon = vec![0xA5; 48 * 48 * 4];
+    let mut asked = Vec::new();
+    for down in [0, 700, 1400, 0] {
+        for _ in 0..60 {
+            draw_in(&mut p, &cx);
+            let Some(a) = p.shelf.ask_cards(down) else {
+                break;
+            };
+            if a.what == b"CARDGAMEICON" {
+                asked.push(a.arg.get().to_vec());
+                p.net_answer(true, &icon, &cx);
+            } else {
+                p.net_answer(false, b"", &cx);
+            }
+        }
+    }
+    assert_eq!(asked.len(), 43);
+    asked.sort();
+    asked.dedup();
+    assert_eq!(asked.len(), 43, "each once");
+    assert_eq!(p.shelf.pictures(), 43, "and each kept");
+    NEW.take();
 }
 
 #[test]
@@ -1124,8 +2148,7 @@ fn nothing_drawn_leaves_the_window() {
     for page in 0..PAGES.len() as u8 {
         let mut p = on(page);
         p.lib.take_list(0, b"0|x.mp3\n");
-        p.lib.take_list(1, b"0|y.mp4\n");
-        p.lib.take_list(2, b"0|z.jpg\n1|w.jpg\n");
+        p.lib.take_list(1, b"0|z.jpg\n1|w.jpg\n");
         for _ in 0..2 {
             let f = draw(&mut p);
             assert!(!f.overflowed(), "page {page}: the frame overflowed");
@@ -1189,13 +2212,15 @@ fn system_and_games_show_the_radios_as_they_are() {
         );
     }
     let t = texts(&draw(&mut p));
-    assert!(t.iter().any(|s| s.as_slice() == b"Home"), "{t:?}");
+    assert!(t.iter().any(|s| s.as_slice() == b"HOME"), "{t:?}");
     assert!(t.iter().any(|s| s.as_slice() == b"2 DEVICES"), "{t:?}");
+    let line = b"on Home, 2 devices connected";
+    assert!(t.iter().any(|s| s.as_slice() == line), "{t:?}");
     let mut g = on(GAMES);
     g.air = p.air;
     let t = texts(&draw(&mut g));
-    assert!(t.iter().any(|s| s.as_slice() == b"Pad"), "{t:?}");
-    assert!(t.iter().any(|s| s.as_slice() == b"A50"), "{t:?}");
+    assert!(t.iter().any(|s| s.as_slice() == b"CONNECTED"), "{t:?}");
+    assert!(t.iter().any(|s| s.as_slice() == b"HEADSET"), "{t:?}");
     assert!(matches!(
         tap_on(&mut g, Hit::Ready(0)),
         Reply::Open(Place::Bluetooth)
@@ -1385,9 +2410,9 @@ fn the_deck_moves_with_the_sound() {
 }
 
 /// R755 (kit os-0025): while the deck's pieces are on their way the
-/// page is the deck's own glass, empty, never the plain card; only an
-/// old card without them gives the plain card. And the pieces are read
-/// ahead from any page.
+/// page is the deck's own glass, empty; with none to be had, the deck
+/// without them, every word and key in its place. And the pieces are
+/// read ahead from any page.
 #[test]
 fn the_music_page_never_shows_the_plain_card_while_its_deck_arrives() {
     let cx = ctx_full(0, Some(pics()), None);
@@ -1399,14 +2424,17 @@ fn the_music_page_never_shows_the_plain_card_while_its_deck_arrives() {
             && !t.contains(&b"Tap a song to play it".to_vec()),
         "no plain card's words while the deck arrives"
     );
-    // an old card: the plain card, for good
-    p.lib.m.art[0] = Thumb::Failed;
-    assert!(p.view().deck_failed());
+    // none to be had: plainer, and whole
+    p.lib.m.art = [Thumb::Failed; super::ART.len()];
+    let t = texts(&draw_in(&mut p, &cx));
+    for w in ["BACK", "PAUSE", "NEXT", "SHUFFLE", "REPEAT", "SPEAKER"] {
+        assert!(t.contains(&w.as_bytes().to_vec()), "{w}: {t:?}");
+    }
     // read ahead: from another page the first ask past the icons is a piece
     let mut q = on(super::VIDEOS);
     q.lib.m.art = [Thumb::No; super::ART.len()];
     q.lib.icons_got = super::Got::Yes;
-    q.lib.files[1].got = super::Got::Yes;
+    q.reel.answer(true, b"0 0 1", &cx);
     assert!(matches!(q.lib.next_ask(), Some(Ask::Art(0))));
 }
 
@@ -1473,8 +2501,98 @@ fn the_record_on_the_page_opens_the_music_program() {
     );
 }
 
-/// R764: System's Sound key reads the volume and its slider, under the
-/// keys, sets it as Now Playing's does.
+/// R1194 (2026-12-26, kit 21): every sixth pixel of the card tapped is the
+/// key drawn there or a hair off, or opens the Music app; as it plays,
+/// paused, with a station, with nothing in the player, and on the deck
+/// before its pieces are in, and with none to be had. Enter opens it from
+/// the one stop it has.
+#[test]
+fn all_of_the_music_card_opens_the_app() {
+    const STATION: &[u8] = b"P 255 12 0 00000000 0 0 0\nQ 0 \nR p Groove FM\tArtist - Song\nV 40\n";
+    let full = Hit::Music(Target::Full);
+    for deck in [Some(true), Some(false), None] {
+        for state in ["playing", "paused", "station", "nothing"] {
+            // (a store of its own: the deck's pieces fill one)
+            let cx = ctx_full(0, Some(pics()), None);
+            let mut p = music_playing(&cx, 0);
+            match deck {
+                Some(true) => give_art(&mut p.lib, &cx),
+                Some(false) => p.lib.m.art = [Thumb::No; super::ART.len()],
+                None => {}
+            }
+            match state {
+                "paused" => p.lib.m.playing.as_mut().unwrap().held = true,
+                "station" => {
+                    p.lib.asking = Some(Ask::Player(Want::State));
+                    p.net_answer(true, STATION, &cx);
+                }
+                "nothing" => p.lib.m.playing = None,
+                _ => {}
+            }
+            draw_in(&mut *p, &cx);
+            let tall = super::DECK;
+            assert_eq!(p.card, tall, "{deck:?} {state}");
+            let keys: Vec<_> = p.s.spots.each().collect();
+            let mut opened = 0;
+            for y in (0..tall).step_by(6).chain([tall - 1]) {
+                for x in (super::MARGIN..super::MARGIN + super::WIDE).step_by(6) {
+                    let at = p.s.view.y + y;
+                    if p.s.list.under(at) {
+                        continue;
+                    }
+                    let h = p
+                        .hit_at(x, at)
+                        .unwrap_or_else(|| panic!("{state}: ({x}, {y})"));
+                    let far = |r: &Rect| {
+                        let off = |a: u16, lo: u16, len: u16| {
+                            lo.saturating_sub(a).max((a + 1).saturating_sub(lo + len))
+                        };
+                        off(x, r.x, r.w).max(off(y, r.y, r.h))
+                    };
+                    let on = keys.iter().rev().find(|(r, _)| far(r) == 0);
+                    match on {
+                        Some(&(_, k)) => assert_eq!(h, k, "{state}: ({x}, {y})"),
+                        None if h == full => opened += 1,
+                        None => assert!(
+                            keys.iter()
+                                .any(|(r, k)| *k == h && far(r) <= rp_app::kit::TAP_SLOP),
+                            "{state}: ({x}, {y}) is {h:?}, not near"
+                        ),
+                    }
+                }
+            }
+            assert!(opened > 100, "{deck:?} {state}: {opened} open the app");
+            // the song's words, down and up in two places
+            let (y, to) = if deck.is_some() { (262, 236) } else { (60, 50) };
+            p.event(
+                Event::PenDown {
+                    x: 200,
+                    y: p.s.view.y + y,
+                },
+                &cx,
+            );
+            let up = p.event(
+                Event::PenUp {
+                    x: 196,
+                    y: p.s.view.y + to,
+                },
+                &cx,
+            );
+            let open = Reply::Open(Place::App(rp_app::system::MUSIC));
+            assert_eq!(up, open, "{deck:?} {state}: the words");
+            let stops = p.s.spots.each().filter(|(_, h)| *h == full).count();
+            assert_eq!(stops, 1, "one stop of the D-pad's");
+            p.s.fsel = Some(full);
+            assert_eq!(p.event(Event::Key(Key::Enter), &cx), open, "Enter");
+        }
+    }
+    // no other page's card opens it
+    for page in [super::VIDEOS, SYSTEM] {
+        assert_eq!(on(page).card, 0);
+    }
+}
+
+/// R764: System reads the volume, and its slider sets it.
 #[test]
 fn system_s_sound_row_shows_and_sets_the_volume() {
     let cx = ctx(0);
@@ -1493,7 +2611,7 @@ fn system_s_sound_row_shows_and_sets_the_volume() {
     }
     assert!(asked, "the page asks the player's volume");
     let t = texts(&draw(&mut p));
-    assert!(t.contains(&b"SOUND".to_vec()), "{t:?}");
+    assert!(t.contains(&b"Volume".to_vec()), "{t:?}");
     assert!(t.contains(&b"40%".to_vec()), "{t:?}");
     let r = p
         .spot(Hit::Music(Target::Volume))
@@ -1503,20 +2621,20 @@ fn system_s_sound_row_shows_and_sets_the_volume() {
     assert_eq!(a.arg.get(), b"volume 0");
     p.net_answer(true, b"S 0 0\nV 0\n", &cx);
     let t = texts(&draw(&mut p));
-    assert!(t.contains(&b"MUTED".to_vec()), "{t:?}");
+    assert!(t.contains(&b"Muted".to_vec()), "{t:?}");
 }
 
-/// The battery's key on System (R707's reading, Windows Mobile's Power
-/// page as one word): "..." unread, its level off the dock, CHARGING on
-/// the dock until full, then FULL.
+/// The battery's dial on System (R707's reading): its share, and whether
+/// it is on battery, charging on the dock, or full.
 #[test]
 fn system_shows_the_batterys_charge() {
     let mut p = on(SYSTEM);
-    assert!(texts(&draw(&mut p)).contains(&b"...".to_vec()));
+    assert!(texts(&draw(&mut p)).contains(&b"Not read".to_vec()));
     for (charge, word) in [
         ((84, false), &b"84%"[..]),
-        ((40, true), b"CHARGING"),
-        ((100, true), b"FULL"),
+        ((84, false), b"On battery"),
+        ((40, true), b"Charging"),
+        ((100, true), b"Full"),
     ] {
         let mut sys = p.sys;
         sys.charge = Some(charge);
@@ -1627,4 +2745,628 @@ fn station_from_the_app(deck: bool) {
         t.iter().any(|t| t.windows(9).any(|w| w == b"Groove FM")),
         "the station on the card: {t:?}"
     );
+}
+
+/// The ring takes only [`rp_app::RADIO_PAGES`]' faces again when a radio or
+/// a device changes: every other page must be drawn the same whatever they
+/// say, and those must not. (An open one is drawn again by the same list:
+/// Music and Videos were not, their headset's line left as it was.)
+#[test]
+fn only_the_radio_pages_are_drawn_otherwise_when_the_radios_change() {
+    use rp_app::radio::{Kind, Note};
+    let name = |b: &[u8]| {
+        let mut n = [0u8; 32];
+        n[..b.len()].copy_from_slice(b);
+        n
+    };
+    let dev = |id, kind, connected| Note::Found {
+        id,
+        name: name(b"A50"),
+        len: 3,
+        kind,
+        paired: true,
+        connected,
+    };
+    let radios = |wifi, bt| Note::Radios { wifi, bt };
+    let says: [&[Note]; 6] = [
+        &[radios(true, false)],
+        &[radios(false, true)],
+        &[radios(true, true), dev(1, Kind::Headset, false)],
+        &[radios(true, true), dev(1, Kind::Headset, true)],
+        &[radios(true, true), dev(2, Kind::Controller, true)],
+        &[
+            radios(true, true),
+            Note::WifiJoined {
+                name: name(b"Axim"),
+                len: 4,
+                addr: [10, 0, 0, 2],
+            },
+            Note::BtSignal { percent: 40 },
+        ],
+    ];
+    let mut shows = 0u8;
+    for page in 0..PAGES.len() as u8 {
+        let quiet = draw(&mut on(page));
+        let mut keys = vec![0u32; 16 * 1024];
+        let n = rp_draw::changes::cmd_keys(&quiet, &mut keys).expect("room for the keys");
+        let keys = &keys[..n * rp_draw::changes::KEY_WORDS];
+        assert!(n > 0, "page {page} draws something");
+        let again = draw(&mut on(page));
+        assert!(rp_draw::changes::same_keys(&again, keys), "page {page}");
+        for told in says {
+            let mut p = on(page);
+            for &n in told {
+                let _ = rp_app::Program::radio(&mut *p, n, &ctx(0));
+            }
+            if !rp_draw::changes::same_keys(&draw(&mut p), keys) {
+                shows |= 1 << page;
+            }
+        }
+    }
+    assert_eq!(shows, rp_app::RADIO_PAGES, "{shows:#09b}");
+}
+
+/// The faces drawn behind Today come from one program turned from page to
+/// page: each is drawn as one opened there would be, whichever came before.
+#[test]
+fn a_page_turned_to_is_drawn_as_one_opened_there() {
+    use rp_app::Program as _;
+    let pages = PAGES.len() as u8;
+    for from in 0..pages {
+        let mut p = on(from);
+        for to in (0..pages).chain((0..pages).rev()) {
+            assert!(p.reopen(rp_app::INTENT_PAGE + to));
+            draw(&mut p);
+            let mut keys = vec![0u32; 16 * 1024];
+            let n = rp_draw::changes::cmd_keys(&draw(&mut on(to)), &mut keys).expect("room");
+            let keys = &keys[..n * rp_draw::changes::KEY_WORDS];
+            assert!(
+                rp_draw::changes::same_keys(&draw(&mut p), keys),
+                "{from}, then {to}"
+            );
+        }
+    }
+}
+
+/// Four of nine films as the player says them, the second one not playable,
+/// the third not looked at; every picture there but the last one's.
+const REEL: &[u8] = b"9 0 4\n6|2|+|p|63488|600|4200|Morning Light\n1|0|+|n|31|0|0|Old Tape\n8|7|+|?|2016|0|0|Orbit\n3|4|-|p|0|0|3480|Glacier Lake";
+
+/// The Videos page with `list`, its pictures answered as it asks: what it
+/// asked for them.
+fn reel(p: &mut Pages, list: &[u8], cx: &Ctx) -> Vec<Vec<u8>> {
+    let mut asked = Vec::new();
+    let mut late = 0;
+    loop {
+        let Some(a) = p.card_ask() else {
+            // (the picture before goes into the dark first)
+            if late > 500 {
+                break;
+            }
+            late += 100;
+            p.reel.tick(cx.ms + late, true);
+            continue;
+        };
+        match a.what {
+            b"CARDFILES" => p.net_answer(true, list, cx),
+            b"CARDFILMPIC" => {
+                asked.push(a.arg.get().to_vec());
+                p.net_answer(true, &[0x55; 96 * 54 * 2], cx)
+            }
+            _ => p.net_answer(false, b"", cx),
+        };
+    }
+    asked
+}
+
+fn tints(f: &Frame) -> Vec<(Rect, Argb)> {
+    let of = |c: &Cmd| match *c {
+        Cmd::Tint { r, color } => Some((r, color)),
+        _ => None,
+    };
+    f.cmds().filter_map(of).collect()
+}
+
+#[test]
+fn the_videos_card_shows_four_films_with_their_words_and_asks_each_picture_once() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = on(VIDEOS);
+    assert_eq!(
+        reel(&mut p, REEL, &cx),
+        [b"0".to_vec(), b"7".to_vec(), b"2".to_vec()]
+    );
+    let f = draw_in(&mut p, &cx);
+    let said = texts(&f);
+    for t in [
+        &b"Morning Light"[..],
+        b"1 h 0 min left",
+        b"Old Tape",
+        b"Not played yet",
+        b"Orbit",
+        b"New",
+        b"Glacier Lake",
+        b"58 min",
+        b"ALL 9 FILMS  >",
+        b"PLAYS TO",
+    ] {
+        assert!(said.contains(&t.to_vec()), "{:?}", std::str::from_utf8(t));
+    }
+    // Come back to, the same films: the list again, no picture again.
+    p.reopen(0);
+    assert_eq!(reel(&mut p, REEL, &cx), Vec::<Vec<u8>>::new());
+    // The first watched on: its picture carries its place, so once more.
+    let on = std::str::from_utf8(REEL).unwrap().replace("600", "900");
+    p.reopen(0);
+    assert_eq!(reel(&mut p, on.as_bytes(), &cx), [b"2".to_vec()]);
+}
+
+#[test]
+fn every_film_of_the_videos_card_plays_there_by_stylus_and_by_d_pad() {
+    let cx = ctx_full(0, Some(pics()), None);
+    // What each place asks of the player, or opens: a film that can't be
+    // played opens in the app, which says why.
+    type Want<'a> = Result<&'a [u8], Place>;
+    let want: [(u16, u16, Want); 5] = [
+        (200, 100, Ok(b"open 2")),
+        (200, 330, Err(Place::Film(1))),
+        (200, 390, Ok(b"open 7")),
+        (420, 460, Ok(b"open 4")),
+        (240, 507, Err(Place::App(rp_app::system::VIDEOS))),
+    ];
+    let check = |p: &mut Pages, r: Reply, want: &Want, at: &str| match want {
+        Ok(word) => {
+            assert_eq!(r, Reply::Animate, "{at}");
+            let a = p.card_ask().expect("a word to the player");
+            assert_eq!((a.what, a.arg.get()), (&b"CARDFILM"[..], *word), "{at}");
+        }
+        Err(place) => assert_eq!(r, Reply::Open(*place), "{at}"),
+    };
+    let fresh = || {
+        let mut p = on(VIDEOS);
+        reel(&mut p, REEL, &cx);
+        let _ = draw_in(&mut p, &cx);
+        p
+    };
+    for (x, y, does) in &want {
+        let mut p = fresh();
+        let r = tap(&mut p, *x, *y);
+        check(&mut p, r, does, "stylus");
+    }
+    for (k, (.., does)) in want.iter().enumerate() {
+        let mut p = fresh();
+        for _ in 0..=k {
+            p.event(Event::Key(Key::Down), &cx);
+            let _ = draw_in(&mut p, &cx);
+        }
+        let r = p.event(Event::Key(Key::Enter), &cx);
+        check(&mut p, r, does, "D-pad");
+    }
+}
+
+/// Findings 12 and 21: a film tapped plays on the card. The page says where
+/// its picture may lie only while it plays, the page still and the picture
+/// whole; its words are "Opening..." till then; a tap holds it; a row's film
+/// becomes the large one; and one heard already is seen when the page is
+/// come to.
+#[test]
+fn a_film_plays_on_the_card_and_a_tap_holds_it() {
+    let at = |ms| ctx_full(ms, Some(pics()), None);
+    // The clock on by `n` steps, what is asked of the player answered `said`.
+    let run = |p: &mut Pages, ms: &mut u32, n: u32, said: &[u8]| {
+        let mut words = Vec::new();
+        for _ in 0..n {
+            *ms += 16;
+            p.event(Event::Tick, &at(*ms));
+            if let Some(a) = p.card_ask() {
+                match a.what {
+                    b"CARDFILM" => {
+                        words.push(a.arg.get().to_vec());
+                        p.net_answer(true, said, &at(*ms));
+                    }
+                    b"CARDFILES" => _ = p.net_answer(true, REEL, &at(*ms)),
+                    _ => _ = p.net_answer(true, &[0x55; 96 * 54 * 2], &at(*ms)),
+                }
+            }
+            let _ = draw_in(p, &at(*ms));
+        }
+        words
+    };
+    let mut p = on(VIDEOS);
+    let mut ms = 1000;
+    run(&mut p, &mut ms, 60, b"- 0 0 0 0 4");
+    assert_eq!(p.film_at(), None);
+    let still = run(&mut p, &mut ms, 60, b"- 0 0 0 0 4");
+    assert!(still.is_empty(), "nothing up, nothing asked: {still:?}");
+    tap(&mut p, 200, 100);
+    let words = run(&mut p, &mut ms, 20, b"o 2 0 0 0 4");
+    assert_eq!(words[0], b"open 2");
+    assert!(words[1..].iter().all(|w| w == b"card") && words.len() > 2);
+    assert_eq!(p.film_at(), None, "not before its picture");
+    assert!(texts(&draw_in(&mut p, &at(ms))).contains(&b"Opening...".to_vec()));
+    run(&mut p, &mut ms, 20, b"p 2 600000 4200000 0 4");
+    let y = p.film_at().expect("it lies on the card");
+    assert_eq!(y, CARD_VIEW.y + super::films::LARGE.y);
+    assert_eq!(
+        (
+            super::films::LARGE.x,
+            super::films::LARGE.w,
+            super::films::LARGE.h
+        ),
+        rp_app::system::FILM_CARD
+    );
+    // The page moved: not while it does, nor cut by the page's edge.
+    p.s.list.show(700, 40, i32::from(CARD_VIEW.h));
+    run(&mut p, &mut ms, 2, b"p 2 600000 4200000 0 4");
+    assert_eq!(p.film_at(), None);
+    run(&mut p, &mut ms, 60, b"p 2 600000 4200000 0 4");
+    assert_eq!(p.film_at(), None, "cut");
+    p.s.list.top();
+    run(&mut p, &mut ms, 60, b"p 2 600000 4200000 0 4");
+    assert_eq!(p.film_at(), Some(y));
+    // Held: put away, then its new picture and place asked for.
+    tap(&mut p, 200, 100);
+    let words = run(&mut p, &mut ms, 4, b"h 2 610000 4200000 0 4");
+    assert_eq!(words[0], b"go 0");
+    assert_eq!(p.film_at(), None);
+    let was = p.reel.asked_at();
+    run(&mut p, &mut ms, 60, b"- 0 0 0 0 5");
+    assert!(p.reel.asked_at() > was, "the list asked for again");
+    // Another from its row: the large one from now on.
+    tap(&mut p, 200, 390);
+    run(&mut p, &mut ms, 80, b"p 7 0 60000 0 5");
+    assert_eq!(p.film_at(), Some(y));
+    assert_eq!(p.reel.row(0), Some(8));
+    // One that can't be played after all: the app says why.
+    p.event(Event::Key(Key::SoftLeft), &at(ms));
+    let mut p = on(VIDEOS);
+    run(&mut p, &mut ms, 60, b"- 0 0 0 0 4");
+    tap(&mut p, 200, 100);
+    let a = p.card_ask().unwrap();
+    assert_eq!(a.arg.get(), b"open 2");
+    assert_eq!(
+        p.net_answer(true, b"x 2 0 0 0 4\nThe file is damaged", &at(ms)),
+        Reply::Open(Place::Film(6))
+    );
+    // Heard already as the page is come to: seen on it.
+    let mut p = on(VIDEOS);
+    run(&mut p, &mut ms, 90, b"p 2 600000 4200000 0 4");
+    assert_eq!(p.film_at(), Some(y));
+}
+
+#[test]
+fn the_glass_takes_the_film_s_color_and_fades_to_the_next_one_s() {
+    let at = |ms| ctx_full(ms, Some(pics()), None);
+    let mut p = on(VIDEOS);
+    let glass = |p: &mut Pages, ms| {
+        let f = draw_in(p, &at(ms));
+        // The card's middle, all its width but the rim.
+        tints(&f)
+            .into_iter()
+            .find(|t| t.0.w == WIDE - 2)
+            .map(|t| t.1)
+    };
+    reel(&mut p, REEL, &at(1000));
+    let red = glass(&mut p, 1000).unwrap();
+    assert_eq!(red & 0x00FF_FFFF, 0x00FF_0000, "there with the card");
+    assert_eq!(glass(&mut p, 5000), Some(red));
+    // Another film seen last: green. A frame every 16 ms, a question each.
+    p.reopen(0);
+    let next = b"1 0 5\n6|2|+|p|2016|0|4200|Orbit";
+    let mut was = Vec::new();
+    let (mut steps, mut asked) = (0, 0);
+    for ms in (10_000..12_000).step_by(16) {
+        if let Some(a) = p.card_ask() {
+            // (how the player stands is no question of the pictures')
+            asked += i32::from(a.what != b"CARDFILM");
+            let small = [0x55; 96 * 54 * 2];
+            if a.what == b"CARDFILM" {
+                p.net_answer(true, b"- 0 0 0 0 5", &at(ms));
+                continue;
+            }
+            let said: &[u8] = if a.what == b"CARDFILES" { next } else { &small };
+            p.net_answer(true, said, &at(ms));
+        }
+        p.reel.tick(ms, true);
+        // The bands down the card, and how dark the picture is.
+        let all = tints(&draw_in(&mut p, &at(ms)));
+        let dark = all.iter().find(|t| t.0.w == 424).map(|t| t.1);
+        let now: Vec<Argb> = all
+            .iter()
+            .filter(|t| t.0.w == WIDE - 2)
+            .map(|t| t.1)
+            .collect();
+        if let Some((before, was_dark)) = was.pop() {
+            let before: Vec<Argb> = before;
+            if before.len() == now.len() && before != now {
+                steps += 1;
+                assert_eq!(dark, was_dark, "the picture moves at {ms} too");
+                for (a, b) in before.iter().zip(&now) {
+                    let (red, green) = (|c: u32| c >> 16 & 255, |c: u32| c >> 8 & 255);
+                    assert!(red(*b) <= red(*a) && green(*b) >= green(*a));
+                    // (a fifth strong: under a shade of the panel's 32)
+                    assert!((red(*a) - red(*b)) / 5 < 8, "a jump at {ms}");
+                }
+            }
+        }
+        was.push((now, dark));
+    }
+    assert_eq!(asked, 2);
+    assert!(steps >= 30, "{steps} steps");
+    assert_eq!(was[0].0.len(), 4);
+    for c in &was[0].0 {
+        assert_eq!(c & 0x00FF_FFFF, 0x0000_FF00);
+    }
+    // It asks to be drawn until it is there, then rests.
+    assert_eq!(p.reel.tick(12_000, true), (false, false));
+    // No film, no color: the plain glass.
+    p.reopen(0);
+    reel(&mut p, b"0 0 6", &at(20_000));
+    assert_eq!(glass(&mut p, 20_500), None);
+}
+
+/// The film shown goes into the dark whole, its words with its picture,
+/// and the next comes out of it whole; the rows change in the dark. Never
+/// one film's words over another's picture (the tracker's call,
+/// 2026-12-26, on the recording). Back to the first one halfway: from
+/// where it is, no jump.
+#[test]
+fn a_film_s_words_go_and_come_with_its_picture() {
+    let store = pics();
+    let at = |ms| ctx_full(ms, Some(store), None);
+    let list =
+        |a: &str, b: &str| format!("2 0 5\n6|2|+|p|63488|600|4200|{a}\n7|3|+|p|2016|60|4200|{b}");
+    let lake = list("Lake", "Orbit");
+    let orbit = list("Orbit", "Lake");
+    let mut p = on(VIDEOS);
+    reel(&mut p, lake.as_bytes(), &at(0));
+    p.reel.tick(5_000, true);
+    p.reel.tick(5_300, true);
+    let f = draw_in(&mut p, &at(5_300));
+    let title = f.cmds().find_map(|c| match *c {
+        Cmd::Text { baseline, text, .. } if f.text_of(text) == b"Lake" => Some(baseline),
+        _ => None,
+    });
+    let text_at = |y| Some(y) == title;
+    // Frames from `from` on, `said` the list: the picture's key, how dark,
+    // whether the large film's words are under the dark, and whose.
+    let mut moved = Vec::new();
+    let mut run = |from: u32, to: u32, said: &str| {
+        p.reopen(0);
+        let mut seen = Vec::new();
+        for ms in (from..to).step_by(16) {
+            if let Some(a) = p.card_ask() {
+                let small = [0x55; 96 * 54 * 2];
+                let said: &[u8] = if a.what == b"CARDFILES" {
+                    said.as_bytes()
+                } else {
+                    &small
+                };
+                p.net_answer(true, said, &at(ms));
+            }
+            p.reel.tick(ms, true);
+            let f = draw_in(&mut p, &at(ms));
+            moved.push(p.quick());
+            let (mut key, mut dark, mut words) = (None, 0, Vec::new());
+            for c in f.cmds() {
+                match *c {
+                    Cmd::Pic16 { pic, .. } => key = Some(pic.key()),
+                    Cmd::Tint { r, color } if r.w == 424 => dark = color >> 24,
+                    Cmd::Text { baseline, text, .. } if text_at(baseline) => {
+                        words.push((dark == 0, f.text_of(text).to_vec()));
+                    }
+                    _ => {}
+                }
+            }
+            assert!(words.len() < 2, "{words:?}");
+            seen.push((key, dark, words.pop()));
+        }
+        seen
+    };
+    let seen = run(10_000, 12_000, &orbit);
+    let first = seen[0].0.expect("the lake's picture");
+    let (mut dark, mut lit) = (0, 0);
+    for (k, (key, _, words)) in seen.iter().enumerate() {
+        match (key, words) {
+            (Some(key), Some((under, name))) => {
+                assert!(under, "words over the dark in frame {k}");
+                let whose: &[u8] = if *key == first { b"Lake" } else { b"Orbit" };
+                assert_eq!(name, whose, "frame {k}");
+                lit += 1;
+            }
+            (None, None) => dark += 1,
+            _ => panic!("frame {k}: {key:?} {words:?}"),
+        }
+    }
+    assert!(dark > 0 && lit > 60, "{dark} dark, {lit} lit");
+    assert_ne!(seen.last().unwrap().0, Some(first));
+    // Back to the lake, and halfway there Orbit was the last after all.
+    let half = run(20_000, 20_120, &lake);
+    let back = run(20_120, 21_000, &orbit);
+    let darks: Vec<u32> = half.iter().chain(&back).map(|s| s.1).collect();
+    assert!(darks.iter().any(|&d| d > 80) && darks.iter().all(|&d| d < 200));
+    assert!(
+        darks.windows(2).all(|w| w[0].abs_diff(w[1]) < 40),
+        "a jump: {darks:?}"
+    );
+    assert_eq!(darks.last(), Some(&0));
+    // It says it moves by the clock while it does (stepped as often as the
+    // screen shows, and graded), then no more.
+    let n = moved[..125].iter().filter(|&&m| m).count();
+    // (down and up, 250 ms each; both films one color, so no glass)
+    assert!((30..=36).contains(&n), "{n} frames");
+    assert!(!moved[124] && !moved.last().unwrap());
+}
+
+/// Another film's picture replaces the one shown, large and small: a
+/// picture the renderer has read is final, so what was written into it was
+/// lost and the new film's words stood over the old one's picture (seen in
+/// the recording of the card's movements, 2026-12-26). The page looked for
+/// halfway, too, which reads what is there of the large one.
+#[test]
+fn a_changed_film_s_picture_is_never_the_one_before() {
+    let store = pics();
+    let at = |ms| ctx_full(ms, Some(store), None);
+    let mut p = on(VIDEOS);
+    let mut show = |list: &str, px: u8, ms: u32| {
+        p.reopen(0);
+        let mut late = 0;
+        while late < 1500 {
+            let Some(a) = p.card_ask() else {
+                late += 100;
+                p.reel.tick(ms + late, true);
+                continue;
+            };
+            match a.what {
+                b"CARDFILES" => p.net_answer(true, list.as_bytes(), &at(ms)),
+                b"CARDFILMPIC" => {
+                    p.reel.heal(&at(ms + 2000));
+                    let n = if a.arg.get().contains(&b' ') {
+                        424 * 12
+                    } else {
+                        96 * 54
+                    };
+                    p.net_answer(true, &vec![px; n * 2], &at(ms))
+                }
+                _ => p.net_answer(false, b"", &at(ms)),
+            };
+        }
+        // Shown: every picture read, as the renderer does.
+        let f = draw_in(&mut p, &at(ms + 1000));
+        f.cmds()
+            .filter_map(|c| match *c {
+                Cmd::Pic {
+                    x: 28 | 32 | 440..,
+                    pic,
+                    ..
+                }
+                | Cmd::Pic16 { pic, .. } => Some(store.read(pic, <[u32]>::to_vec).expect("there")),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let two = |shot: &str, a: &str, b: &str| {
+        format!("2 0 5\n6|2|{shot}|p|63488|600|4200|{a}\n7|3|+|p|63488|600|4200|{b}")
+    };
+    let was = show(&two("*7", "Morning Light", "Orbit"), 0x11, 1_000);
+    for (shot, px, ms) in [("*8", 0xEE, 9_000), ("+", 0x55, 18_000)] {
+        let (a, b) = if px == 0xEE {
+            ("Orbit", "Morning Light")
+        } else {
+            ("Morning Light", "Orbit")
+        };
+        let now = show(&two(shot, a, b), px, ms);
+        assert!(
+            now.len() >= 6 && now.len() == was.len(),
+            "{} {}",
+            was.len(),
+            now.len()
+        );
+        for (k, (w, n)) in was.iter().zip(&now).enumerate() {
+            // From the first row to the last: no strip of the old one left.
+            let same = w.iter().zip(n).filter(|(w, n)| w == n).count();
+            assert!(same * 4 < w.len(), "picture {k}: {same} of {}", w.len());
+        }
+    }
+}
+
+/// The picture the large film was left at comes in strips, each asked once,
+/// and is seen only when all of it is there; failing, the small one is
+/// stretched; on its way to the card, it is waited for.
+#[test]
+fn the_kept_picture_comes_whole_out_of_the_dark() {
+    let store = pics();
+    let at = |ms| ctx_full(ms, Some(store), None);
+    let list = |shot: &str| format!("1 0 5\n6|2|{shot}|p|63488|600|4200|Morning Light");
+    let strip = vec![0xFF; 424 * 12 * 2];
+    let pictures = |p: &mut Pages, ms| {
+        let f = draw_in(p, &at(ms));
+        f.cmds().filter(|c| matches!(c, Cmd::Pic16 { .. })).count()
+    };
+    let mut p = on(VIDEOS);
+    let take = |p: &mut Pages, shot: &str, fail: Option<usize>| {
+        p.reopen(0);
+        let mut asked = Vec::new();
+        let mut late = 0;
+        loop {
+            let Some(a) = p.card_ask() else {
+                if late > 500 {
+                    break;
+                }
+                late += 100;
+                p.reel.tick(1000 + late, true);
+                continue;
+            };
+            match a.what {
+                b"CARDFILES" => p.net_answer(true, list(shot).as_bytes(), &at(1000)),
+                b"CARDFILMPIC" if a.arg.get().contains(&b' ') => {
+                    assert_eq!(pictures(p, 1000), 0, "half a picture seen");
+                    asked.push(std::str::from_utf8(a.arg.get()).unwrap().into());
+                    p.net_answer(fail != Some(asked.len()), &strip, &at(1000))
+                }
+                b"CARDFILMPIC" => {
+                    asked.push(std::string::String::from("small"));
+                    p.net_answer(true, &[0x55; 96 * 54 * 2], &at(1000))
+                }
+                _ => p.net_answer(false, b"", &at(1000)),
+            };
+        }
+        asked
+    };
+    assert_eq!(take(&mut p, "~", None).len(), 0);
+    let all: Vec<_> = (0..20).map(|k| format!("2 {k}")).collect();
+    assert_eq!(take(&mut p, "*7", None), all);
+    assert_eq!(pictures(&mut p, 1000), 3);
+    // It rises, then rests.
+    let dark = |p: &mut Pages, ms| {
+        tints(&draw_in(p, &at(ms)))
+            .into_iter()
+            .find(|t| t.0.w == 424)
+            .map_or(0, |t| t.1 >> 24)
+    };
+    assert!(dark(&mut p, 1000) > 0xF0);
+    let half = dark(&mut p, 1125);
+    assert!((0x60..0xA0).contains(&half), "{half:x}");
+    assert_eq!(dark(&mut p, 1250), 0);
+    assert!(!p.reel.tick(1300, true).0);
+    // The same again: nothing asked. Another picture: all of it.
+    assert_eq!(take(&mut p, "*7", None).len(), 0);
+    assert_eq!(take(&mut p, "*8", None), all);
+    // The card out in the middle: the small one instead.
+    let asked = take(&mut p, "*9", Some(3));
+    assert_eq!(asked, ["2 0", "2 1", "2 2", "small"]);
+    assert_eq!(pictures(&mut p, 5000), 3);
+}
+
+/// Finding 20: past the ring's pages the program is an app's empty window:
+/// its name in the head, the same foot for every app, nothing asked but the
+/// icons; and the ring's page again when one is named.
+#[test]
+fn past_the_ring_s_pages_it_is_an_app_s_empty_window() {
+    use rp_app::system::{APPS, PAGE_SYSTEM};
+    let head = rp_app::CONTENT.y + rp_app::EMPTY_HEAD;
+    let mut p = Pages::opened(System::DEFAULT, rp_app::INTENT_EMPTY);
+    let mut foot = None;
+    for (n, name) in (0..).zip(APPS) {
+        assert!(p.reopen(rp_app::INTENT_EMPTY + n));
+        let f = draw_in(&mut p, &ctx_full(1000, None, None));
+        assert!(texts(&f).contains(&name.as_bytes().to_vec()), "{name}");
+        assert!(!p.over_wallpaper(), "an app's own window");
+        let panels: Vec<Rect> = f
+            .cmds()
+            .filter_map(|c| match c {
+                Cmd::Panel { r, .. } if r.y > rp_app::CONTENT.y => Some(*r),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(panels.len(), 2);
+        assert!(
+            panels.iter().all(|r| r.y >= head),
+            "nothing shared in the head"
+        );
+        assert_eq!(*foot.get_or_insert(panels.clone()), panels);
+        assert!(!p.quick());
+    }
+    assert!(!p.reopen(rp_app::INTENT_EMPTY + APPS.len() as u8));
+    assert!(p.reopen(rp_app::INTENT_PAGE + PAGE_SYSTEM));
+    assert_eq!((p.page(), p.over_wallpaper()), (PAGE_SYSTEM, true));
 }

@@ -47,13 +47,24 @@ use crate::Argb;
 /// day: the dial's ten ticks (R1068). 302 on 2026-12-25: Songs' stars, a
 /// picture a rating, the playing screen's two and the letters down its side
 /// (R1103, R1104), and Videos' bar and its list's six small pictures
-/// (R1111); the previews 336.
-pub const SLOTS: usize = if cfg!(target_os = "none") { 302 } else { 336 };
+/// (R1111); the previews 336. 328 on 2026-12-26: the sides of the Games
+/// card's twelve pictures and of its large one (R682); the previews 362.
+/// 335 on 2026-12-28: the clouds' last pixels at the weather card's sides,
+/// six (R1274); the previews 368.
+pub const SLOTS: usize = if cfg!(target_os = "none") { 335 } else { 369 };
 
 /// The owners of programs kept warm (R779 M5: 16 + the program's number,
 /// clear of the shell's 0, a program's default 1 and the desktop's 2):
 /// their pictures may be taken by another program when no slot is free.
 pub const WARM_OWNERS: core::ops::Range<u8> = 16..32;
+
+/// The desktop program's pictures.
+pub const DESKTOP: u8 = 2;
+
+/// The desktop's pictures that are only lent their slots
+/// ([`Pics::alloc_lent`]): any program short of a slot takes one of these
+/// first, before a program kept warm is asked, and nothing of it is kept.
+pub const LENT: u8 = 3;
 
 /// A picture in a [`Pics`] store: its slot, the slot's generation when it
 /// was made, and its size. Plain data: copied freely, checked on use.
@@ -112,6 +123,38 @@ impl Pic {
     }
 }
 
+/// A caller's one use of a picture's pixels, and what it gave.
+///
+/// Iterate: `&mut dyn FnMut` is the textbook way to build a closure once,
+/// but its table holds each closure twice: as itself and as a `FnOnce` that
+/// nothing calls and the linker must keep (3,180 bytes in Music, 1,608 in
+/// Home). A table of our own has the one.
+struct Job<F, R>(Option<F>, Option<R>);
+
+/// [`Pics::write`]'s use, whatever its closure.
+trait Fills {
+    fn fill(&mut self, px: &mut [Argb]);
+}
+
+/// [`Pics::read`]'s.
+trait Looks {
+    fn look(&mut self, px: &[Argb]);
+}
+
+impl<F: FnOnce(&mut [Argb])> Fills for Job<F, ()> {
+    fn fill(&mut self, px: &mut [Argb]) {
+        if let Some(f) = self.0.take() {
+            f(px);
+        }
+    }
+}
+
+impl<R, F: FnOnce(&[Argb]) -> R> Looks for Job<F, R> {
+    fn look(&mut self, px: &[Argb]) {
+        self.1 = self.0.take().map(|f| f(px));
+    }
+}
+
 /// The store asked from another side (O5 P3,
 /// docs/design/app-processes.md): an app behind its own rights holds a
 /// [`Pics`] of no slots whose requests these make, each a system call the
@@ -123,6 +166,10 @@ pub struct Afar {
     pub alloc: fn(u16, u16, bool) -> Option<Pic>,
     /// [`Pics::free`].
     pub free: fn(Pic),
+    /// [`Pics::alloc_lent`].
+    pub alloc_lent: fn(u16, u16, bool) -> Option<Pic>,
+    /// [`Pics::lent`].
+    pub lent: fn(Pic) -> bool,
     /// [`Pics::renew`].
     pub renew: fn(Pic) -> Option<Pic>,
     /// [`Pics::rows`].
@@ -182,7 +229,22 @@ pub struct Pics<'a> {
     thawing: Cell<u8>,
     /// Where requests go when the store is another side's ([`Afar`]).
     afar: Cell<Option<Afar>>,
+    /// Its own slots' allocator, in a store that has any ([`Self::none_in`]
+    /// has none).
+    ///
+    /// Iterate: a build switch is the textbook way to leave code out of a
+    /// program; an app's store never has a slot, so the pointer alone tells
+    /// the linker, and the allocator, the freezer behind it and its
+    /// compressor (6 KB) stay out of every app with one build of this file.
+    own: Option<Own<'a>>,
+    /// [`Self::spare`].
+    spared: Cell<u32>,
+    /// Pictures asked for that found no slot ([`Self::refused`]).
+    refused: Cell<u16>,
 }
+
+/// [`Pics::alloc_in`].
+type Own<'a> = fn(&Pics<'a>, u16, u16, bool) -> Option<Pic>;
 
 /// Words in a page of the MMU's.
 const PAGE_WORDS: usize = 1024;
@@ -202,9 +264,18 @@ impl<'a> Pics<'a> {
             frozen: Cell::new(None),
             thawing: Cell::new(0),
             afar: Cell::new(None),
+            own: Some(Self::alloc_in),
+            spared: Cell::new(0),
+            refused: Cell::new(0),
         };
         p.carve(block, classes, usize::MAX);
         p
+    }
+
+    /// A store of no slots made in `slot`, for one that asks another side
+    /// ([`Self::ask`]).
+    pub fn none_in(slot: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
+        rp_hal_mem::in_place!(slot, Pics { slots: @each None, owner: Cell::new(0), programs_from: Cell::new(u8::MAX), lost: Cell::new(0), frozen: Cell::new(None), thawing: Cell::new(0), afar: Cell::new(None), own: None, spared: Cell::new(0), refused: Cell::new(0) })
     }
 
     /// [`Pics::new`] made straight into `slot` (the image's, in `.bss`): at
@@ -216,7 +287,8 @@ impl<'a> Pics<'a> {
         block: &'a mut [Argb],
         classes: &[(u16, u16, u8)],
     ) -> &'s mut Self {
-        let p = rp_hal_mem::in_place!(slot, Pics { slots: @each None, owner: Cell::new(0), programs_from: Cell::new(u8::MAX), lost: Cell::new(0), frozen: Cell::new(None), thawing: Cell::new(0), afar: Cell::new(None) });
+        let p = Self::none_in(slot);
+        p.own = Some(Self::alloc_in);
         p.carve(block, classes, usize::MAX);
         p
     }
@@ -348,7 +420,11 @@ impl<'a> Pics<'a> {
     }
 
     fn mine(&self, pic: Pic) -> Option<&Slot<'a>> {
-        self.live(pic).filter(|s| s.owner.get() == self.owner.get())
+        let me = self.owner.get();
+        self.live(pic).filter(|s| {
+            let o = s.owner.get();
+            o == me || (me, o) == (DESKTOP, LENT)
+        })
     }
 
     /// Slots made.
@@ -363,24 +439,114 @@ impl<'a> Pics<'a> {
         self.slots.iter().flatten().filter(|s| s.used.get()).count()
     }
 
+    /// Every picture in the store (the PC's checks, which draw page after
+    /// page from one store and give back what each left).
+    #[cfg(not(target_os = "none"))]
+    pub fn held(&self) -> impl Iterator<Item = Pic> + '_ {
+        let all = self.slots.iter().enumerate();
+        all.filter_map(|(k, s)| {
+            let s = s.as_ref().filter(|s| s.used.get())?;
+            Some(Pic {
+                slot: k as u16,
+                era: s.era.get(),
+                w: s.w,
+                h: s.h,
+            })
+        })
+    }
+
     /// Room for a `w` x `h` picture: the free slot with the least room
     /// that takes it; `None` when every such slot is in use. Its pixels are
     /// cleared (see-through) until written.
     pub fn alloc(&self, w: u16, h: u16) -> Option<Pic> {
-        self.alloc_in(w, h, false)
+        self.counted(self.asked(w, h, false))
+    }
+
+    fn counted(&self, p: Option<Pic>) -> Option<Pic> {
+        if p.is_none() {
+            self.refused.set(self.refused.get().wrapping_add(1));
+        }
+        p
+    }
+
+    /// How many pictures of its own this program was refused, wrapping: one
+    /// that keeps pictures no page shows gives them back when it moves.
+    #[must_use]
+    pub fn refused(&self) -> u16 {
+        self.refused.get()
+    }
+
+    /// Room for a `w` x `h` picture of the desktop's that is only lent it:
+    /// the first any program short of a slot takes, its pixels dropped (a
+    /// picture quick to paint again, which so needs no room of its own).
+    /// None free: with `warm`, one of a program kept warm, frozen first, but
+    /// never one that is spared ([`Self::spare`]). [`Self::lent`] says whether it is
+    /// still there. Only the desktop's ([`Self::lends`]): any other program is
+    /// refused here as the OS refuses it (the tests' store lent to all, and
+    /// System's gauges, refused on the X51v every time, passed them).
+    pub fn alloc_lent(&self, w: u16, h: u16, warm: bool) -> Option<Pic> {
+        if let Some(a) = self.afar.get() {
+            return (a.alloc_lent)(w, h, warm);
+        }
+        if !self.lends() {
+            return None;
+        }
+        let me = self.owner.replace(LENT);
+        let spared = self.spared.get();
+        if !warm {
+            self.spared.set(u32::MAX);
+        }
+        // (through the pointer: an app's store never has the allocator)
+        let p = self.asked(w, h, false);
+        self.spared.set(spared);
+        self.owner.set(me);
+        p
+    }
+
+    /// Whether the current owner may ask for lent pictures: the desktop.
+    #[must_use]
+    pub fn lends(&self) -> bool {
+        self.owner.get() == DESKTOP
+    }
+
+    /// Whether the lent `pic` is still there.
+    #[must_use]
+    pub fn lent(&self, pic: Pic) -> bool {
+        if let Some(a) = self.afar.get() {
+            return (a.lent)(pic);
+        }
+        self.live(pic).is_some_and(|s| s.owner.get() == LENT)
+    }
+
+    /// How many pictures `owner` has.
+    #[must_use]
+    pub fn owned(&self, owner: u8) -> usize {
+        let its = |s: &&Slot<'_>| s.used.get() && s.owner.get() == owner;
+        self.slots.iter().flatten().filter(its).count()
+    }
+
+    /// The owners kept warm (a bit each) whose pictures the desktop's lent
+    /// ones never take: opening them again must not be slower for a dial.
+    pub fn spare(&self, owners: u32) {
+        self.spared.set(owners);
     }
 
     /// Room for a `w` x `h` picture in a slot of exactly that size only
     /// (a picture holding a slot made for it: never one a larger class
     /// keeps for others); `None` without one free.
     pub fn alloc_exact(&self, w: u16, h: u16) -> Option<Pic> {
-        self.alloc_in(w, h, true)
+        self.counted(self.asked(w, h, true))
+    }
+
+    fn asked(&self, w: u16, h: u16, exact: bool) -> Option<Pic> {
+        match (self.afar.get(), self.own) {
+            (Some(a), _) => (a.alloc)(w, h, exact),
+            (None, Some(own)) => own(self, w, h, exact),
+            (None, None) => None,
+        }
     }
 
     fn alloc_in(&self, w: u16, h: u16, exact: bool) -> Option<Pic> {
-        if let Some(a) = self.afar.get() {
-            return (a.alloc)(w, h, exact);
-        }
         let me = self.owner.get();
         let fits = |k: usize, s: &Slot<'_>| {
             // Each side of the wall takes only its own slots.
@@ -407,16 +573,25 @@ impl<'a> Pics<'a> {
         let (k, s) = match free {
             Some(f) => f,
             None if me != 0 => {
-                let (k, s) = slots()
-                    .filter(|&(k, s)| {
-                        s.used.get()
-                            && s.owner.get() != me
-                            && WARM_OWNERS.contains(&s.owner.get())
-                            && fits(k, s)
-                    })
-                    .min_by_key(|(_, s)| u32::from(s.w) * u32::from(s.h))?;
-                self.freeze_out(k, s);
-                (k, s)
+                let held = |take: &dyn Fn(u8) -> bool| {
+                    slots()
+                        .filter(|&(k, s)| {
+                            let o = s.owner.get();
+                            s.used.get() && o != me && take(o) && fits(k, s)
+                        })
+                        .min_by_key(|(_, s)| u32::from(s.w) * u32::from(s.h))
+                };
+                // (the desktop's own next picture never takes its last)
+                let lent = held(&|o| o == LENT && me != DESKTOP);
+                if let Some((k, s)) = lent {
+                    s.used.set(false);
+                    (k, s)
+                } else {
+                    let spared = if me == LENT { self.spared.get() } else { 0 };
+                    let (k, s) = held(&|o| WARM_OWNERS.contains(&o) && spared & 1 << o == 0)?;
+                    self.freeze_out(k, s);
+                    (k, s)
+                }
             }
             None => return None,
         };
@@ -468,18 +643,13 @@ impl<'a> Pics<'a> {
         // (os-slim R1040: the caller's closure behind one `dyn` for both
         // kinds of store, so it is built once, not once for each: every
         // closure was two copies in every program, a few KB in Music)
-        let mut f = Some(f);
-        self.write_dyn(pic, &mut |px| {
-            if let Some(f) = f.take() {
-                f(px);
-            }
-        })
+        self.write_dyn(pic, &mut Job(Some(f), None))
     }
 
     #[inline(never)]
-    fn write_dyn(&self, pic: Pic, f: &mut dyn FnMut(&mut [Argb])) -> bool {
+    fn write_dyn(&self, pic: Pic, f: &mut dyn Fills) -> bool {
         if let Some(a) = self.afar.get() {
-            return (a.write)(pic, f);
+            return (a.write)(pic, &mut |px| f.fill(px));
         }
         let Some(s) = self.live(pic) else {
             return false;
@@ -493,7 +663,7 @@ impl<'a> Pics<'a> {
         let n = usize::from(pic.w) * usize::from(pic.h);
         match px.get_mut(..n) {
             Some(p) => {
-                f(p);
+                f.fill(p);
                 true
             }
             None => false,
@@ -503,15 +673,15 @@ impl<'a> Pics<'a> {
     /// Reads `pic`'s pixels (`w * h`, rows `w` apart) with `f`; `None` for
     /// a stale handle or while they are being written.
     pub fn read<R>(&self, pic: Pic, f: impl FnOnce(&[Argb]) -> R) -> Option<R> {
-        let (mut f, mut r) = (Some(f), None);
-        let ok = self.read_dyn(pic, &mut |px| r = f.take().map(|f| f(px)));
-        r.filter(|_| ok)
+        let mut job = Job(Some(f), None);
+        let ok = self.read_dyn(pic, &mut job);
+        job.1.filter(|_| ok)
     }
 
     #[inline(never)]
-    fn read_dyn(&self, pic: Pic, f: &mut dyn FnMut(&[Argb])) -> bool {
+    fn read_dyn(&self, pic: Pic, f: &mut dyn Looks) -> bool {
         if let Some(a) = self.afar.get() {
-            return (a.read)(pic, f);
+            return (a.read)(pic, &mut |px| f.look(px));
         }
         let Some(s) = self.live(pic) else {
             return false;
@@ -523,7 +693,7 @@ impl<'a> Pics<'a> {
         let n = usize::from(pic.w) * usize::from(pic.h);
         match px.get(..n) {
             Some(p) => {
-                f(p);
+                f.look(p);
                 true
             }
             None => false,
@@ -797,10 +967,13 @@ impl<'a> Pics<'a> {
             };
             if s.used.get() {
                 let o = s.owner.get();
-                if o == owner || !WARM_OWNERS.contains(&o) || o == self.owner.get() {
+                if o == LENT {
+                    s.used.set(false);
+                } else if o == owner || !WARM_OWNERS.contains(&o) || o == self.owner.get() {
                     return self.give_up(owner);
+                } else {
+                    self.freeze_out(usize::from(k), s);
                 }
-                self.freeze_out(usize::from(k), s);
             }
             let back =
                 s.px.try_borrow_mut()
@@ -1076,6 +1249,8 @@ mod tests {
         s.ask(Afar {
             alloc: |_, _, _| None,
             free: |_| {},
+            alloc_lent: |_, _, _| None,
+            lent: |_| false,
             renew: |_| None,
             rows: |_, _, _| {},
             recipe: |_, _, _| {},
@@ -1083,6 +1258,40 @@ mod tests {
             read: |_, _| false,
         });
         assert!(s.is_live(Pic { slot: 200, ..p }), "a handle the OS holds");
+    }
+
+    /// The desktop's lent pictures: the first another program takes, before
+    /// a warm one's; never the desktop's own next picture's; from a warm
+    /// program only where it isn't spared; written and freed as its own.
+    #[test]
+    fn a_lent_picture_gives_way_first_and_takes_from_no_spared_program() {
+        let s = store();
+        s.set_owner(16);
+        let warm = s.alloc(8, 8).unwrap();
+        s.set_owner(DESKTOP);
+        let (a, b) = (
+            s.alloc_lent(4, 4, true).unwrap(),
+            s.alloc_lent(4, 4, true).unwrap(),
+        );
+        assert!(s.lent(a) && s.lent(b) && s.is_mine(a) && !s.lent(warm));
+        assert!(s.write(a, |px| px[0] = 7));
+        // full: none for a page not shown, whoever is warm; and a third is
+        // refused the spared program's slot
+        assert!(s.alloc_lent(4, 4, false).is_none() && s.is_live(warm));
+        s.spare(1 << 16);
+        assert!(s.alloc_lent(4, 4, true).is_none() && s.is_live(warm));
+        s.spare(0);
+        let c = s.alloc_lent(4, 4, true).unwrap();
+        assert!(!s.is_live(warm));
+        // another program: a lent one goes, nothing else
+        s.set_owner(1);
+        assert!(!s.is_mine(a));
+        let p = s.alloc(4, 4).unwrap();
+        assert_eq!([a, b, c].iter().filter(|&&x| s.lent(x)).count(), 2);
+        assert!(s.is_live(p));
+        // the desktop closed: its lent ones with it
+        s.free_owned(LENT);
+        assert!(![a, b, c].iter().any(|&x| s.lent(x)) && s.is_live(p));
     }
 
     /// Kit os-0031: before a game, every free slot's pixels are zero (Game

@@ -27,7 +27,10 @@ mod reg {
     pub const DAC_CTRL: u8 = 0x05;
     pub const IFACE: u8 = 0x07;
     pub const SRATE: u8 = 0x08;
+    pub const BASS: u8 = 0x0C;
+    pub const TREBLE: u8 = 0x0D;
     pub const RESET: u8 = 0x0F;
+    pub const WIDE: u8 = 0x10;
     pub const ALC1: u8 = 0x11;
     pub const ALC2: u8 = 0x12;
     pub const NGATE: u8 = 0x14;
@@ -56,6 +59,11 @@ const PWR1_FAST_START: u16 = 0x1C0;
 /// Register 25: VMID on its 50k divider (`VMIDSEL` = 01, playback) and VREF
 /// on.
 const PWR1_PLAYBACK: u16 = 0x0C0;
+/// Register 25: VMID on its 500k divider (`VMIDSEL` = 10, the datasheet's
+/// low-power standby) and VREF on: the reference stays charged.
+const PWR1_STANDBY: u16 = 0x140;
+/// Register 26: the DACs and both output pairs.
+const PWR2_PLAYBACK: u16 = 0x1F8;
 
 /// How long VMID charges on its fast-start divider before the set-up
 /// moves it to the playback divider. Copied from Dell's driver (it waits
@@ -119,6 +127,84 @@ const LADC_0DB: u16 = 1 << 8 | 0xC3;
 
 /// DAC soft mute (`DAC_CTRL` bit 3).
 const DAC_MUTE: u16 = 1 << 3;
+/// The DAC's samples at half (-6 dB, `DAC_CTRL` bit 7): room for what the
+/// chip's own filters raise.
+const DAC_HALF: u16 = 1 << 7;
+/// What [`DAC_HALF`] takes, in the output volume's 1 dB steps.
+const HALF_DB: u16 = 6;
+
+/// The chip's own bass, treble and 3D sound (registers 12, 13 and 16),
+/// which cost the processor nothing. Heard on wired headphones only: the
+/// speaker is left alone (Music tunes it to its own measured curve), and a
+/// Bluetooth headset's are `rp_audio::phones`.
+///
+/// Rule 0. Dell's driver writes the three registers and leaves a full-scale
+/// song no room for what they raise. Ours halves the samples first and
+/// gives the 6 dB back in the analog volume, as far as that stays at or
+/// under 0 dB: as loud at every volume but the top few steps, and never
+/// louder than without it. What a setting raises past those 6 dB
+/// ([`Sound::past_room`]) the sound's maker takes off its samples, and
+/// [`Wm8750::set_taken`] gives back the same way: no note clips.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sound {
+    /// Bass, 1.5 dB steps: -4 (-6 dB) to 6 (+9 dB), 0 off.
+    pub bass: i8,
+    /// The bass filter's corner at 200 Hz, not 130.
+    pub bass_high: bool,
+    /// Treble, the same steps.
+    pub treble: i8,
+    /// The treble filter's corner at 4 kHz, not 8.
+    pub treble_low: bool,
+    /// 3D sound, 0 (off) to 8, as Dell's setting.
+    pub wide: u8,
+}
+
+impl Sound {
+    /// What `output` gets of it.
+    fn on(self, output: Output) -> Self {
+        match output {
+            Output::Headphones => self,
+            Output::Speaker => Self::default(),
+        }
+    }
+
+    /// Whether a sample can come out larger than it went in.
+    fn raises(self) -> bool {
+        self.bass > 0 || self.treble > 0 || self.wide > 0
+    }
+
+    /// How much more than the halving's 6 dB a full-scale note can come out
+    /// over full scale, in whole dB: the stronger of the two tones and the
+    /// 3D add up (every pair measured in `rp_audio`'s own filters, within
+    /// 0.02 dB; the chip's are taken to be the same).
+    #[must_use]
+    pub fn past_room(self) -> u8 {
+        // each 3D step's most, hundredths of a dB
+        const WIDE: [u16; 9] = [0, 104, 198, 282, 358, 429, 494, 555, 611];
+        let tone = self.bass.max(self.treble).clamp(0, 6) as u16 * 150;
+        let most = tone + WIDE[usize::from(self.wide.min(8))];
+        most.saturating_sub(100 * HALF_DB).div_ceil(100) as u8
+    }
+
+    /// The registers and their values. Bits 3-0 of the two tones: 15 off,
+    /// else 1.5 dB a code, 7 for none (the datasheet's, not checked on the
+    /// X51v: R637). Dell's 3D: the playback mode and the depth, 0 to 15.
+    fn registers(self) -> [(u8, u16); 3] {
+        let code = |step: i8| match step.clamp(-4, 6) {
+            0 => 15,
+            s => (7 - s) as u16,
+        };
+        let depth = (u16::from(self.wide.min(8)) * 15).div_ceil(8);
+        [
+            (reg::BASS, u16::from(self.bass_high) << 6 | code(self.bass)),
+            (
+                reg::TREBLE,
+                u16::from(self.treble_low) << 6 | code(self.treble),
+            ),
+            (reg::WIDE, 1 << 7 | depth << 1 | u16::from(depth > 0)),
+        ]
+    }
+}
 
 /// The sample rate the codec expects, with its master clock at 256 fs (the
 /// PXA's I2S system clock, `SADIV` picks both).
@@ -184,6 +270,14 @@ pub struct Wm8750<I> {
     rate: SampleRate,
     /// The microphone listened to (none: the inputs off).
     mic: Option<Mic>,
+    /// The chip's tone and 3D as asked for.
+    sound: Sound,
+    /// The samples halved ([`DAC_HALF`]).
+    halved: bool,
+    /// What the samples come in short of ([`Self::set_taken`]), dB.
+    taken: u8,
+    /// Muted at the DACs ([`DAC_MUTE`]), whatever else is set meanwhile.
+    muted: bool,
 }
 
 impl<I: I2cBus> Wm8750<I> {
@@ -232,6 +326,10 @@ impl<I: I2cBus> Wm8750<I> {
             output: Output::Speaker,
             rate,
             mic: None,
+            sound: Sound::default(),
+            halved: false,
+            taken: 0,
+            muted: false,
         };
         let setup = [
             // VMID on its 5k divider (fast start) and VREF: the reference
@@ -241,7 +339,7 @@ impl<I: I2cBus> Wm8750<I> {
             // `normal_vmid` moves to 50k once it has charged.
             (reg::PWR1, PWR1_FAST_START),
             // DACs, both output pairs.
-            (reg::PWR2, 0x1F8),
+            (reg::PWR2, PWR2_PLAYBACK),
             // I2S, 16-bit, slave (the PXA drives the clocks).
             (reg::IFACE, 0x002),
             // The rate, from a 256 fs master clock (normal mode).
@@ -316,6 +414,26 @@ impl<I: I2cBus> Wm8750<I> {
         }
     }
 
+    /// [`Self::listen`] with nothing moving the gain, at one of the chip's
+    /// four boosts (0 none, 1 +13 dB, 2 +20, 3 +29): what a boost itself does
+    /// to a sound and to the hiss, which the level control would hide
+    /// (`rp-tone`'s test of `sound.mic-boost`).
+    pub fn listen_flat(&mut self, mic: Mic, boost: u8) -> Result<(), I2cError> {
+        self.listen(Some(mic))?;
+        for (r, v) in [
+            (reg::ALC1, 0),
+            (reg::NGATE, 0),
+            (reg::LINVOL, LINVOL_0DB),
+            (
+                reg::LADCIN,
+                mic.ladcin() & !0x030 | u16::from(boost & 3) << 4,
+            ),
+        ] {
+            self.set(r, v)?;
+        }
+        Ok(())
+    }
+
     /// The microphone listened to.
     #[must_use]
     pub fn mic(&self) -> Option<Mic> {
@@ -339,7 +457,17 @@ impl<I: I2cBus> Wm8750<I> {
     /// muted while headphones are the output.
     pub fn set_level(&mut self, level: u32) -> Result<(), I2cError> {
         let level = level.min(100);
-        let code = volume_code(level);
+        let code = match volume_code(level) {
+            0 => 0,
+            c => {
+                let half = if self.halved { HALF_DB } else { 0 };
+                let taken = match self.output {
+                    Output::Headphones => u16::from(self.taken),
+                    Output::Speaker => 0,
+                };
+                (c + half + taken).min(VOL_0DB)
+            }
+        };
         let speaker = if self.output == Output::Headphones {
             0
         } else {
@@ -356,11 +484,64 @@ impl<I: I2cBus> Wm8750<I> {
         Ok(())
     }
 
+    /// The samples that come from now on are `db` quieter than they are
+    /// meant to be heard ([`Sound::past_room`]): given back in the
+    /// headphones' volume, never past 0 dB, where a full-scale note is all
+    /// the amplifier can do.
+    pub fn set_taken(&mut self, db: u8) -> Result<(), I2cError> {
+        if self.taken == db {
+            return Ok(());
+        }
+        self.taken = db;
+        self.set_level(self.level)
+    }
+
     /// Routes sound to `output` (headphones plugged in or not), at the
     /// current level.
     pub fn route(&mut self, output: Output) -> Result<(), I2cError> {
         self.output = output;
+        // first, so the speaker never gets the headphones' boost
+        if self.sound != Sound::default() {
+            self.set_sound(self.sound)?;
+        }
         self.set_level(self.level)
+    }
+
+    /// The DACs muted or not, the rest as it is.
+    pub fn mute(&mut self, on: bool) -> Result<(), I2cError> {
+        self.muted = on;
+        self.dac()
+    }
+
+    /// Register 5 is one write for two things that change apart: the mute
+    /// and the room for a boost. Always both, from what is kept.
+    fn dac(&mut self) -> Result<(), I2cError> {
+        let bit = |on: bool, b: u16| if on { b } else { 0 };
+        self.set(
+            reg::DAC_CTRL,
+            bit(self.muted, DAC_MUTE) | bit(self.halved, DAC_HALF),
+        )
+    }
+
+    /// The chip's bass, treble and 3D sound; they stay for the outputs
+    /// routed to after. No step on the way is louder than both ends.
+    pub fn set_sound(&mut self, s: Sound) -> Result<(), I2cError> {
+        self.sound = s;
+        let now = s.on(self.output);
+        if now.raises() && !self.halved {
+            self.halved = true;
+            self.dac()?;
+            self.set_level(self.level)?;
+        }
+        for (r, v) in now.registers() {
+            self.set(r, v)?;
+        }
+        if !now.raises() && self.halved {
+            self.halved = false;
+            self.set_level(self.level)?;
+            self.dac()?;
+        }
+        Ok(())
     }
 
     /// Where sound goes now.
@@ -388,11 +569,32 @@ impl<I: I2cBus> Wm8750<I> {
                 first = r;
             }
         };
-        step(self.set(reg::DAC_CTRL, DAC_MUTE));
+        // still halved if it was: the volume is up to make good for it
+        step(self.mute(true));
         step(self.set_level(0));
         step(self.set(reg::PWR2, 0));
         step(self.set(reg::PWR1, 0));
         (first, self.i2c)
+    }
+
+    /// Quiet with its reference kept charged (R1151): muted, the outputs and
+    /// DACs off, VMID held by the 500k divider. Dell cuts the codec's supply
+    /// after each sound and pays 75 ms of charging at the next; from here
+    /// [`Self::resume`] has nothing to charge. Its current is not measured
+    /// on the X51v, so only `rp-tone`'s wake test uses it.
+    pub fn standby(&mut self) -> Result<(), I2cError> {
+        self.mute(true)?;
+        self.set_level(0)?;
+        self.set(reg::PWR2, 0)?;
+        self.set(reg::PWR1, PWR1_STANDBY)
+    }
+
+    /// Back from [`Self::standby`], muted: the route and level are the
+    /// caller's, once the amplifier is ready.
+    pub fn resume(&mut self) -> Result<(), I2cError> {
+        self.set(reg::PWR1, self.pwr1())?;
+        self.set(reg::PWR2, PWR2_PLAYBACK)?;
+        self.mute(false)
     }
 
     /// Gives the bus back.
@@ -573,6 +775,31 @@ mod tests {
     }
 
     #[test]
+    fn standby_keeps_the_reference_and_resume_needs_no_set_up() {
+        let mut codec = Wm8750::init(bus(0x1A), 60, &mut |_| {}).ok().unwrap();
+        let from = codec.bus_mut().regs.len();
+        codec.standby().unwrap();
+        let down = codec.bus_mut().regs[from..].to_vec();
+        // muted before the outputs go off, the reference last and never off
+        assert_eq!(down[0], (reg::DAC_CTRL, DAC_MUTE));
+        assert_eq!(
+            down[down.len() - 2..],
+            [(reg::PWR2, 0), (reg::PWR1, PWR1_STANDBY)]
+        );
+        let from = codec.bus_mut().regs.len();
+        codec.resume().unwrap();
+        assert_eq!(
+            codec.bus_mut().regs[from..],
+            [
+                (reg::PWR1, PWR1_PLAYBACK),
+                (reg::PWR2, PWR2_PLAYBACK),
+                (reg::DAC_CTRL, 0)
+            ]
+        );
+        assert_eq!(codec.level(), 0, "muted until the caller sets it");
+    }
+
+    #[test]
     fn no_codec_gives_the_bus_back() {
         let r = Wm8750::init(bus(0x50), 50, &mut |_| {});
         let Err((e, b)) = r else {
@@ -580,6 +807,193 @@ mod tests {
         };
         assert_eq!(e, I2cError::NoDevice);
         assert!(b.regs.is_empty(), "nothing written to the bus");
+    }
+
+    /// Every register as it stands after `regs`.
+    fn stands(regs: &[(u8, u16)], r: u8) -> u16 {
+        regs.iter().rev().find(|w| w.0 == r).map_or(0, |w| w.1)
+    }
+
+    #[test]
+    fn the_chips_tone_and_3d_as_dells_table_and_only_when_asked() {
+        let mut c = Wm8750::init(bus(0x1A), 60, &mut |_| {}).ok().unwrap();
+        c.route(Output::Headphones).unwrap();
+        for r in [reg::BASS, reg::TREBLE, reg::WIDE] {
+            assert!(c.i2c.regs.iter().all(|w| w.0 != r), "left at the reset's");
+        }
+        let all = Sound {
+            bass: 6,
+            bass_high: true,
+            treble: -4,
+            treble_low: true,
+            wide: 8,
+        };
+        c.set_sound(all).unwrap();
+        assert_eq!(stands(&c.i2c.regs, reg::BASS), 0x41);
+        assert_eq!(stands(&c.i2c.regs, reg::TREBLE), 0x4B);
+        assert_eq!(stands(&c.i2c.regs, reg::WIDE), 0x9F);
+        // the speaker: none of it
+        c.route(Output::Speaker).unwrap();
+        assert_eq!(stands(&c.i2c.regs, reg::BASS) & 15, 15);
+        assert_eq!(stands(&c.i2c.regs, reg::TREBLE) & 15, 15);
+        assert_eq!(stands(&c.i2c.regs, reg::WIDE), 0x080);
+        assert_eq!(stands(&c.i2c.regs, reg::DAC_CTRL), 0, "nothing raised");
+        // and all of it again on headphones
+        c.route(Output::Headphones).unwrap();
+        assert_eq!(stands(&c.i2c.regs, reg::BASS), 0x41);
+        c.set_sound(Sound::default()).unwrap();
+        assert_eq!(stands(&c.i2c.regs, reg::BASS), 0x0F);
+        assert_eq!(stands(&c.i2c.regs, reg::TREBLE), 0x0F);
+        assert_eq!(stands(&c.i2c.regs, reg::WIDE), 0x080);
+    }
+
+    #[test]
+    fn room_for_a_boost_is_never_louder_on_the_way() {
+        let gain = |regs: &[(u8, u16)]| {
+            let half = stands(regs, reg::DAC_CTRL) & DAC_HALF != 0;
+            i32::from(stands(regs, reg::LOUT1) & 0x7F) - if half { 6 } else { 0 }
+        };
+        for level in [0, 1, 40, 90, 100] {
+            let mut c = Wm8750::init(bus(0x1A), level, &mut |_| {}).ok().unwrap();
+            c.route(Output::Headphones).unwrap();
+            let was = gain(&c.i2c.regs);
+            let from = c.i2c.regs.len();
+            let up = Sound {
+                bass: 3,
+                ..Sound::default()
+            };
+            c.set_sound(up).unwrap();
+            let with = gain(&c.i2c.regs);
+            c.set_sound(Sound::default()).unwrap();
+            for n in from..=c.i2c.regs.len() {
+                assert!(gain(&c.i2c.regs[..n]) <= was, "level {level}");
+            }
+            assert_eq!(gain(&c.i2c.regs), was, "back as it was");
+            assert_eq!(stands(&c.i2c.regs, reg::DAC_CTRL), 0);
+            if (1..=90).contains(&level) {
+                let top = volume_code(level) + HALF_DB <= VOL_0DB;
+                assert_eq!(with == was, top, "level {level}");
+            }
+        }
+    }
+
+    /// The amplifier's half of "no note clips": what is taken off comes
+    /// back whole while there is room, and no volume passes 0 dB; the
+    /// speaker never gets any of it.
+    #[test]
+    fn what_was_taken_is_given_back_as_far_as_0_db() {
+        let mine = Sound {
+            bass: 6,
+            wide: 8,
+            ..Sound::default()
+        };
+        let Ok(mut c) = Wm8750::init(bus(0x1A), 40, &mut |_| {}) else {
+            panic!("no codec");
+        };
+        c.route(Output::Headphones).unwrap();
+        c.set_sound(mine).unwrap();
+        for db in 0..=mine.past_room() {
+            c.set_taken(db).unwrap();
+            for level in 0..=100 {
+                c.set_level(level).unwrap();
+                let out = stands(&c.i2c.regs, reg::LOUT1) & 0x7F;
+                let want = match volume_code(level) {
+                    0 => 0,
+                    v => (v + HALF_DB + u16::from(db)).min(VOL_0DB),
+                };
+                assert_eq!(out, want, "level {level}, {db} dB");
+            }
+        }
+        c.route(Output::Speaker).unwrap();
+        c.set_level(50).unwrap();
+        assert_eq!(stands(&c.i2c.regs, reg::LOUT2) & 0x7F, volume_code(50));
+    }
+
+    /// The room a headphone boost needs is in the mute's own register: a
+    /// sleep and a wake keep it, or the first song after one would clip.
+    #[test]
+    fn a_wake_keeps_the_room_for_a_boost() {
+        let mut c = Wm8750::init(bus(0x1A), 60, &mut |_| {}).ok().unwrap();
+        c.route(Output::Headphones).unwrap();
+        c.set_sound(Sound {
+            bass: 6,
+            ..Sound::default()
+        })
+        .unwrap();
+        c.standby().unwrap();
+        assert_eq!(stands(&c.i2c.regs, reg::DAC_CTRL), DAC_MUTE | DAC_HALF);
+        c.resume().unwrap();
+        assert_eq!(stands(&c.i2c.regs, reg::DAC_CTRL), DAC_HALF);
+    }
+
+    #[test]
+    fn sound_changed_while_muted_stays_muted() {
+        let mut c = Wm8750::init(bus(0x1A), 60, &mut |_| {}).ok().unwrap();
+        c.route(Output::Headphones).unwrap();
+        c.mute(true).unwrap();
+        let from = c.i2c.regs.len();
+        let up = Sound {
+            bass: 6,
+            ..Sound::default()
+        };
+        c.set_sound(up).unwrap();
+        assert_eq!(stands(&c.i2c.regs, reg::DAC_CTRL), DAC_MUTE | DAC_HALF);
+        c.route(Output::Speaker).unwrap();
+        c.route(Output::Headphones).unwrap();
+        c.set_sound(Sound::default()).unwrap();
+        assert_eq!(stands(&c.i2c.regs, reg::DAC_CTRL), DAC_MUTE);
+        c.set_sound(up).unwrap();
+        let dac = |w: &&(u8, u16)| w.0 == reg::DAC_CTRL;
+        assert!(
+            c.i2c.regs[from..]
+                .iter()
+                .filter(dac)
+                .all(|w| w.1 & DAC_MUTE != 0),
+            "never open on the way"
+        );
+        c.mute(false).unwrap();
+        assert_eq!(
+            stands(&c.i2c.regs, reg::DAC_CTRL),
+            DAC_HALF,
+            "its room kept"
+        );
+    }
+
+    #[test]
+    fn the_speaker_never_gets_the_headphones_boost() {
+        let mut c = Wm8750::init(bus(0x1A), 60, &mut |_| {}).ok().unwrap();
+        c.route(Output::Headphones).unwrap();
+        c.set_sound(Sound {
+            bass: 6,
+            treble: 6,
+            wide: 8,
+            ..Sound::default()
+        })
+        .unwrap();
+        let from = c.i2c.regs.len();
+        c.route(Output::Speaker).unwrap();
+        for n in from..=c.i2c.regs.len() {
+            let r = &c.i2c.regs[..n];
+            if stands(r, reg::LOUT2) & 0x7F > 0 {
+                assert_eq!(stands(r, reg::BASS) & 15, 15);
+                assert_eq!(stands(r, reg::TREBLE) & 15, 15);
+                assert_eq!(stands(r, reg::WIDE), 0x080);
+            }
+        }
+    }
+
+    #[test]
+    fn a_cut_takes_no_room() {
+        let mut c = Wm8750::init(bus(0x1A), 100, &mut |_| {}).ok().unwrap();
+        c.route(Output::Headphones).unwrap();
+        c.set_sound(Sound {
+            bass: -2,
+            treble: -1,
+            ..Sound::default()
+        })
+        .unwrap();
+        assert_eq!(stands(&c.i2c.regs, reg::DAC_CTRL), 0);
+        assert_eq!(stands(&c.i2c.regs, reg::BASS), 9);
     }
 
     #[test]
@@ -744,6 +1158,13 @@ mod tests {
         // the headset's microphone: LINPUT2
         c.listen(Some(Mic::Headset)).unwrap();
         assert!(c.bus_mut().regs.contains(&(0x20, 0x070)));
+        // flat, for a test: one boost, neither level control nor gate
+        c.bus_mut().regs.clear();
+        c.listen_flat(Mic::Headset, 2).unwrap();
+        let r = &c.bus_mut().regs;
+        assert_eq!(*r.last().unwrap(), (0x20, 0x060), "LINPUT2, +20 dB");
+        assert_eq!(r.iter().rfind(|w| w.0 == 0x11), Some(&(0x11, 0)));
+        assert_eq!(r.iter().rfind(|w| w.0 == 0x14), Some(&(0x14, 0)));
         // let go: the level control off, the input muted, the bits off
         c.bus_mut().regs.clear();
         c.listen(None).unwrap();

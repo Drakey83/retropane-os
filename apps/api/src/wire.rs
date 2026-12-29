@@ -206,6 +206,7 @@ macro_rules! records {
 records!(
     system::Buttons,
     system::Power,
+    system::RingOrder,
     system::Sounds,
     system::TodayCards
 );
@@ -279,7 +280,8 @@ cases!(Reply { 0 Nothing, 1 Redraw, 2 Animate, 3 Close, 4 Open(p), 5 Stop(n), 6 
 cases!(Place {
     0 Home, 1 Weather, 2 App(n), 3 Wallpaper, 4 AppSettings(n), 5 WeatherSettings, 6 Tool(n),
     7 Game(n), 8 Page(n), 9 Ring(n), 10 Sounds, 11 Bluetooth, 12 PageBack(n), 13 NotYet(n),
-    14 Lock(n), 15 MusicLibrary, 16 MusicRadio, 17 Film(n),
+    14 Lock(n), 15 MusicLibrary, 16 MusicRadio, 17 Film(n), 18 Turn(n), 19 Clock,
+    20 WeatherRadar,
 });
 cases!(system::Desktop { 0 Modern, 1 Classic });
 cases!(system::Motion { 0 Full, 1 Calm, 2 None });
@@ -297,7 +299,7 @@ cases!(system::Change {
     10 BackdropLightness(v), 11 LightLevel(v), 12 Tint(v), 13 Streaks(v), 14 Contrast(v),
     15 Original(v), 16 Today(v), 17 Volume(v), 18 Mute(v), 19 Sounds(v), 20 Power(v),
     21 Buttons(v), 22 SlideLists(v), 23 StartHidden(v), 24 ClockSet(v),
-    25 Keys(v),
+    25 Keys(v), 26 Ring(v), 27 Alphabets(v),
 });
 cases!(radio::Ask {
     0 Power(v), 1 Search, 2 Pair { id, pin, len }, 3 Stop, 4 Connect(v), 5 Disconnect(v),
@@ -312,7 +314,7 @@ cases!(radio::Doze { 0 Auto, 1 On, 2 Off });
 /// Every question an app can put to the card or the network
 /// ([`NetAsk::what`]): one that isn't here is never asked. A new one is
 /// added here, or no app gets an answer to it.
-pub const QUESTIONS: [&[u8]; 37] = [
+pub const QUESTIONS: [&[u8]; 47] = [
     b"ADDR",
     b"RATES",
     b"ICAL",
@@ -355,6 +357,23 @@ pub const QUESTIONS: [&[u8]; 37] = [
     b"CARDFILMS",
     b"CARDFILMPIC",
     b"CARDFILMBAR",
+    b"CARDAREA",
+    // R682: a piece of a game's picture
+    b"CARDGAMEPIC",
+    // ... the programs on both cards, and one's own icon
+    b"CARDGAMES",
+    b"CARDGAMESON",
+    b"CARDGAMEICON",
+    // R940: how the records stand with LegacySync's PC ("go": now)
+    b"CARDSYNC",
+    // R1236: the games among the programs on the cards
+    b"CARDGAMESNEW",
+    // R1146: the map and rain of the desktop's Radar widget
+    b"CARDRADAR",
+    // ... and the station its Radio widget plays, by its place in the store
+    b"CARDSTATION",
+    // ... and that station's logo
+    b"CARDLOGO",
 ];
 
 impl Wire for NetAsk {
@@ -437,12 +456,14 @@ mod tests {
             Change::DimAtNight(true),
             Change::BackdropColor(Color::Hue(105)),
             Change::Today(system::TodayCards::DEFAULT),
+            Change::Ring(system::RingOrder::DEFAULT),
             Change::Sounds(system::Sounds::DEFAULT),
             Change::Power(system::Power::DEFAULT),
             Change::Buttons(system::Buttons::DEFAULT),
             Change::SlideLists(true),
             Change::StartHidden(0x0105),
             Change::Keys(system::KeySize::Large),
+            Change::Alphabets(3),
             Change::ClockSet(29_000_000),
         ] {
             same(Some(c));

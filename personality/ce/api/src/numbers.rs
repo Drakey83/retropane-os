@@ -6,8 +6,10 @@ mod aygshell;
 mod ceshell;
 mod commctrl;
 mod coredll;
+mod libgles_cl;
 
 pub use aygshell::AYGSHELL;
 pub use ceshell::CESHELL;
 pub use commctrl::COMMCTRL;
 pub use coredll::COREDLL;
+pub use libgles_cl::LIBGLES_CL;

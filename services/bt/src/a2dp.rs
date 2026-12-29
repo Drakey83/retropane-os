@@ -211,11 +211,15 @@ pub const EDGE_SHARE: u32 = 95;
 pub const START_BITPOOL: u8 = 26;
 /// The least the music falls to for a lag the link can still repay: the
 /// A2DP specification's low-quality level for 44.1 kHz joint stereo (19;
-/// middle 35, high 53), under every rate the A50's link has carried.
-/// Never under it (os-0044, the A50: a dive to 4 garbled the song and
-/// left it 1006 ms behind all the same). bta2dp-0026 fell to 5-9 for a
-/// stall of this side's: muffled, worse than a fixed level.
-pub const FLOOR_BITPOOL: u8 = 19;
+/// middle 35, high 53), under every rate the A50's link has carried. Never
+/// under it (os-0044, the A50: a dive to 4 garbled the song and left it
+/// 1006 ms behind all the same). bta2dp-0026 fell to 5-9 for a stall of
+/// this side's: muffled, worse than a fixed level. The music's own last
+/// resort ([`level::LAST`]): 19, the floor till 2026-12-25, costs the
+/// radio what 20 does (57.4 pieces a second, [`level::pieces_x10`]), 17
+/// costs 49.2 and 15 45.9, and beside a controller the A50's link carried
+/// 44-48 (today-0244).
+pub const FLOOR_BITPOOL: u8 = level::LAST;
 /// A lag this deep (ms): the head start (100 ms) and most of the
 /// headset's 200 ms spent (the game's headset caps its own measure under
 /// it).
@@ -1047,6 +1051,13 @@ pub mod level {
     /// drop to 19 when the music fell behind cost the radio what 20 did,
     /// so it never caught up and cut out every few seconds.
     pub const FLOOR: u8 = 17;
+    /// Under the floor, only for a link that cuts at the floor itself: 15
+    /// takes 45.9 pieces a second where 17 takes 49.2, and beside a PS4
+    /// controller the A50's link carried 44-48 (today-0244: up to 1,007 ms
+    /// behind at 17 for 20 s at a time). A little duller for as long as the
+    /// air is that short beats a cut every second; never started at, never
+    /// learned, and left again once the music has been calm.
+    pub const LAST: u8 = 15;
     /// A piece with sends waiting this share of its time or more had no
     /// room to spare.
     pub const ROOM_PCT: u32 = 30;
@@ -1205,6 +1216,91 @@ pub mod level {
         }
     }
 
+    /// The headset's room measured again (R878's half second of silence) at
+    /// a play's start this long (ms) after the last: a spell of bad air is
+    /// over in minutes, a connection lasts hours (kit 21, today-0291: 17
+    /// for a whole station, the room measured once, at the connection).
+    pub const MEASURE_AGAIN_MS: u32 = 300_000;
+
+    /// Whether a play starting at `now` measures first, the last measure of
+    /// this air on this connection at `last`.
+    #[must_use]
+    pub fn measure_due(last: Option<u32>, now: u32) -> bool {
+        last.is_none_or(|t| now.wrapping_sub(t) >= MEASURE_AGAIN_MS)
+    }
+
+    /// What can begin a play at the headset.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Begin {
+        /// The stream agreed: nothing has sounded yet.
+        Opened,
+        /// Music: each song, a station, a play after a pause.
+        Music,
+        /// A chime or the volume's tick: it must sound at once.
+        Chime,
+        /// Wi-Fi joined or left between two sounds.
+        Air,
+    }
+
+    /// Whether a sound waits for the headset's stream, and when each air
+    /// (quiet, Wi-Fi's) was last measured: what decides when the level is
+    /// taken afresh and when the half second of silence may run.
+    ///
+    /// The silence is only ever added to silence: a sound waits from its
+    /// first ask until [`Starts::paused`], songs one after another and a
+    /// station changed included, and while one waits nothing measures.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Starts {
+        waiting: bool,
+        measured: [Option<u32>; 2],
+    }
+
+    impl Starts {
+        /// No sound yet, nothing measured.
+        pub const NEW: Self = Self {
+            waiting: false,
+            measured: [None; 2],
+        };
+
+        /// `what` begins at `now`, the stream `suspended` or not, Wi-Fi on
+        /// the air or not (`busy`): `None` the level stays as it is, else
+        /// the learned level taken, after a measure if `Some(true)`.
+        pub fn begin(
+            &mut self,
+            what: Begin,
+            suspended: bool,
+            busy: bool,
+            now: u32,
+        ) -> Option<bool> {
+            let due = measure_due(self.measured[usize::from(busy)], now);
+            let silent = !self.waiting;
+            match what {
+                Begin::Opened => Some(due),
+                Begin::Air => Some(due && silent),
+                Begin::Music | Begin::Chime => {
+                    self.waiting = true;
+                    (silent && suspended).then_some(due && what == Begin::Music)
+                }
+            }
+        }
+
+        /// The stream told to rest: no sound waits.
+        pub const fn paused(&mut self) {
+            self.waiting = false;
+        }
+
+        /// Whether a sound waits.
+        #[must_use]
+        pub const fn waiting(&self) -> bool {
+            self.waiting
+        }
+
+        /// This air measured at `now`: whether it had been before.
+        pub fn measured(&mut self, busy: bool, now: u32) -> bool {
+            self.measured[usize::from(busy)].replace(now).is_some()
+        }
+    }
+
     /// The level to keep after a play: `learned` ([`learn`]'s), set by
     /// the link's measured room `fit` where 2 s or more of it was
     /// measured (never past it after a lag); a play that fell behind with
@@ -1217,7 +1313,9 @@ pub mod level {
     pub fn settle(learned: u8, play: Play, fit: Option<u8>, lo: u8, hi: u8) -> u8 {
         match fit {
             Some(f) if play.skipped_ms > 0 => f.min(learned),
-            Some(f) => f,
+            // (a clean play's "room" is often only its own rate: the radio
+            // kept full by sound sent early, not a link at its limit)
+            Some(f) => f.max(learned),
             None if play.skipped_ms > 0 => lo.max(FLOOR.min(hi)),
             None => learned,
         }
@@ -1462,6 +1560,9 @@ pub mod level {
         let mut next = now;
         if behind_ms > DROP_MS && now > floor {
             next = floor;
+        } else if behind_ms > DROP_MS && since(st.changed) >= STEP_GAP_MS / 4 {
+            // still cutting at the floor
+            next = now.min(LAST.max(lo));
         } else if behind_ms > EARLY_MS && now > floor && since(st.changed) >= STEP_GAP_MS {
             next = step_down(now, floor).max(floor);
         } else if behind_ms < CALM_MS {
@@ -1524,6 +1625,106 @@ pub mod level {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// Kit 21 (today-0291): the A50 at 17 for whole clean songs, "room
+        /// 490" each time, which is 17's own rate: a radio kept full by
+        /// sound sent early, not a link at its limit. Clean plays climb
+        /// again on an air with room, and a play that lags still comes down.
+        #[test]
+        fn a_level_put_down_by_a_bad_spell_climbs_again_on_a_good_air() {
+            let clean = Play {
+                skipped_ms: 0,
+                worst_wait_pct: 0,
+            };
+            let mut kept = (FLOOR, 0u8);
+            for _ in 0..40 {
+                let at = start(kept, 2, 53);
+                let own = fits(pieces_x10(at), 2, 53);
+                let n = learn(kept, at, clean, 2, 53);
+                kept = (settle(n.0, clean, Some(own), 2, 53), n.1);
+            }
+            assert!(kept.0 >= 28, "after 40 clean songs: {}", kept.0);
+            let lag = Play {
+                skipped_ms: 300,
+                worst_wait_pct: 60,
+            };
+            let n = learn(kept, kept.0, lag, 2, 53);
+            assert_eq!(settle(n.0, lag, Some(19), 2, 53), 19);
+        }
+
+        #[test]
+        fn the_room_is_measured_again_after_a_while_and_not_at_every_song() {
+            assert!(measure_due(None, 0));
+            assert!(!measure_due(Some(1_000), 200_000));
+            assert!(measure_due(Some(1_000), 301_000));
+            assert!(!measure_due(Some(u32::MAX - 10), 100), "across the wrap");
+        }
+
+        /// An album of two hours, songs of 4 minutes each: the silence at
+        /// its first note only, though a measure is due at every other
+        /// song; nor when the headset suspends the stream itself between
+        /// two, Wi-Fi comes or goes there, or the dial is turned.
+        #[test]
+        fn songs_one_after_another_never_get_the_silence() {
+            let mut s = Starts::NEW;
+            assert_eq!(s.begin(Begin::Opened, false, true, 0), Some(true));
+            assert!(!s.measured(true, 500));
+            s.paused();
+            let play = s.begin(Begin::Music, true, true, 600_000);
+            assert_eq!(play, Some(true), "Play after ten quiet minutes");
+            assert!(s.measured(true, 600_500));
+            for song in 1..30u32 {
+                let now = 600_000 + song * 240_000;
+                for suspended in [false, true] {
+                    assert_eq!(s.begin(Begin::Music, suspended, true, now), None, "{song}");
+                }
+                for busy in [false, true] {
+                    let air = s.begin(Begin::Air, false, busy, now);
+                    assert_ne!(air, Some(true), "{song}");
+                }
+            }
+            // a pause and Play soon after: the level taken, no silence
+            assert!(s.measured(true, 8_000_000));
+            s.paused();
+            assert_eq!(s.begin(Begin::Music, true, true, 8_060_000), Some(false));
+        }
+
+        /// A chime or the volume's tick after an hour's quiet sounds at
+        /// once, and the song after it isn't cut into.
+        #[test]
+        fn a_chime_never_waits_for_the_measure() {
+            let mut s = Starts::NEW;
+            assert_eq!(s.begin(Begin::Chime, true, false, 3_600_000), Some(false));
+            assert_eq!(s.begin(Begin::Music, false, false, 3_601_000), None);
+            s.paused();
+            let play = s.begin(Begin::Music, true, false, 3_610_000);
+            assert_eq!(play, Some(true));
+        }
+
+        /// today-0244 beside the controller: 45.9 pieces a second carried
+        /// where 17 needs 49.2. The level under the floor stops the cuts;
+        /// calm brings the floor back, and no play starts under it.
+        #[test]
+        fn a_link_that_cuts_at_the_floor_goes_one_under_and_comes_back() {
+            assert_eq!(pieces_x10(LAST), 459);
+            let mut st = Steer::NEW;
+            // 23, a long lag: the floor at once; still cutting 2.5 s on
+            assert_eq!(steer_level(23, 23, 2, 53, 400, 1_000, &mut st), FLOOR);
+            assert_eq!(steer_level(FLOOR, 23, 2, 53, 500, 2_000, &mut st), FLOOR);
+            assert_eq!(steer_level(FLOOR, 23, 2, 53, 600, 3_500, &mut st), LAST);
+            // never further
+            assert_eq!(steer_level(LAST, 23, 2, 53, 900, 60_000, &mut st), LAST);
+            // calm: back up after CLIMB_CLEAN_MS
+            let mut b = LAST;
+            for ms in (61_000..200_000).step_by(1_000) {
+                b = steer_level(b, 23, 2, 53, 0, ms, &mut st);
+            }
+            assert!(b >= FLOOR, "{b}");
+            // a headset whose lowest is over it keeps to its own range
+            let mut st = Steer::NEW;
+            assert_eq!(steer_level(18, 18, 18, 53, 900, 9_000, &mut st), 18);
+            assert_eq!(start((LAST, 0), 2, 53), FLOOR);
+        }
 
         #[test]
         fn a_play_that_fell_behind_unmeasured_keeps_the_floor_not_its_level() {

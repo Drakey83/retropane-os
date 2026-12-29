@@ -696,6 +696,41 @@ impl<const N: usize> Framer<N> {
     }
 }
 
+/// Letting the radio sleep between packets (bluetooth.md "The radio must be
+/// told it may sleep"): Dell's `BTHCI.dll` sends both after TI's script,
+/// which holds neither. The sleep itself is HCILL's, answered by [`ll`].
+pub mod sleep {
+    /// TI's vendor command with the timer, sent first.
+    pub const TIMER: u16 = 0xFF6C;
+    /// TI's vendor command that allows sleep, sent second.
+    pub const ALLOW: u16 = 0xFF0C;
+    /// The timer a test build names (`RP_BT_SLEEP=<number>`; docs/hw/
+    /// bluetooth.md has Dell's). Its unit isn't in Dell's code, so runs on
+    /// the X51v that time the sleep it brings choose ours.
+    #[must_use]
+    pub const fn timer(named: Option<&str>) -> Option<u16> {
+        match named {
+            Some(n) => match u16::from_str_radix(n, 10) {
+                Ok(t) => Some(t),
+                Err(_) => panic!("RP_BT_SLEEP is the radio's sleep timer, a number to 65535"),
+            },
+            None => None,
+        }
+    }
+
+    /// Both commands in order, with their parameters.
+    #[must_use]
+    pub const fn commands(timer: u16) -> [(u16, [u8; 2]); 2] {
+        [(TIMER, timer.to_le_bytes()), (ALLOW, [1, 1])]
+    }
+
+    #[test]
+    fn the_commands_are_dells_and_the_timer_is_the_builds() {
+        assert_eq!((timer(None), timer(Some("500"))), (None, Some(500)));
+        assert_eq!(commands(2_000), [(0xFF6C, [0xD0, 0x07]), (0xFF0C, [1, 1])]);
+    }
+}
+
 /// Sharing the air with Wi-Fi (bluetooth.md, acx100.md "Sharing the air
 /// with Bluetooth"). Rule 0 is written on `rp_drv_acx100::coexist`: the
 /// radio is told whether Wi-Fi is on as Windows Mobile tells it, and also

@@ -24,6 +24,7 @@ use crate::keep::{self, Kept};
 use crate::left_out::LeftOut;
 use crate::net::Short;
 use crate::repeat::{Every, Rule};
+use crate::store::tag;
 use crate::zone::{self, Edge};
 
 /// One event read from an iCalendar file.
@@ -62,6 +63,14 @@ pub struct Event {
     pub keep: Kept,
     /// The days its repeat leaves out, as its own wall days (R525).
     pub left_out: LeftOut,
+    /// The one occurrence of a repeat it stands in for: its RECURRENCE-ID
+    /// as it came (empty: an event of its own), and that moment as the
+    /// file says it.
+    pub instance: Short<20>,
+    /// See [`Event::instance`].
+    pub instead_of: u32,
+    /// Called off (`STATUS:CANCELLED`).
+    pub cancelled: bool,
 }
 
 impl Event {
@@ -82,6 +91,9 @@ impl Event {
             busy: None,
             keep: Kept::new(),
             left_out: LeftOut::new(),
+            instance: Short::new(),
+            instead_of: 0,
+            cancelled: false,
         }
     }
 }
@@ -300,6 +312,34 @@ pub(crate) fn unescape<const N: usize>(v: &[u8], nl: u8, out: &mut Short<N>) {
             esc = true;
         } else {
             out.push(&[c]);
+        }
+    }
+}
+
+/// The value of the whole line `raw`, its folds and escapes undone, as
+/// much as `out` holds (a line is read 256 bytes at a time elsewhere: a
+/// long note was cut there).
+fn unescape_line<const N: usize>(raw: &[u8], nl: u8, out: &mut Short<N>) {
+    let mut esc = false;
+    let mut k = raw
+        .iter()
+        .position(|&c| c == b':')
+        .map_or(raw.len(), |p| p + 1);
+    while let Some(&c) = raw.get(k) {
+        if out.is_full() {
+            break;
+        }
+        k += 1;
+        match c {
+            b'\r' if raw.get(k) == Some(&b'\n') => {}
+            // (a break inside a line is a fold: a blank follows)
+            b'\n' => k += 1,
+            _ if esc => {
+                out.push(&[if c == b'n' || c == b'N' { nl } else { c }]);
+                esc = false;
+            }
+            b'\\' => esc = true,
+            _ => out.push(&[c]),
         }
     }
 }
@@ -667,17 +707,17 @@ fn each_dyn(text: &[u8], ev: &mut Event, take: &mut dyn FnMut(&Event) -> bool) {
             }
             b"SUMMARY" => {
                 if let Some(e) = inside.then_some(&mut *ev) {
-                    unescape(value, b' ', &mut e.title);
+                    unescape_line(lines.raw(), b' ', &mut e.title);
                 }
             }
             b"LOCATION" => {
                 if let Some(e) = inside.then_some(&mut *ev) {
-                    unescape(value, b' ', &mut e.place);
+                    unescape_line(lines.raw(), b' ', &mut e.place);
                 }
             }
             b"DESCRIPTION" => {
                 if let Some(e) = inside.then_some(&mut *ev) {
-                    unescape(value, b'\n', &mut e.note);
+                    unescape_line(lines.raw(), b'\n', &mut e.note);
                 }
             }
             b"DTSTART" => {
@@ -767,10 +807,75 @@ fn each_dyn(text: &[u8], ev: &mut Event, take: &mut dyn FnMut(&Event) -> bool) {
             // kept as it came (wm-compat.md rule 1).
             _ => {
                 if let Some(e) = inside.then_some(&mut *ev) {
+                    if key == b"RECURRENCE-ID"
+                        && let Some((t, _, _)) = wall_in(name, value, None, &files)
+                    {
+                        e.instance.clear();
+                        e.instance.push(value);
+                        e.instead_of = t;
+                    }
+                    e.cancelled |= key == b"STATUS" && value == b"CANCELLED";
                     let _ = keep::carry(&mut e.keep, lines.raw());
                 }
             }
         }
+    }
+}
+
+/// An event's fields as the store keeps them (a link's, a file's or a
+/// sync's): its zone and its first alarm kept with it.
+pub struct Fields<'a> {
+    e: &'a Event,
+    st: [u8; 4],
+    mi: [u8; 4],
+    ca: [u8; 4],
+    one: [u8; 4],
+    rule: Option<[u8; 4]>,
+    alarm: Option<[u8; 4]>,
+    busy: Option<[u8; 4]>,
+}
+
+impl<'a> Fields<'a> {
+    /// `e`'s, in the calendar of record `cal`.
+    #[must_use]
+    pub fn of(e: &'a Event, cal: u32) -> Self {
+        let le = |v: u32| v.to_le_bytes();
+        Self {
+            e,
+            st: le(e.start),
+            mi: le(e.minutes.max(1)),
+            ca: le(cal),
+            one: le(1),
+            rule: e.rule.map(|r| le(r.pack(date::day_of(e.start)))),
+            alarm: e.alarm.map(le),
+            busy: e.busy.map(|b| le(u32::from(b))),
+        }
+    }
+
+    /// For [`crate::store::Store::put`] (an empty one is absent).
+    #[must_use]
+    pub fn list(&self) -> [(u8, &[u8]); 16] {
+        let e = self.e;
+        [
+            (tag::TITLE, e.title.get()),
+            (tag::PLACE, e.place.get()),
+            (tag::NOTE, e.note.get()),
+            (tag::START, &self.st),
+            (tag::MINUTES, &self.mi),
+            (tag::CAL, &self.ca),
+            (tag::ALL_DAY, if e.all_day { &self.one } else { &[] }),
+            (tag::REPEAT, self.rule.as_ref().map_or(&[][..], |r| &r[..])),
+            (tag::ZONE, e.zone.get()),
+            (tag::REMIND, self.alarm.as_ref().map_or(&[][..], |r| &r[..])),
+            // What Windows Mobile and Outlook keep and no screen here shows
+            // yet: written back on export (wm-compat.md rule 1).
+            (tag::UID, e.uid.get()),
+            (tag::CATEGORIES, e.categories.get()),
+            (tag::PRIVATE, if e.private { &self.one } else { &[] }),
+            (tag::BUSY, self.busy.as_ref().map_or(&[][..], |b| &b[..])),
+            (tag::KEEP, e.keep.get()),
+            (tag::LEFT_OUT, e.left_out.bytes()),
+        ]
     }
 }
 
@@ -879,6 +984,11 @@ fn head_dyn(zones: &[&[u8]], out: &mut dyn FnMut(&[u8])) {
         f.put(l);
         f.end();
     }
+    put_zones(zones, &mut f);
+}
+
+/// A VTIMEZONE for each of `zones`.
+pub(crate) fn put_zones(zones: &[&[u8]], f: &mut Folder<'_>) {
     for name in zones {
         let Some(z) = zone::find(name) else { continue };
         if *name == b"UTC" || *name == b"Etc/UTC" {
@@ -909,22 +1019,22 @@ fn head_dyn(zones: &[&[u8]], out: &mut dyn FnMut(&[u8])) {
             let start = edge.map_or(0, |e| {
                 i64::from(e.day(1970)) * 1440 + i64::from(e.at.clamp(0, 1439))
             });
-            put_time(&mut f, start, true);
+            put_time(f, start, true);
             f.end();
             f.put(b"TZOFFSETFROM:");
-            put_offset(&mut f, from);
+            put_offset(f, from);
             f.end();
             f.put(b"TZOFFSETTO:");
-            put_offset(&mut f, to);
+            put_offset(f, to);
             f.end();
             if let Some(e) = edge {
                 f.put(b"RRULE:FREQ=YEARLY;BYMONTH=");
-                digits(&mut f, u32::from(e.month), 1);
+                digits(f, u32::from(e.month), 1);
                 f.put(b";BYDAY=");
                 if e.week >= 5 {
                     f.put(b"-1");
                 } else {
-                    digits(&mut f, u32::from(e.week), 1);
+                    digits(f, u32::from(e.week), 1);
                 }
                 f.put(
                     [&b"SU"[..], b"MO", b"TU", b"WE", b"TH", b"FR", b"SA"]
@@ -1025,6 +1135,37 @@ fn event_dyn(e: &Out<'_>, stamp: i64, out: &mut dyn FnMut(&[u8])) {
     put_time(&mut f, stamp, true);
     f.put(b"Z");
     f.end();
+    put_text(&mut f, b"SUMMARY:", e.title);
+    for (key, v) in [(&b"LOCATION:"[..], e.place), (b"DESCRIPTION:", e.note)] {
+        if !v.is_empty() {
+            put_text(&mut f, key, v);
+        }
+    }
+    put_when(&mut f, e, e.rule.is_some());
+    if let Some(a) = e.alarm {
+        put_alarm(&mut f, a);
+    }
+    crate::vcard::categories(&mut f, e.categories);
+    if e.private {
+        f.put(b"CLASS:PRIVATE");
+        f.end();
+    }
+    if let Some(b) = e.busy {
+        put_busy(&mut f, b);
+    }
+    crate::vcard::kept(&mut f, e.keep);
+    f.put(b"END:VEVENT");
+    f.end();
+}
+
+pub(crate) fn put_text(f: &mut Folder<'_>, key: &[u8], v: &[u8]) {
+    f.put(key);
+    f.escaped(v);
+    f.end();
+}
+
+/// When it is: its start, end, repeat (`ruled`) and the days left out.
+pub(crate) fn put_when(f: &mut Folder<'_>, e: &Out<'_>, ruled: bool) {
     // A zone the table doesn't know (the store keeps only its names) is
     // written as a floating time: never a TZID without its VTIMEZONE.
     let known = !e.zone.is_empty() && zone::find(e.zone).is_some();
@@ -1050,31 +1191,20 @@ fn event_dyn(e: &Out<'_>, stamp: i64, out: &mut dyn FnMut(&[u8])) {
         f.end();
     };
     let start = i64::from(e.start);
-    when(&mut f, b"DTSTART", start);
+    when(f, b"DTSTART", start);
     let len = if e.all_day {
         i64::from(e.minutes.max(1440)).div_euclid(1440) * 1440
     } else {
         i64::from(e.minutes)
     };
-    when(&mut f, b"DTEND", start + len);
-    for (key, v) in [
-        (&b"SUMMARY:"[..], e.title),
-        (b"LOCATION:", e.place),
-        (b"DESCRIPTION:", e.note),
-    ] {
-        if !v.is_empty() || key == b"SUMMARY:" {
-            f.put(key);
-            f.escaped(v);
-            f.end();
-        }
-    }
-    if let Some(r) = e.rule {
+    when(f, b"DTEND", start + len);
+    if ruled && let Some(r) = e.rule {
         let rule = if known {
             zone::find(e.zone).map(|z| z.rule())
         } else {
             None
         };
-        put_rule(&mut f, r, e.start, e.all_day, rule);
+        put_rule(f, r, e.start, e.all_day, rule);
     }
     // The days left out (R525), written as the start is (the standard
     // wants the same kind of value): each day at the start's time of day,
@@ -1095,7 +1225,7 @@ fn event_dyn(e: &Out<'_>, stamp: i64, out: &mut dyn FnMut(&[u8])) {
             f.put(b",");
         }
         first = false;
-        put_time(&mut f, t, !e.all_day);
+        put_time(f, t, !e.all_day);
         if utc && !e.all_day {
             f.put(b"Z");
         }
@@ -1103,42 +1233,40 @@ fn event_dyn(e: &Out<'_>, stamp: i64, out: &mut dyn FnMut(&[u8])) {
     if !first {
         f.end();
     }
-    if let Some(a) = e.alarm {
-        for l in [
-            &b"BEGIN:VALARM"[..],
-            b"ACTION:DISPLAY",
-            b"DESCRIPTION:Reminder",
-        ] {
-            f.put(l);
-            f.end();
-        }
-        f.put(b"TRIGGER:-PT");
-        digits(&mut f, a, 1);
-        f.put(b"M");
-        f.end();
-        f.put(b"END:VALARM");
+}
+
+pub(crate) fn put_alarm(f: &mut Folder<'_>, minutes: u32) {
+    for l in [
+        &b"BEGIN:VALARM"[..],
+        b"ACTION:DISPLAY",
+        b"DESCRIPTION:Reminder",
+    ] {
+        f.put(l);
         f.end();
     }
-    crate::vcard::categories(&mut f, e.categories);
-    if e.private {
-        f.put(b"CLASS:PRIVATE");
-        f.end();
-    }
-    // Both Outlook's status and the standard's TRANSP (free shows
-    // through; anything else holds the time).
-    if let Some(b) = e.busy {
-        f.put(b"X-MICROSOFT-CDO-BUSYSTATUS:");
-        f.put(BUSY_WORDS[usize::from(b.min(3))]);
-        f.end();
-        f.put(if b == 0 {
-            b"TRANSP:TRANSPARENT"
-        } else {
-            b"TRANSP:OPAQUE"
-        });
-        f.end();
-    }
-    crate::vcard::kept(&mut f, e.keep);
-    f.put(b"END:VEVENT");
+    put_trigger(f, minutes);
+    f.put(b"END:VALARM");
+    f.end();
+}
+
+pub(crate) fn put_trigger(f: &mut Folder<'_>, minutes: u32) {
+    f.put(b"TRIGGER:-PT");
+    digits(f, minutes, 1);
+    f.put(b"M");
+    f.end();
+}
+
+/// Both Outlook's status and the standard's TRANSP (free shows through;
+/// anything else holds the time).
+pub(crate) fn put_busy(f: &mut Folder<'_>, busy: u8) {
+    f.put(b"X-MICROSOFT-CDO-BUSYSTATUS:");
+    f.put(BUSY_WORDS[usize::from(busy.min(3))]);
+    f.end();
+    f.put(if busy == 0 {
+        b"TRANSP:TRANSPARENT"
+    } else {
+        b"TRANSP:OPAQUE"
+    });
     f.end();
 }
 

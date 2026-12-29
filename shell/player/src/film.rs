@@ -29,6 +29,13 @@ const READING: i64 = 9_000;
 /// The sound not heard this long after it was let go (us): the film runs
 /// by the wall's clock without it.
 const SILENT: i64 = 1_500_000;
+/// The picture sought not up this long after (us): the sound goes on from
+/// the very place, and the pictures catch up as late ones do (R1255).
+///
+/// Rule 0. Players hold both until every picture from the key one on is
+/// drawn, however long that is: 1.9 and 3.1 s on the X51v in kit 22.1's log.
+/// Short waits stay exact; a long one is heard after this and no later.
+const PATIENCE: i64 = 1_000_000;
 /// Left within this of its end (us), a film starts over the next time.
 const NEARLY_OVER: i64 = 5_000_000;
 /// The thread's look at a film nobody sees (us): its end, and no more.
@@ -82,8 +89,120 @@ struct Sound {
     over: bool,
 }
 
+/// A finger still this long (us) on the film's bar rests: longer than the
+/// gap between two moves of a slow drag, shorter than a wait is felt.
+const REST: i64 = 150_000;
+
+/// The next picture this late (us) and the film is said to stand, though
+/// its sound goes on ([`Film::glass`]): less would cut a recording's sound
+/// for every picture drawn late.
+const BEHIND: i64 = 250_000;
+
+/// A picture up this much longer (us) than it should be is seen.
+const SEEN: i64 = 60_000;
+/// The sound this far (us) behind the wall is a break in it: under it, the
+/// mixer's own steps.
+const HEARD: i64 = 40_000;
+
+/// Interruptions of one kind.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Broken {
+    /// How many.
+    pub count: u32,
+    /// All of them together, and the longest (us).
+    pub all: i64,
+    /// The longest one.
+    pub longest: i64,
+    /// Where in the film that was (us).
+    pub at: i64,
+}
+
+impl Broken {
+    fn add(&mut self, long: i64, at: i64) {
+        self.count += 1;
+        self.all += long;
+        if long > self.longest {
+            (self.longest, self.at) = (long, at);
+        }
+    }
+}
+
+impl core::fmt::Display for Broken {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        if self.count == 0 {
+            return f.write_str("none");
+        }
+        write!(
+            f,
+            "{} in {} ms, the longest {} ms at {} ms",
+            self.count,
+            self.all / 1000,
+            self.longest / 1000,
+            self.at / 1000
+        )
+    }
+}
+
+/// How steadily a film played, as far as it can be told without eyes and
+/// ears: only while it runs, so neither a pause nor a seek counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Steady {
+    /// Breaks in its sound.
+    pub sound: Broken,
+    /// Pictures that stayed up too long.
+    pub pictures: Broken,
+}
+
+/// What [`Steady`] is measured from.
+#[derive(Clone, Copy, Default)]
+struct Watch {
+    so_far: Steady,
+    /// When the picture up came up.
+    picture: Option<i64>,
+    /// A moment of the wall's and what had been heard then.
+    sound: Option<(i64, i64)>,
+    played: i64,
+}
+
+impl Watch {
+    /// It stopped running, or goes on from elsewhere.
+    fn rest(&mut self) {
+        (self.picture, self.sound) = (None, None);
+    }
+
+    fn picture(&mut self, wall: i64, at: i64, each: i64) {
+        if let Some(was) = self.picture.replace(wall) {
+            let over = wall - was - each;
+            if over > SEEN {
+                self.so_far.pictures.add(over, at);
+            }
+        }
+    }
+
+    fn sound(&mut self, wall: i64, played: i64, at: i64) {
+        let Some((w, p)) = self.sound else {
+            (self.sound, self.played) = (Some((wall, played)), played);
+            return;
+        };
+        let behind = (wall - w) - (played - p);
+        if played == self.played {
+            // (it may stand still yet: counted once it goes on)
+            return;
+        }
+        self.played = played;
+        if behind > HEARD {
+            self.so_far.sound.add(behind, at);
+        }
+        // (from anew every few seconds: two clocks never run quite alike)
+        if !(0..=HEARD).contains(&behind) || wall - w > 5_000_000 {
+            self.sound = Some((wall, played));
+        }
+    }
+}
+
 /// One film.
 struct On {
+    kinds: [[u8; 4]; 2],
     length: i64,
     each: i64,
     sounds: bool,
@@ -97,15 +216,36 @@ struct On {
     /// The goal is it to play.
     playing: bool,
     seek: Option<i64>,
+    /// When the place it goes to was sought (the wall's time), until its
+    /// picture is up; whether the sound went on without it.
+    sought: Option<i64>,
+    early: bool,
     turning: Option<Turn>,
+    drag: Option<Drag>,
     sound: Sound,
     /// The next picture's time, and whether the ring wants more.
     next: Option<i64>,
     full: bool,
     all_read: bool,
+    /// Its sound runs out soon: read first, draw after.
+    short: bool,
     counts: Counts,
-    /// Where it was at the last look while nobody saw it.
+    watch: Watch,
+    /// Where it was at the last look while nobody saw it, or where it goes
+    /// until the picture there is up (its bar went back to the old one's).
     heard_at: Option<i64>,
+}
+
+/// The owner's finger on the film's bar ([`Film::drag`]).
+#[derive(Clone, Copy)]
+struct Drag {
+    /// Where it is (us), and since when (the wall's time).
+    to: i64,
+    since: i64,
+    /// The picture up, or on its way, is a key picture near it.
+    near: bool,
+    /// Pictures shown so far.
+    shown: u32,
 }
 
 /// The player's part the shell holds.
@@ -210,6 +350,7 @@ impl<P: Port> Film<P> {
         };
         self.streams = self.streams.wrapping_add(1);
         self.on = Some(On {
+            kinds: film.kinds,
             length: film.length,
             each: film.each.into(),
             sounds: film.sound,
@@ -221,6 +362,9 @@ impl<P: Port> Film<P> {
             run: Run::Picture,
             playing,
             seek: (place > 0).then_some(place),
+            sought: None,
+            early: false,
+            drag: None,
             turning: None,
             sound: Sound {
                 number: self.streams,
@@ -229,6 +373,8 @@ impl<P: Port> Film<P> {
             next: None,
             full: false,
             all_read: false,
+            short: false,
+            watch: Watch::default(),
             counts: Counts::default(),
             heard_at: None,
         });
@@ -260,6 +406,12 @@ impl<P: Port> Film<P> {
         }
         self.unit.recover();
         self.hidden = true;
+        // (minimized in the middle of a drag: it goes on from there)
+        if let Some(f) = &mut self.on
+            && let Some(d) = f.drag.take()
+        {
+            f.seek = Some(d.to);
+        }
         self.unseen(engine, wall)
     }
 
@@ -274,6 +426,7 @@ impl<P: Port> Film<P> {
         if let Some(f) = &mut self.on {
             (f.shown, f.next, f.heard_at) = (None, None, Some(now));
             (f.full, f.turning) = (false, None);
+            (f.sought, f.early) = (None, false);
             // No first picture to wait for.
             if f.run == Run::Picture {
                 f.begin(wall);
@@ -293,7 +446,7 @@ impl<P: Port> Film<P> {
         let Some(f) = &mut self.on else { return true };
         let at = f.clock.now(wall);
         f.heard_at = None;
-        f.seek = f.seek.or(Some(at.clamp(0, (f.length - 2 * f.each).max(0))));
+        f.seek = f.seek.or(Some(at.clamp(0, f.last())));
         f.turning = (f.turn != turn).then_some(turn);
         let n = usize::from(self.guard.frames);
         let Some(bases) = bases.get(..n) else {
@@ -332,7 +485,7 @@ impl<P: Port> Film<P> {
                 (_, _, Some(s)) => s.time,
                 _ => 0,
             });
-            if at > on.length - NEARLY_OVER.min(on.length / 8) {
+            if on.length > 0 && at > on.length - NEARLY_OVER.min(on.length / 8) {
                 0
             } else {
                 at
@@ -349,14 +502,36 @@ impl<P: Port> Film<P> {
                 .or(on.heard_at)
                 .or(on.shown.map(|s| s.time))
                 .unwrap_or(0)
-                .clamp(0, on.length)
+                .clamp(0, if on.length > 0 { on.length } else { i64::MAX })
         })
     }
 
-    /// Its length (us) and a picture's time (us).
+    /// Its place in time as it is seen and heard now (us), for a recording,
+    /// and whether it runs: the clock the sound sets, unless the picture on
+    /// the panel is far behind it ([`BEHIND`]); held, that picture's own.
+    #[must_use]
+    pub fn glass(&self, wall: i64) -> (i64, bool) {
+        self.on.as_ref().map_or((0, false), |on| {
+            let (now, runs) = (on.clock.now(wall), on.run == Run::On);
+            let at = match on.shown {
+                Some(s) if !runs => s.time,
+                Some(s) if now > on.next.unwrap_or(0).max(s.time + on.each) + BEHIND => s.time,
+                _ => now,
+            };
+            (at.max(0), runs)
+        })
+    }
+
+    /// Its length (us; 0: not known) and a picture's time (us).
     #[must_use]
     pub fn length(&self) -> (i64, i64) {
         self.on.as_ref().map_or((0, 0), |on| (on.length, on.each))
+    }
+
+    /// Its pictures' and sound's kinds in four letters, for the run log.
+    #[must_use]
+    pub fn kinds(&self) -> [[u8; 4]; 2] {
+        self.on.as_ref().map_or([*b"none"; 2], |on| on.kinds)
     }
 
     /// Its picture's size in pixels and a pixel's shape, once one was met.
@@ -391,9 +566,19 @@ impl<P: Port> Film<P> {
     /// Whether a place asked for is not up yet.
     #[must_use]
     pub fn seeking(&self) -> bool {
-        self.on
-            .as_ref()
-            .is_some_and(|on| on.seek.is_some() || on.turning.is_some() || on.run == Run::Picture)
+        self.on.as_ref().is_some_and(|on| {
+            on.seek.is_some()
+                || on.turning.is_some()
+                || on.run == Run::Picture
+                || on.early
+                || on.drag.is_some_and(|d| d.near)
+        })
+    }
+
+    /// The pictures shown since the finger is on its bar; None: it isn't.
+    #[must_use]
+    pub fn dragged(&self) -> Option<u32> {
+        self.on.as_ref()?.drag.map(|d| d.shown)
     }
 
     /// What became of its pictures, for the run log.
@@ -407,10 +592,19 @@ impl<P: Port> Film<P> {
         )
     }
 
+    /// How steadily it played since this was last asked.
+    pub fn steady(&mut self) -> Steady {
+        self.on
+            .as_mut()
+            .map(|f| core::mem::take(&mut f.watch.so_far))
+            .unwrap_or_default()
+    }
+
     /// Played or held up.
     pub fn play(&mut self, on: bool, wall: i64) {
         let Some(f) = &mut self.on else { return };
         f.playing = on;
+        f.drag = None;
         match (on, f.run) {
             // From the start again.
             (true, Run::Over) => f.seek = Some(0),
@@ -427,7 +621,34 @@ impl<P: Port> Film<P> {
     pub fn seek(&mut self, time: i64) {
         if let Some(f) = &mut self.on {
             // Never past the last picture: there would be none to show.
-            f.seek = Some(time.clamp(0, (f.length - 2 * f.each).max(0)));
+            f.seek = Some(time.clamp(0, f.last()));
+            f.drag = None;
+        }
+    }
+
+    /// The finger on its bar, now at `time` (us): the key picture nearest
+    /// before it comes up, and one is let up before the next is sought; the
+    /// finger resting ([`REST`]), the picture at its very place. The film
+    /// waits, silent, until a [`Self::seek`] lets it go on.
+    ///
+    /// Every move was a whole seek of its own, begun before the last one's
+    /// picture was up: the film stood still until the finger did (the user
+    /// on the X51v, kit 21).
+    pub fn drag(&mut self, time: i64, wall: i64) {
+        if let Some(f) = &mut self.on {
+            let to = time.clamp(0, f.last());
+            let was = f.drag;
+            f.seek = Some(to);
+            f.drag = Some(Drag {
+                to,
+                since: wall,
+                near: was.is_some_and(|d| d.near),
+                shown: was.map_or(0, |d| d.shown),
+            });
+            f.clock.hold(wall);
+            if matches!(f.run, Run::On | Run::Sound(_)) {
+                f.run = Run::Held;
+            }
         }
     }
 
@@ -452,12 +673,28 @@ impl<P: Port> Film<P> {
         let Some(f) = &mut self.on else {
             return Ok(false);
         };
-        if f.seek.is_some() || (f.turning.is_some() && !self.hidden) {
+        // (the finger rests: from the key picture to the very place)
+        if let Some(d) = &mut f.drag
+            && d.near
+            && f.seek.is_none()
+            && f.run != Run::Picture
+            && wall - d.since > REST
+        {
+            d.near = false;
+            f.seek = Some(d.to);
+        }
+        if f.goes(self.hidden) {
             let time = f.seek.unwrap_or_else(|| f.shown.map_or(0, |s| s.time));
             let turn = f.turning.unwrap_or(f.turn);
-            let said = self.call(engine, Op::Seek { time, turn }, Some(file));
+            let key = f.drag.as_mut().is_some_and(|d| {
+                d.near = wall - d.since <= REST;
+                d.near
+            });
+            let said = self.call(engine, Op::Seek { time, turn, key }, Some(file));
             return match said {
                 Some(Reply::Sought(to)) => {
+                    // (a drag's key picture alone: not those up to the finger)
+                    let time = to.filter(|_| key).unwrap_or(time);
                     self.sought(time, turn, to.is_some(), wall);
                     Ok(true)
                 }
@@ -474,7 +711,8 @@ impl<P: Port> Film<P> {
                 return Ok(false);
             }
         }
-        let soon = f.run == Run::On && f.next.is_some_and(|t| t - f.clock.now(wall) < READING);
+        let soon =
+            f.run == Run::On && !f.short && f.next.is_some_and(|t| t - f.clock.now(wall) < READING);
         if soon || f.full || f.all_read {
             return Ok(false);
         }
@@ -494,19 +732,22 @@ impl<P: Port> Film<P> {
         f.seek = None;
         f.turning = None;
         if !went {
-            // No index to go by: it plays on from where it is.
+            // Nothing to go by: it plays on from where it is, sound and all.
+            if f.run == Run::Held && f.drag.is_none() {
+                f.begin(wall);
+            }
             return;
         }
         f.turn = turn;
         f.clock = Clock::at(time);
         f.run = Run::Picture;
-        (f.next, f.full, f.all_read) = (None, false, false);
+        (f.sought, f.early, f.heard_at) = (Some(wall), false, Some(time));
+        (f.next, f.full, f.all_read, f.short) = (None, false, false, false);
         self.streams = self.streams.wrapping_add(1);
         f.sound = Sound {
             number: self.streams,
             ..Sound::default()
         };
-        let _ = wall;
     }
 
     /// The film can't go on: why.
@@ -543,7 +784,12 @@ impl<P: Port> Film<P> {
         if self.hidden {
             let now = f.clock.now(wall);
             f.heard_at = Some(now);
-            if f.run == Run::On && now >= f.length {
+            let over = match f.length {
+                // (not known: when all its sound was heard)
+                ..=0 => f.all_read && f.sound.over,
+                l => now >= l,
+            };
+            if f.run == Run::On && over {
                 f.clock.hold(wall);
                 f.run = Run::Over;
             }
@@ -553,10 +799,22 @@ impl<P: Port> Film<P> {
             });
         }
         // A seek comes first: what would be drawn now is given up by it.
-        if f.seek.is_some() || f.turning.is_some() || f.run == Run::Over {
+        if f.goes(false) || f.run == Run::Over {
             return Ok(idle);
         }
+        if f.run == Run::Picture
+            && f.playing
+            && f.sounds
+            && f.drag.is_none()
+            && f.sought.is_some_and(|s| wall - s > PATIENCE)
+        {
+            f.early = true;
+            f.begin(wall);
+        }
         let now = f.clock.now(wall);
+        if f.early {
+            f.heard_at = Some(now);
+        }
         let said = self.call(engine, Op::Turn { now, draw: true }, None);
         let Some(Reply::Turned(t)) = said else {
             return Err(self.lost(engine, said));
@@ -584,7 +842,12 @@ impl<P: Port> Film<P> {
     pub fn stream(&self) -> Option<u32> {
         self.on
             .as_ref()
-            .filter(|f| f.sounds && !matches!(f.run, Run::Picture | Run::Over) && f.seek.is_none())
+            .filter(|f| {
+                f.sounds
+                    && !matches!(f.run, Run::Picture | Run::Over)
+                    && f.seek.is_none()
+                    && f.drag.is_none()
+            })
             .map(|f| f.sound.number)
     }
 
@@ -630,13 +893,35 @@ impl<P: Port> Film<P> {
             f.run = Run::On;
         }
         f.clock.heard(wall, from + played);
+        if f.run == Run::On {
+            f.watch.sound(wall, played, from + played);
+        }
     }
 }
 
 impl On {
+    /// The latest place to seek to: the last picture's, about.
+    fn last(&self) -> i64 {
+        if self.length > 0 {
+            (self.length - 2 * self.each).max(0)
+        } else {
+            i64::MAX / 4
+        }
+    }
+
+    /// Whether a place asked for, or a turn, is gone to now: a drag's next
+    /// waits until the key picture on its way is up.
+    fn goes(&self, hidden: bool) -> bool {
+        let waits = self.run == Run::Picture && self.drag.is_some_and(|d| d.near);
+        (self.turning.is_some() && !hidden) || (self.seek.is_some() && (hidden || !waits))
+    }
+
     /// What it waited for is there.
     fn begin(&mut self, wall: i64) {
-        if self.playing {
+        if let Some(d) = &mut self.drag {
+            d.shown += 1;
+            self.run = Run::Held;
+        } else if self.playing {
             self.go(wall);
         } else {
             self.run = Run::Held;
@@ -656,22 +941,39 @@ impl On {
     /// What a turn changes: how long there is nothing more to do (us).
     fn after(&mut self, t: &Turned, show: Option<Show>, now: i64, wall: i64) -> u32 {
         self.next = t.next;
+        self.short = t.short;
         self.counts = t.counts;
+        if self.run != Run::On || self.early {
+            self.watch.rest();
+        } else if let Some(s) = show {
+            self.watch.picture(wall, s.time, self.each);
+        }
         if t.size.0 != 0 {
             (self.size, self.pixel) = (t.size, t.pixel);
         }
         // Drawing takes from the ring.
         self.full = false;
-        if show.is_some() {
+        if let Some(s) = show {
             self.shown = show;
+            self.sought = None;
+            // (its picture, or one no later than any may be)
+            if !self.early || s.time + self.each.max(BEHIND) >= now {
+                (self.early, self.heard_at) = (false, None);
+            }
             if self.run == Run::Picture {
                 self.begin(wall);
             }
         }
         if t.done {
+            (self.early, self.heard_at) = (false, None);
             self.clock.hold(wall);
             self.run = Run::Over;
             return 20_000;
+        }
+        if self.short && self.run == Run::On && !self.all_read {
+            // The loop, which has the card, runs only while this thread
+            // sleeps: a late picture is seen, a gap in the sound is heard.
+            return READING as u32;
         }
         if t.more {
             return 0;
@@ -766,6 +1068,20 @@ pub fn lay(
     })
 }
 
+/// [`lay`] upright in a room smaller than the scaler can make the whole
+/// film (it halves at most): what doesn't fit is left off, as many rows at
+/// its top as at its foot, columns at its right. A 640 x 480 film loses two
+/// rows of the panel on the ring's card, an 854 x 480 one three columns.
+#[must_use]
+pub fn lay_filling(size: (u16, u16), pixel: (u8, u8), room: (u16, u16, u16, u16)) -> Option<Lay> {
+    lay(size, pixel, Turn::Upright, room).or_else(|| {
+        let (w, h) = (size.0.min(2 * room.2) & !1, size.1.min(2 * room.3) & !1);
+        let mut l = lay((w, h), pixel, Turn::Upright, room)?;
+        l.row += ((size.1 - h) / 2) & !1;
+        Some(l)
+    })
+}
+
 impl Lay {
     /// What of it lies in the panel's rows `free`: the plane's window cut
     /// to them, the picture not moved. None where nothing does.
@@ -808,6 +1124,24 @@ impl Lay {
 #[must_use]
 pub const fn held_turned((x, y): (i32, i32)) -> (i32, i32) {
     (PANEL.1 as i32 - 1 - y, x)
+}
+
+/// A film's pixel (Y, U, V in sixteenths of a step) at (`x`, `y`) as the
+/// screen's 16 bits.
+pub(crate) fn to565([luma, u, v]: [i32; 3], (x, y): (usize, usize)) -> u16 {
+    let (u, v) = (u - 128 * 16, v - 128 * 16);
+    // BT.601 from studio range, in sixteenths of a step.
+    let l = (luma - 256) * 298;
+    let rgb = [l + 409 * v, l - 100 * u - 208 * v, l + 516 * u]
+        .map(|c| (c >> 8).clamp(0, 255 * 16) as u32);
+    // Dithered to 5, 6 and 5 bits by a 4 x 4 pattern.
+    const PATTERN: [u32; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+    let d = PATTERN[(y & 3) * 4 + (x & 3)];
+    let part = |c: u32, bits: u32| {
+        let most = (1 << bits) - 1;
+        ((c * most + (2 * d + 1) * 255 * 16 / 32) / (255 * 16)).min(most)
+    };
+    (part(rgb[0], 5) << 11 | part(rgb[1], 6) << 5 | part(rgb[2], 5)) as u16
 }
 
 /// A film's small picture ([`crate::films::PICTURE`]): `read` gives a row
@@ -867,27 +1201,17 @@ pub fn small_picture(
         for (x, s) in sums.iter().enumerate() {
             let c = across(x);
             let c = ((c.start + c.end) / 4).min(w / 2 - 1);
-            let luma = (s / 3) as i32;
-            let (u, v) = (i32::from(half[0][c]) - 128, i32::from(half[1][c]) - 128);
-            // BT.601 from studio range, in sixteenths of a step.
-            let l = (luma - 256) * 298;
-            let rgb = [
-                l + 409 * 16 * v,
-                l - 100 * 16 * u - 208 * 16 * v,
-                l + 516 * 16 * u,
-            ]
-            .map(|c| (c >> 8).clamp(0, 255 * 16) as u32);
-            // Dithered to 5, 6 and 5 bits by a 4 x 4 pattern.
-            const PATTERN: [u32; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
-            let d = PATTERN[(y & 3) * 4 + (x & 3)];
-            let part = |c: u32, bits: u32| {
-                let most = (1 << bits) - 1;
-                ((c * most + (2 * d + 1) * 255 * 16 / 32) / (255 * 16)).min(most)
-            };
-            let p = part(rgb[0], 5) << 11 | part(rgb[1], 6) << 5 | part(rgb[2], 5);
+            let p = to565(
+                [
+                    (s / 3) as i32,
+                    i32::from(half[0][c]) * 16,
+                    i32::from(half[1][c]) * 16,
+                ],
+                (x, y),
+            );
             let at = 2 * (y * pw + x);
             if let Some(b) = out.get_mut(at..at + 2) {
-                b.copy_from_slice(&(p as u16).to_le_bytes());
+                b.copy_from_slice(&p.to_le_bytes());
             }
         }
     }

@@ -249,6 +249,36 @@ pub const FULL: u8 = 0x11;
 /// basic report's that the headset already shared with.
 pub const RATE_MS: u8 = 16;
 
+/// How often (ms) a PS4 controller is asked to report while a headset's
+/// sound shares the radio, by how many of the radio's pieces one report
+/// takes (`parts`), in a game or in the OS.
+///
+/// today-0244 (the X51v, 2026-12-24): each full report came in 4 pieces of
+/// 27 bytes (one-slot packets), and the controller, sending as fast as it
+/// was polled, always had the next one waiting: about 130 exchanges a
+/// second beside the headset's 49, the headset up to 1,007 ms behind at its
+/// lowest level; before the controller joined, the same song's link kept up.
+/// Linux asks 4 ms whatever else is on the air. Ours spends a budget of
+/// exchanges, not reports: about 130 cost the headset 6 of the 52 pieces a
+/// second it had, and its lowest level needs 49. Under music 31 a second
+/// when a report is one piece (as many reports as got through in today-0244,
+/// none left waiting), 64 when it is four; in a game, where a stick is felt
+/// at once, 62 and 125.
+#[must_use]
+pub const fn beside_sound_ms(parts: u8, game: bool) -> u8 {
+    match (game, parts) {
+        (false, 0 | 1) => 32,
+        (false, _) => 62,
+        (true, 0..=2) => RATE_MS,
+        (true, _) => 2 * RATE_MS,
+    }
+}
+
+/// The packet types asked for on a controller's link beside a headset: up
+/// to three slots (DM1, DH1, DM3, DH3), so a full report of 83 bytes is one
+/// packet, not four of 27.
+pub const REPORT_PACKETS: u16 = 0x0C18;
+
 /// The output report that sets it, as sent on HIDP's interrupt channel:
 /// DATA|OUTPUT (0xA2), report 0x11, the hardware byte (HID 0x80, CRC
 /// 0x40, the interval below), nothing else marked valid (the light and
@@ -371,6 +401,21 @@ mod tests {
         // the CRC-32 (IEEE) of the 75 bytes before it, as zlib makes it
         assert_eq!(u32::from_le_bytes(r[75..].try_into().unwrap()), 0x4628_DFCC);
         assert_eq!(super::rate_report(200)[2], 0xC0 | 62, "62 ms at most");
+    }
+
+    /// today-0244's four pieces a report, one piece, and worse than any
+    /// log: the exchanges a second stay in the budget.
+    #[test]
+    fn the_controller_beside_a_headset_keeps_to_a_budget_of_the_air() {
+        for (parts, music, game) in [(0, 32, 16), (1, 32, 16), (4, 62, 32), (255, 62, 32)] {
+            assert_eq!(beside_sound_ms(parts, false), music);
+            assert_eq!(beside_sound_ms(parts, true), game);
+        }
+        for parts in 1..=4u32 {
+            let a = 1000 / u32::from(beside_sound_ms(parts as u8, false)) * parts;
+            let b = 1000 / u32::from(beside_sound_ms(parts as u8, true)) * parts;
+            assert!(a <= 64 && b <= 125, "{parts}: {a}, {b}");
+        }
     }
 
     #[test]

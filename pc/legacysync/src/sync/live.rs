@@ -9,7 +9,9 @@
 //! again from what both sides then are, and finds the same.
 
 use std::collections::VecDeque;
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use rp_hublink::live::{self, MOST, Stand};
@@ -54,6 +56,12 @@ pub struct Live {
 pub struct Shared {
     live: Mutex<Live>,
     out: Mutex<VecDeque<Message>>,
+    /// The X51v's system can be asked for its screen (R827).
+    knows: AtomicBool,
+    /// The connection it opened for that, what came with its request, and
+    /// whether the page looks.
+    screen: Mutex<Option<(TcpStream, Vec<u8>)>>,
+    looks: AtomicBool,
 }
 
 impl Shared {
@@ -76,10 +84,46 @@ impl Shared {
         self.out().pop_front()
     }
 
+    /// The X51v said what it can be asked for ([`rp_hublink::Do::Able`]).
+    pub fn able(&self, what: u8) {
+        self.knows
+            .store(what & rp_hublink::ABLE_SCREEN != 0, Ordering::SeqCst);
+        if self.looks.load(Ordering::SeqCst) {
+            self.want_screen(true);
+        }
+    }
+
+    /// The page looks at the X51v's screen, or not any more.
+    pub fn look(&self, on: bool) {
+        if self.looks.swap(on, Ordering::SeqCst) != on {
+            self.want_screen(on);
+        }
+    }
+
+    fn want_screen(&self, on: bool) {
+        if self.knows.load(Ordering::SeqCst) {
+            self.tell((Kind::Screen, vec![on.into()]));
+        }
+    }
+
+    /// The X51v's screen is here, at the end of `conn`.
+    pub fn screen_came(&self, conn: TcpStream, rest: &[u8]) {
+        *self.screen.lock().unwrap_or_else(PoisonError::into_inner) = Some((conn, rest.to_vec()));
+    }
+
+    /// That connection, if one waits.
+    pub fn screen(&self) -> Option<(TcpStream, Vec<u8>)> {
+        self.screen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
     /// A connection began or the last one ended: all of it said again.
     pub fn afresh(&self) {
         self.live().gone();
         self.out().clear();
+        self.knows.store(false, Ordering::SeqCst);
     }
 }
 

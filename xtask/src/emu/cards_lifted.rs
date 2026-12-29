@@ -80,7 +80,7 @@ pub(super) fn none_moved(log: &str) -> Result<(), String> {
     let wrong: Vec<&str> = log
         .lines()
         .filter(|l| {
-            ["SD slot: the card", "CF slot: the card", "card slots: "]
+            ["SD slot: the card", "CF slot: the card", "can't be watched"]
                 .iter()
                 .any(|w| l.contains(w))
         })

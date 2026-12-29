@@ -52,14 +52,12 @@ LOOKS["DARK_PRESSED"] = dict(LOOKS["DARK"], dim=0.70)
 # bright rim. KEY is a chip or key at rest, KEY_DOWN under the pen, ON the
 # chosen one (the blue glow of XP and Vista selection). Since 2026-12-04
 # the dark key is Vista's black gloss (the taskbar's): near black, the
-# upper half lit, a chrome rim.
-LOOKS["KEY"] = dict(top=(44, 48, 56), bottom=(12, 13, 17), alpha=0.95, rim=0.8, sheen=0.0, gloss=0.30, k=8, chrome=True)
-LOOKS["KEY_DOWN"] = dict(LOOKS["KEY"], dim=0.65, gloss=0.12)
-# The chosen key's shine is a band along its top edge and a glow along its
-# foot, deep blue behind the words between (R1140, 2026-12-25 on kit 19:
-# completely unreadable). Its bright half was every word's own ground
-# until then: white read 1.3 to 2.2:1 on it. `lit` is the colour at each
-# place down the key; the_chosen_keys_words_read holds 4.5:1.
+# upper half lit, a chrome rim. The chosen key's shine is a band along its
+# top edge and a glow along its foot, deep blue behind the words between
+# (R1140, 2026-12-25 on kit 19: completely unreadable). Its bright half
+# was every word's own ground until then: white read 1.3 to 2.2:1 on it.
+# `lit` is the colour at each place down the key;
+# the_chosen_keys_words_read holds 4.5:1.
 LOOKS["ON"] = dict(
     top=(168, 216, 250), bottom=(84, 156, 228), alpha=0.95, rim=0.85, sheen=0.0, k=8,
     lit=[(0.0, (168, 216, 250)), (0.15, (24, 82, 156)), (0.47, (22, 78, 150)), (0.48, (12, 68, 142)),
@@ -83,11 +81,14 @@ LOOKS["WINDOW_LIGHT"] = dict(
     top=(190, 194, 201), bottom=(170, 176, 186), alpha=ALPHA_WINDOW_LIGHT, rim=0.55, sheen=0.0, edge=(78, 90, 110), chrome=True, frost=True
 )
 LOOKS["WINDOW_LIGHT_PRESSED"] = dict(LOOKS["WINDOW_LIGHT"], dim=0.88)
-# The light look's gel key: white gloss over a cool foot, the same edge.
-LOOKS["KEY_LIGHT"] = dict(
-    top=(186, 191, 199), bottom=(146, 154, 168), alpha=0.94, rim=0.6, sheen=0.0, gloss=0.3, k=8, edge=(72, 84, 104), chrome=True
-)
-LOOKS["KEY_LIGHT_DOWN"] = dict(LOOKS["KEY_LIGHT"], dim=0.86, gloss=0.2)
+# One glass (finding 38, December 27, 2026): a button is the panes' own
+# glass, with a smaller corner. Its pressed state is a pane's, and only the
+# chosen one is blue. (Until then a button had a two-tone body of its own,
+# nearly opaque, and followed half the shade.)
+LOOKS["KEY"] = dict(LOOKS["WINDOW_DARK"], k=8)
+LOOKS["KEY_DOWN"] = dict(LOOKS["WINDOW_DARK_PRESSED"], k=8)
+LOOKS["KEY_LIGHT"] = dict(LOOKS["WINDOW_LIGHT"], k=8)
+LOOKS["KEY_LIGHT_DOWN"] = dict(LOOKS["WINDOW_LIGHT_PRESSED"], k=8)
 
 
 def smooth(e0, e1, v):

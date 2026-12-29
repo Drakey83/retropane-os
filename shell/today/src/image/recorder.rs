@@ -22,6 +22,8 @@ pub(super) struct Recording {
     pub(super) rec: rp_capture::Recorder<'static>,
     pub(super) ring: rp_today::rec::Ring<'static>,
     pub(super) live: Option<RecLive>,
+    /// A recording asked for (when, ms) and not begun ([`rec_due`]).
+    pub(super) asked: Option<u64>,
     /// The last recording saved, for the banner's DELETE.
     pub(super) saved: Option<[u8; 64]>,
     /// The next recording's card run, looked for while the screen is
@@ -29,10 +31,23 @@ pub(super) struct Recording {
     pub(super) ahead: rp_today::rec::Ahead,
 }
 
-/// A recording running: its file and what it last recorded outside
-/// the frames (`None`: nothing yet, recorded at the next frame).
+impl Recording {
+    /// Recording to the card.
+    pub(super) fn to_card(&self) -> bool {
+        self.live.as_ref().is_some_and(|l| l.staged.is_some())
+    }
+
+    /// Going to LegacySync's page (R827).
+    pub(super) fn to_link(&self) -> bool {
+        self.live.as_ref().is_some_and(|l| l.staged.is_none())
+    }
+}
+
+/// A recording running: its file (`None`: a stream to LegacySync, R827) and
+/// what it last recorded outside the frames (`None`: nothing yet, recorded
+/// at the next frame).
 pub(super) struct RecLive {
-    pub(super) staged: rp_fat::Staged,
+    pub(super) staged: Option<rp_fat::Staged>,
     pub(super) name: [u8; 64],
     pub(super) t0: u64,
     pub(super) light: Option<(bool, u8)>,
@@ -63,6 +78,8 @@ pub(super) struct RecLive {
     pub(super) cards_named: u32,
     /// The faces there before the recording began named (held).
     pub(super) faces_named: bool,
+    /// Where the ring's cards stand as the replay last heard (R1146).
+    pub(super) places: rp_ring::Places,
     /// The screen as shown is not in the recording yet: its last frame
     /// waited for its pictures (R561's share) and was dropped, or the
     /// shade closed over a screen it restored without drawing. The
@@ -71,11 +88,45 @@ pub(super) struct RecLive {
     /// rest, the key let go before a game and the desktop after it
     /// were never recorded, the replay showing the key pressed).
     pub(super) owed: bool,
+    /// The last frame offered to the recording (ms).
+    pub(super) drawn_ms: u64,
     /// The shade was open at the last pass.
     pub(super) shade: bool,
+    /// A frame went into the stream before all its pictures (R827): the
+    /// screen is drawn whole once they are in.
+    pub(super) holes: bool,
 }
 
 impl RecLive {
+    /// One begun at `now` (ms), nothing recorded yet.
+    #[optimize(size)]
+    pub(super) fn new(staged: Option<rp_fat::Staged>, name: [u8; 64], now: u64) -> Self {
+        Self {
+            staged,
+            name,
+            t0: now,
+            light: None,
+            window: None,
+            layer: None,
+            scene: None,
+            kept: false,
+            keep: false,
+            seed: false,
+            rec_us: 0,
+            rec_worst: 0,
+            card_us: 0,
+            owes: [None; 2 * rp_ring::PAGES + rp_capture::cards::APPS],
+            face_id: 0,
+            cards_named: 0,
+            faces_named: false,
+            places: rp_ring::Places::REST,
+            owed: true,
+            drawn_ms: now,
+            shade: true,
+            holes: false,
+        }
+    }
+
     /// Picture `h` (face `card` of the replay's) owed to the recording: its
     /// id. The same picture owed twice is read once, as the newer.
     fn owe(&mut self, h: Handle, card: u8, epoch: u32) -> u16 {
@@ -151,6 +202,27 @@ pub(super) fn rec_event(
     });
 }
 
+/// The mouse's pointer into the recording ([`rp_capture::event::CURSOR`]):
+/// its plane is in no frame. Nothing is looked at while none is made.
+#[inline(never)]
+#[optimize(size)]
+pub(super) fn cursor_event(
+    r: &mut Recording,
+    card: &mut Option<(Card, u32)>,
+    at: Option<rp_capture::cursor::Place>,
+    now_ms: u64,
+) {
+    use rp_capture::cursor::Told;
+    static TOLD: rt::Global<Told> = rt::Global::new(Told::NONE);
+    if !r.to_card() {
+        TOLD.with(|t| *t = Told::NONE);
+        return;
+    }
+    if let Some(d) = TOLD.with(|t| t.news(now_ms, at)) {
+        rec_event(r, card, now_ms, rp_capture::event::CURSOR, &d);
+    }
+}
+
 /// [`rec_with`]'s body, once for all its callers.
 #[inline(never)]
 #[optimize(size)]
@@ -162,13 +234,17 @@ pub(super) fn rec_with_dyn(
     let Some(st) = r.live.as_ref().map(|l| l.staged) else {
         return;
     };
-    let Some((c, start)) = card.as_mut() else {
+    if st.is_some() && card.is_none() {
         return;
-    };
-    let start = *start;
-    let mut w = |at: u32, d: &[u8]| {
-        rp_hal_x51v::cardsink::settle_sd();
-        rp_today::rec::piece(&mut *c, start, &st, at, d)
+    }
+    // (a stream's ring full is the stream's end: the link takes it piece by
+    // piece, a frame never waits for it)
+    let mut w = |at: u32, d: &[u8]| match (&st, card.as_mut()) {
+        (Some(st), Some((c, start))) => {
+            rp_hal_x51v::cardsink::settle_sd();
+            rp_today::rec::piece(&mut *c, *start, st, at, d)
+        }
+        _ => false,
     };
     let mut sink = rp_today::rec::ToCard {
         ring: &mut r.ring,
@@ -321,7 +397,7 @@ pub(super) fn wall_split_line(t: rp_today::WallSplit) {
 #[inline(never)]
 #[optimize(size)]
 pub(super) fn rec_flush(r: &mut Recording, card: &mut Option<(Card, u32)>, most: usize) {
-    let Some(st) = r.live.as_ref().map(|l| l.staged) else {
+    let Some(st) = r.live.as_ref().and_then(|l| l.staged) else {
         return;
     };
     if let Some((c, start)) = card.as_mut() {
@@ -354,9 +430,10 @@ pub(super) fn rec_start(
     scratch: &mut [u8],
     wallpaper: &[u8],
 ) {
-    if r.live.is_some() {
+    if r.to_card() {
         return;
     }
+    super::live::let_go(r, now_ms, true);
     let Some((c, start)) = card.as_mut() else {
         shell.tell("No SD card");
         return;
@@ -397,27 +474,7 @@ pub(super) fn rec_start(
         };
     let claimed = rt::ticks();
     r.ring.reset(staged.len());
-    r.live = Some(RecLive {
-        staged,
-        name,
-        t0: now_ms,
-        light: None,
-        window: None,
-        layer: None,
-        scene: None,
-        kept: false,
-        keep: false,
-        seed: false,
-        rec_us: 0,
-        rec_worst: 0,
-        card_us: 0,
-        owes: [None; 2 * rp_ring::PAGES + rp_capture::cards::APPS],
-        face_id: 0,
-        cards_named: 0,
-        faces_named: false,
-        owed: true,
-        shade: true,
-    });
+    r.live = Some(RecLive::new(Some(staged), name, now_ms));
     rec_with(r, card, |rec, sink| rec.restart(REC_BUILD, now_ms, sink));
     rec_wallpaper(
         r,
@@ -442,6 +499,48 @@ pub(super) fn rec_start(
     );
 }
 
+/// A recording asked for begins once the tap is answered on the screen and
+/// nothing moves (half a second at most): its start is 125 ms of card work
+/// in one piece (the file's run claimed, the wallpaper written), and done in
+/// the tap's own pass it held the shade's closing 246 and 371 ms on the
+/// X51v (today-0273).
+#[inline(never)]
+#[optimize(size)]
+pub(super) fn rec_due(
+    ls: &mut Loop<'static>,
+    card: &mut Option<(Card, u32)>,
+    shell: &mut Shell,
+    pages: &mut [Page; 3],
+    still: bool,
+    now_ms: u64,
+) {
+    let Some(asked) = ls.recording.asked else {
+        return;
+    };
+    if (!still || shell.needs_frame()) && now_ms.wrapping_sub(asked) < 500 {
+        return;
+    }
+    // The live screen (R827) let go a pass before: what a recording is told
+    // once (the map, the film, the radar) is told again to this one.
+    if ls.recording.to_link() {
+        super::live::let_go(&mut ls.recording, now_ms, true);
+        return;
+    }
+    ls.recording.asked = None;
+    rec_start(
+        &mut *ls.recording,
+        card,
+        shell,
+        now_ms,
+        ls.map_scratch,
+        ls.wallpaper,
+    );
+    if ls.recording.live.is_none() {
+        return;
+    }
+    super::live::pages_afresh(pages, ls);
+}
+
 /// R570 (run os-0010): a recording running as a game starts goes on
 /// through it. The game records itself: its engine's own demo (a few KB a
 /// second of the server's messages, streamed to the card by the port),
@@ -458,7 +557,9 @@ pub(super) fn rec_into_game(
     card: &mut Option<(Card, u32)>,
     now_ms: u64,
 ) -> bool {
-    let Some((name, st)) = r.live.as_ref().map(|l| (l.name, l.staged)) else {
+    // (the live page looks on after the game)
+    super::live::let_go(r, now_ms, false);
+    let Some((name, Some(st))) = r.live.as_ref().map(|l| (l.name, l.staged)) else {
         return false;
     };
     let Some((demo, len)) = rp_today::rec::demo_name(&name) else {
@@ -515,14 +616,16 @@ pub(super) fn rec_into_game(
 /// far where its claim's note says (`AnyVolume::node_keep_claims`),
 /// every other claim freed (`node_recover`; before this nothing in the
 /// OS freed one: each killed demo held its 64 MiB claim for good).
+/// Whether an old program's saves wait to be put in place (ADR-0043),
+/// asked of the same opened card.
 #[inline(never)]
 #[optimize(size)]
-pub(super) fn keep_claims(card: &mut Option<(Card, u32)>, when: &str) {
+pub(super) fn keep_claims(card: &mut Option<(Card, u32)>, when: &str) -> bool {
     let Some((c, start)) = card.as_mut() else {
-        return;
+        return false;
     };
-    let Some((kept, freed)) = claims_kept(c, *start) else {
-        return;
+    let Some((kept, freed, saves)) = claims_kept(c, *start) else {
+        return false;
     };
     if kept != Some(0) || freed != Some(0) {
         let _ = rp_logln!(
@@ -532,6 +635,16 @@ pub(super) fn keep_claims(card: &mut Option<(Card, u32)>, when: &str) {
             freed.map_or(-1, i64::from)
         );
     }
+    let Some((wait, ticks)) = saves else {
+        return false;
+    };
+    let _ = rp_logln!(
+        RunLog,
+        "card: {when}: old programs' saves waiting: {}, asked in {} us",
+        if wait { "yes" } else { "none" },
+        ticks / 13 * 4
+    );
+    wait
 }
 
 /// [`keep_claims`]'s card work, its volume in this frame alone and the
@@ -540,13 +653,42 @@ pub(super) fn keep_claims(card: &mut Option<(Card, u32)>, when: &str) {
 /// 2026-12-12). `None` when the card won't mount.
 #[inline(never)]
 #[optimize(size)]
-pub(super) fn claims_kept(c: &mut Card, start: u32) -> Option<(Option<u32>, Option<u32>)> {
+#[allow(clippy::type_complexity)] // (one caller, which names each)
+pub(super) fn claims_kept(
+    c: &mut Card,
+    start: u32,
+) -> Option<(Option<u32>, Option<u32>, Option<(bool, u32)>)> {
     rp_hal_x51v::cardsink::settle_sd();
     let mut vol = AnyVolume::mount(&mut *c, start).ok()?;
     let kept = rp_today::cardread::with(|scratch| vol.node_keep_claims(scratch)).ok();
     // R1162: the files being written over many passes, cut short the same
     let held = rp_today::claimed::sweep(&mut vol);
-    Some((kept, vol.node_recover().ok().map(|n| n + held)))
+    let freed = vol.node_recover().ok().map(|n| n + held);
+    let saves = rp_kernel_os::OLD_PROGRAMS.then(|| {
+        let t0 = rt::ticks();
+        // (a card that can't say: asked again where it is opened for them)
+        let wait = rp_today::oldsaves::waiting(&mut vol).unwrap_or(true);
+        (wait, rt::ticks().wrapping_sub(t0))
+    });
+    Some((kept, freed, saves))
+}
+
+/// An old program's tape beside the recording running cut to its length
+/// (R1351); nothing for a port, which makes none.
+#[inline(never)]
+#[optimize(size)]
+pub(super) fn tape_after_game(r: &Recording, card: &mut Option<(Card, u32)>, scratch: &mut [u8]) {
+    let word = r
+        .live
+        .as_ref()
+        .and_then(|l| rp_today::rec::demo_name(&l.name));
+    let (Some((word, n)), Some((c, start))) = (word, card.as_mut()) else {
+        return;
+    };
+    rp_hal_x51v::cardsink::settle_sd();
+    if let Some(all) = rp_today::rec::tape_cut(c, *start, &word[..n], scratch) {
+        let _ = rp_logln!(RunLog, "recorder: the old program's tape is {all} bytes");
+    }
 }
 
 /// The recording on after the game (R570, [`rec_into_game`]): the
@@ -585,6 +727,7 @@ pub(super) fn rec_stop(
     shell: &mut Shell,
     now_ms: u64,
 ) {
+    super::live::let_go(r, now_ms, false);
     if r.live.is_none() {
         return;
     }
@@ -603,7 +746,9 @@ pub(super) fn rec_stop(
     let Some(live) = r.live.take() else {
         return;
     };
-    let st = live.staged;
+    let Some(st) = live.staged else {
+        return;
+    };
     let len = r.ring.len() as usize;
     let ring = &mut r.ring;
     let t_end = rt::ticks();
@@ -714,6 +859,8 @@ pub(super) fn rec_frame(
     window: Option<rp_app::aurora::Backdrop>,
     now_ms: u64,
 ) {
+    let link = r.to_link();
+    let behind = link && super::live::behind(r);
     let Some(live) = r.live.as_mut() else {
         return;
     };
@@ -730,10 +877,13 @@ pub(super) fn rec_frame(
     });
     let keep = core::mem::take(&mut live.keep);
     let seed = core::mem::take(&mut live.seed);
-    let shade = shell.shade_open();
-    let hide = shell.rec_hidden();
+    // (the recorder's own marks are left out of a video, not of the live
+    // screen)
+    let shade = shell.shade_open() && !link;
+    let hide = if link { 0..0 } else { shell.rec_hidden() };
     let mut owed = live.owed;
-    let mut r_owed = Some(&mut owed);
+    let mut early = false;
+    let mut r_owed = Some((&mut owed, &mut early));
     rec_with(r, card, |rec, sink| {
         use rp_capture::event;
         if let Some((l, s)) = look {
@@ -748,18 +898,25 @@ pub(super) fn rec_frame(
         if seed {
             rec.event(now_ms, event::SEED, &[], sink);
         }
-        if !shade {
+        if behind {
+            if let Some((o, _)) = r_owed.as_mut() {
+                **o = true;
+            }
+        } else if !shade {
             let words = |p, f: &mut dyn FnMut(&[u32])| pics.read(p, |w| f(w)).is_some();
             rec.store = Some(pics);
-            let waited = rec.waited;
+            let (waited, early) = (rec.waited, rec.early);
             rec.frame(now_ms, frame, hide, &words, sink);
-            if let Some(o) = r_owed.as_mut() {
+            if let Some((o, e)) = r_owed.as_mut() {
                 **o = rec.waited != waited;
+                **e = rec.early != early;
             }
         }
     });
     if let Some(live) = r.live.as_mut() {
         live.owed = owed;
+        live.drawn_ms = now_ms;
+        live.holes |= link && early;
     }
 }
 
@@ -769,7 +926,8 @@ pub(super) fn rec_frame(
 /// frame). Called every pass; a whole frame only while owed.
 #[inline(never)]
 pub(super) fn rec_owed(r: &mut Recording, shell: &mut Shell) {
-    let Some(live) = r.live.as_mut() else {
+    // (a stream's: `live::kept_whole`)
+    let Some(live) = r.live.as_mut().filter(|l| l.staged.is_some()) else {
         return;
     };
     let shade = shell.shade_open();
@@ -796,6 +954,10 @@ pub(super) fn rec_frame_to(
     now_ms: u64,
 ) {
     if r.live.is_none() {
+        return;
+    }
+    if kind == rp_capture::event::PAGE_BAND && r.to_link() && super::live::band_waits(r) {
+        super::live::band_missed();
         return;
     }
     rec_with(r, card, |rec, sink| {
@@ -847,7 +1009,8 @@ pub(super) fn rec_carousel(
         n += 1;
     };
     let mut held = notes.held | notes.kept;
-    if !live.faces_named {
+    // (read out only once the ring is up: a stream may never show it)
+    if !live.faces_named && (live.staged.is_some() || gfx.scene_area().is_some()) {
         live.faces_named = true;
         for (k, f) in ring.faces.iter().enumerate() {
             if f.is_some() {
@@ -873,7 +1036,14 @@ pub(super) fn rec_carousel(
             push(event::FACE_HELD, &[k as u8, i0, i1]);
         }
     }
+    // Its cards in another order, or on the move (R1146): said before the
+    // ring they are in, only when they changed.
+    let mut stand = None;
     if let Some((v, light, halo)) = notes.frame {
+        if live.places != v.places {
+            live.places = v.places;
+            stand = Some(v.places.bytes());
+        }
         let mut d = [0u8; 15];
         d[0] = u8::from(light);
         d[1..5].copy_from_slice(&v.pull.to_le_bytes());
@@ -891,13 +1061,18 @@ pub(super) fn rec_carousel(
     }
     if n > 0 {
         rec_with(r, card, |rec, sink| {
+            if let Some(b) = &stand {
+                rec.event(now_ms, event::PLACES, b, sink);
+            }
             for (kind, b, len) in &evs[..n] {
                 rec.event(now_ms, *kind, &b[..usize::from(*len)], sink);
             }
         });
     }
     rec_cards(r, card, ring, now_ms);
-    let parts = if all {
+    let parts = if r.to_link() && super::live::band_waits(r) {
+        0
+    } else if all {
         usize::MAX
     } else if still {
         4
@@ -1119,7 +1294,30 @@ pub(super) fn rec_pass(
     // (4 ms of it; with something small always moving, a record turning,
     // one piece each 100 ms)
     let caught = rt::ticks();
-    if (still || caught.wrapping_sub(CAUGHT.with(|c| *c)) > 325_000)
+    // Before the first frame recorded: 3 ms of it every 12 ms whatever
+    // moves (its frames then define little themselves); whole, and nothing
+    // drawn for a tenth of a second, the screen drawn once to be recorded.
+    if r.rec.is_arming() {
+        if (still || caught.wrapping_sub(CAUGHT.with(|c| *c)) > 39_000)
+            && let Some(pics) = r.rec.store
+        {
+            CAUGHT.with(|c| *c = caught);
+            let mut more = true;
+            rec_with(r, card, |rec, sink| {
+                let words = |p, f: &mut dyn FnMut(&[u32])| pics.read(p, |w| f(w)).is_some();
+                while more && rt::ticks().wrapping_sub(caught) < 9_750 {
+                    more = rec.arm_on(&words, sink);
+                }
+            });
+            if !more
+                && let Some(live) = r.live.as_mut()
+                && now_ms.saturating_sub(live.drawn_ms) > 100
+            {
+                live.owed = true;
+            }
+        }
+    } else if (still || caught.wrapping_sub(CAUGHT.with(|c| *c)) > 325_000)
+        && !(r.to_link() && super::live::band_waits(r))
         && let Some(pics) = r.rec.store
     {
         CAUGHT.with(|c| *c = caught);
@@ -1128,6 +1326,9 @@ pub(super) fn rec_pass(
             while rec.catch_up(&words, sink) && still && rt::ticks().wrapping_sub(caught) < 13_000 {
             }
         });
+    }
+    if r.to_link() {
+        return;
     }
     let half = r.ring.pending() as usize > rp_today::rec::RING / 2;
     if still || half {

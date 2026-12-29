@@ -41,15 +41,88 @@ card's own playlists, where there are any, follow below.
 The mock-ups read real photographs from
 a folder outside the repository (`RP_PREVIEW_PHOTOS`); none is kept here.
 
+## Built (2026-12-26, for kit 22)
+
+`apps/music/src/tiles.rs`, drawn on the PC with real covers in both looks;
+not run on the emulator or the X51v.
+
+- **One tile for all three**: a cover's own light (three colors read off its
+  small picture), up to three covers standing in it with their shadows, the
+  dark foot, the shine and its rim. The light's second color, the foot and
+  the shine are 4-bit masks shared by every tile of a size.
+- **Genres**: two across, its first three albums' covers, its counts.
+- **Artists**: the one facing large with its Play; five in the row under it,
+  turned by a finger, the arrows or a tap with Albums' motion. The ends tuck
+  under the next, so nothing is drawn past the page's edge.
+- **Spotify**: the search, what it played last large with its Play, its three
+  lists in those covers' light, the card's playlists below. The PC is asked
+  one question as the page opens. The lists' counts are not known until each
+  is opened, so none is shown. Its lists, the pick 2 of three (2026-12-26):
+  each has two covers of the songs played last, a different one in front on
+  each. They were plain glass in one cover's light (1); each list's own
+  covers (3) not taken.
+- Covers are made small one a frame, never while the row flies.
+
 ## The artist's picture
 
-- Asked of the same service the radio's covers come from (R1051: plain http,
-  no key, no LegacySync), by `search/artist?q=<name>`; checked 2026-12-25: a
-  known name answers with a 250 px picture, an unknown one with an empty list.
+Not built: the large tile stands on the artist's album covers until then, so
+it is never an empty frame (their covers, else the made sleeve's colors).
+
+- The sources (2026-12-25): the Cover Art Archive and Wikimedia, no Deezer.
+  The Cover Art Archive has covers only, no pictures of artists. Wikimedia has
+  them, found by the artist's name through Wikidata, over https.
 - Asked once, kept on the card beside the covers, "none" kept too (load once).
 - A result counts only when its name is the artist's own, or a small band
   would wear somebody else's face.
-- No picture found, or no internet: the artist's own album cover in the same
-  shape; with no cover, the made sleeve. Never an empty frame.
-- Before it is built: read the service's terms for keeping pictures. It sends
-  the artist's name off the device, as covers do (docs/security.md).
+- Before it is built: read Wikimedia's terms for automated asks and for the
+  credit each picture needs. It sends the artist's name off the device, as
+  covers do (docs/security.md).
+
+## Their room in Music's program
+
+An app's file is read into one buffer of 360,448 bytes
+(`rp_today::program::FILE`). Music's is 351,744 with the typing box
+(dae7bb192), so the pages must bring their own room. Read from that build's
+symbols, 328 KB of them:
+
+| What | Bytes | What it is |
+|---|---|---|
+| `app_draw` | 47,492 | every tab's page copied into one function; Artists, Genres and the lists are the same list written three times |
+| `net_answer`, `event`, `card_ask` | 50,532 | run once a tap or an answer; built for size already (R1014, kit 21) |
+| `deck`, `put` and ten smaller ones | about 41,000 | lay out commands or answer a tap, still built for speed |
+| the JPEG encoder's two code tables | 4,096 | each made from 28 and 178 bytes of the standard's own lists |
+| `rp_app_entry`, `rp_app_serve` | 18,480 | the way in, once a call: marked for size, then put inside an unmarked entry and built for speed after all |
+
+**Measured 2026-12-26**, on kit 21's tip (7fceaf8e3) with all three pages:
+368,128 B, then 356,352 B, 4,096 under the 360,448 B a file could be. What
+went is code Music could never reach, or a heavier library routine than the
+job needs; nothing that runs in a frame was built for size:
+
+- the shell's picture allocator, its freezer and LZ4 (an app's picture store
+  has no slots and asks the shell; only a store with slots points at them now);
+- the second copy of every closure behind `&mut dyn FnMut` in the picture
+  store (its table keeps a `call_once` nothing calls);
+- the general text splitter and Unicode's spaces, used to cut the PC's lists
+  at tabs and line ends.
+
+What to do, in this order, each measured by the program's file size before
+the next (none is done; no saving is promised here until a build shows it):
+
+1. **One piece for all three pages.** A picture tile: two colors of a cover's
+   own light, the dark foot, the shine, up to three covers standing, a name
+   and a note. Genres is four of it, Artists' and Spotify's large one is it at
+   464 wide, Spotify's three below carry two covers.
+   The three lists go, so the pages replace code and don't add to it.
+2. **What lays out commands or answers a tap built for size** (ADR-0005
+   rule 8): the twelve functions of the table's second row and the way in.
+   What paints pixels (the turning label, the covers) keeps its speed.
+3. **The encoder's code tables not kept**: a symbol's code is found in the
+   standard's own 360 bytes as it is written.
+
+The tile's glass is masks, not pictures (the dial's way, R1023): its foot with
+the covers' shadows in it, and its shine with its rim, are each one 4-bit
+coverage picture kept once and colored for every tile, 21 KB each. A picture
+a tile would be 83 KB, six on a scrolled page, past the 2700G's 384 KiB for
+pictures. By the engine's price a tile is about 4.4 ms, a page of four about
+19 ms drawn whole; a scrolled page draws only its new rows. To be priced by
+`motion-cost` once built, then measured.

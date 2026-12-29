@@ -71,6 +71,25 @@ through HaRET. Details in the per-block files.
 | Framebuffer | `0x0C000000`, RGB565 480 × 640 | WM's plane, reused as-is | confirmed | `2700g.md` |
 | **MMU/cache enable hazard** | the instructions after the CPWAIT that follows `mcr c1` must sit in the **same 32-byte line** | a probe build whose CPWAIT branch was the last word of a line took an undefined-instruction fault on the first word of the next line (memory verified intact); a build where the sequence stayed inside one line ran. Same hazard as Linux's aligned `__turn_mmu_on`. RetroPane does both transitions in 32-byte-aligned assembly (`rt::init_mmu`, `handoff::launch`) | confirmed | real X51v (2026-10-11), two builds |
 
+## Two kernels in one ROM (2026-12-25)
+
+The A08 image (`.nb0`) carries two kernels, both loaded at `0x8C201000`: at
+file offset `0x400` the **ROM update loader's** (548,864 bytes), and at
+`0x310000` the **main one** that Windows Mobile runs (539,756 bytes). Some
+pages here were read from the first. Matched function by function (1,028
+against 1,045), the board code is the same in both, so **those facts stand;
+only the addresses move**:
+
+| An address in the update loader's kernel | In the main kernel |
+|---|---|
+| below `0x8C24BB70` | the same |
+| `0x8C24BB70` to `0x8C25427F` | + `0x164` |
+| from `0x8C254280` | + `0x160` |
+
+Addresses in clocks.md up to `0x8C24A33C` and in the interrupt table read the
+same in both. Those added on 2026-12-25 (`0x8C2520F0`, `0x8C257C60`,
+`0x8C247F54`) are the main kernel's.
+
 ## Software reset (2026-10-13, item 64)
 
 > **Source:** (D) the Windows Mobile 6.1 kernel's OAL (`nk.exe`, ROM A08,
@@ -78,12 +97,9 @@ through HaRET. Details in the per-block files.
 > its hardware accesses and their order (no code from it is here). Not yet
 > tried on the device.
 >
-> **Caution (2026-10-14):** the `nk.exe` this section was read from
-> (`local/re/reboot/nk.exe`) is **not byte-identical to the A08 ROM's**
-> (code shifted from about `0x8C248000`, data placed differently; it
-> matches neither L11 nor L16). Recheck these findings against the copy
-> extracted from the ROM (`local/re/oal/nk.exe`, `interrupts.md`) before
-> the device test.
+> **Settled (2026-12-25):** the ROM holds two kernels, and this section was
+> read from the main one, the one Windows Mobile runs ("Two kernels in one
+> ROM" below). The other copy, `local/re/oal/nk.exe`, is the update loader's.
 
 Today only the stylus reset (a hardware reset) brings Windows Mobile back;
 a watchdog reset stops at Dell's factory prompt, which is in Dell's

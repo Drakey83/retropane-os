@@ -355,6 +355,80 @@ fn a_film_is_left_where_it_was_and_goes_on_there() {
     assert!(r.says().ends_with(" 1 0"), "{}", r.says());
 }
 
+/// The picture a film was left at, kept large a strip a pass: as it lay,
+/// upright or turned; whole or not there, whatever cuts it off.
+#[test]
+fn the_picture_a_film_is_left_at_is_kept_large() {
+    use crate::largepic::{self, STRIPS};
+    let mut r = Rig::new(&[("a.avi", AVI)], None);
+    r.run(500);
+    r.word(Word::Open(0));
+    r.run(1200);
+    let keep = |r: &mut Rig, most: u16| {
+        let mut passes = 0;
+        while passes < most
+            && r.reel.keep_on(
+                r.films,
+                &*r.film.port(),
+                r.sd.as_mut().map(|(c, s)| (c, *s)),
+                &mut r.room,
+            )
+        {
+            passes += 1;
+        }
+        passes
+    };
+    let mut p = parts!(r);
+    r.reel.leave(&mut p);
+    let at = r.reel.kept_at().unwrap();
+    // The other frames are anyone's from here on.
+    for (k, b) in r.film.port().memory.iter_mut().enumerate() {
+        if !(at..at + EACH).contains(&k) {
+            *b = 0x55;
+        }
+    }
+    assert!(!r.films.large.whole && r.films.large.key == r.films.key(0));
+    assert_eq!(keep(&mut r, 100), STRIPS + 1);
+    let (one, first) = (r.films.large, r.films.large.count);
+    assert!(one.whole && r.reel.kept_at().is_none());
+    let read = |r: &mut Rig, k| {
+        let (c, s) = r.sd.as_mut().unwrap();
+        let mut all = vec![];
+        for n in 0..STRIPS {
+            let mut b = vec![0; ROOM];
+            let long = largepic::read(c, *s, k, n, &mut b)?;
+            all.extend_from_slice(&b[..long]);
+        }
+        Ok::<_, &'static str>(all)
+    };
+    let kept = read(&mut r, one).unwrap();
+    let colors: std::collections::BTreeSet<_> = kept.as_chunks::<2>().0.iter().collect();
+    assert!(colors.len() > 200, "a picture: {} colors", colors.len());
+    // Known again after a start.
+    let (c, s) = r.sd.as_mut().unwrap();
+    assert_eq!(largepic::recall(c, *s), one);
+    // Left again, and cut off half way: none, not half of each.
+    r.lend(6);
+    r.word(Word::Open(0));
+    r.run(300);
+    let mut p = parts!(r);
+    r.reel.leave(&mut p);
+    assert_eq!(keep(&mut r, 9), 9);
+    let (c, s) = r.sd.as_mut().unwrap();
+    assert_eq!(largepic::recall(c, *s).key, 0);
+    assert!(read(&mut r, one).is_err());
+    r.reel.unkeep(r.films);
+    assert_eq!(r.films.large.key, 0);
+    // And again, whole: another number.
+    r.lend(6);
+    r.word(Word::Open(0));
+    r.run(300);
+    let mut p = parts!(r);
+    assert!(r.reel.hide(&mut p), "minimized, it is kept too");
+    keep(&mut r, 100);
+    assert!(r.films.large.whole && r.films.large.count != first);
+}
+
 #[test]
 fn a_film_that_cannot_play_says_why_and_is_not_tried_again() {
     let mut r = Rig::new(&[("a.avi", JUNK), ("b.mp4", MP4)], None);
@@ -362,7 +436,7 @@ fn a_film_that_cannot_play_says_why_and_is_not_tried_again() {
     r.run(20);
     r.word(Word::Open(r.films.row(0).unwrap() as u8));
     r.run(20);
-    assert!(r.says().starts_with("x ") && r.says().contains("Not an AVI"));
+    assert!(r.says().starts_with("x ") && r.says().contains("a film that can"));
     assert_eq!(r.films.unknown(), r.films.row(1));
     // Its card gone: said, and not kept.
     let gone = r.sd.take();
@@ -412,6 +486,7 @@ fn closed_or_held_up_while_minimized_its_place_is_kept() {
     let mut p = parts!(r);
     r.reel.leave(&mut p);
     assert!(!r.film.is_open() && !r.reel.hidden());
+    assert_eq!(r.reel.glass(&r.film, 0), None, "closed, for a recording");
     assert!(place(&r) > 800, "{}", place(&r));
     // Held up, it is shut at once: nothing to hear.
     r.back(6);
@@ -667,4 +742,138 @@ fn a_film_is_turned_only_once_the_full_screen_has_its_memory() {
     r.word(Word::Full(false));
     r.run(300);
     assert_eq!(turn(&r), Turn::Upright);
+}
+
+/// Which refusals are the film's own, and kept, and which the moment's.
+#[test]
+fn only_what_is_wrong_with_the_film_itself_is_kept() {
+    let kept = |why| {
+        let mut r = Rig::new(&[("a.avi", AVI)], None);
+        r.look = false;
+        r.run(50);
+        parts!(r).no_look(0, why);
+        assert_eq!(r.films.known(0), Known::No(why));
+        let mut again = Rig::on(r.sd.take().unwrap(), None);
+        again.look = false;
+        again.run(50);
+        again.films.known(0) == Known::No(why)
+    };
+    for why in [
+        Why::Kind,
+        Why::Broken,
+        Why::NoVideo,
+        Why::Coding(*b"H264"),
+        Why::Interlaced,
+        Why::Advanced,
+        Why::Size,
+    ] {
+        assert!(kept(why), "{why:?}");
+    }
+    for why in [Why::Read, Why::Unit, Why::Slow] {
+        assert!(!kept(why), "{why:?}");
+    }
+}
+
+/// 2026-12-26: films under More videos did nothing when tapped.
+#[test]
+fn a_film_refused_before_plays_when_opened_and_is_learned() {
+    let mut r = Rig::new(&[("a.avi", AVI), ("c.avi", JUNK)], None);
+    r.look = false;
+    r.run(50);
+    let n = r.films.row(0).unwrap();
+    parts!(r).bad(n as u8, Why::Broken);
+    r.word(Word::Open(n as u8));
+    r.run(1700);
+    assert!(r.says().starts_with("p "), "{}", r.says());
+    r.word(Word::Open(r.films.row(1).unwrap() as u8));
+    r.run(300);
+    assert!(r.says().starts_with("x "), "why not: {}", r.says());
+    assert!(r.films.plays(n) && r.films.has_picture(n));
+}
+
+/// Eight seconds without a picture is a slow card, not a broken film.
+#[test]
+fn a_film_too_slow_to_show_is_not_kept_as_broken() {
+    let mut r = Rig::new(&[("a.avi", AVI)], None);
+    r.look = false;
+    r.run(50);
+    let mut p = parts!(r);
+    assert!(r.reel.look(&mut p));
+    p.now += NO_PICTURE_MS + 1;
+    r.reel.shown(&mut p);
+    assert_eq!(r.films.known(0), Known::No(Why::Slow));
+    let mut again = Rig::on(r.sd.take().unwrap(), None);
+    again.run(1500);
+    assert!(again.films.plays(0) && again.films.has_picture(0));
+}
+
+/// 96 x 80, 10 s, the first four of them black: a tenth of the way in there
+/// was nothing to see, and that was the film's picture for good.
+#[test]
+fn a_dark_moment_is_passed_over_for_the_small_picture() {
+    const DARK: &[u8] = include_bytes!("../../../services/video/testdata/dark.avi");
+    let mut r = Rig::new(&[("a.avi", DARK)], None);
+    r.run(6000);
+    assert!(r.films.plays(0) && !r.reel.looking(), "{}", r.says());
+    let mut pic = vec![0; ROOM];
+    let (c, s) = r.sd.as_mut().unwrap();
+    r.films.picture(c, *s, 0, &mut pic).unwrap();
+    assert!(!crate::films::dull(&pic[..crate::films::PICTURE_BYTES]));
+}
+
+#[test]
+fn a_film_asks_for_no_more_than_it_needs() {
+    // The X51v's memory in kit 22.1 as a 512 x 384 film was opened, all that
+    // gives way given: from the run's log, the holes between seven pictures
+    // of apps put away and the pages of Today's.
+    const HOLES: [(usize, usize); 4] = [
+        (0xBB_4000, 0xD0_6380),
+        (0xD2_A380, 0xE0_2380),
+        (0xEB_6380, 0xED_A380),
+        (0xEF_E380, 0xFF_A380),
+    ];
+    let room = |each: usize| -> usize {
+        let whole = |(a, b): (usize, usize)| (b - a.next_multiple_of(0x1000)) / each;
+        HOLES.into_iter().map(whole).sum()
+    };
+    let of = |sizes: &[usize], size| sizes.iter().copied().find(|&e| fits(size, e)).unwrap();
+    // Before: 320 x 240's size or 720 x 480's.
+    let before = of(&[0x2_D000, 0x8_7000, 0xC_B000], (512, 384));
+    assert_eq!((before, room(before)), (552_960, 4));
+    for (size, each, frames) in [
+        ((320, 240), 184_320, 16),
+        ((352, 288), 270_336, 11),
+        ((512, 384), 393_216, 7),
+        ((480, 272), 393_216, 7),
+        ((640, 360), 491_520, 5),
+        ((640, 480), 552_960, 4),
+        ((720, 576), 831_488, 3),
+    ] {
+        println!(
+            "{size:?}: {} bytes, {} frames",
+            of(&SIZES, size),
+            room(each)
+        );
+        assert_eq!((of(&SIZES, size), room(each)), (each, frames), "{size:?}");
+    }
+    // The seven pictures between them, of apps put away: on the card, they
+    // give way too (ADR-0044), and the holes are one.
+    const PICTURE: usize = 256 * 288 * 2;
+    let taken = [
+        0xD0_6380, 0xE0_2380, 0xE2_6380, 0xE4_A380, 0xE6_E380, 0xE9_2380, 0xED_A380,
+    ];
+    let mut runs: Vec<(usize, usize)> = HOLES.to_vec();
+    runs.extend(taken.map(|a| (a, a + PICTURE)));
+    runs.sort_unstable();
+    let whole = runs.iter().skip(1).fold(runs[0], |r, n| {
+        assert_eq!(r.1, n.0);
+        (r.0, n.1)
+    });
+    for (size, frames) in [((640, 480), 8), ((720, 480), 8), ((720, 576), 5)] {
+        let each = of(&SIZES, size);
+        let n = (whole.1 - whole.0.next_multiple_of(0x1000)) / each;
+        assert_eq!(n, frames, "{size:?}");
+        assert!(n >= FEWEST);
+    }
+    assert!(SIZES.is_sorted() && SIZES.iter().all(|s| s % 0x1000 == 0));
 }

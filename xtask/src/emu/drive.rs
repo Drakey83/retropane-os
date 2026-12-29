@@ -178,19 +178,16 @@ pub fn boot_loader_put(root: &Path) -> Result<(), String> {
         s.write_all(&rp_loadproto::control_frame("cf"))
             .map_err(|e| e.to_string())?;
         usb_read_until(&mut s, "RPL ERR cf: no card\r\n", 20)?;
-        // SD DMA: reads and writes on after the start-up self-test (writes
-        // since rp-storfast's device soak); `card dma writes` still answers;
-        // the puts below write by DMA and are checked in the image afterwards.
+        // SD DMA: reads on after the start-up self-test, writes by the FIFO
+        // (as the OS's own since R1272); the puts below go so and are checked
+        // in the image afterwards.
         s.write_all(&rp_loadproto::control_frame("card dma"))
             .map_err(|e| e.to_string())?;
         usb_read_until(
             &mut s,
-            "RPL OK dma reads on (self-test passed), writes on",
+            "RPL OK dma reads on (self-test passed), writes off",
             20,
         )?;
-        s.write_all(&rp_loadproto::control_frame("card dma writes"))
-            .map_err(|e| e.to_string())?;
-        usb_read_until(&mut s, "writes on", 20)?;
         s.write_all(&frame).map_err(|e| e.to_string())?;
         let reply = usb_read_line(&mut s, "RPL ", 40)?;
         let line = reply
@@ -825,6 +822,16 @@ pub fn boot_loader_drive(root: &Path) -> Result<(), String> {
             format!("pxa2xx-mmci.slow-address={}", SLOW_BLOCK * 512),
         ]);
     }
+    // 64 KiB of free space near the card's end, and a block inside it that
+    // the card refuses once (R1272).
+    let refused_run = blocks - 400;
+    let refuses = device_has(root, "pxa2xx-mmci", "refuse-address");
+    if refuses {
+        args.extend([
+            "-global".into(),
+            format!("pxa2xx-mmci.refuse-address={}", (refused_run + 37) * 512),
+        ]);
+    }
     let extra: Vec<&str> = args.iter().map(String::as_str).collect();
     let check = || -> Result<(), String> {
         let mut bot = Bot::connect(6)?;
@@ -1014,6 +1021,27 @@ pub fn boot_loader_drive(root: &Path) -> Result<(), String> {
                     "drive: sequential read at {at} doesn't match the card"
                 ));
             }
+        }
+        // R1272: a block the card refuses in the middle of a run takes the
+        // rest of the run with it, and only the controller's write-CRC bit
+        // says so: the run must be there whole all the same. (Two of 60 were
+        // lost on the X51v on 2026-12-28, and nothing said so.)
+        if refuses {
+            let run: Vec<u8> = (0..128 * 512u32).map(|i| (i * 7 + i / 512) as u8).collect();
+            let r = bot.command(&rw10(0x2A, refused_run, 128), run.len() as u32, false, &run)?;
+            if r.status != 0 {
+                return Err("drive: a run with a block refused once was not written".into());
+            }
+            let r = bot.command(&rw10(0x28, refused_run, 128), run.len() as u32, true, &[])?;
+            if r.data != run {
+                let first = r.data.iter().zip(&run).position(|(a, b)| a != b);
+                return Err(format!(
+                    "drive: a run the card refused a block of was called written, and is not there from byte {first:?}"
+                ));
+            }
+            eprintln!("    drive: a run with a block refused by the card is there whole");
+        } else {
+            eprintln!("    drive: a refused block skipped (this emulator's card refuses none)");
         }
         serial
             .write_all(&rp_loadproto::control_frame("drive status"))

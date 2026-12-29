@@ -12,6 +12,7 @@ use crate::pclib::Kind;
 use crate::tuner::{BANDS, Band, Station, TICK};
 use kit::DIM;
 use rp_app::MARGIN;
+pub use rp_app::stations::{tile as tile_on, tile_of};
 
 /// The dial's ink: the lamp's amber, the scale's words, the needle.
 const AMBER: Argb = kit::keep(0xFFFF_C878);
@@ -20,44 +21,9 @@ const NEEDLE: u32 = 0xFFF8_3329;
 /// The URL key's width beside the bands (R1025).
 const URL_W: u16 = 56;
 
-/// The genres in LegacySync's order (`radio::GENRES`), for a station's
-/// colors where it has no sleeve here.
-const GENRES: [&[u8]; 16] = [
-    b"Pop",
-    b"Rock",
-    b"News",
-    b"Talk",
-    b"Dance",
-    b"Hip-hop",
-    b"Electronic",
-    b"Jazz",
-    b"Classical",
-    b"Country",
-    b"Latin",
-    b"Oldies",
-    b"Ambient",
-    b"Lo-fi",
-    b"Metal",
-    b"Vaporwave",
-];
-
 /// The record's label for a card song with no cover: its sleeve's color,
 /// banded ([`tile_colors`]).
 pub const PLAIN: u32 = 8;
-/// Which of the eight tiles `group` has.
-pub fn tile_of(group: &[u8]) -> u32 {
-    let k = GENRES
-        .iter()
-        .position(|g| g.eq_ignore_ascii_case(group))
-        .unwrap_or_else(|| {
-            // (a place, or another genre: its letters pick)
-            group.iter().fold(0usize, |a, &c| {
-                a.wrapping_mul(31).wrapping_add(usize::from(c))
-            })
-        });
-    k as u32 % 8
-}
-
 /// The station playing's genre, if it was tuned here (its tile's colors,
 /// the same wherever it shows).
 pub fn playing_group(m: &Music) -> &[u8] {
@@ -132,6 +98,27 @@ pub fn total(m: &Music, cloud: Option<&Cloud>, band: Band) -> u32 {
     }
 }
 
+/// R1090: the station after `i` the way the dial goes (`dir`), past those
+/// silent today (one not read yet is found out once it is).
+#[optimize(size)]
+#[inline(never)]
+pub fn next_on(m: &Music, cloud: Option<&Cloud>, i: u32, dir: i8) -> Option<u32> {
+    let n = total(m, cloud, m.tune.band);
+    let mut i = i;
+    loop {
+        i = i.checked_add_signed(i32::from(dir)).filter(|&i| i < n)?;
+        if !station_at(m, cloud, m.tune.band, i).is_some_and(|s| is_silent(m, s.url)) {
+            return Some(i);
+        }
+    }
+}
+
+/// Whether `url` gave no answer today.
+#[must_use]
+pub fn is_silent(m: &Music, url: &[u8]) -> bool {
+    m.tune.silent.as_ref().is_some_and(|s| s.has(url))
+}
+
 /// Whether the stations read of `band` stand in their groups' order: fewer
 /// groups begin than there are stations, and no more than the dial has
 /// names for. The whole page judged, not the part on the dial, so it is
@@ -184,36 +171,6 @@ pub fn station_at<'a>(
     }
 }
 
-/// A station's tile at `r`, each part put on the screen by `on` (the page's
-/// scroll, or as it is on the bar).
-#[optimize(size)]
-#[inline(never)]
-pub fn tile_on(f: &mut Frame, r: Rect, group: &[u8], on: &dyn Fn(Rect) -> Option<Rect>) {
-    let mix = |t: u32| kit::keep(band(tile_of(group), t));
-    for k in 0..8u16 {
-        let band = Rect::new(r.x, r.y + k * r.h / 8, r.w, r.h / 8 + 1);
-        if let Some(s) = on(band) {
-            f.push(Cmd::Tint {
-                r: s,
-                color: mix(u32::from(k)),
-            });
-        }
-    }
-    // the glass's sheen and rim
-    if let Some(s) = on(Rect::new(r.x, r.y, r.w, r.h / 3)) {
-        f.push(Cmd::Tint {
-            r: s,
-            color: kit::keep(0x22FF_FFFF),
-        });
-    }
-    if let Some(s) = on(Rect::new(r.x, r.y, r.w, 1)) {
-        f.push(Cmd::Tint {
-            r: s,
-            color: kit::keep(0x80FF_FFFF),
-        });
-    }
-}
-
 impl<H: Host> View<'_, H> {
     /// The tuner's page; its height.
     #[optimize(size)]
@@ -225,7 +182,7 @@ impl<H: Host> View<'_, H> {
         // field while a search or an address is typed
         let b = Rect::new(MARGIN, 0, WIDE, 42);
         if let Some(s) = self.s.screen(b) {
-            crate::library::black_glass(f, cx, s);
+            kit::black(f, cx, s, &mut self.m.rounds);
         }
         let find = Rect::new(b.right() - 46, b.y, 44, b.h);
         let ink = kit::keep(0xFFF0_F2F4);
@@ -300,21 +257,7 @@ impl<H: Host> View<'_, H> {
                 if self.s.state(h) != KeyState::Rest {
                     kit::key(f, cx, crate::library::lit_in(s), self.s.state(h));
                 }
-                let n = crate::library::SIGN as u16;
-                if self.m.sign.is_none()
-                    && let Some(pics) = cx.pics
-                {
-                    self.m.sign = pics.alloc(n, n).inspect(|&p| {
-                        pics.write(p, crate::library::sign);
-                    });
-                }
-                if let Some(pic) = self.m.sign {
-                    f.push(Cmd::Pic {
-                        x: s.x + (s.w - n) / 2,
-                        y: (s.y + (s.h - n) / 2) as i16,
-                        pic,
-                    });
-                }
+                self.sign_at(f, cx, s);
             }
         }
         let cloud = self.cloud.as_deref();
@@ -376,8 +319,26 @@ impl<H: Host> View<'_, H> {
                         st.group(),
                     ],
                 );
+                // R1090 (pick B): which one had no answer, in its place
+                let missed = self.m.tune.missed;
+                let k = if self.m.tune.gave_up {
+                    join(&mut l, &[b"3 stations, no answer"])
+                } else if !missed.is_empty() {
+                    join(&mut l, &[b"No answer: ", missed.get()])
+                } else {
+                    k
+                };
                 l[..k].make_ascii_uppercase();
-                crate::shared::text(f, top, x, c.y + 26, cx.fonts.label, DIM, &l[..k]);
+                crate::shared::fitted(
+                    f,
+                    top,
+                    x,
+                    c.y + 26,
+                    cx.fonts.label,
+                    DIM,
+                    &l[..k],
+                    c.right() - x - 10,
+                );
                 crate::shared::fitted(
                     f,
                     top,
@@ -395,6 +356,7 @@ impl<H: Host> View<'_, H> {
                     .filter(|s| tuned && s.phase == b'p' && !s.title.is_empty());
                 let now = now.map(|s| s.title);
                 let (words, ink) = match (now.as_ref(), self.m.station) {
+                    _ if self.m.tune.gave_up => (&b"Is the internet down?"[..], DIM),
                     (Some(t), _) => (t.get(), TEXT),
                     (None, Some(s)) if tuned && s.phase == b'f' => (super::station_why(&s), DIM),
                     (None, Some(_)) if tuned => (&b"Connecting"[..], DIM),
@@ -419,7 +381,15 @@ impl<H: Host> View<'_, H> {
                     word,
                     H::of(Target::TuneSave),
                 );
-                if tuned && self.m.station.is_some() {
+                if tuned && self.m.station.is_some_and(|s| s.phase == b'f') {
+                    self.s.word_key(
+                        f,
+                        cx,
+                        Rect::new(x + 116, c.y + 90, 130, 36),
+                        b"TRY AGAIN",
+                        H::of(Target::Radio(0)),
+                    );
+                } else if tuned && self.m.station.is_some() {
                     let pause: &[u8] = if self.m.station.is_some_and(|s| s.held) {
                         b"PLAY"
                     } else {
@@ -462,11 +432,8 @@ impl<H: Host> View<'_, H> {
                 self.jump_row(f, cx, row, k as u8);
                 continue;
             }
-            let i = match k {
-                0 => self.m.tune.needle.checked_sub(1),
-                _ => Some(self.m.tune.needle + 1).filter(|&i| i < n),
-            };
-            let Some(rec) = i
+            let Some(rec) = self
+                .beside(k as u8)
                 .and_then(|i| station_at(self.m, self.cloud.as_deref(), band, i))
                 .map(|s| s.record())
             else {
@@ -538,20 +505,18 @@ impl<H: Host> View<'_, H> {
         }
     }
 
-    /// The dial's three layers and its scale's ten ticks (R1068), painted
-    /// once into the pictures' store (again if the store let them go);
-    /// `None` with no room (without the ticks' alone, the layers still).
+    /// The dial's three pieces, painted once into the pictures' store
+    /// (again if the store let them go); `None` with no room.
     #[optimize(size)]
     #[inline(never)]
-    fn dial_layers(&mut self, cx: &Ctx) -> Option<([Pic; 3], Option<Pic>)> {
-        use crate::dial_art::{DIAL_H, DIAL_WORDS, TEN_H, TEN_WORDS, paint, paint_ten};
+    fn dial_pieces(&mut self, cx: &Ctx) -> Option<[Pic; 3]> {
+        use crate::dial_art::{DIAL_H, PIECE, paint};
         let pics = cx.pics?;
         if let Some(d) = self.m.dial {
-            let all = d.0.iter().chain(&d.1);
-            if all.clone().all(|&p| pics.is_live(p)) {
+            if d.iter().all(|&p| pics.is_live(p)) {
                 return Some(d);
             }
-            all.for_each(|&p| pics.free(p));
+            d.iter().for_each(|&p| pics.free(p));
             self.m.dial = None;
         }
         // R1038 (2026-12-24; today-0248: Music's draws 23 ms a frame):
@@ -561,7 +526,7 @@ impl<H: Host> View<'_, H> {
         if self.m.dial_none {
             return None;
         }
-        let got = [(); 3].map(|()| pics.alloc_exact(DIAL_WORDS, DIAL_H));
+        let got = [(); 3].map(|()| pics.alloc_exact(PIECE, DIAL_H));
         let [Some(a), Some(b), Some(c)] = got else {
             got.into_iter().flatten().for_each(|p| pics.free(p));
             self.m.dial_none = true;
@@ -571,14 +536,7 @@ impl<H: Host> View<'_, H> {
         for (k, p) in [a, b, c].into_iter().enumerate() {
             pics.write(p, |px| paint(k, px));
         }
-        let ten = pics.alloc_exact(TEN_WORDS, TEN_H);
-        match ten {
-            Some(p) => {
-                pics.write(p, paint_ten);
-            }
-            None => self.m.said = Text::of(b"dial: no room for its ticks"),
-        }
-        let d = ([a, b, c], ten);
+        let d = [a, b, c];
         self.m.dial = Some(d);
         Some(d)
     }
@@ -588,22 +546,19 @@ impl<H: Host> View<'_, H> {
     #[optimize(size)]
     #[inline(never)]
     fn dial(&mut self, f: &mut Frame, cx: &Ctx, g: Rect, band: Band, n: u32) {
-        use crate::dial_art::{SCALE_INK, SHORT, TALL};
+        use crate::dial_art::{SCALE_INK, TALL};
+        use rp_app::ticks::{self, TICKS};
         let top = i32::from(self.s.view.y) - self.s.list.offset();
         let Some(s) = self.s.screen(g) else { return };
-        // the mock's glass, lamp and pane (R1023): its three layers, else
+        // the mock's glass, lamp and pane (R1023), mixed: its pieces, else
         // (no room for them) their flat tints
-        let art = self.dial_layers(cx);
-        if let Some((layers, _)) = art
+        let art = self.dial_pieces(cx);
+        if let Some([left, mid, right]) = art
             && let Ok(y) = i16::try_from(top + i32::from(g.y))
         {
-            for (pic, ink) in layers.into_iter().zip(crate::dial_art::DIAL_INKS) {
-                f.push(Cmd::Cover {
-                    x: g.x,
-                    y,
-                    pic,
-                    color: kit::keep(ink),
-                });
+            for (k, pic) in (0..).zip([left, mid, mid, mid, mid, mid, mid, right]) {
+                let x = g.x + k * crate::dial_art::PIECE;
+                f.push(Cmd::Pic { x, y, pic });
             }
         } else {
             for (r, color) in [
@@ -714,45 +669,17 @@ impl<H: Host> View<'_, H> {
         });
         let tenth = |d: i32| (i64::from(needle) + i64::from(d)).rem_euclid(10) == 0;
         let named = |d: i32| grouped && begun != Some(d) && names.iter().any(|m| m.0 == d);
-        let at = |d: i32| i32::from(mid) + d * i32::from(TICK);
-        let mark = |f: &mut Frame, d: i32, (y, h): (u16, u16)| {
-            if let Some(r) = self.s.screen(Rect::new(at(d) as u16, g.y + y, 2, h)) {
-                f.push(Cmd::Tint { r, color: ink });
-            }
-        };
-        // R1068: ten ticks a picture wherever ten stations are, one at a
-        // time before the first of those and after the last (never a clip
-        // to cut one: it would end the page's own list, and with it the
-        // page's scrolling and its cut above the key), and a name's between
-        // two tenths made tall
-        let ten = art
-            .and_then(|a| a.1)
-            .filter(|_| n > 0)
-            .zip(i16::try_from(top + i32::from(g.y + TALL.0)).ok());
-        let mut d = first;
-        while d <= last {
-            if let Some((pic, y)) = ten
-                && tenth(d)
-                && d + 9 <= last
-            {
-                f.push(Cmd::Cover {
-                    x: at(d) as u16,
-                    y,
-                    pic,
-                    color: ink,
-                });
-                for m in names.iter().filter(|_| grouped) {
-                    if begun != Some(m.0) && (d + 1..d + 10).contains(&m.0) {
-                        mark(f, m.0, (TALL.0, SHORT.0 - TALL.0));
-                        let foot = SHORT.0 + SHORT.1;
-                        mark(f, m.0, (foot, TALL.0 + TALL.1 - foot));
-                    }
-                }
-                d += 10;
-            } else {
-                mark(f, d, if tenth(d) || named(d) { TALL } else { SHORT });
-                d += 1;
-            }
+        // the whole scale one line of ticks ([`rp_app::ticks`]):
+        // no picture to find room for, and one command of the frame's 256
+        let mut line = [0u8; 80];
+        let nt = ticks::line(&mut line, (last - first + 1).max(0) as usize, |k| {
+            let d = first + k as i32;
+            tenth(d) || named(d)
+        });
+        let x = i32::from(mid) + first * i32::from(TICK);
+        let foot = top + i32::from(g.y + TALL.0 + TALL.1);
+        if let (Ok(x), Ok(foot)) = (u16::try_from(x), u16::try_from(foot)) {
+            f.text(x, foot, &TICKS, ink, &line[..nt]);
         }
         // the names at their ticks: the needle's own first (from the left
         // edge where it began off the dial), then out from it, none crowded
@@ -913,6 +840,12 @@ impl<H: Host> View<'_, H> {
         }
     }
 
+    /// The station beside the needle in row `k`: before it, or after.
+    fn beside(&self, k: u8) -> Option<u32> {
+        let dir = if k == 0 { -1 } else { 1 };
+        next_on(self.m, self.cloud.as_deref(), self.m.tune.needle, dir)
+    }
+
     /// The tuner's targets acted on.
     #[optimize(size)]
     #[inline(never)]
@@ -938,7 +871,9 @@ impl<H: Host> View<'_, H> {
             Target::Dial => self.show_band(self.m.tune.band, 0),
             Target::Near(k) => {
                 let n = total(self.m, self.cloud.as_deref(), self.m.tune.band);
-                self.m.tune.turn(if k == 0 { -1 } else { 1 }, n, ms);
+                let to = self.beside(k).unwrap_or(self.m.tune.needle);
+                let by = i64::from(to) - i64::from(self.m.tune.needle);
+                self.m.tune.turn(by as i32, n, ms);
                 // (a row tapped tunes at once)
                 self.m.tune.turned = Some(ms.wrapping_sub(crate::tuner::SETTLE_MS));
             }
@@ -1055,6 +990,7 @@ impl<H: Host> View<'_, H> {
         };
         let now = self.m.tune.now;
         self.m.tune.set(Band::Saved, k as u32);
+        self.m.tune.dir = if ahead { 1 } else { -1 };
         self.m.tune.turned = Some(now.wrapping_sub(crate::tuner::SETTLE_MS));
     }
 

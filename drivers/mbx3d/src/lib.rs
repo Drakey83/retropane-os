@@ -702,6 +702,9 @@ pub mod ta {
     /// pointers), `regions` the region array the TA writes ((tiles + 1) x
     /// 8 bytes), a `width` x `height` target of `cols` x `rows` tiles. The
     /// last pair starts it.
+    ///
+    /// Not Dell's word for word: the user's `0x85C` also has
+    /// [`DROP_SMALL`], which leaves holes.
     #[must_use]
     pub fn start_table(
         tail: u32,
@@ -721,10 +724,17 @@ pub mod ta {
             (0x854, EPSILON),
             (0x858, EPSILON),
             // inherited: C78, libGLES_CL.dll 0x02261580 (bit 7, the scene end, on)
-            (0x85C, 0x0004_00E1 | grid << 10),
+            (0x85C, 0x0004_00A1 | grid << 10),
             (START, 1),
         ]
     }
+
+    /// `0x85C` bit 6, which Dell sets and ours doesn't: with it (and bit 0)
+    /// the TA throws away small triangles that do cover a pixel. Of 2,000
+    /// under 3 pixels across, the X51v lit 1,284 pixels with it and 1,387
+    /// without; of the 104 that differ, 101 lie in a triangle, worked out
+    /// from the corners (docs/hw/2700g.md, 2026-12-27).
+    pub const DROP_SMALL: u32 = 1 << 6;
 
     /// `0x85C` bit 7, set while the scene's end word goes in: a whole
     /// scene (`libGLES_CL.dll` `0x0226fdc0`; clear when the TA is paused

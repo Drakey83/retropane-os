@@ -9,5 +9,12 @@ fn main() {
         println!("cargo:rustc-link-arg-bins=-T{dir}/../../../hal/user/user.x");
         println!("cargo:rustc-link-arg-bins=--defsym=__rp_image_base=0x78000000");
         println!("cargo:rustc-link-arg-bins=--emit-relocs");
+        // (between ARM and Thumb, by distance: the packager's rule)
+        println!("cargo:rustc-link-arg-bins=--pic-veneer");
+        // (the library's divides, on a stack aligned for them: rp-hal-ce's
+        // edge.rs)
+        for f in ["__aeabi_uldivmod", "__aeabi_ldivmod"] {
+            println!("cargo:rustc-link-arg-bins=--wrap={f}");
+        }
     }
 }

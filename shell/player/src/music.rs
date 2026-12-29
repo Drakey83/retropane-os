@@ -23,7 +23,7 @@
 
 use rp_audio::resample::{MAX_TAPS, OUT, Ratio};
 use rp_decode_call::{Bytes, Codec, Op, Pieces, Reply};
-use rp_mp3::{find_frame, id3v2_len};
+use rp_mp3::{find_frame, id3v2_len, layer2};
 
 /// One call of the decoders (os-slim F5: on the X51v a program of their
 /// own, called from the sound thread; on the PC in place): through the
@@ -103,9 +103,14 @@ pub enum Kind {
     Unknown,
     /// MPEG audio, an ID3v2 tag first or not.
     Mp3,
+    /// MPEG audio Layer II: a film's sound (ADR-0042 amendment A4).
+    Mp2,
+    /// AC-3: a film's sound too.
+    Ac3,
     /// FLAC (`fLaC`).
     Flac,
-    /// WAV (`RIFF` `WAVE`): PCM, 8, 16, 24 or 32 bits, or IMA ADPCM
+    /// WAV (`RIFF` `WAVE`): PCM, 8, 16, 24 or 32 bits, G.711's two laws,
+    /// Microsoft's ADPCM, GSM 6.10, or IMA ADPCM
     /// (voice notes; Windows Mobile's and a PC's recorders).
     Wav,
     /// MP4 audio (`ftyp`): AAC-LC by `rp-aac`, or Apple Lossless by
@@ -115,6 +120,83 @@ pub enum Kind {
     Adts,
     /// Ogg Vorbis (`OggS`, its first packet `\x01vorbis`) by `rp-vorbis`.
     Ogg,
+    /// Windows Media Audio 1 and 2 (`.wma`), its file by `rp-asf`.
+    Wma,
+}
+
+/// A Windows Media song's place: its packets walked where they lie in the
+/// window, the parts of a block moved together there.
+#[derive(Clone, Copy)]
+struct Wma {
+    asf: rp_asf::Asf,
+    walk: rp_asf::Walk,
+    /// Parts of the file's header read.
+    parts: usize,
+    /// A block's bytes, a frame's samples, frames still in the last block.
+    block: usize,
+    frame: usize,
+    frames: usize,
+    /// The object being gathered: its size, its bytes still to come, and
+    /// those at the window's place not decoded yet.
+    size: u32,
+    left: u32,
+    got: usize,
+    /// Samples to drop: the coding's first frames are no sound.
+    lead: usize,
+    early: usize,
+    /// The song's end is told to the decoder.
+    last: bool,
+    /// A seek: the time wanted (ms), and the jumps it may still take.
+    seek: Option<(u32, u8)>,
+    /// A film's sound: blocks one after the other, no file about them.
+    bare: bool,
+}
+
+const WMA0: Wma = Wma {
+    asf: rp_asf::Asf::NONE,
+    walk: rp_asf::Asf::NONE.walk(0),
+    parts: 0,
+    block: 0,
+    frame: 0,
+    frames: 0,
+    size: 0,
+    left: 0,
+    got: 0,
+    lead: 0,
+    early: 2,
+    last: false,
+    seek: None,
+    bare: false,
+};
+
+/// The window as the file it is a part of: what isn't held is noted.
+struct Here<'a> {
+    win: &'a [u8],
+    start: u64,
+    size: u64,
+    /// The end of the bytes wanted that aren't held.
+    miss: Option<u64>,
+}
+
+impl rp_asf::Source for Here<'_> {
+    #[cfg_attr(target_os = "none", optimize(size))]
+    fn read(&mut self, at: u64, out: &mut [u8]) -> bool {
+        let end = at.saturating_add(out.len() as u64);
+        let held = at
+            .checked_sub(self.start)
+            .and_then(|k| self.win.get(k as usize..)?.get(..out.len()));
+        if let Some(b) = held {
+            out.copy_from_slice(b);
+            return true;
+        }
+        if end <= self.size {
+            self.miss = Some(end);
+        }
+        false
+    }
+    fn size(&self) -> u64 {
+        self.size
+    }
 }
 
 /// An Ogg stream's place (R758): the window's `at` is always the page
@@ -282,12 +364,15 @@ struct Wav {
     rate: u32,
     /// The file's place past the last sample (0: not found yet).
     end: u64,
-    /// IMA ADPCM: samples a channel in each block of `align` bytes (0:
-    /// PCM).
+    /// A coding in blocks: samples a channel in each of `align` bytes (0:
+    /// PCM and the laws).
     per_block: u32,
-    /// IMA ADPCM: the block at the window's place is part read.
+    /// In blocks: the one at the window's place is part read.
     mid: bool,
     ima: rp_voice::ima::Reader,
+    /// WAV's number for the coding.
+    tag: u8,
+    old: rp_voice::old::Reader,
 }
 
 /// The longest frame and the next one's header (MPEG-1 at 320 kbit/s and
@@ -409,6 +494,7 @@ pub struct Player {
     /// The decoders' state after the last call.
     ds: rp_decode_call::State,
     ogg: Ogg,
+    wma: Wma,
     m4a: M4a,
     /// The MP4 tables' batches held: the bytes as the file has them, the
     /// first entry's number and how many.
@@ -450,6 +536,8 @@ pub struct Player {
     /// R763's gapless MP3: the encoder's priming still to skip, and the
     /// song's samples still to give before its padding (None: not known).
     gap_skip: u32,
+    /// An AC-3 frame's second half comes next.
+    second: bool,
     gap_left: Option<u64>,
     /// R1086: an MP3's whole length in samples and its table of places, as
     /// its first frame says them (0, and all zeros: it says none).
@@ -513,6 +601,7 @@ impl Player {
             link: rp_decode_call::first_link(),
             ds: rp_decode_call::State::NONE,
             ogg: OGG0,
+            wma: WMA0,
             m4a: M4a {
                 moov_end: 0,
                 soun: false,
@@ -567,6 +656,8 @@ impl Player {
                 per_block: 0,
                 mid: false,
                 ima: rp_voice::ima::Reader::new(),
+                tag: 0,
+                old: rp_voice::old::Reader::new(),
             },
             fpos: 0,
             flen: 0,
@@ -586,6 +677,7 @@ impl Player {
             gain: 4096,
             eq: Eq::OFF,
             gap_skip: 0,
+            second: false,
             gap_left: None,
             counted: 0,
             toc: [0; 100],
@@ -613,6 +705,7 @@ impl Player {
             link: rp_decode_call::first_link(),
             ds: rp_decode_call::State::NONE,
             ogg: OGG0,
+            wma: WMA0,
             m4a: M4a {
                 moov_end: 0,
                 soun: false,
@@ -667,6 +760,8 @@ impl Player {
                 per_block: 0,
                 mid: false,
                 ima: rp_voice::ima::Reader::new(),
+                tag: 0,
+                old: rp_voice::old::Reader::new(),
             },
             fpos: 0,
             flen: 0,
@@ -686,6 +781,7 @@ impl Player {
             gain: 4096,
             eq: Eq::OFF,
             gap_skip: 0,
+            second: false,
             gap_left: None,
             counted: 0,
             toc: [0; 100],
@@ -733,6 +829,7 @@ impl Player {
         (self.sizes_n, self.chunks_n, self.runs_n) = ((0, 0), (0, 0), (0, 0));
         (self.side, self.reading) = (None, None);
         self.ogg = OGG0;
+        self.wma = WMA0;
         // (a program loaded later starts at its start too)
         self.ds = rp_decode_call::State::NONE;
         call!(self, Op::Restart);
@@ -756,7 +853,9 @@ impl Player {
             Kind::M4a => self.m4a.end.saturating_sub(self.m4a.skip),
             Kind::Ogg if self.ogg.total > 0 => self.ogg.total.saturating_sub(self.ogg.start),
             Kind::Mp3 if self.counted > 0 => self.counted,
-            _ if self.bitrate > 0 => {
+            Kind::Wma => u64::from(self.wma.asf.length) * u64::from(self.rate) / 1000,
+            // (a live stream has no length)
+            _ if self.bitrate > 0 && self.size != u64::MAX => {
                 self.size.saturating_sub(self.body) * 8 * u64::from(self.rate)
                     / u64::from(self.bitrate)
             }
@@ -800,6 +899,9 @@ impl Player {
         let part = u64::from(part.min(999));
         if self.kind == Kind::M4a {
             return self.m4a_seek(part);
+        }
+        if self.kind == Kind::Wma {
+            return self.wma_seek(part);
         }
         if self.kind == Kind::Ogg && !self.ogg_ready() {
             return false;
@@ -1005,6 +1107,18 @@ impl Player {
                 // MP4: its boxes walked to the sound track's tables
                 self.kind = Kind::M4a;
                 self.walk = Some(0);
+            } else if rp_asf::Asf::is(b) {
+                self.kind = Kind::Wma;
+                self.walk = Some(rp_asf::FIRST);
+            } else if let Some(sound) = rp_asf::Sound::noted(b) {
+                // (a film's: it starts anywhere, so its first frame, half of
+                // the one before it, is dropped with the coding's own lead)
+                self.kind = Kind::Wma;
+                self.wma.bare = true;
+                self.wma.asf.sound = Some(sound);
+                self.ended = !self.wma_begin(&sound);
+                self.body = rp_asf::HEAD as u64;
+                self.at = rp_asf::HEAD;
             } else if rp_aac::adts(b).is_some() {
                 self.kind = Kind::Adts;
             } else {
@@ -1117,6 +1231,13 @@ impl Player {
         self.hold = true;
         self.rebuffers += 1;
         self.cushion = (self.cushion + LIVE_STEP_MS).min(self.cushion_most());
+    }
+
+    /// A live stream let go on after a pause: its cushion in hand first,
+    /// as at its start. With that much kept it goes on at once; no dry
+    /// spell of the stream's, so the cushion doesn't grow.
+    pub const fn live_again(&mut self) {
+        self.hold = self.size == u64::MAX && !self.ended;
     }
 
     /// The most cushion the window holds at this stream's rate (ms): its
@@ -1240,11 +1361,14 @@ impl Player {
         }
         match self.kind {
             Kind::Mp3 => self.mp3_frame(),
+            Kind::Mp2 => self.mp2_frame(),
+            Kind::Ac3 => self.ac3_frame(),
             Kind::Flac => self.flac_frame(),
             Kind::Wav => self.wav_frame(),
             Kind::M4a => self.m4a_frame(),
             Kind::Adts => self.adts_frame(),
             Kind::Ogg => self.ogg_frame(),
+            Kind::Wma => self.wma_frame(),
             Kind::Unknown => false,
         }
     }
@@ -1265,7 +1389,25 @@ impl Player {
                 return false;
             }
             let all_read = self.next >= self.size;
-            let Some((start, h)) = find_frame(&self.win[..self.have], self.at) else {
+            // AC-3, before any frame of ours: two headers of its own 16 bits
+            // each say more than ours, so junk before them is no MP3.
+            if self.rate == 0
+                && let Some((at, _)) = rp_ac3::next_frame(&self.win[..self.have], self.at)
+                && at < self.at + rp_ac3::LONGEST
+            {
+                (self.kind, self.at) = (Kind::Ac3, at);
+                return self.ac3_frame();
+            }
+            let found = find_frame(&self.win[..self.have], self.at);
+            // Layer II, before any frame of ours: known by its next header.
+            if self.rate == 0
+                && let Some((at, _)) = layer2::next_frame(&self.win[..self.have], self.at)
+                && found.is_none_or(|(start, _)| at < start)
+            {
+                (self.kind, self.at) = (Kind::Mp2, at);
+                return self.mp2_frame();
+            }
+            let Some((start, h)) = found else {
                 // No frame with its follower in what is held: junk, or a
                 // frame cut by the window's end.
                 if all_read {
@@ -1278,7 +1420,12 @@ impl Player {
                 // Junk is let go as it is found, all but the tail a frame
                 // cut by the window's end could start in: the window then
                 // asks for more ([`Self::wants`]) however little it holds.
-                self.at = self.at.max(self.have.saturating_sub(TAIL));
+                let tail = if self.rate == 0 {
+                    rp_ac3::LONGEST + rp_ac3::HEAD
+                } else {
+                    TAIL
+                };
+                self.at = self.at.max(self.have.saturating_sub(tail));
                 return false;
             };
             let end = start + h.len();
@@ -1326,6 +1473,80 @@ impl Player {
                 return true;
             }
             self.skipped += 1;
+        }
+        false
+    }
+
+    /// The next Layer II frame: taken once the header after it is there to
+    /// agree, or as the stream's last.
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(size))]
+    fn mp2_frame(&mut self) -> bool {
+        while !self.ended {
+            let b = &self.win[..self.have];
+            let last = self.next >= self.size;
+            let found = layer2::next_frame(b, self.at).or_else(|| {
+                let whole = |f: &(usize, layer2::Header)| f.0 + f.1.len() <= b.len();
+                layer2::find_frame(b, self.at)
+                    .filter(whole)
+                    .filter(|_| last)
+            });
+            let Some((start, h)) = found else {
+                self.ended = last;
+                let tail = self.have.saturating_sub(layer2::LONGEST + 4);
+                self.at = self.at.max(tail);
+                return false;
+            };
+            self.at = start + h.len();
+            self.bitrate = h.bitrate;
+            if let Reply::Mp3(Some(m)) = call!(self, Op::Mp3Frame(Bytes::span(start..self.at))) {
+                (self.made, self.given) = (m.samples, 0);
+                self.took(m.channels, m.rate);
+                return true;
+            }
+            self.skipped += 1;
+        }
+        false
+    }
+
+    /// The next half of an AC-3 frame: the frame taken as Layer II's, and
+    /// let go with its second half.
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(size))]
+    fn ac3_frame(&mut self) -> bool {
+        while !self.ended {
+            let b = &self.win[..self.have];
+            let last = self.next >= self.size;
+            let second = core::mem::take(&mut self.second);
+            let whole = |at: usize| {
+                let h = rp_ac3::Header::parse(b.get(at..)?)?;
+                (at + h.len() <= b.len()).then_some((at, h))
+            };
+            let found = if second {
+                whole(self.at)
+            } else {
+                rp_ac3::next_frame(b, self.at)
+                    .or_else(|| (self.at..b.len()).find_map(whole).filter(|_| last))
+            };
+            let Some((start, h)) = found else {
+                self.ended = last;
+                let tail = self.have.saturating_sub(rp_ac3::LONGEST + rp_ac3::HEAD);
+                self.at = self.at.max(tail);
+                return false;
+            };
+            let end = start + h.len();
+            self.bitrate = h.bitrate;
+            let made = call!(self, Op::Ac3Half(Bytes::span(start..end), second));
+            let Reply::Mp3(Some(m)) = made else {
+                self.at = end;
+                self.skipped += 1;
+                continue;
+            };
+            self.at = if second { end } else { start };
+            self.second = !second;
+            (self.made, self.given) = (m.samples, 0);
+            self.took(m.channels, m.rate);
+            return true;
         }
         false
     }
@@ -1490,14 +1711,27 @@ impl Player {
                         && matches!(wav.bits, 8 | 16 | 24 | 32)
                         && usize::from(wav.align)
                             == usize::from(wav.channels) * usize::from(wav.bits) / 8;
+                    let old = rp_voice::old::Coding::of(tag).map_or(0, |c| {
+                        c.samples(usize::from(wav.align), usize::from(wav.channels))
+                    });
+                    let law = matches!(tag, 6 | 7) && wav.align == u16::from(wav.channels);
+                    if law {
+                        wav.bits = 8;
+                    }
                     let ima = tag == rp_voice::FORMAT
                         && wav.bits == 4
                         && per > 0
                         && usize::from(wav.align) <= WINDOW / 2;
-                    if ima {
-                        wav.per_block = per as u32;
+                    let old = if usize::from(wav.align) <= WINDOW / 2 {
+                        old
+                    } else {
+                        0
+                    };
+                    if ima || old > 0 {
+                        wav.per_block = if ima { per } else { old } as u32;
                     }
-                    let ok = (pcm || ima) && (1..=2).contains(&wav.channels);
+                    wav.tag = tag as u8;
+                    let ok = (pcm || law || ima || old > 0) && (1..=2).contains(&wav.channels);
                     if !ok {
                         self.ended = true;
                         return false;
@@ -1551,6 +1785,7 @@ impl Player {
                 let k = self.at + i * align + c * per;
                 let b = &self.win[k..k + per];
                 self.pcm[c][i] = match per {
+                    1 if matches!(w.tag, 6 | 7) => rp_voice::old::law(w.tag == 7, b[0]),
                     1 => (i16::from(b[0]) - 128) << 8,
                     2 => i16::from_le_bytes([b[0], b[1]]),
                     _ => {
@@ -1586,11 +1821,16 @@ impl Player {
         }
         if !self.wav.mid {
             self.wav.ima.start();
+            self.wav.old.start();
             self.wav.mid = true;
         }
         let block = &self.win[self.at..self.at + align];
         let [l, r] = &mut self.pcm;
-        let n = if channels == 1 {
+        let old = rp_voice::old::Coding::of(self.wav.tag.into());
+        let n = if let Some(old) = old {
+            let mut out = [&mut l[..], &mut r[..]];
+            self.wav.old.piece(old, block, &mut out[..channels])
+        } else if channels == 1 {
             self.wav.ima.piece(block, 1, &mut [&mut l[..]], 1152)
         } else {
             self.wav
@@ -1993,6 +2233,280 @@ impl Player {
         self.ended = false;
         let start = (want * frame).max(m.skip) - m.skip;
         self.played = start * u64::from(OUT) / u64::from(self.rate);
+        true
+    }
+
+    /// The window from the file's place `from`, as far as `end` to be read.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    fn wma_more(&mut self, from: u64, end: u64) -> bool {
+        if end.saturating_sub(from) > (WINDOW - 2 * CHUNK) as u64 {
+            // (no song's block, nor any part of its header, is that long)
+            self.ended = true;
+        } else {
+            self.skip_to(from);
+        }
+        false
+    }
+
+    /// The window as a file.
+    fn here(&self) -> Here<'_> {
+        Here {
+            win: &self.win[..self.have],
+            start: self.win_start(),
+            size: self.size,
+            miss: None,
+        }
+    }
+
+    /// A Windows Media file's header read to its first packet; `false` while
+    /// the window needs more, or the song can't be played.
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(size))]
+    fn wma_walk(&mut self) -> bool {
+        while let Some(at) = self.walk {
+            let mut asf = self.wma.asf;
+            let mut here = self.here();
+            let part = asf.part(&mut here, at);
+            if let Some(end) = here.miss {
+                return self.wma_more(at, end);
+            }
+            self.wma.asf = asf;
+            self.wma.parts += 1;
+            self.ended = self.wma.parts > rp_asf::PARTS || part.is_err();
+            if self.ended {
+                return false;
+            }
+            self.walk = part.unwrap_or(None);
+            if self.walk.is_some() {
+                continue;
+            }
+            if !asf.sound.is_some_and(|s| self.wma_begin(&s)) {
+                self.ended = true;
+                return false;
+            }
+            self.wma.walk = asf.walk(0);
+            self.body = self.wma.walk.place(&asf);
+        }
+        true
+    }
+
+    /// The decoder ready for `s`; false for a coding it hasn't.
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(size))]
+    fn wma_begin(&mut self, s: &rp_asf::Sound) -> bool {
+        let mut setup = [0; 8];
+        let own = s.setup.bytes();
+        let n = own.len().min(setup.len());
+        setup[..n].copy_from_slice(&own[..n]);
+        self.wma.block = s.block as usize;
+        let made = call!(
+            self,
+            Op::WmaStart(rp_decode_call::Wma {
+                coding: s.coding,
+                channels: s.channels,
+                rate: s.rate,
+                speed: s.speed,
+                block: s.block,
+                setup,
+            })
+        );
+        let Reply::Size(Some(frame)) = made else {
+            return false;
+        };
+        self.wma.early = s.early();
+        (self.wma.frame, self.wma.lead) = (frame, s.early() * frame);
+        // (a block that never fits would be waited for without end)
+        s.block > 0 && s.block as usize <= WINDOW - 2 * CHUNK
+    }
+
+    /// The next samples of a Windows Media song: the last frame's, the last
+    /// block's next frame, or the next block gathered from its packets.
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(size))]
+    fn wma_frame(&mut self) -> bool {
+        if !self.wma_walk() {
+            return false;
+        }
+        let Some(sound) = self.wma.asf.sound else {
+            return false;
+        };
+        loop {
+            if self.fpos < self.flen {
+                let n = (self.flen - self.fpos).min(1152);
+                let (codec, from) = (Codec::Wma, self.fpos);
+                call!(self, Op::Out { codec, from, n });
+                self.fpos += n;
+                (self.made, self.given) = (n, 0);
+                self.took(usize::from(sound.channels), sound.rate);
+                return true;
+            }
+            self.ended |= self.wma.last && self.wma.frames == 0;
+            if self.ended && self.wma.frames == 0 {
+                // Lossless's last packet is read when no other follows.
+                if self.wma.early > 0 || core::mem::replace(&mut self.wma.last, true) {
+                    return false;
+                }
+                let none = Bytes::span(self.at..self.at);
+                if let Reply::Size(Some(frames)) = call!(self, Op::WmaPacket(none)) {
+                    self.wma.frames = frames;
+                }
+                self.ended = false;
+                continue;
+            }
+            if self.wma.frames > 0 {
+                let Reply::Size(made) = call!(self, Op::WmaFrame) else {
+                    // the decoders not reached: the song ends
+                    self.ended = true;
+                    return false;
+                };
+                self.skipped += u32::from(made.is_none());
+                let w = &mut self.wma;
+                if made == Some(0) {
+                    // (a packet that couldn't say how many it had)
+                    w.frames = 0;
+                    continue;
+                }
+                w.frames -= 1;
+                (self.fpos, self.flen) = (w.lead.min(w.frame), w.frame);
+                w.lead -= self.fpos;
+                continue;
+            }
+            // a block whole, all of the object first where it was spread
+            if self.wma.bare {
+                self.wma.got = self.have - self.at;
+                if self.wma.got < self.wma.block {
+                    // (the rest of a block is none)
+                    self.ended = self.next >= self.size;
+                    if self.ended {
+                        continue;
+                    }
+                    return false;
+                }
+            }
+            let w = self.wma;
+            if w.got >= w.block && (w.left == 0 || !sound.spread()) {
+                let block = Bytes::span(self.at..self.at + w.block);
+                let Reply::Size(Some(frames)) = call!(self, Op::WmaPacket(block)) else {
+                    self.ended = true;
+                    return false;
+                };
+                self.at += w.block;
+                (self.wma.frames, self.wma.got) = (frames, w.got - w.block);
+                continue;
+            }
+            if !self.wma_step(&sound) && !self.ended {
+                return false;
+            }
+        }
+    }
+
+    /// One step through the packets: a piece of the sound joined to those of
+    /// its object before it. `false`: the window needs more, or the song is
+    /// over.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    fn wma_step(&mut self, sound: &rp_asf::Sound) -> bool {
+        let (asf, mut walk) = (self.wma.asf, self.wma.walk);
+        let place = walk.place(&asf);
+        if self.wma.left == 0 {
+            // (what is left of an object is no block)
+            self.wma.got = 0;
+            if place < self.win_start() || place > self.next {
+                self.skip_to(place);
+            } else {
+                self.at = (place - self.win_start()) as usize;
+            }
+        }
+        let from = self.win_start() + self.at as u64;
+        let mut here = self.here();
+        let met = walk.step(&asf, &mut here);
+        if let Some(end) = here.miss {
+            return self.wma_more(from, end);
+        }
+        let Some(met) = met else {
+            self.ended = true;
+            return false;
+        };
+        let Some(p) = met.filter(|p| p.stream == sound.number) else {
+            self.wma.walk = walk;
+            return true;
+        };
+        let end = p.at + u64::from(p.len);
+        if end > self.next {
+            // (a file cut short ends with its last whole piece)
+            self.ended = end > self.size;
+            return !self.ended && self.wma_more(from, end);
+        }
+        self.wma.walk = walk;
+        let w = &mut self.wma;
+        if p.from == 0 {
+            if let Some((want, jumps)) = w.seek.take() {
+                // told from its own time how far the guess was off
+                let off = i64::from(want) - i64::from(p.time);
+                let packets = off * i64::from(asf.count()) / i64::from(asf.length.max(1));
+                let to = i64::from(p.packet) + packets;
+                let to = to.clamp(0, i64::from(asf.count()) - 1) as u32;
+                if jumps > 0 && to != p.packet {
+                    (w.seek, w.walk) = (Some((want, jumps - 1)), asf.walk(to));
+                    (w.left, w.got) = (0, 0);
+                    return true;
+                }
+                // Lossless starts only where a block says it can (a bit of
+                // its first byte); on to the next that does.
+                let byte = (p.at - (self.next - self.have as u64)) as usize;
+                if w.early == 0 && p.time > 0 && self.win[byte] & 8 == 0 {
+                    w.seek = Some((want, 0));
+                    (w.left, w.got) = (0, 0);
+                    return true;
+                }
+                // The block's first whole frame is the one nearest its time,
+                // and lacks the one before it: the sound is whole a frame on.
+                let (rate, frame) = (u64::from(sound.rate.max(1)), w.frame as u64);
+                let place = u64::from(p.time) * rate / 1000;
+                if p.time > 0 {
+                    w.lead = w.frame * w.early.min(1);
+                    let first =
+                        (place + frame / 2) / frame.max(1) + w.early.saturating_sub(1) as u64;
+                    self.played = first * frame * u64::from(OUT) / rate;
+                } else {
+                    self.played = 0;
+                }
+            }
+            (w.size, w.left, w.got) = (p.size, p.size, 0);
+        } else if p.size != w.size || p.from != w.size - w.left {
+            // the piece before it is lost, and the object with it
+            (w.size, w.left, w.got) = (0, 0, 0);
+            return true;
+        }
+        let at = (p.at - (self.next - self.have as u64)) as usize;
+        let to = self.at + w.got;
+        self.win.copy_within(at..at + p.len as usize, to);
+        w.got += p.len as usize;
+        w.left -= p.len;
+        if w.left == 0 && w.got == w.size as usize {
+            sound.settle(&mut self.win[self.at..self.at + w.got]);
+        }
+        true
+    }
+
+    /// A Windows Media seek: to the packet as far through the file, then
+    /// nearer by the times found there (a rate that varies).
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(size))]
+    fn wma_seek(&mut self, part: u64) -> bool {
+        call!(self, Op::WmaReset);
+        let w = &mut self.wma;
+        let (count, length) = (u64::from(w.asf.count()), u64::from(w.asf.length));
+        w.walk = w.asf.walk((count * part / 1000) as u32);
+        w.seek = Some(((length * part / 1000) as u32, 3));
+        (w.frames, w.left, w.got, w.lead) = (0, 0, 0, w.early * w.frame);
+        w.last = false;
+        (self.made, self.given, self.fpos, self.flen) = (0, 0, 0, 0);
+        (self.pushed, self.out_n, self.src_end, self.drained) = (0, 0, None, false);
+        self.hist = [[0; 2]; HIST];
+        self.ended = false;
+        self.played = length * part / 1000 * u64::from(OUT) / 1000;
+        // (the window's packets are not as the file has them any more)
+        (self.have, self.at, self.next) = (0, 0, w.walk.place(&w.asf));
         true
     }
 
@@ -2708,7 +3222,7 @@ impl Player {
             Kind::Adts => rp_mp3::meters_of(&self.ds.aac.1),
             // FLAC, WAV, ALAC and Ogg's codecs carry no spectrum here: the
             // frame's own samples
-            Kind::Flac | Kind::Wav | Kind::Ogg | Kind::M4a => {
+            Kind::Flac | Kind::Wav | Kind::Ogg | Kind::M4a | Kind::Wma => {
                 let n = self.made.min(1152);
                 let chans = [&self.pcm[0][..n], &self.pcm[1][..n]];
                 rp_mp3::meters_of(&rp_aac::meter_bands(&chans[..self.channels.clamp(1, 2)]))
@@ -2751,212 +3265,18 @@ impl Player {
     }
 }
 
-/// The pace of a stream sent ahead of real time: how many samples are
-/// owed by now, exactly (the headset's clock is 44,100 a second: a
-/// player that sends 44,000 runs it dry once a minute).
-#[derive(Clone, Copy, Debug)]
-pub struct Pace {
-    rate: u32,
-    lead: u32,
-    start: u32,
-    sent: u64,
-    /// How far behind (ms) it was when it last started its count again,
-    /// until [`Self::take_stall_ms`] says so once: a stall past a second
-    /// must still be counted (the restart had read as 0 ms behind, so the
-    /// headset check's 2 s hold never showed, 2026-12-15). Kept apart from
-    /// [`Self::behind_ms`], which steers the radio's bitpool: a loop away
-    /// is not the air full, and must not lower the sound's quality.
-    dropped_ms: u32,
-}
-
-impl Pace {
-    /// A stream of `rate` samples a second starting at `now` (ms), kept
-    /// `lead` samples ahead of real time.
-    #[must_use]
-    pub const fn new(rate: u32, lead: u32, now: u32) -> Self {
-        Self {
-            rate,
-            lead,
-            start: now,
-            sent: 0,
-            dropped_ms: 0,
-        }
-    }
-
-    /// Samples to send now. A stream more than a second behind (the loop
-    /// was away: a game, a long card write) starts its count again from
-    /// now: what it missed is not sent in a burst the headset would drop.
-    pub fn owed(&mut self, now: u32) -> u32 {
-        // A step back of up to 5 s is a pass that took its time before a
-        // hold while the sound thread sent on: nothing is owed yet. It had
-        // restarted the count in the past, so the next pass read the whole
-        // hold as a stall (the headset check, 2026-12-15: 2,006 ms).
-        let early = self.start.wrapping_sub(now);
-        if early > 0 && early <= 5_000 {
-            return 0;
-        }
-        let ms = u64::from(now.wrapping_sub(self.start));
-        let due = ms * u64::from(self.rate) / 1000 + u64::from(self.lead);
-        let owed = due.saturating_sub(self.sent);
-        if owed > u64::from(self.rate + self.lead) {
-            // (a clock that went backwards, `now` before `start`, wraps
-            // to ~49 days: not a stall; the headset check's first run
-            // read 4,294,967,295 ms)
-            if now.wrapping_sub(self.start) < 1 << 31 {
-                let ms = owed.saturating_sub(u64::from(self.lead))
-                    / u64::from((self.rate / 1000).max(1));
-                self.dropped_ms = self.dropped_ms.max(u32::try_from(ms).unwrap_or(u32::MAX));
-            }
-            self.start = now;
-            self.sent = 0;
-            return self.lead;
-        }
-        owed as u32
-    }
-
-    /// The stream can't take samples yet (its START unanswered): until
-    /// the first is sent the count starts from now, so a slow start is not
-    /// owed as a burst the headset drops (today-0161: a song waiting on
-    /// its stream read 984 ms behind before a sample went).
-    pub fn wait(&mut self, now: u32) {
-        if self.sent == 0 {
-            self.start = now;
-        }
-    }
-
-    /// On time as of `now`, whatever was sent (R878: the headset's silent
-    /// measure, mid-song too; kit 38243dec's ran the clock on through it
-    /// and the music began 600-870 ms behind).
-    pub fn hold(&mut self, now: u32) {
-        let sent_ms = self.sent * 1000 / u64::from(self.rate.max(1));
-        self.start = now.wrapping_sub(sent_ms as u32);
-    }
-
-    /// `n` samples were sent.
-    pub fn sent(&mut self, n: u32) {
-        self.sent += u64::from(n);
-    }
-
-    /// How far behind real time the stream is (ms; 0 while its lead
-    /// holds).
-    #[must_use]
-    pub fn behind_ms(&mut self, now: u32) -> u32 {
-        let owed = self.owed(now);
-        owed.saturating_sub(self.lead) / (self.rate / 1000).max(1)
-    }
-
-    /// The longest stall (ms behind its lead) the count started again
-    /// after since the last ask, 0 if none.
-    pub fn take_stall_ms(&mut self) -> u32 {
-        core::mem::take(&mut self.dropped_ms)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     extern crate std;
     use super::*;
 
-    /// R878: a headset's silent measure mid-song holds the count: on time
-    /// at its end, nothing behind (kit 38243dec: 600-870 ms behind).
-    #[test]
-    fn a_hold_mid_song_leaves_the_stream_on_time() {
-        let mut p = Pace::new(44_100, 8_820, 1_000);
-        // two seconds sent on time
-        for _ in 0..(2 * 44_100 / 128) {
-            p.sent(128);
-        }
-        assert_eq!(p.behind_ms(3_000), 0);
-        // half a second of the measure, then held
-        p.hold(3_500);
-        assert_eq!(p.behind_ms(3_500), 0, "held: nothing behind");
-        assert!(p.owed(3_500) <= 8_820 + 128, "owed only its lead");
-    }
     use std::vec::Vec;
-
-    /// A stall past a second (the count started again from then) still
-    /// reads as how far it fell behind its lead (100 ms here) once, then
-    /// the stream is on time again.
-    #[test]
-    fn a_stall_past_a_second_reads_as_its_length_once() {
-        let mut p = Pace::new(44_100, 4_410, 0);
-        let n = p.owed(0);
-        p.sent(n);
-        assert_eq!(p.behind_ms(500), 400);
-        assert_eq!(p.take_stall_ms(), 0);
-        assert_eq!(p.behind_ms(2_000), 0);
-        assert_eq!(p.take_stall_ms(), 1_904);
-        assert_eq!(p.take_stall_ms(), 0);
-        let mut q = Pace::new(44_100, 4_410, 0);
-        let n = q.owed(0);
-        q.sent(n);
-        let n = q.owed(2_000);
-        assert_eq!(n, 4_410);
-        q.sent(n);
-        assert_eq!(q.behind_ms(2_001), 0);
-        assert_eq!(q.take_stall_ms(), 1_904);
-        // a stream waiting to start owes nothing for the wait
-        let mut w = Pace::new(44_100, 4_410, 0);
-        w.wait(900);
-        assert_eq!(w.owed(900), 4_410, "the lead alone");
-        w.sent(4_410);
-        w.wait(1_900);
-        assert_eq!(w.behind_ms(1_900), 902, "once sending, a wait is lag");
-        // a clock that went backwards is no stall
-        let mut r = Pace::new(44_100, 4_410, 5_000);
-        assert_eq!(r.owed(4_000), 0, "a late pass's old time: nothing yet");
-        let n = r.owed(5_000);
-        r.sent(n);
-        assert_eq!(r.behind_ms(5_050), 0, "the count as it was");
-        assert_eq!(
-            r.owed(5_000u32.wrapping_sub(60_000)),
-            4_410,
-            "a new clock: from now"
-        );
-        assert_eq!(r.take_stall_ms(), 0);
-    }
 
     /// A player on the heap: several held by value in one test's frame,
     /// with their copies as they returned, outgrew the test thread's stack
     /// once HE-AAC's state was in the AAC decoder.
     fn boxed() -> std::boxed::Box<Player> {
         std::boxed::Box::new(Player::new())
-    }
-
-    #[test]
-    fn the_pace_is_exact_and_never_bursts() {
-        let mut p = Pace::new(44_100, 4410, 1000);
-        assert_eq!(p.owed(1000), 4410, "the lead at once");
-        p.sent(4410);
-        // an hour of 7 ms passes: every sample of 44,100 a second, no drift
-        let mut sent = 4410u64;
-        let mut now = 1000u32;
-        for _ in 0..(3_600_000 / 7) {
-            now += 7;
-            let n = p.owed(now);
-            assert!(n <= 441, "{n} owed after 7 ms");
-            p.sent(n);
-            sent += u64::from(n);
-        }
-        let want = u64::from(now - 1000) * 44_100 / 1000 + 4410;
-        assert_eq!(sent, want);
-        // the clock's wrap is nothing special
-        let mut p = Pace::new(44_100, 4410, u32::MAX - 500);
-        let n = p.owed(u32::MAX - 500);
-        p.sent(n);
-        assert_eq!(p.owed(499), 44_100, "a second across the wrap");
-        // away three seconds: the count starts again, only the lead owed
-        let mut p = Pace::new(44_100, 4410, 0);
-        let n = p.owed(0);
-        p.sent(n);
-        assert_eq!(p.owed(3000), 4410);
-        p.sent(4410);
-        assert_eq!(p.owed(3010), 441);
-        assert_eq!(p.behind_ms(3010), 0);
-        // (the three seconds away counted apart, once)
-        assert_eq!(p.take_stall_ms(), 2_906);
-        // 210 ms gone, 100 ms of sound sent: 110 ms with nothing to play
-        assert_eq!(p.behind_ms(3210), 110);
     }
 
     #[test]
@@ -3696,6 +4016,107 @@ mod tests {
     }
 
     #[test]
+    fn the_wav_format_s_old_codings_play_whole_at_their_pitch() {
+        for (file, rate) in [
+            (
+                &include_bytes!("../../../lib/voice/testdata/mu.wav")[..],
+                8_000,
+            ),
+            (
+                &include_bytes!("../../../lib/voice/testdata/a.wav")[..],
+                8_000,
+            ),
+            (
+                &include_bytes!("../../../lib/voice/testdata/ms1.wav")[..],
+                11_025,
+            ),
+            (
+                &include_bytes!("../../../lib/voice/testdata/ms2.wav")[..],
+                22_050,
+            ),
+            (
+                &include_bytes!("../../../lib/voice/testdata/gsm.wav")[..],
+                8_000,
+            ),
+        ] {
+            for (piece, ask) in [(777, 300), (CHUNK, 1152)] {
+                let (got, p) = played(file, piece, ask);
+                assert_eq!((p.kind(), p.source_rate()), (Kind::Wav, rate));
+                // (a last block cut short is left out)
+                let n = got.len() / 2;
+                assert!((20_000..=24_100).contains(&n), "{rate}: {n}");
+                let left: Vec<i16> = got[2 * 4410..2 * (4410 + 11_025)]
+                    .iter()
+                    .step_by(2)
+                    .copied()
+                    .collect();
+                let crossings = left.windows(2).filter(|w| (w[0] < 0) != (w[1] < 0)).count();
+                assert!(
+                    crossings.abs_diff(500) <= 3,
+                    "{rate}: {crossings} in 0.25 s"
+                );
+            }
+        }
+    }
+
+    /// Every `.sound` of `RP_FILMS_DIR` (`rp-video` wrote them): its rate,
+    /// length and pitch, to hold against how the films were made.
+    #[test]
+    #[ignore = "needs RP_FILMS_DIR"]
+    fn the_films_sounds_play() {
+        for f in std::fs::read_dir(std::env::var("RP_FILMS_DIR").unwrap()).unwrap() {
+            let path = f.unwrap().path();
+            if path.extension().is_none_or(|e| e != "sound") {
+                continue;
+            }
+            let (got, p) = played(&std::fs::read(&path).unwrap(), CHUNK, 1152);
+            let left: Vec<i16> = got.iter().step_by(2).copied().collect();
+            let second = left.get(22_050..66_150).unwrap_or(&[]);
+            let crossings = second
+                .windows(2)
+                .filter(|w| (w[0] < 0) != (w[1] < 0))
+                .count();
+            std::eprintln!(
+                "{:<26} {:?} {} Hz, {} ms, {} Hz heard, {} skipped",
+                path.file_stem().unwrap_or_default().to_string_lossy(),
+                p.kind(),
+                p.source_rate(),
+                left.len() * 10 / 441,
+                crossings / 2,
+                p.skipped()
+            );
+        }
+    }
+
+    /// A Matroska film's sound as the film program sends it, whole and from
+    /// a place sought.
+    #[test]
+    fn a_film_s_vorbis_and_flac_play() {
+        for (file, kind) in [
+            (
+                &include_bytes!("../../../services/video/testdata/vorbis.ogg")[..],
+                Kind::Ogg,
+            ),
+            (
+                &include_bytes!("../../../services/video/testdata/flac.flac")[..],
+                Kind::Flac,
+            ),
+        ] {
+            let (got, p) = played(file, 777, 1152);
+            assert_eq!((p.kind(), p.source_rate()), (kind, 22_050));
+            let n = got.len() / 2;
+            assert!((66_000..=72_000).contains(&n), "{n}");
+            let left: Vec<i16> = got[2 * 8820..2 * (8820 + 44_100)]
+                .iter()
+                .step_by(2)
+                .copied()
+                .collect();
+            let crossings = left.windows(2).filter(|w| (w[0] < 0) != (w[1] < 0)).count();
+            assert!(crossings.abs_diff(880) <= 4, "{crossings} in a second");
+        }
+    }
+
+    #[test]
     fn flac_and_wav_play_at_their_pitch_and_length() {
         for (name, file, kind, rate, secs) in [
             (
@@ -3814,6 +4235,57 @@ mod tests {
         let (got, _) = played(&file, 2000, 128);
         let want = whole(SONG);
         assert!(got[..want.len()] == want[..]);
+    }
+
+    /// AC-3 the same way, a half frame at a time.
+    #[test]
+    fn a_films_ac3_plays_from_wherever_it_is_cut() {
+        let film = include_bytes!("../../../lib/ac3/data/two.ac3");
+        let (whole, p) = played(film, 4096, 128);
+        assert_eq!(
+            (p.kind(), p.source_rate(), p.skipped()),
+            (Kind::Ac3, 48_000, 0)
+        );
+        // 512 bytes a frame of 1,536 samples at 48 kHz, played at 44.1.
+        let pairs = film.len() / 512 * 1536 * 441 / 480;
+        assert!((whole.len() / 2).abs_diff(pairs) < 64, "{}", whole.len());
+        for cut in [1, 200, 511, 512, 900] {
+            for piece in [100, 1500, 60_000] {
+                let (got, p) = played(&film[cut..], piece, 128);
+                assert_eq!((p.kind(), p.skipped()), (Kind::Ac3, 0), "{cut}");
+                let gone = cut.div_ceil(512) * 1536 * 441 / 480;
+                assert!((got.len() / 2 + gone).abs_diff(pairs) < 64, "{cut}");
+            }
+        }
+    }
+
+    /// A film's sound (ADR-0042 amendment A4): Layer II cut anywhere, as a
+    /// seek leaves it, is found by its headers and played whole, whatever
+    /// a read brings; an MP3 is never taken for it.
+    #[test]
+    fn a_films_layer_ii_plays_from_wherever_it_is_cut() {
+        let film = include_bytes!("../../../lib/mp3/data/film-128k.mp2");
+        let mut d = std::boxed::Box::new(rp_mp3::Decoder::new());
+        let (whole, p) = played(film, 4096, 128);
+        assert_eq!(p.kind(), Kind::Mp2);
+        assert_eq!((p.source_rate(), p.skipped()), (48_000, 0));
+        // 42 frames of 1,152 at 48 kHz, played at 44.1.
+        let pairs = film.len() / 384 * 1152 * 441 / 480;
+        assert!((whole.len() / 2).abs_diff(pairs) < 64, "{}", whole.len());
+        for cut in [1, 200, 383, 384, 700] {
+            for piece in [100, 1500, 60_000] {
+                let (got, p) = played(&film[cut..], piece, 128);
+                assert_eq!((p.kind(), p.skipped()), (Kind::Mp2, 0), "{cut}");
+                let gone = cut.div_ceil(384) * 1152 * 441 / 480;
+                assert!((got.len() / 2 + gone).abs_diff(pairs) < 64, "{cut}");
+            }
+        }
+        // (the decoder's own frames, for the sound itself)
+        let mut pcm = [[0; 1152]; 2];
+        assert!(d.layer2(&film[..384], &mut pcm).is_some());
+        for song in [SONG, include_bytes!("../../../lib/mp3/data/tone-48k.mp3")] {
+            assert_eq!(played(song, 1500, 128).1.kind(), Kind::Mp3);
+        }
     }
 
     #[test]
@@ -4000,6 +4472,166 @@ mod tests {
                     "{name} {piece}: {worst} steps from FFmpeg's"
                 );
                 assert_eq!(p.skipped(), 0, "{name} {piece}");
+            }
+        }
+    }
+
+    /// A song by Windows' own encoder, longer than the window.
+    const WMA: &[u8] = include_bytes!("../../../lib/wma/data/win-44100-2-96.wma");
+    const LOSSLESS: &[u8] = include_bytes!("../../../lib/wma/data/win-44100-2-lossless.wma");
+    const PRO: &[u8] = include_bytes!("../../../lib/wma/data/win-44100-2-64-pro.wma");
+
+    /// The song's sound by its decoder, the file read whole.
+    fn wma_whole(file: &[u8]) -> Vec<i16> {
+        let mut src = file;
+        let asf = rp_asf::Asf::open(&mut src).unwrap();
+        let s = asf.sound.unwrap();
+        let (channels, block) = (s.channels.into(), s.block as usize);
+        let c = rp_wma::Config::new(s.coding, channels, s.rate, s.speed, block, s.setup.bytes());
+        let (mut d, mut room) = (rp_wma::Decoder::new(), std::vec![0; rp_wma::ROOM]);
+        d.start(&mut room, c.unwrap());
+        let (mut bytes, mut walk) = (Vec::new(), asf.walk(0));
+        while let Some(p) = walk.next(&asf, &mut src) {
+            bytes.extend_from_slice(&file[p.at as usize..][..p.len as usize]);
+        }
+        let (mut out, mut pcm) = (Vec::new(), [[0i16; rp_wma::FRAME]; 2]);
+        for b in bytes.chunks_exact(block).chain([&[][..]]) {
+            for _ in 0..d.packet(&mut room, b) {
+                let good = d.frame(&mut room);
+                if d.over() {
+                    break;
+                }
+                assert!(good);
+                let n = d.config().frame();
+                d.out16(&room, 0, pcm.each_mut().map(|c| &mut c[..]), n);
+                out.extend((0..n).flat_map(|k| [pcm[0][k], pcm[1][k]]));
+            }
+        }
+        out.split_off(2 * s.early() * d.config().frame())
+    }
+
+    /// A Windows Media song plays its decoder's sound, sample for sample,
+    /// however its file is read; its first two frames are no part of it.
+    #[test]
+    fn wma_plays_its_decoder_s_sound() {
+        let songs = [(WMA, 97, 300), (WMA, CHUNK, 1152), (WMA, WINDOW, 64)];
+        for (file, piece, ask) in songs
+            .into_iter()
+            .chain([(PRO, 97, 300), (PRO, CHUNK, 1152)])
+            .chain([(LOSSLESS, 97, 300), (LOSSLESS, CHUNK, 1152)])
+        {
+            let want = wma_whole(file);
+            let (got, p) = played(file, piece, ask);
+            assert_eq!((p.kind(), p.source_rate()), (Kind::Wma, 44_100));
+            assert_eq!((p.skipped(), got.len()), (0, want.len()), "{piece}");
+            assert!(got == want, "{piece}");
+            let ms = got.len() as u64 / 2 * 1000 / 44_100;
+            assert!(ms.abs_diff(1000 * u64::from(p.secs())) < 1000, "{ms}");
+        }
+    }
+
+    /// A film's Windows Media sound, its blocks after `rp-asf`'s note, is
+    /// the song's, sample for sample.
+    #[test]
+    fn a_films_wma_is_the_songs() {
+        for file in [WMA, PRO, LOSSLESS] {
+            let want = wma_whole(file);
+            let asf = rp_asf::Asf::open(&mut { file }).unwrap();
+            let mut sent = asf.sound.unwrap().head().to_vec();
+            let mut walk = asf.walk(0);
+            while let Some(p) = walk.next(&asf, &mut { file }) {
+                sent.extend_from_slice(&file[p.at as usize..][..p.len as usize]);
+            }
+            for (piece, ask) in [(97, 300), (CHUNK, 1152)] {
+                let (got, p) = played(&sent, piece, ask);
+                assert_eq!((p.kind(), p.skipped()), (Kind::Wma, 0));
+                assert!(got == want, "{piece}: {} of {}", got.len(), want.len());
+            }
+            // Cut anywhere, or a note that lies: it ends.
+            for cut in [10, 32, 33, 700, sent.len() - 1] {
+                let _ = played(&sent[..cut], 500, 1152);
+            }
+            for at in 8..32 {
+                let mut b = sent[..9_000].to_vec();
+                b[at] = 0xFF;
+                let _ = played(&b, 500, 1152);
+            }
+        }
+    }
+
+    /// A damaged Windows Media song, or one cut short, ends: never a stop,
+    /// nor a fault.
+    #[test]
+    fn a_damaged_wma_ends() {
+        let mut seed = 7u32;
+        for turn in 0..60 {
+            let mut next = || {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 8) as usize
+            };
+            let mut b = [WMA, PRO, LOSSLESS][turn / 2 % 3].to_vec();
+            for _ in 0..1 + next() % 40 {
+                let most = if turn % 2 == 0 { 2_000 } else { b.len() };
+                let at = next() % most;
+                b[at] = next() as u8;
+            }
+            if turn % 3 == 0 {
+                b.truncate(next() % b.len());
+            }
+            if !b.is_empty() {
+                let _ = played(&b, 5_000, 1_152);
+            }
+        }
+    }
+
+    /// A Windows Media seek lands near the place asked for, says where it
+    /// is, and plays the song's own sound from there: by a rate that
+    /// varies too (a length told wrong has the first guess miss).
+    #[test]
+    fn a_wma_seek_lands_where_it_says() {
+        for (file, wrong) in [(WMA, 1), (WMA, 2), (PRO, 1), (PRO, 2), (LOSSLESS, 1)] {
+            let song = wma_whole(file);
+            for part in [0, 100, 333, 500, 800 / wrong] {
+                // (that song is two seconds, too short to go on from there)
+                if part == 800 && file.len() == LOSSLESS.len() {
+                    continue;
+                }
+                let (mut p, mut buf) = (boxed(), [0i16; 2048]);
+                p.open(file.len() as u64);
+                let mut turns = 0;
+                let mut take = |p: &mut Player, buf: &mut [i16]| loop {
+                    if let Some((at, room)) = p.wants() {
+                        let n = room.len().min(file.len() - at as usize);
+                        room[..n].copy_from_slice(&file[at as usize..][..n]);
+                        p.got(n);
+                    }
+                    let n = p.take(buf);
+                    turns += 1;
+                    assert!(turns < 10_000, "it stopped");
+                    if n > 0 {
+                        break n;
+                    }
+                };
+                take(&mut p, &mut buf);
+                let whole = p.wma.asf.length;
+                p.wma.asf.length *= wrong as u32;
+                assert!(p.seek(part));
+                let mut got = Vec::new();
+                while got.len() < 20_000 {
+                    let n = take(&mut p, &mut buf);
+                    got.extend_from_slice(&buf[..2 * n]);
+                }
+                let at = p.played() as usize - got.len() / 2;
+                let asked = u64::from(whole) * wrong as u64 * u64::from(part) / 1000;
+                let off = (at as u64 * 1000 / 44_100).abs_diff(asked);
+                // (two packets, or two blocks where one fills more than one)
+                let s = p.wma.asf.sound.unwrap();
+                let near = if p.wma.early == 0 { 4 } else { 2 };
+                let near =
+                    near * u64::from((whole / p.wma.asf.count()).max(1000 * s.block / s.speed));
+                assert!(off <= near, "{part}: {off} ms off, not {near}");
+                // sample for sample, where it says it is
+                assert!(song[2 * at..].starts_with(&got), "{part}: not at {at}");
             }
         }
     }

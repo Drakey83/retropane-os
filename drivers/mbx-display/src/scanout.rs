@@ -99,6 +99,33 @@ pub fn scale_gamma(t: &[u32; GAMMA_ENTRIES], s: u32) -> [u32; GAMMA_ENTRIES] {
     })
 }
 
+/// The video plane's table as Windows Mobile leaves it (no change made).
+pub const VIDEO_GAMMA: [u32; GAMMA_ENTRIES] = [
+    0x0, 0x101010, 0x202020, 0x303030, 0x404040, 0x505050, 0x606060, 0x6F6F6F, 0x808080, 0x909090,
+    0xA0A0A0, 0xB0B0B0, 0xC0C0C0, 0xCFCFCF, 0xDFDFDF, 0xF0F0F0, 0xFFFFFF,
+];
+
+/// The undimmed table a dimmed picture is made from: `found`, unless it is
+/// itself dimmed (an OS that stopped at a night level left it so), then
+/// Windows Mobile's, `normal`.
+#[must_use]
+pub fn full_gamma(
+    found: [u32; GAMMA_ENTRIES],
+    normal: [u32; GAMMA_ENTRIES],
+) -> [u32; GAMMA_ENTRIES] {
+    if gamma_dimmed(found[GAMMA_ENTRIES - 1]) {
+        normal
+    } else {
+        found
+    }
+}
+
+/// Whether a table whose last entry is `last` is a dimmed one.
+#[must_use]
+pub const fn gamma_dimmed(last: u32) -> bool {
+    last & 0xFF < 0xF0
+}
+
 /// One step of the mix: `src` over `dst` with weight `k` (0..=255).
 #[must_use]
 pub const fn mix(src: u8, dst: u8, k: u8) -> u8 {
@@ -160,8 +187,10 @@ fn plane(read: &impl Fn(usize) -> u32, vram_len: usize, video: bool) -> Option<P
         mode: scadr >> 27 & 3,
         slot: scadr >> 24 & 3,
         glalpha: (bbase >> 24) as u8,
-        gamma: (!video && sctrl >> 26 & 1 != 0)
-            .then(|| core::array::from_fn(|i| read(reg::GFXGAM0 + 4 * i))),
+        gamma: (sctrl >> 26 & 1 != 0).then(|| {
+            let table = if video { reg::VIDGAM0 } else { reg::GFXGAM0 };
+            core::array::from_fn(|i| read(table + 4 * i))
+        }),
     };
     // YUV formats are the video plane's alone; the video plane also takes
     // the graphics plane's RGB formats (run D on the X51v, 2026-10-19:
@@ -333,6 +362,16 @@ pub fn compose(read: impl Fn(usize) -> u32, vram: &[u8], out: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dimmed_table_found_is_not_dimmed_again() {
+        for t in [WM_GAMMA, VIDEO_GAMMA] {
+            assert_eq!(full_gamma(t, t), t);
+            for s in [32, 64, 200] {
+                assert_eq!(full_gamma(scale_gamma(&t, s), t), t);
+            }
+        }
+    }
 
     #[test]
     fn yuv_round_trip_is_close_for_every_grey_and_primary() {

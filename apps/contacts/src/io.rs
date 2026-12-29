@@ -15,6 +15,7 @@
 //! picture file on the card is read in pieces a camera's 4 MB needs (its
 //! own thumbnail first: rp_pim::jpeg).
 
+use rp_app::did;
 pub use rp_app::files::From;
 use rp_app::files::{Files, Got};
 use rp_app::kit::{self, DIM, TEXT, tint};
@@ -33,6 +34,12 @@ enum Want {
     Pics,
     /// Picture `n` of the card's from byte `at`.
     Pic(u8, u64),
+    /// Its thumbnail as the card keeps it finished, asked first (ADR-0044,
+    /// the Pictures page's too: whoever shows a photo first makes it for
+    /// both).
+    Kept(u8),
+    /// Cell `k`'s, just made, kept there under this key.
+    Keep(u8, u64),
 }
 
 /// The tools' keys.
@@ -91,9 +98,8 @@ macro_rules! io_start {
                 status: Text::EMPTY,
                 pairs: [(0, 0); PAIRS],
                 n_pairs: 0,
-                card_pics: [(0, Text::EMPTY); 8],
-                n_card_pics: 0,
                 job: None,
+                key: None,
         })
     };
 }
@@ -116,9 +122,9 @@ pub struct Io {
     pairs: [(u32, u32); PAIRS],
     pub(crate) n_pairs: usize,
     /// The card's pictures for the chooser (their numbers and names).
-    pub(crate) card_pics: [(u8, Text<28>); 8],
-    pub(crate) n_card_pics: usize,
     job: Option<PicJob>,
+    /// What the picture being read is to be kept by.
+    key: Option<u64>,
 }
 
 impl Io {
@@ -234,11 +240,34 @@ fn apart(store: &Store<'_>) -> ([(u32, u32); APART], usize, Option<u32>) {
 /// first), but those "Keep both" was answered for.
 fn doubles(store: &Store<'_>, out: &mut [(u32, u32); PAIRS]) -> usize {
     let (apart, n_apart, _) = apart(store);
+    // One pass finds the keys met twice (a bit each by two hashes, now and
+    // then one too many), so only their people are held against everyone:
+    // each with each was 640,000 pairs for 800 people.
+    let mut met = [0u32; 256];
+    let mut twice = [0u32; 256];
+    let bits = |k: u64| {
+        let h = (k ^ (k >> 32)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        [(h >> 51) as usize, (h >> 38) as usize & 0x1FFF]
+    };
+    let on = |t: &[u32; 256], k: u64| bits(k).iter().all(|&b| t[b / 32] & 1 << (b % 32) != 0);
+    for a in store.all(Kind::Contact) {
+        let mut ka = [0u64; 16];
+        let na = rp_pim::contact::keys(&a, &mut ka);
+        for &k in &ka[..na] {
+            let again = on(&met, k);
+            for b in bits(k) {
+                met[b / 32] |= 1 << (b % 32);
+                if again {
+                    twice[b / 32] |= 1 << (b % 32);
+                }
+            }
+        }
+    }
     let mut n = 0;
     for a in store.all(Kind::Contact) {
         let mut ka = [0u64; 16];
         let na = rp_pim::contact::keys(&a, &mut ka);
-        if na == 0 {
+        if n == PAIRS || !ka[..na].iter().any(|&k| on(&twice, k)) {
             continue;
         }
         for b in store.all(Kind::Contact).filter(|b| b.id > a.id) {
@@ -506,6 +535,16 @@ impl Contacts {
                 let al = digits(at as usize, &mut a);
                 (b"CARDFILE", join(&[&n[..l], b" pic ", &a[..al]]))
             }
+            Want::Kept(k) => {
+                let l = digits(usize::from(k), &mut n);
+                (b"CARDART", join(&[b"96 p", &n[..l]]))
+            }
+            Want::Keep(_, key) => {
+                let hex: [u8; 16] = core::array::from_fn(|i| {
+                    b"0123456789abcdef"[(key >> (60 - 4 * i)) as usize & 15]
+                });
+                (b"CARDARTPUT", join(&[b"96 x", &hex]))
+            }
         };
         Some(rp_app::NetAsk { what, arg })
     }
@@ -521,36 +560,37 @@ impl Contacts {
         let Some(want) = self.io.card_asked.take() else {
             match self.io.files.answer(ok, body) {
                 Got::File(b) => self.import(b, cx),
-                Got::Said => self.io.status = self.io.files.status,
+                Got::Said => {
+                    self.io.status = self.io.files.status;
+                    if self.io.status.get().starts_with(b"Saved") {
+                        did::did(did::b(18));
+                        did::did(did::w(24));
+                    }
+                }
                 Got::Listed => {}
             }
             return Reply::Redraw;
         };
         match want {
             Want::Pics => {
-                self.io.n_card_pics = 0;
-                if ok {
-                    for line in body.split(|&c| c == b'\n') {
-                        let Some(bar) = line.iter().position(|&c| c == b'|') else {
-                            continue;
-                        };
-                        let num = line[..bar].iter().try_fold(0u8, |v, &c| {
-                            c.is_ascii_digit()
-                                .then(|| v.checked_mul(10)?.checked_add(c - b'0'))
-                                .flatten()
-                        });
-                        if let Some(n) = num
-                            && self.io.n_card_pics < self.io.card_pics.len()
-                        {
-                            self.io.card_pics[self.io.n_card_pics] =
-                                (n, Text::of(&line[bar + 1..]));
-                            self.io.n_card_pics += 1;
-                        }
-                    }
-                }
-                self.card_listed();
+                self.card_listed(if ok { body } else { b"" });
             }
             Want::Pic(_, at) => self.pic_piece(ok, body, at, cx),
+            Want::Kept(k) => {
+                if !ok || !self.card_thumb_kept(cx, k, body) {
+                    // (its key, to keep it by once it is made; with none it
+                    // is made all the same)
+                    self.io.key = body
+                        .first_chunk()
+                        .filter(|_| ok)
+                        .map(|k| u64::from_le_bytes(*k));
+                    if !self.start_card_thumb(cx, k) {
+                        self.card_thumb_failed(k, b"No room to show the picture");
+                    }
+                }
+                self.pick_pump();
+            }
+            Want::Keep(..) => self.pick_pump(),
         }
         Reply::Redraw
     }
@@ -595,6 +635,13 @@ impl Contacts {
             });
         }
         self.seen = None;
+        if people > 0 {
+            did::stored(did::b(18));
+            did::stored(did::w(24));
+        }
+        if pictures > 0 {
+            did::stored(did::b(5));
+        }
         let mut a = [0u8; 8];
         let an = digits(people as usize, &mut a);
         let mut b = [0u8; 8];
@@ -657,6 +704,9 @@ impl Contacts {
 
     /// The export's bytes from `at` into `out`.
     pub(crate) fn io_body(&mut self, at: usize, out: &mut [u8], cx: &Ctx) -> usize {
+        if let Some(Want::Keep(k, _)) = self.io.card_asked {
+            return self.pick_body(cx, usize::from(k), at, out);
+        }
         let (Some(mut x), Some(len)) = (self.io.export, self.io.files.putting()) else {
             return 0;
         };
@@ -762,9 +812,11 @@ impl Contacts {
                 let _ = store.remove(page);
             }
         }
-        let _ = store.remove(b);
+        // (its place on a server too, when the kept one has none)
+        let _ = store.remove_into(b, a);
         drop(guard);
         self.seen = None;
+        did::stored(did::b(17));
         self.io.status = Text::of(b"Merged into one");
     }
 
@@ -999,7 +1051,6 @@ impl Contacts {
 
     /// The chooser asks the card for its pictures too.
     pub(crate) fn ask_card_pics(&mut self) {
-        self.io.n_card_pics = 0;
         self.io.want_card = Some(Want::Pics);
     }
 
@@ -1009,6 +1060,11 @@ impl Contacts {
             && self.io.want_card.is_none()
             && self.io.card_asked.is_none()
             && self.io.files.card_free()
+    }
+
+    /// Card picture `n` wanted for the chooser's grid: the one kept.
+    pub(crate) fn ask_kept_thumb(&mut self, n: u8) {
+        self.io.want_card = Some(Want::Kept(n));
     }
 
     /// Card picture `n` read for the chooser's grid (its Exif thumbnail
@@ -1048,7 +1104,7 @@ impl Contacts {
             pics.free(job.pic);
             this.io.job = None;
             this.card_thumb_failed(job.n, why);
-            this.pick_pump(cx);
+            this.pick_pump();
         };
         let (Some(size), true) = (body.get(..4), ok) else {
             return fail(self, b"The card's picture couldn't be read");
@@ -1065,10 +1121,13 @@ impl Contacts {
             }
             Ok(Progress::More(_)) => fail(self, b"The picture ends too soon"),
             Ok(Progress::Done) => {
-                self.card_thumb_done(cx, job.n, job.pic);
+                let cell = self.card_thumb_done(cx, job.n, job.pic);
                 pics.free(job.pic);
                 self.io.job = None;
-                self.pick_pump(cx);
+                if let (Some(k), Some(key)) = (cell, self.io.key.take()) {
+                    self.io.want_card = Some(Want::Keep(k as u8, key));
+                }
+                self.pick_pump();
             }
             Err(_) => fail(self, b"That picture can't be read (JPEG only)"),
         }

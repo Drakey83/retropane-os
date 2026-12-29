@@ -52,8 +52,10 @@ pub const BLOCK: usize = 16 * 1024;
 /// layers, 24 more for the eight programs; R1060: Radio's tuned card's
 /// cover, 8 more; R1068: the dial's ten ticks, 8 more; R1103: Songs'
 /// stars and letters, 72 more, while its smaller covers make the store
-/// 70 KB less; R1111: Videos the tenth program and its seven pictures).
-pub const ENTRIES: usize = 2221;
+/// 70 KB less; R1111: Videos the tenth program and its seven pictures;
+/// R682: the Games card's 26 sides, 260 more, 8 KB; R940: LegacySync the
+/// eleventh, with no slot of its own; the volume slider of Videos, 10).
+pub const ENTRIES: usize = 2736;
 
 /// The slot number of a program's own memory ([`Frozen::put_memory`]): no
 /// picture's (the store has fewer).

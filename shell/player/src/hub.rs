@@ -219,7 +219,7 @@ impl Hub {
     }
 
     /// The asks sent as far as they go.
-    fn tell<const RX: usize, T: Tunnel>(&mut self, st: &mut Station<RX, T>) {
+    fn tell<const RX: usize, T: Tunnel, const TX: usize>(&mut self, st: &mut Station<RX, T, TX>) {
         if self.sound.1 != Some(self.sound.0) {
             let mut b = [0u8; 16];
             let n = self.number();
@@ -250,9 +250,9 @@ impl Hub {
     /// A pass: the asks sent, what came split: the sound into `sound` (how
     /// much is returned), the answer waited for into `body` (one longer is
     /// refused).
-    pub fn read<const RX: usize, T: Tunnel>(
+    pub fn read<const RX: usize, T: Tunnel, const TX: usize>(
         &mut self,
-        st: &mut Station<RX, T>,
+        st: &mut Station<RX, T, TX>,
         sound: &mut [u8],
         body: &mut [u8],
     ) -> usize {
@@ -326,7 +326,7 @@ impl Hub {
                         }
                     }
                     Kind::Page | Kind::Cover | Kind::No => self.part(&p, body),
-                    Kind::Want | Kind::Log | Kind::Have => {
+                    Kind::Want | Kind::Log | Kind::Have | Kind::Screen => {
                         let to = self.sync_n.saturating_add(p.data.len());
                         if let Some(s) = self.sync.get_mut(self.sync_n..to) {
                             s.copy_from_slice(p.data);
@@ -376,9 +376,9 @@ pub const IDLE_MS: u64 = 120_000;
 /// client (one connection at a time, so one slot of RAM). The player
 /// plays, holds and stops it as a station; Music may keep LegacySync's
 /// connection open beside that, to read its library in silence.
-pub struct Source<const RX: usize, T: Tunnel> {
+pub struct Source<const RX: usize, T: Tunnel, const TX: usize = 512> {
     /// The client.
-    pub station: Station<RX, T>,
+    pub station: Station<RX, T, TX>,
     hub: Hub,
     /// The connection is LegacySync's.
     on: bool,
@@ -393,9 +393,9 @@ pub struct Source<const RX: usize, T: Tunnel> {
     asked: u64,
 }
 
-impl<const RX: usize, T: Tunnel> Source<RX, T> {
+impl<const RX: usize, T: Tunnel, const TX: usize> Source<RX, T, TX> {
     /// Nothing asked for, over `station`.
-    pub const fn with(station: Station<RX, T>) -> Self {
+    pub const fn with(station: Station<RX, T, TX>) -> Self {
         Self {
             station,
             hub: Hub::new(),
@@ -406,6 +406,20 @@ impl<const RX: usize, T: Tunnel> Source<RX, T> {
             leaving: false,
             asked: 0,
         }
+    }
+
+    /// The same, made in `m` over a station made there ([`Station::make`]).
+    pub fn make(m: &mut core::mem::MaybeUninit<Self>, tls: T) -> &mut Self {
+        rp_hal_mem::in_place!(m, Source {
+            station: @with |s| Station::make(s, tls, false),
+            hub: Hub::new(),
+            on: false,
+            app: false,
+            play: false,
+            live: false,
+            leaving: false,
+            asked: 0,
+        })
     }
 
     /// `url` connected to, unless it is LegacySync's and there already
@@ -518,6 +532,31 @@ impl<const RX: usize, T: Tunnel> Source<RX, T> {
     #[must_use]
     pub const fn free(&self) -> bool {
         !self.on && !self.play && !self.app && !self.live
+    }
+
+    /// Whether the organizer alone has it: it can step aside for a page
+    /// or a picture and come back (its records keep, a recording being sent
+    /// goes on from where it stood).
+    #[must_use]
+    pub const fn spare(&self) -> bool {
+        self.live && !self.play && !self.app
+    }
+
+    /// Whether something that isn't LegacySync has it: a station, or the
+    /// directory's reading (R940).
+    #[must_use]
+    pub fn elsewhere(&self) -> bool {
+        !self.on && self.station.active()
+    }
+
+    /// Which way LegacySync is reached, while it is.
+    #[must_use]
+    pub const fn way(&self) -> Option<rp_app::synced::Way> {
+        if self.on && self.hub.up {
+            Some(self.station.way())
+        } else {
+            None
+        }
     }
 
     /// Music is done with it.
@@ -654,7 +693,7 @@ impl<const RX: usize, T: Tunnel> Source<RX, T> {
     }
 }
 
-impl<const RX: usize, T: Tunnel> crate::live::Line for Source<RX, T> {
+impl<const RX: usize, T: Tunnel, const TX: usize> crate::live::Line for Source<RX, T, TX> {
     fn there(&self) -> u32 {
         if self.on && self.hub.up {
             self.hub.link.max(1)

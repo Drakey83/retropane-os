@@ -933,3 +933,8 @@ pub(super) fn mocks() -> Vec<Mock> {
     }
     all
 }
+
+/// Station `k`'s small picture in the picked look (H3).
+pub(crate) fn station_thumb(k: usize, size: u16) -> &'static Image {
+    thumb(3, k, size)
+}

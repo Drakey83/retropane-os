@@ -1,0 +1,130 @@
+# SD card: Dell's figures and ours. Format: docs/drivers/README.md
+title = "SD card"
+dell = ["sdhc_pxa27x.dll", "sdmemory.dll", "pxa27x_sdhc.dll", "sdbus.dll", "bthsdio.dll"]
+code = [
+    "drivers/pxa-mmc/",
+    "drivers/sdcard/",
+]
+
+[[measure]]
+id = "file-read"
+what = "Reading a 4 MB file, not cached"
+unit = "KB/s"
+better = "higher"
+noise = 10
+test = "a 4 MB file in 64 KB pieces, not cached: rp-wmbench card_here_read_4m; rp-storfast F3 SD read"
+
+[[measure.dell]]
+value = 5068
+date = "2026-10-23"
+run = "docs/reports/runs/2026-10-23-wm-baseline-stock.md"
+log = "local/rp-wm-baseline-stock.txt"
+quote = "BENCH card_here_read_4m 5068 KB/s"
+
+[[measure.ours]]
+value = 7981
+date = "2026-10-16"
+run = "docs/reports/runs/2026-10-16-storfast-run1.md"
+log = "local/rp-storfast-run1.txt"
+quote = "S1 read 4096 KiB commands x2 by DMA (after): 7981 KiB/s, 0 failed"
+
+[[measure.ours]]
+value = 7211
+date = "2026-12-26"
+run = "docs/reports/runs/2026-12-26-drivers-1a.md"
+log = "local/rp-storfast-files-20261226.txt"
+quote = "F3 SD read 4096 KiB in 64 KiB pieces: 7211 KiB/s, ok, 0 blocks differ"
+first_same_test = "a file in 64 KB pieces; the run before was raw 4 MB commands with no file system"
+
+[[measure.ours]]
+value = 7481
+date = "2026-12-28"
+run = "docs/reports/runs/2026-12-28-drivers-os-1.md"
+log = "local/rp-drivers-os-20261228.txt"
+whole_os = true
+quote = "group: SD read 4096 KiB: 7481 KB/s, 0 bytes differ"
+
+[[measure]]
+id = "file-write"
+what = "Writing a 4 MB file"
+unit = "KB/s"
+better = "higher"
+noise = 10
+test = "a 4 MB file in 64 KB pieces, written through: rp-wmbench card_here_write_4m; rp-storfast F1 SD write"
+note = "No figure of ours by DMA counts as a win, and that run's 1,840 KB/s is left out: in the same run two of 60 write commands of 64 KiB by DMA never reached the card and nothing said so (docs/reports/runs/2026-12-28-drivers-os-2.md, R1344)"
+
+[[measure.dell]]
+value = 1911
+date = "2026-10-23"
+run = "docs/reports/runs/2026-10-23-wm-baseline-stock.md"
+log = "local/rp-wm-baseline-stock.txt"
+quote = "BENCH card_here_write_4m 1911 KB/s"
+
+[[measure.ours]]
+value = 4891.0
+date = "2026-10-16"
+run = "docs/reports/runs/2026-10-16-storfast-run1.md"
+log = "local/rp-storfast-run1.txt"
+quote = "S2 write 1024 KiB commands x4 by DMA (after): 4891 KiB/s, 0 failed"
+
+[[measure.ours]]
+value = 1410
+date = "2026-12-26"
+run = "docs/reports/runs/2026-12-26-drivers-1a.md"
+log = "local/rp-storfast-files-20261226.txt"
+quote = "F1 SD write 4096 KiB in 64 KiB pieces: 1410 KiB/s, ok"
+first_same_test = "a file in 64 KB pieces, the first of two as Dell's; the run before was raw 1 MB commands with no file system"
+
+[[measure.ours]]
+value = 1595
+date = "2026-12-28"
+run = "docs/reports/runs/2026-12-28-drivers-os-1.md"
+log = "local/rp-drivers-os-20261228.txt"
+whole_os = true
+quote = "group: SD write 4096 KiB: 1595 KB/s"
+
+[[job]]
+id = "12.1"
+what = "Read and write cards"
+read = "read"
+source = "docs/hw/sd.md"
+state = "proven"
+code = ["drivers/sdcard", "drivers/pxa-mmc"]
+note = "`drivers/sdcard`, `drivers/pxa-mmc`"
+
+[[job]]
+id = "12.2"
+what = "Notice a card going in or out"
+read = "read"
+source = "docs/hw/sd.md"
+state = "emulator"
+code = ["shell/today/src/cardback.rs", "shell/today/src/image/switches.rs"]
+note = "`shell/today/src/cardback.rs`, `sd_back` in `shell/today/src/image/switches.rs`: a card out and in is started again and goes on if it is the same one, every file of ours in place and nothing in them changed by another device; In the emulator (2026-12-26, `emu-today-cards`, `emu-game --swap` on `claude/r1168-cards` 157167346): another card put in, on the desktop or during a game, is left as it was to the byte, the first taken up again; not on an X51v. Another card's files are read and written with no restart (a visitor), and what the system owes its own card waits for it: in the emulator (`emu-today-switches`, 2026-12-26) a program opened from it and not one byte of it changed; writing his files to it is tested on the PC only"
+
+[[job]]
+id = "12.3"
+what = "The lock tab"
+read = "read"
+source = "docs/hw/sd.md"
+state = "emulator"
+code = ["drivers/switches", "shell/today/src/image/switches.rs", "drivers/sdcard"]
+note = "`drivers/switches`, `shell/today/src/image/switches.rs`: with the tab locked, or once a card has left the slot, the driver refuses every write before a command goes out (`drivers/sdcard`), and the user is told. The card log waits and goes on once the tab is open, the game's swap file isn't made, and a game's own driver reads the tab as it starts; in the emulator (`emu-today-switches`, 2026-12-26) not one byte of the locked card changed and the log went on once it was open; the swap file and the game's own look are built, not run"
+
+[[job]]
+id = "12.4"
+what = "Slot power off when empty or asleep"
+read = "read"
+source = "`pxa27x_sdhc.dll` (CPLD `0x16` bit 0)"
+state = "part"
+code = ["shell/today/src/image/switches.rs", "drivers/cpld"]
+note = "off in the OS until `rp-boardbit` shows it on the X51v: only a build with `RP_TODAY_SD_POWER` writes it. `shell/today/src/image/switches.rs`: off once a card is seen to leave, on as one comes. Asleep: with 1.5"
+
+[[job]]
+id = "12.5"
+what = "Cards that aren't storage (SDIO radios)"
+read = "read"
+source = "docs/hw/other-attachments.md"
+state = "missing"
+code = []
+note = "after the install in flash: until then the system runs from this slot; no such card here to test"
+reminder = "R740"

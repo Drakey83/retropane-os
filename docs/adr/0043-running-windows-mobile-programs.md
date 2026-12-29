@@ -49,6 +49,8 @@ other programs share, or what must be checked, goes to the rest of the OS.
 | Files | Their own folder and the user's documents and cards; system files and settings changed in a private copy | Asking the first time; their own folder only |
 | Network | Allowed without asking (told the same day, after the six) | |
 | Looks | As the program's designers made it, not restyled (the same) | Our glass around or inside it |
+| Threads in Game Mode (asked later the same day) | Up to 8 for an old program; our own games keep 2 | 2 for all |
+| Files in Game Mode (the same) | A checked list: the shell finds the program's files before it freezes, the kernel reads only what is on it. Reading first. Saving (the pick, the same day: "Set-aside space"): the program writes only in a space set aside on the card before the freeze; the shell puts finished files in place after, or at the next start | The card given to the program; our file system kept running |
 
 The rules below carry these out. Told to the user beside the sheet, not one
 of the six: the numbers come from the published list (rule 2). Not put to the
@@ -88,7 +90,14 @@ screen, come with mock-ups (R1135).
    trusted. It has no device. It reads and changes its own folder, the
    user's documents and the cards; system files and the registry are a private
    copy over ours, and RetroPane's own files are never seen.
-9. **When it costs.** The image is read when an old program starts and gone
+   In Game Mode, with the shell frozen, the kernel is that wall for files: it
+   holds the list the shell made and reads those blocks alone.
+9. **Threads are the kernel's, waiting is ours.** The kernel starts and ends a
+   program's threads, up to 8, and lets one sleep until another wakes it.
+   Events, mutexes, semaphores and critical sections are words beside the
+   program, so only a wait that has to wait enters the kernel. A thread's
+   kernel stack is a page of the program's own memory: nothing is set aside.
+10. **When it costs.** The image is read when an old program starts and gone
    when the last ends.
 
 ## Hardware limit or choice?
@@ -147,6 +156,7 @@ screen, come with mock-ups (R1135).
 
 - ADR-0009's rule 5 moves out of the kernel. ADR-0010's "trap-address calls:
   only for apps that bypass `coredll`" is wrong and is corrected there.
-- The kernel gains two things only: pages at `0x10000` (`SYS_PROGRAM`, built)
-  and the fault hand-over (not built).
+- The kernel gains two things only: pages at `0x10000` and the fault
+  hand-over, both built, both `SYS_PROGRAM`. A fault's registers wait in the
+  kernel and are asked for: nothing is written into the program's memory.
 - Every request from such a process is outside input.

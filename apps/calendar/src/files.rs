@@ -406,7 +406,7 @@ impl Calendar {
                 had += 1;
                 return true;
             }
-            let fields = super::EventFields::of(e, cal);
+            let fields = rp_pim::ics::Fields::of(e, cal);
             if store.put(Kind::Appointment, None, &fields.list()).is_ok() {
                 put += 1;
                 true
@@ -418,6 +418,9 @@ impl Calendar {
         if put == 0 {
             // Nothing new: no empty calendar left behind.
             let _ = store.remove(cal);
+        } else {
+            rp_app::did::did(rp_app::did::w(30));
+            rp_app::did::kept(rp_app::did::w(30));
         }
         self.seen = None;
         let mut b = Buf::<64>::new();
@@ -726,6 +729,8 @@ impl Calendar {
             (None, None) => true,
         };
         if ok {
+            rp_app::did::did(rp_app::did::b(20));
+            rp_app::did::kept(rp_app::did::b(20));
             self.seen = None;
         }
     }

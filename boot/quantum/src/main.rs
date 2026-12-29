@@ -581,9 +581,10 @@ mod image {
     }
 
     fn reschedule() {
-        let (next, deadline) = SCHED.with(|s| (s.schedule(rt::ticks()), s.next_deadline()));
+        let now = rt::switch_ticks();
+        let (next, deadline) = SCHED.with(|s| (s.schedule(now), s.next_deadline()));
         if let Some(at) = deadline {
-            rt::set_alarm(at);
+            rt::set_alarm_from(at, now);
         }
         let Some(next) = next else {
             return;

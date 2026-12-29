@@ -91,11 +91,13 @@ pub const I_CLOCK: u8 = 19;
 pub const I_PICTURES: u8 = 20;
 
 pub const I_RECORD: u8 = 25;
+/// LegacySync (R940).
+pub const I_LEGACYSYNC: u8 = 21;
 
 pub const I_READER: u8 = 26;
 
 /// The card's files a page lists: its kind's word (`rp_today::cardfiles`).
-pub const KINDS: [&[u8]; 3] = [b"mus", b"vid", b"pic"];
+pub const KINDS: [&[u8]; 2] = [b"mus", b"pic"];
 
 /// The files a list keeps (the card's answer names 250 at most, R758).
 pub const FILES: usize = 250;
@@ -238,6 +240,8 @@ pub enum Ask {
     /// card keeps it finished (`CARDART`), asked before its JPEG is read;
     /// and one just decoded, kept there (`CARDARTPUT`).
     Kept(u8, u8),
+    /// The same for a row's cover of a Spotify page, by its address.
+    RowKept,
     KeepArt,
     /// One of the black-glass page's baked layers ([`ART`], `CARDPACK`).
     Art(u8),
@@ -607,7 +611,11 @@ pub struct Playing {
 /// line, R763), if it is set.
 pub fn sleep_of(body: &[u8]) -> Option<u16> {
     let line = body.split(|&c| c == b'\n').find(|l| l.starts_with(b"Z "))?;
-    core::str::from_utf8(&line[2..]).ok()?.trim().parse().ok()
+    core::str::from_utf8(&line[2..])
+        .ok()?
+        .trim_ascii()
+        .parse()
+        .ok()
 }
 
 pub fn modes_of(body: &[u8]) -> Option<(bool, u8)> {
@@ -631,7 +639,7 @@ pub fn volume_of(body: &[u8]) -> Option<u8> {
     let line = body.split(|&c| c == b'\n').find(|l| l.starts_with(b"V "))?;
     let v = core::str::from_utf8(&line[2..])
         .ok()?
-        .trim()
+        .trim_ascii()
         .parse::<u8>()
         .ok()?;
     Some(v.min(100))
@@ -656,6 +664,18 @@ pub fn queue_of(body: &[u8], out: &mut [u8; FILES]) -> (u8, u8) {
         }
     }
     (n as u8, at)
+}
+
+/// How many ms until the first note of the player's answer is heard: the
+/// word after its place, there only before it.
+#[must_use]
+pub fn wait_of(body: &[u8]) -> u32 {
+    body.split(|&c| c == b'\n')
+        .next()
+        .and_then(|l| l.split(|&c| c == b' ').nth(9))
+        .and_then(|w| core::str::from_utf8(w).ok()?.parse().ok())
+        .unwrap_or(0)
+        .min(1000)
 }
 
 /// The player's answer read (`P n secs part meters shuffle repeat length

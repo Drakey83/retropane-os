@@ -1,0 +1,11 @@
+[package]
+name = "rp-drawn-by"
+description = "What drew a picture kept on the card: a stamp of the drawing code's own sources, made by the build"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

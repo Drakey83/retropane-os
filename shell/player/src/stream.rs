@@ -382,7 +382,11 @@ impl Head {
                     .unwrap_or(0);
             } else if key.eq_ignore_ascii_case(b"location") {
                 h.location = span;
-            } else if key.eq_ignore_ascii_case(b"icy-name") {
+            } else if key.eq_ignore_ascii_case(b"icy-name")
+                // LegacySync's PC says its name so (R940): an older OS
+                // passes over it, and an older LegacySync says none
+                || key.eq_ignore_ascii_case(b"x-pc")
+            {
                 h.name = span;
             } else if key.eq_ignore_ascii_case(b"content-type") {
                 h.listing = listing(val);
@@ -418,6 +422,23 @@ fn find_end(b: &[u8]) -> Option<usize> {
             None
         }
     })
+}
+
+/// A one-byte letter as Windows-1252 has it: Latin-1, and the curly quotes,
+/// dashes and the like Windows' senders put where Latin-1 has controls. A
+/// byte that means nothing there stays a control, left out.
+fn old_letter(c: u8) -> char {
+    const HIGH: [char; 32] = [
+        '\u{20AC}', '\u{81}', '\u{201A}', '\u{192}', '\u{201E}', '\u{2026}', '\u{2020}',
+        '\u{2021}', '\u{2C6}', '\u{2030}', '\u{160}', '\u{2039}', '\u{152}', '\u{8D}', '\u{17D}',
+        '\u{8F}', '\u{90}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}',
+        '\u{2014}', '\u{2DC}', '\u{2122}', '\u{161}', '\u{203A}', '\u{153}', '\u{9D}', '\u{17E}',
+        '\u{178}',
+    ];
+    match c {
+        0x80..=0x9F => HIGH[usize::from(c - 0x80)],
+        _ => char::from(c),
+    }
 }
 
 /// The ICY metadata taken out of a station's sound, in place.
@@ -511,21 +532,34 @@ impl Icy {
         // its own script kept (R1013: Nightwave Plaza's Japanese titles
         // were cut to ASCII and read as "tapes -  $"): whole UTF-8
         // characters that fit, controls left out
-        let v = &v[..end];
-        let ok = match core::str::from_utf8(v) {
-            Ok(s) => s,
-            Err(e) => core::str::from_utf8(&v[..e.valid_up_to()]).unwrap_or(""),
-        };
+        let cut = i + key.len() + end == Self::BLOCK;
+        let mut v = &v[..end];
+        let mut old = false;
+        if let Err(e) = core::str::from_utf8(v) {
+            // R1179: only a block longer than is kept ends amid a letter;
+            // anything else that isn't UTF-8 is the old one-byte letters
+            if cut && e.error_len().is_none() {
+                v = &v[..e.valid_up_to()];
+            } else {
+                old = true;
+            }
+        }
         let mut t = [0u8; TITLE_MAX];
         let mut n = 0;
-        for c in ok.chars().filter(|c| !c.is_control()) {
+        let mut put = |c: char| {
             let mut four = [0u8; 4];
             let b = c.encode_utf8(&mut four).as_bytes();
-            if n + b.len() > TITLE_MAX {
-                break;
+            let fits = n + b.len() <= TITLE_MAX;
+            if fits && !c.is_control() {
+                t[n..n + b.len()].copy_from_slice(b);
+                n += b.len();
             }
-            t[n..n + b.len()].copy_from_slice(b);
-            n += b.len();
+            fits
+        };
+        if old {
+            let _ = v.iter().all(|&c| put(old_letter(c)));
+        } else {
+            let _ = core::str::from_utf8(v).unwrap_or("").chars().all(put);
         }
         if t[..n] != self.title[..usize::from(self.title_n)] {
             (self.title, self.title_n, self.changed) = (t, n as u8, true);
@@ -721,14 +755,16 @@ impl Tunnel for Plain {
 
 /// A station's connection over its own sockets: `RX` bytes received
 /// held (the OS's a second of sound), an `https://` one through `T`.
-pub struct Station<const RX: usize, T: Tunnel = Plain> {
-    net: crate::dock::Net<RX>,
+pub struct Station<const RX: usize, T: Tunnel = Plain, const TX: usize = 512> {
+    net: crate::dock::Net<RX, TX>,
     tls: T,
     /// LegacySync's on the home network ([`crate::near`]).
     near: crate::near::Near,
     /// This connection goes through a tunnel: `near`'s, or `tls`.
     secure: bool,
     near_by: bool,
+    /// LegacySync's by its address: `near`'s inside `tls`.
+    inside: bool,
     /// The call's fresh number.
     called: [u8; rp_hublink::near::NONCE],
     /// LegacySync isn't on this network, or was and broke off as it opened:
@@ -776,6 +812,8 @@ pub struct Station<const RX: usize, T: Tunnel = Plain> {
     up: bool,
     /// Sound read since the last step (its time kept there).
     fresh: bool,
+    /// What has come is read to its end, as far as the last read saw.
+    dry: bool,
     /// Paused: the stream held, its quiet not counted.
     held: bool,
     /// Connections answered so far.
@@ -802,27 +840,50 @@ impl<const RX: usize> Station<RX> {
     }
 }
 
-/// The tunnel this connection goes through: the home network's or TLS.
+/// The tunnel of one connection, borrowed from its station.
+enum Way<'a> {
+    One(&'a mut dyn Tunnel),
+    Both(crate::near::Inside<'a>),
+}
+
+impl<'a> Way<'a> {
+    fn get(&mut self) -> &mut (dyn Tunnel + 'a) {
+        match self {
+            Self::One(t) => &mut **t,
+            Self::Both(t) => t,
+        }
+    }
+}
+
+/// The tunnel this connection goes through: the home network's, TLS, or
+/// the first inside the second.
 macro_rules! tunnel {
     ($s:expr) => {
-        if $s.near_by {
-            &mut $s.near as &mut dyn Tunnel
+        if $s.inside {
+            Way::Both(crate::near::Inside {
+                near: &mut $s.near,
+                over: &mut $s.tls,
+                nonce: $s.called,
+            })
+        } else if $s.near_by {
+            Way::One(&mut $s.near)
         } else {
-            &mut $s.tls as &mut dyn Tunnel
+            Way::One(&mut $s.tls)
         }
     };
 }
 
-impl<const RX: usize, T: Tunnel> Station<RX, T> {
-    /// No station, no address; `https://` through `tls`.
-    #[must_use]
-    pub const fn with(tls: T) -> Self {
-        Self {
-            net: crate::dock::Net::new([0; 6]),
-            tls,
+/// A station's fields at the start, one list for the value
+/// ([`Station::with`]) and for the one made in its room ([`Station::make`]).
+macro_rules! idle {
+    (($($how:tt)*), $tls:expr, net: $($net:tt)*) => {
+        rp_hal_mem::in_place!($($how)* Station {
+            net: $($net)*,
+            tls: $tls,
             near: crate::near::Near::new(),
             secure: false,
             near_by: false,
+            inside: false,
             called: [0; rp_hublink::near::NONCE],
             far: false,
             aired: false,
@@ -848,12 +909,28 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
             not_before: 0,
             up: false,
             fresh: false,
+            dry: false,
             held: false,
             links: 0,
             proxy: None,
             via: false,
             opening: false,
-        }
+        })
+    };
+}
+
+impl<const RX: usize, T: Tunnel, const TX: usize> Station<RX, T, TX> {
+    /// No station, no address; `https://` through `tls`.
+    #[must_use]
+    pub const fn with(tls: T) -> Self {
+        idle!((value), tls, net: crate::dock::Net::new([0; 6]))
+    }
+
+    /// [`Self::with`]'s made straight in `m`, its 16 KiB of what comes
+    /// never on the stack (R1189: 17 KB of it under the main loop's frame);
+    /// `second`: the side connection's ([`Self::side`]).
+    pub fn make(m: &mut core::mem::MaybeUninit<Self>, tls: T, second: bool) -> &mut Self {
+        idle!((m,), tls, net: @with |n| crate::dock::Net::make(n, [0; 6], second))
     }
 
     /// R1051: the side connection (covers and lists beside a playing
@@ -870,8 +947,12 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
     /// and gives it up to a station that wants it).
     #[must_use]
     pub fn wants_tls(&self) -> bool {
+        // (LegacySync on the home network or over the dock has its own seal
+        // and no TLS, whatever its address says: R1165's first run, in the
+        // emulator, had its connection shut for it while LegacySync's stood)
         !matches!(self.phase, Phase::Idle | Phase::Failed(_))
-            && (self.near_by || self.url().is_some_and(|u| u.secure))
+            && !self.near_by
+            && self.url().is_some_and(|u| u.secure)
     }
 
     /// Connections answered so far: one more each time the stream starts
@@ -906,10 +987,10 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
             return false;
         };
         if self.secure {
-            if !tunnel!(self).to_send().is_empty() {
+            if !tunnel!(self).get().to_send().is_empty() {
                 self.carry(sock);
             }
-            let sent = match tunnel!(self).write(b) {
+            let sent = match tunnel!(self).get().write(b) {
                 Ok(sent) => sent,
                 Err(w) => {
                     self.broken.get_or_insert(w);
@@ -922,6 +1003,18 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         self.net
             .tcp(sock)
             .is_some_and(|mut t| t.room() >= b.len() && t.write(b) == b.len())
+    }
+
+    /// What was just opened goes over the air though the X51v is docked
+    /// (R1165: Wi-Fi measured without moving it).
+    pub const fn by_air(&mut self) {
+        self.aired = true;
+    }
+
+    /// Whether this connection goes over the dock.
+    #[must_use]
+    pub const fn by_dock(&self) -> bool {
+        self.net.dock
     }
 
     /// A station that failed asked afresh, as when it was opened (R1033:
@@ -937,6 +1030,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
     /// should be).
     pub fn reconnect(&mut self) {
         if let Phase::Body { .. } = self.phase {
+            self.dry = true;
             self.broken.get_or_insert(Broken::Lost);
         }
     }
@@ -1057,6 +1151,19 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         (&self.name[..self.name_n], self.icy.title())
     }
 
+    /// The way the connection goes (R940).
+    #[must_use]
+    pub const fn way(&self) -> rp_app::synced::Way {
+        use rp_app::synced::Way;
+        if self.net.dock {
+            Way::Dock
+        } else if self.near_by {
+            Way::Home
+        } else {
+            Way::Far
+        }
+    }
+
     /// The station held (paused) or let go on: held, its quiet is no
     /// reason to reconnect.
     pub fn hold(&mut self, on: bool) {
@@ -1085,6 +1192,8 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
             n += self.icy.strip(&mut out[n..n + got]);
         }
         self.fresh |= n > 0;
+        // (a full answer: there may be more of it here)
+        self.dry = n < out.len();
         n
     }
 
@@ -1095,7 +1204,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         }
         let mut more = true;
         for _ in 0..5 {
-            match tunnel!(self).read(out) {
+            match tunnel!(self).get().read(out) {
                 Ok(0) => {}
                 Ok(n) => return n,
                 Err(w) => {
@@ -1119,7 +1228,8 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         let Some(mut t) = self.net.tcp(sock) else {
             return false;
         };
-        let by = tunnel!(self);
+        let mut way = tunnel!(self);
+        let by = way.get();
         while !by.to_send().is_empty() {
             let n = t.write(by.to_send());
             if n == 0 {
@@ -1138,14 +1248,15 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
             self.broken.get_or_insert(w);
             return false;
         }
+        self.dry &= n == 0;
         n > 0
     }
 
     fn drop_sock(&mut self) {
         if core::mem::take(&mut self.secure) {
-            tunnel!(self).stop();
+            tunnel!(self).get().stop();
         }
-        (self.near_by, self.opening) = (false, false);
+        (self.near_by, self.inside, self.opening) = (false, false, false);
         self.net.hush();
         (self.unasked, self.broken, self.shut) = (false, None, None);
         if let Phase::Head { sock, .. } | Phase::Body { sock, .. } = self.phase {
@@ -1154,7 +1265,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
             }
             self.net.release(sock);
         }
-        (self.head_n, self.pend) = (0, 0);
+        (self.head_n, self.pend, self.dry) = (0, 0, false);
     }
 
     fn url(&self) -> Option<Url<'_>> {
@@ -1166,6 +1277,11 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
     /// home network's alone.
     fn home_key(&self) -> Option<[u8; 32]> {
         let url = &self.url[..self.url_n];
+        if TX > 512 {
+            // (a plain stream's address names it after the key, R1165;
+            // only a connection with room to send opens one)
+            return rp_hublink::raw::key(url).filter(|_| crate::hub::is_hub(url));
+        }
         let at = url.windows(8).position(|w| w == b"/link?k=")?;
         let key = <[u8; 32]>::try_from(&url[at + 8..]).ok()?;
         (crate::hub::is_hub(url) && key.iter().all(u8::is_ascii_hexdigit)).then_some(key)
@@ -1261,6 +1377,8 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
                     if !secure {
                         return self.fail(Why::NoAnswer);
                     }
+                    self.near.under(key);
+                    self.called.copy_from_slice(&d()[..16]);
                 }
                 if dial {
                     self.via = false;
@@ -1361,14 +1479,18 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
                 };
                 self.phase = Phase::Body { sock, heard };
                 if self.secure {
-                    if !tunnel!(self).to_send().is_empty() {
+                    if !tunnel!(self).get().to_send().is_empty() {
                         self.carry(sock);
                     }
                     if self.broken == Some(Broken::Untrusted) {
                         return self.fail(Why::Untrusted);
                     }
                 }
-                let gone = self.broken.is_some() || self.net.tcp(sock).is_none_or(|mut t| t.gone());
+                // (what is here already is read to its end first: a page
+                // whole in the tunnel, its server gone, was cut after its
+                // first 2 KB and asked for again)
+                let gone = self.dry
+                    && (self.broken.is_some() || self.net.tcp(sock).is_none_or(|mut t| t.gone()));
                 if gone || now.saturating_sub(heard) > QUIET_MS {
                     self.again(Why::Lost, now);
                 }
@@ -1392,6 +1514,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         });
         let secure = secure || self.near_by;
         self.secure = secure;
+        self.inside = !self.near_by && self.home_key().is_some();
         let host = core::str::from_utf8(&host[..hl]).unwrap_or("");
         if secure && self.via && !self.near_by {
             // the proxy asked for a way through first, in the clear: it
@@ -1407,7 +1530,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
             return;
         }
         let seed = core::mem::take(&mut self.seed);
-        if secure && !tunnel!(self).start(host, seed) {
+        if secure && !tunnel!(self).get().start(host, seed) {
             return self.fail(Why::Secure);
         }
         self.ask(sock);
@@ -1452,8 +1575,8 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
             u.host.len()
         });
         let seed = core::mem::take(&mut self.seed);
-        if !self
-            .tls
+        if !tunnel!(self)
+            .get()
             .start(core::str::from_utf8(&host[..hl]).unwrap_or(""), seed)
         {
             self.fail(Why::Secure);
@@ -1471,7 +1594,7 @@ impl<const RX: usize, T: Tunnel> Station<RX, T> {
         let n = self.url().map_or(0, |u| u.request_via(&mut req, proxied));
         let sent = match self.secure {
             _ if n == 0 => false,
-            true => match tunnel!(self).write(&req[..n]) {
+            true => match tunnel!(self).get().write(&req[..n]) {
                 Ok(false) => return,
                 Ok(true) => true,
                 Err(w) => {
@@ -1800,6 +1923,17 @@ mod tests {
         let got = title(long.as_bytes());
         assert!(got.len() <= TITLE_MAX && got.len() > TITLE_MAX - 3);
         assert!(core::str::from_utf8(&got).is_ok(), "whole characters");
+        // R1179: the old one-byte letters, one at the end too (where it
+        // reads as a UTF-8 letter cut short), and Windows' own quotes
+        assert_eq!(title(b"Bj\xF6rk - J\xF3ga"), "Björk - Jóga".as_bytes());
+        assert_eq!(title(b"Caf\xE9"), "Café".as_bytes());
+        assert_eq!(title(b"Don\x92t Stop \x96 1"), "Don’t Stop – 1".as_bytes());
+        let long = title(&[0xE9; 140]);
+        assert_eq!(long, "é".repeat(TITLE_MAX / 2).as_bytes());
+        // every byte alone and doubled: never half a letter
+        for c in 0..=255u8 {
+            assert!(core::str::from_utf8(&title(&[c, c])).is_ok(), "{c:#x}");
+        }
     }
 
     // ---- the station end to end, against a hand-made network --------
@@ -1908,6 +2042,9 @@ mod tests {
         /// Reads before what came is deciphered (its worker's time).
         late: u32,
         wait: u32,
+        /// What it takes at once (0: 300 bytes); the X51v's takes a whole
+        /// record, 16 KB.
+        takes: usize,
     }
 
     impl Tunnel for Toy {
@@ -1919,7 +2056,8 @@ mod tests {
             assert_ne!(seed, [0; 32], "a fresh seed");
             *self = Self {
                 out: HELLO.to_vec(),
-                room: std::vec![0; 300],
+                room: std::vec![0; if self.takes == 0 { 300 } else { self.takes }],
+                takes: self.takes,
                 starts: self.starts + 1,
                 late: self.late,
                 wait: self.late,
@@ -2021,6 +2159,52 @@ mod tests {
         assert_eq!(run(PROOF, away, 300).1.now(), Now::Failed(Why::Secure));
     }
 
+    /// Weather's hours never came: a short page over TLS is here whole, and
+    /// its server gone, before a reader taking 2 KB a pass has had more than
+    /// its first piece. What is here is read to its end before the
+    /// connection counts as lost, in the clear and through the tunnel.
+    #[test]
+    fn a_short_page_is_read_whole_after_its_server_has_gone() {
+        let page: Vec<u8> = (0..7031u32).map(|i| (i * 7 % 251) as u8).collect();
+        let reply = [&b"HTTP/1.0 200 OK\r\n\r\n"[..], &page].concat();
+        for tunnel in [false, true] {
+            // (`first`: the pass the reader first comes)
+            for first in [0, 40, 90] {
+                let bytes = if tunnel {
+                    [PROOF, &xor(&reply)].concat()
+                } else {
+                    reply.clone()
+                };
+                let mut net = Net::new(&bytes);
+                (net.tunnel, net.fin) = (tunnel, true);
+                let mut st = Station::<8192, Toy>::with(Toy {
+                    takes: 16 * 1024,
+                    ..Toy::default()
+                });
+                st.link(MAC, Some(lease()));
+                st.open(if tunnel {
+                    b"https://h.example.org:80/hours"
+                } else {
+                    b"http://h.example.org/hours"
+                })
+                .unwrap();
+                let (mut got, mut buf) = (Vec::new(), [0u8; 2048]);
+                for t in 0..200 {
+                    net.round(&mut st, t * 10);
+                    if t >= first && got.len() < page.len() {
+                        let n = st.read(&mut buf);
+                        got.extend_from_slice(&buf[..n]);
+                    }
+                    if got.len() == page.len() {
+                        break;
+                    }
+                }
+                assert_eq!((got.len(), net.syns), (page.len(), 1), "{tunnel} {first}");
+                assert!(got == page, "{tunnel} {first}");
+            }
+        }
+    }
+
     /// R1046 (2026-12-24, today-0263: the radio dead on the dock with Wi-Fi
     /// off): an internet station with no Wi-Fi is dialed over the dock (the
     /// relay connects to its host), never waiting on LegacySync.
@@ -2041,6 +2225,232 @@ mod tests {
         let sent = &q[..n];
         assert!(sent.starts_with(b"RPNET PIPE DATA "), "{:?}", sent);
         assert!(sent.windows(9).any(|w| w == b"GET /live"), "{:?}", sent);
+    }
+
+    /// A station of 128 kbit/s over the dock, played 5 s, paused for `pause`
+    /// ms, then played on 5 s, the shell's loop as it is (1 ms a pass with a
+    /// question out, else 4; an answer 2 ms after its question). The
+    /// server hangs up `ends` ms in.
+    struct Paused {
+        /// Questions in the pause, and its ms with one out.
+        asks: u32,
+        out_ms: u64,
+        /// From the play to the next question with room, and to the first sound not
+        /// here before it.
+        ask_ms: Option<u64>,
+        new_ms: Option<u64>,
+        connections: u32,
+        now: Now,
+        /// The sound in its order, none lost.
+        whole: bool,
+        /// Heard after the play.
+        after: usize,
+    }
+
+    fn paused(pause: u64, ends: Option<u64>) -> Paused {
+        const HEAD: &[u8] = b"ICY 200 OK\r\ncontent-type:audio/mpeg\r\n\r\n";
+        let mut st = Station::<8192, Toy>::with(Toy::default());
+        st.pipe().docked = true;
+        st.open(b"http://radio.example:8000/live").unwrap();
+        let mut pace = crate::dock::Pace::new();
+        let mut d = || [7u8; 32];
+        let (from, to) = (5_000, 5_000 + pause);
+        let (mut t, mut q, mut buf) = (0u64, [0u8; 8192], [0u8; 1024]);
+        // the far end: open since, its bytes given; a question out since
+        let (mut far, mut given): (Option<u64>, usize) = (None, 0);
+        let mut out: Option<(u64, bool, Vec<u8>, bool)> = None;
+        let (mut heard, mut next) = (0usize, 0usize);
+        let mut dead = false;
+        let mut r = Paused {
+            asks: 0,
+            out_ms: 0,
+            ask_ms: None,
+            new_ms: None,
+            connections: 0,
+            now: Now::Idle,
+            whole: true,
+            after: 0,
+        };
+        let (mut here, mut held_at) = (0, 0);
+        while t < to + 5_000 {
+            let held = (from..to).contains(&t);
+            st.hold(held);
+            st.step(t, Some(&mut d));
+            if let Some((at, ok, b, data)) = out.take() {
+                if t < at {
+                    out = Some((at, ok, b, data));
+                } else {
+                    st.pipe().answered(ok, &b);
+                    let behind = st.pipe().behind();
+                    if ok {
+                        pace.answered(b.len(), behind);
+                    }
+                }
+            }
+            if out.is_none() {
+                let poll = pace.due(t);
+                if let Some(n) = st.pipe().ask(&mut q, poll) {
+                    pace.asked(t, !poll);
+                    if held {
+                        r.asks += 1;
+                    }
+                    let line = q[..n].split(|&c| c == b'\n').next().unwrap();
+                    let line = std::str::from_utf8(line).unwrap().to_string();
+                    let (ok, b) = if line.starts_with("RPNET PIPE DIAL") {
+                        (far, given) = (Some(t), 0);
+                        (true, Vec::new())
+                    } else if line.starts_with("RPNET PIPE SHUT") {
+                        far = None;
+                        (true, Vec::new())
+                    } else if let Some(since) = far {
+                        let room: usize = line.rsplit(' ').next().unwrap().parse().unwrap();
+                        if t >= to && room > 0 {
+                            r.ask_ms.get_or_insert(t - to);
+                        }
+                        // (4 s at once, then as it plays; the PC's socket
+                        // holds 64 KB, the server waits past it)
+                        let most = ends.filter(|_| !dead).map_or(t, |e| t.min(e));
+                        // (hung up on: what the socket held then is the last)
+                        let last = |made: usize| match ends {
+                            Some(e) if !dead && t >= e => made.min(held_at + 64 * 1024),
+                            _ => made,
+                        };
+                        let made =
+                            last(HEAD.len() + 64_000 + (most.saturating_sub(since) * 16) as usize);
+                        let k = (made - given).min(64 * 1024).min(room);
+                        if k == 0 && room > 0 && ends.is_some_and(|e| !dead && t >= e) {
+                            (far, dead) = (None, true);
+                            (false, Vec::new())
+                        } else {
+                            let byte = |i: usize| {
+                                HEAD.get(i)
+                                    .copied()
+                                    .unwrap_or(((i - HEAD.len().min(i)) % 251) as u8)
+                            };
+                            let b = (given..given + k).map(byte).collect();
+                            given += k;
+                            (true, b)
+                        }
+                    } else {
+                        (false, Vec::new())
+                    };
+                    out = Some((t + 2, ok, b, true));
+                }
+            }
+            if t >= from && here == 0 {
+                here = given - HEAD.len();
+            }
+            if held {
+                here = given - HEAD.len();
+                held_at = given;
+            } else {
+                // the player's: as much as it plays, half a second ahead
+                let played = if t < from { t } else { t - pause };
+                let ahead = heard + 1024 <= played as usize * 16 + 8_000;
+                let n = if ahead { st.read(&mut buf) } else { 0 };
+                for &b in &buf[..n] {
+                    if st.connections() == 1 {
+                        r.whole &= b == (next % 251) as u8;
+                        next += 1;
+                    }
+                }
+                heard += n;
+                if t >= to {
+                    r.after += n;
+                    if heard > here && n > 0 {
+                        r.new_ms.get_or_insert(t - to);
+                    }
+                }
+            }
+            let step = if out.is_some() { 1 } else { 4 };
+            if held && out.is_some() {
+                r.out_ms += step;
+            }
+            t += step;
+        }
+        (r.connections, r.now) = (st.connections(), st.now());
+        r
+    }
+
+    /// A station paused over the dock is let be: its room full, nothing is
+    /// asked till there is room again, and then at once; after a long pause
+    /// it plays on, or connects again if its server hung up meanwhile.
+    #[test]
+    fn a_paused_station_asks_the_dock_for_nothing() {
+        for (what, pause, ends) in [
+            ("a minute", 60_000, None),
+            ("two minutes", 120_000, None),
+            ("two minutes, hung up on", 120_000, Some(60_000)),
+        ] {
+            let r = paused(pause, ends);
+            std::eprintln!(
+                "{what}: {} asks, one out for {} of {pause} ms; played on: asked after {:?} ms, new sound after {:?} ms, {} bytes in 5 s, {} connections, {:?}",
+                r.asks,
+                r.out_ms,
+                r.ask_ms,
+                r.new_ms,
+                r.after,
+                r.connections,
+                r.now
+            );
+            assert!(r.whole, "{what}: sound lost or doubled");
+            assert_eq!(r.now, Now::Playing, "{what}");
+            assert!(
+                (70_000..90_000).contains(&r.after),
+                "{what}: {} bytes",
+                r.after
+            );
+            assert_eq!(r.connections, if ends.is_some() { 2 } else { 1 }, "{what}");
+            assert!(r.asks <= 2, "{what}: {} asks in the pause", r.asks);
+            assert!(r.ask_ms.is_some_and(|m| m <= 8), "{what}: {:?}", r.ask_ms);
+        }
+    }
+
+    /// R1167: a station stopped over the dock, whatever ms its question is
+    /// out: the PC is told, so it lets the station go too.
+    #[test]
+    fn a_station_stopped_over_the_dock_is_let_go_by_the_pc() {
+        let mut untold = 0;
+        for turn in 0..40u64 {
+            let mut st = Station::<8192, Toy>::with(Toy::default());
+            st.pipe().docked = true;
+            st.open(b"http://one.example/live").unwrap();
+            let mut d = || [7u8; 32];
+            let (mut q, mut buf) = ([0u8; 8192], [0u8; 1024]);
+            // the question out: due when, its answer
+            let mut out: Option<(u64, Vec<u8>)> = None;
+            let (mut open, mut head) = (false, false);
+            for t in 0..1_000 {
+                if t == 200 + turn {
+                    assert!(open && st.now() == Now::Playing);
+                    st.close();
+                }
+                st.step(t, Some(&mut d));
+                if let Some((_, b)) = out.take_if(|o| t >= o.0) {
+                    st.pipe().answered(true, &b);
+                }
+                if out.is_none()
+                    && let Some(n) = st.pipe().ask(&mut q, true)
+                {
+                    let mut b = Vec::new();
+                    if q[..n].starts_with(b"RPNET PIPE DIAL") {
+                        open = true;
+                    } else if q[..n].starts_with(b"RPNET PIPE SHUT") {
+                        open = false;
+                    } else if head {
+                        b = vec![5; 32];
+                    } else {
+                        head = true;
+                        b = b"ICY 200 OK\r\ncontent-type:audio/mpeg\r\n\r\n".to_vec();
+                    }
+                    // (a round trip over the cable: 7 ms)
+                    out = Some((t + 7, b));
+                }
+                let _ = st.read(&mut buf);
+            }
+            untold += u32::from(open);
+        }
+        assert_eq!(untold, 0, "of 40 stops, the PC never told");
     }
 
     /// R1084 (2026-12-24, kit 13): a station whose server turns our hello
@@ -2389,6 +2799,7 @@ mod tests {
             got.extend(go(&mut net, &mut st));
             assert!(got == sound, "{} of {}", got.len(), sound.len());
             assert_eq!(st.now(), Now::Playing);
+            assert!(!st.wants_tls(), "{url}: the one TLS session left free");
             let before = net.asked.len();
             assert!(st.tell(b"1 page l=songs&from=0\n"));
             go(&mut net, &mut st);
@@ -2425,6 +2836,76 @@ mod tests {
                     assert_eq!(net.asked, HELLO, "the long way");
                 }
             }
+        }
+    }
+
+    /// Away from home (2026-12-25): nobody answers the call here, so the
+    /// address's own server is asked over TLS, and what goes inside the
+    /// TLS is sealed as at home: whoever ends the TLS never has the key, a
+    /// word or a sound, and one without the key is not believed.
+    #[test]
+    fn legacysync_away_from_home_is_spoken_to_sealed_inside_tls() {
+        use rp_hublink::near;
+        const K: &str = "0123456789abcdef0123456789abcdef";
+        let away = std::format!("https://hub.example.org:80/link?k={K}");
+        for right in [true, false] {
+            let mut net = Net::new(b"");
+            (net.tunnel, net.open) = (true, true);
+            let mut st = Station::<8192, Toy>::with(Toy::default());
+            st.link(MAC, Some(lease()));
+            st.open(away.as_bytes()).unwrap();
+            let mut t = 0;
+            let mut go = |net: &mut Net, st: &mut Station<8192, Toy>| {
+                let (mut got, mut buf) = (Vec::new(), [0u8; 700]);
+                for _ in 0..90 {
+                    t += 10;
+                    net.round(st, t);
+                    let n = st.read(&mut buf);
+                    got.extend_from_slice(&buf[..n]);
+                }
+                got
+            };
+            go(&mut net, &mut st);
+            assert_eq!(net.asked, HELLO, "TLS first, nothing before its proof");
+            assert!(st.wants_tls());
+            net.reply.extend(PROOF);
+            go(&mut net, &mut st);
+            let hi = xor(&net.asked[HELLO.len()..]);
+            assert!(hi.len() == near::HELLO && hi.starts_with(near::HI));
+            let pc = [9; near::NONCE];
+            let x = hi[6..].try_into().unwrap();
+            let key = if right { K.as_bytes() } else { b"another" };
+            let (mut up, mut down) = near::ways(key, &x, &pc);
+            net.reply.extend(xor(&pc));
+            go(&mut net, &mut st);
+            let mut asked = xor(&net.asked[HELLO.len() + near::HELLO..]);
+            assert!(!asked.windows(8).any(|w| w == &K.as_bytes()[..8]));
+            assert_eq!(up.open(&mut asked), right);
+            let mut frame = |b: &[u8]| {
+                let mut f = [&[0u8, 0][..], b, &[0; 16]].concat();
+                assert_eq!(down.seal(&mut f, b.len()), f.len());
+                xor(&f)
+            };
+            let sound: Vec<u8> = (0..9000u32).map(|i| (i * 7 % 251) as u8).collect();
+            let all = [&b"HTTP/1.1 200 OK\r\n\r\n"[..], &sound].concat();
+            for c in all.chunks(near::FRAME) {
+                net.reply.extend(frame(c));
+            }
+            let mut got = go(&mut net, &mut st);
+            got.extend(go(&mut net, &mut st));
+            if !right {
+                assert!(got.is_empty() && st.now() != Now::Playing);
+                continue;
+            }
+            assert!(asked[2..].starts_with(std::format!("GET /link?k={K} HTTP").as_bytes()));
+            assert!(got == sound, "{} of {}", got.len(), sound.len());
+            assert_eq!(st.now(), Now::Playing);
+            assert!(st.wants_tls());
+            let before = net.asked.len();
+            assert!(st.tell(b"1 page l=songs&from=0\n"));
+            go(&mut net, &mut st);
+            let mut line = xor(&net.asked[before..]);
+            assert!(up.open(&mut line) && line[2..].starts_with(b"1 page l=songs&from=0\n"));
         }
     }
 

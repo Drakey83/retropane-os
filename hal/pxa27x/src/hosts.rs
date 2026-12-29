@@ -72,6 +72,14 @@ impl Host {
         0b01 << (2 * self.domain())
     }
 
+    /// Whether its devices may never run at the core's low voltage
+    /// (ADR-0031): a wrong result must not reach a card, and the sound needs
+    /// the full clock. Its opening raises the voltage first.
+    #[must_use]
+    pub const fn needs_full_volts(self) -> bool {
+        matches!(self, Self::Storage | Self::Audio)
+    }
+
     /// Its name, for the log.
     #[must_use]
     pub const fn name(self) -> &'static str {
@@ -96,6 +104,107 @@ pub const HOST_MASK: u32 = {
     }
     m
 };
+
+/// The domain bits of the hosts that may never run at the low voltage.
+pub const FULL_MASK: u32 = {
+    let mut m = 0;
+    let mut i = 0;
+    while i < HOSTS {
+        if ALL[i].needs_full_volts() {
+            m |= ALL[i].bits();
+        }
+        i += 1;
+    }
+    m
+};
+
+/// Who may be in the middle of work that needs the full voltage: threads
+/// switched out with such a host open, and when one was last used.
+///
+/// An opening raises the voltage, but a kept opening comes back at a switch
+/// with no fault (the coordinator's review, 2026-12-26), and a transfer
+/// begun goes on without its thread. So the voltage may go down only when
+/// none is open anywhere and none was for a while.
+pub struct Full {
+    /// For each of [`FULLS`], bit `who`: that thread is switched out with
+    /// it open.
+    away: [[u32; 8]; FULLS.len()],
+    /// Each one's last use seen (an opening or a closing), ticks.
+    at: [u32; FULLS.len()],
+}
+
+/// The hosts of [`FULL_MASK`], in [`Full`]'s order.
+const FULLS: [Host; FULL_MASK.count_ones() as usize] = [Host::Storage, Host::Audio];
+const _: () = assert!(FULLS[0].bits() | FULLS[1].bits() == FULL_MASK);
+
+impl Default for Full {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Full {
+    /// Nobody.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            away: [[0; 8]; FULLS.len()],
+            at: [0; FULLS.len()],
+        }
+    }
+
+    /// Thread `from` leaves with `mine` open, `to` comes back: whether one
+    /// is open for `to`, `next` its set.
+    pub fn switched(&mut self, from: u8, mine: u32, to: u8, next: u32) -> bool {
+        self.gone(to);
+        if mine & FULL_MASK != 0 {
+            for (away, h) in self.away.iter_mut().zip(FULLS) {
+                if mine & h.bits() != 0 {
+                    away[usize::from(from >> 5)] |= 1 << (from & 31);
+                }
+            }
+        }
+        next & FULL_MASK != 0
+    }
+
+    /// Thread `who` ended, or runs now.
+    pub fn gone(&mut self, who: u8) {
+        for away in &mut self.away {
+            away[usize::from(who >> 5)] &= !(1 << (who & 31));
+        }
+    }
+
+    /// `bits` opened or closed at `now`.
+    pub fn used(&mut self, bits: u32, now: u32) {
+        for (at, h) in self.at.iter_mut().zip(FULLS) {
+            if bits & h.bits() != 0 {
+                *at = now;
+            }
+        }
+    }
+
+    /// The threads switched out with `FULLS[k]` open, numbers 0-31 (bits):
+    /// for the log.
+    #[must_use]
+    pub fn holders(&self) -> [u32; FULLS.len()] {
+        [self.away[0][0], self.away[1][0]]
+    }
+
+    /// The hosts that hold the voltage up (their bits; 0: it may go down):
+    /// open for the running thread (`open`) or any other, or used less than
+    /// `ticks` before `now`; or `moving`, a DMA channel of theirs at work
+    /// with no thread touching anything.
+    #[must_use]
+    pub fn busy(&self, open: u32, moving: u32, now: u32, ticks: u32) -> u32 {
+        let mut bits = (open | moving) & FULL_MASK;
+        for ((away, at), h) in self.away.iter().zip(&self.at).zip(FULLS) {
+            if away.iter().any(|w| *w != 0) || now.wrapping_sub(*at) < ticks {
+                bits |= h.bits();
+            }
+        }
+        bits
+    }
+}
 
 /// The host of the device at physical address `phys`, by its megabyte;
 /// `None` for RAM and for the units every class shares, which stay the
@@ -306,7 +415,9 @@ impl Strays {
 
 #[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
 mod target {
-    use super::{ALL_HOSTS, GRANTED_THREADS, HOST_MASK, Host, IN_IRQ, Stray, Strays};
+    use super::{
+        ALL_HOSTS, FULL_MASK, Full, GRANTED_THREADS, HOST_MASK, Host, IN_IRQ, Stray, Strays,
+    };
 
     /// 1 once the hosts are on (the kernel's map tags their devices and the
     /// abort handler asks [`fault`]).
@@ -333,6 +444,72 @@ mod target {
     /// Touches outside their thread's grants, and the last (who, pc,
     /// address, host).
     static mut OUTSIDE: (u32, Option<(u8, u32, u32, Host)>) = (0, None);
+
+    /// Who may be in the middle of work that needs the full voltage.
+    static mut FULL: Full = Full::new();
+    /// Threads switched to with such a host open while the voltage was low:
+    /// [`busy`] makes it never happen; the switch raises it all the same.
+    static mut LATE: u32 = 0;
+
+    /// [`FULL`], for a caller with interrupts masked.
+    fn full() -> &'static mut Full {
+        // SAFETY: every caller masks interrupts (or is the abort handler),
+        // and none holds it past its own statement.
+        unsafe { &mut *core::ptr::addr_of_mut!(FULL) }
+    }
+
+    /// The hosts of the low voltage's rule whose DMA channels move data now.
+    fn moving() -> u32 {
+        use crate::dma_map::{AUDIO, CF, SD};
+        [
+            (SD, Host::Storage),
+            (CF, Host::Storage),
+            (AUDIO, Host::Audio),
+        ]
+        .into_iter()
+        .filter(|&(ch, _)| crate::dma::runs(ch))
+        .fold(0, |bits, (_, h)| bits | h.bits())
+    }
+
+    /// What holds the core's voltage up now (interrupts masked): the bits of
+    /// [`Full::busy`], both before the hosts are on. 0: it may go down.
+    #[must_use]
+    pub fn busy(ticks: u32) -> u32 {
+        if live() {
+            full().busy(open_now(), moving(), crate::rt::ticks(), ticks)
+        } else {
+            FULL_MASK
+        }
+    }
+
+    /// The switches that had to raise the voltage (0, or [`busy`] is wrong).
+    #[must_use]
+    pub fn late() -> u32 {
+        // SAFETY: a word read.
+        unsafe { core::ptr::addr_of!(LATE).read_volatile() }
+    }
+
+    /// The thread running now is `who`: said once, as the kernel makes the
+    /// shell its first thread. Until then the shell counted as 0, which is no
+    /// thread's number, so what it had open at its first switch was held for
+    /// good (emu-volts, 2026-12-26). Interrupts masked.
+    pub fn runs_as(who: u8) {
+        // SAFETY: a byte written before the first switch reads it.
+        unsafe { core::ptr::addr_of_mut!(WHO).write_volatile(who) };
+    }
+
+    /// For the log: the running thread's open hosts (bits), and
+    /// [`Full::holders`].
+    #[must_use]
+    pub fn holders() -> (u32, [u32; 2]) {
+        (open_now() & FULL_MASK, full().holders())
+    }
+
+    /// Thread `who` ended: nothing it held open counts (its slot's next
+    /// thread starts with none). Interrupts masked.
+    pub fn gone(who: u8) {
+        full().gone(who);
+    }
 
     /// Thread `who`'s hosts from now (P6b): `grants`, bit `i` the host
     /// [`super::ALL`]`[i]`. The kernel's spawn gives each helper its own.
@@ -446,6 +623,7 @@ mod target {
         }
         let was = crate::rt::irqs_enabled_now();
         crate::rt::irq_disable();
+        full().used(open_now(), crate::rt::ticks());
         // SAFETY: as in `open_now`, interrupts masked.
         unsafe { core::ptr::addr_of_mut!(OPEN).write_volatile(0) };
         if live() {
@@ -500,6 +678,13 @@ mod target {
     #[must_use]
     pub fn switch(who: u8, next: u32, dacr: u32) -> (u32, u32) {
         let mine = open_now();
+        // SAFETY: the caller masks interrupts.
+        let from = unsafe { core::ptr::addr_of!(WHO).read_volatile() };
+        if full().switched(from, mine, who, next) && crate::clocks::volts_low() {
+            // SAFETY: as above.
+            unsafe { core::ptr::addr_of_mut!(LATE).write_volatile(late().wrapping_add(1)) };
+            crate::clocks::full_volts();
+        }
         // SAFETY: the caller masks interrupts.
         unsafe {
             core::ptr::addr_of_mut!(OPEN).write_volatile(next);
@@ -571,6 +756,10 @@ mod target {
             }
             core::ptr::addr_of_mut!(OPEN).write_volatile(open_now() | h.bits());
         }
+        if h.bits() & FULL_MASK != 0 {
+            crate::clocks::full_volts();
+            full().used(h.bits(), crate::rt::ticks());
+        }
         crate::cpu::set_dacr(crate::cpu::dacr() | h.bits());
         true
     }
@@ -631,6 +820,77 @@ pub use target::*;
 mod tests {
     use super::*;
     use crate::devmap::KERNEL_WINDOWS;
+
+    const WAIT: u32 = 6_500_000;
+
+    #[test]
+    fn a_thread_switched_out_with_the_card_open_holds_the_voltage_up() {
+        let mut f = Full::new();
+        f.used(Host::Storage.bits(), 1_000);
+        let (late, next) = (1_000 + 10 * WAIT, 0);
+        // the worker (5) leaves mid-transfer, the loop (1) comes
+        assert!(!f.switched(5, Host::Storage.bits(), 1, next));
+        assert!(
+            f.busy(0, 0, late, WAIT) != 0,
+            "however long ago it opened it"
+        );
+        // back to it: open there, and running
+        assert!(f.switched(1, 0, 5, Host::Storage.bits()));
+        assert!(f.busy(Host::Storage.bits(), 0, late, WAIT) != 0);
+        // it closes: a transfer just begun may still run
+        f.used(Host::Storage.bits(), late);
+        assert!(!f.switched(5, 0, 1, 0));
+        assert!(f.busy(0, 0, late + WAIT - 1, WAIT) != 0);
+        assert!(f.busy(0, 0, late + WAIT, WAIT) == 0);
+    }
+
+    #[test]
+    fn the_running_thread_with_the_card_open_holds_it_too() {
+        let f = Full::new();
+        assert!(f.busy(Host::Storage.bits(), 0, 2 * WAIT, WAIT) != 0);
+        assert!(f.busy(Host::Audio.bits(), 0, 2 * WAIT, WAIT) != 0);
+        // the display and the radios run at the low voltage
+        let others = HOST_MASK & 0x5555_5555 & !FULL_MASK;
+        assert!(f.busy(others, 0, 2 * WAIT, WAIT) == 0);
+    }
+
+    /// The coordinator's review, 2026-12-26: a ring plays on by DMA with no
+    /// thread touching the sound.
+    #[test]
+    fn a_ring_at_work_holds_it_with_nobody_near() {
+        let f = Full::new();
+        let ring = Host::Audio.bits();
+        assert_eq!(f.busy(0, ring, 9 * WAIT, WAIT), ring);
+        assert_eq!(f.busy(0, 0, 9 * WAIT, WAIT), 0);
+    }
+
+    /// The first switch names the thread that leaves by its own number, or
+    /// what it had open is never let go.
+    #[test]
+    fn a_thread_lets_go_only_under_its_own_number() {
+        let card = Host::Storage.bits();
+        let mut f = Full::new();
+        f.switched(1, card, 2, 0);
+        assert_eq!(f.holders(), [1 << 1, 0]);
+        f.switched(2, 0, 1, card);
+        assert_eq!(f.busy(0, 0, 9 * WAIT, WAIT), 0);
+        // named 0 as it left, back as 1: held for good
+        f.switched(0, card, 2, 0);
+        f.switched(2, 0, 1, card);
+        assert_eq!(f.busy(0, 0, 9 * WAIT, WAIT), card);
+    }
+
+    #[test]
+    fn every_thread_counts_and_one_that_ended_does_not() {
+        for who in [1u8, 31, 32, 200, 255] {
+            let mut f = Full::new();
+            f.switched(who, Host::Audio.bits(), 0, 0);
+            assert!(f.busy(0, 0, 2 * WAIT, WAIT) != 0, "{who}");
+            assert_eq!(f.busy(0, 0, 2 * WAIT, WAIT), Host::Audio.bits(), "named");
+            f.gone(who);
+            assert!(f.busy(0, 0, 2 * WAIT, WAIT) == 0, "{who}");
+        }
+    }
 
     /// Every megabyte of the kernel's device map is one host's at most, the
     /// shared units none, and a handle's host is the same by its physical

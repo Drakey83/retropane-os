@@ -42,6 +42,8 @@ const CRATES: [&str; rp_today::program::PROGRAMS.len()] = [
     "rp-app-music",
     // The films on the cards (R1111).
     "rp-app-videos",
+    // The PC and what syncs with it (R940).
+    "rp-app-legacysync",
 ];
 /// Modern's Start menu row (`shell/core` MENU) that opens each of
 /// `rp_today::program::PROGRAMS`: the five organiser apps, Settings, and
@@ -59,11 +61,11 @@ const MENU_ROWS: [&str; 7] = [
     "Programs",
 ];
 
-/// The card's size: 16 MiB (a power of two, as QEMU wants). On the other
-/// checks' 8 MiB, with Settings and the pages on it too (R538), the run
-/// left no cluster free (1,784 of 1,784 in use after it): the settings'
-/// file was "not writable" and Notes' export "the folder not made".
-const CARD_BYTES: usize = 16 * 1024 * 1024;
+/// The card's size (a power of two, as QEMU wants). It was 8 MiB, then 16,
+/// and both filled up: on 2026-12-28 no cluster of 3,828 was free after the
+/// run (the log's 32 files 8 MiB, the apps 4, the organizer 2, Today's
+/// pictures 1.3) and Notes' export was "the card is full", rightly.
+const CARD_BYTES: usize = 64 * 1024 * 1024;
 
 /// A card file's parts as the image reads them (`<stem>A.PAK`,..., and
 /// an empty one after the last).
@@ -296,9 +298,9 @@ impl Hands<'_> {
     pub(crate) fn press_key(&self, qmp: &mut crate::screen::Qmp, code: &str) -> Result<(), String> {
         let before = self.dump("key")?;
         for _ in 0..4 {
-            qmp.key(code, true)?;
-            poll_pause(Duration::from_millis(120));
-            qmp.key(code, false)?;
+            // (down for the image's own 120 ms: timed by a busy PC, one press
+            // lasted past 500 ms of it, and the D-pad repeated, 2026-12-26)
+            qmp.tap_key(code, 120)?;
             // The image's clock read over a connection of its own each
             // time: the monitor takes one client at a time, and the
             // screenshots need it between reads.
@@ -340,6 +342,7 @@ impl Hands<'_> {
                 Input::Key(Key::Calendar) => self.press_key(qmp, "f1")?,
                 Input::Key(Key::Contacts) => self.press_key(qmp, "f2")?,
                 Input::Key(Key::Record) => self.press_key(qmp, "f5")?,
+                Input::Key(Key::Wireless) => self.press_key(qmp, "f6")?,
                 // The D-pad (the loader's checks press the same names).
                 Input::Key(Key::Left) => self.press_key(qmp, "left")?,
                 Input::Key(Key::Right) => self.press_key(qmp, "right")?,
@@ -593,7 +596,7 @@ pub fn apps(root: &Path) -> Result<(), String> {
     // 7: the three dots beside the search (the kit's menu, R412), then
     // "Export everyone": the import and export screen.
     steps.extend(tap(rp_app::menu::MORE));
-    steps.extend(tap(rp_app::menu::Menu::row(3, 1)));
+    steps.extend(tap(rp_app::menu::Menu::row(4, 1)));
     at.push(("kit7-import-and-export".into(), steps.len()));
     steps.push(Input::Key(Key::Home));
     // 8: Calendar, Agenda along the bottom, the three dots, Calendars.
@@ -762,7 +765,7 @@ pub fn apps(root: &Path) -> Result<(), String> {
     // movement under its target here is a wait in the pacing, not work).
     let kept = dir.join("apps-runlog.txt");
     std::fs::write(&kept, log).map_err(|e| format!("{}: {e}", kept.display()))?;
-    eprint!("{}", crate::motion::verdict(log).0);
+    eprint!("{}", crate::motion::verdict_emulated(log).0);
     if crashed(log) || log.contains("did not return") {
         return Err(format!("apps: the image didn't return cleanly:{log}"));
     }

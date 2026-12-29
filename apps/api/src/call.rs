@@ -68,6 +68,8 @@ pub enum Op<'a, 'c, 's> {
     StartEvent(Event, &'a Ctx<'c, 's>),
     /// [`Home::start_opened`].
     StartOpened,
+    /// [`Home::looked_at`].
+    LookedAt(bool),
     /// [`Home::bars`].
     Bars(&'a mut Frame, Bars, &'a Ctx<'c, 's>),
     /// [`Home::weather`].
@@ -110,8 +112,14 @@ pub struct Face {
     pub player_waits: bool,
     /// [`Program::whole`].
     pub whole: bool,
+    /// [`Program::film_at`].
+    pub film_at: Option<u16>,
+    /// [`Program::written_on`].
+    pub written_on: bool,
     /// [`Home::sky`].
     pub sky: bool,
+    /// [`Home::next`].
+    pub next: Option<u32>,
     /// [`Home::press_opens`].
     pub press_opens: Option<system::Place>,
 }
@@ -129,7 +137,10 @@ impl Face {
         keyboard_next: false,
         player_waits: false,
         whole: false,
+        film_at: None,
+        written_on: false,
         sky: false,
+        next: None,
         press_opens: None,
     };
 
@@ -149,6 +160,8 @@ impl Face {
                     keyboard_next: p.keyboard_next(),
                     player_waits: p.player_waits(),
                     whole: p.whole(),
+                    film_at: p.film_at(),
+                    written_on: p.written_on(),
                     ..Self::NONE
                 }
             }
@@ -159,6 +172,7 @@ impl Face {
                     quick: h.quick(),
                     keyboard: h.keyboard(),
                     sky: h.sky(),
+                    next: h.next(),
                     press_opens: h.press_opens(),
                     ..Self::NONE
                 }
@@ -201,13 +215,17 @@ impl Answer {
             | u8::from(f.keyboard_next) << 3
             | u8::from(f.sky) << 4
             | u8::from(f.player_waits) << 5
-            | u8::from(f.whole) << 6;
+            | u8::from(f.whole) << 6
+            | u8::from(f.written_on) << 7;
         self.face.give(&Faced(
             told,
             f.accent,
             f.keyboard,
             f.press_opens,
             f.paced.bits(),
+            // (one place for both: only an app has a film, only a desktop
+            // a next moment)
+            f.film_at.map(u32::from).or(f.next),
         ));
     }
 
@@ -215,7 +233,7 @@ impl Answer {
     #[must_use]
     #[cfg_attr(target_os = "none", optimize(size))]
     pub fn face(&mut self) -> Option<Face> {
-        let Faced(told, accent, keyboard, press_opens, paced) = self.face.take()?;
+        let Faced(told, accent, keyboard, press_opens, paced, film_at) = self.face.take()?;
         let is = |k: u8| told & 1 << k != 0;
         Some(Face {
             words: self.words,
@@ -229,6 +247,9 @@ impl Answer {
             sky: is(4),
             player_waits: is(5),
             whole: is(6),
+            film_at: film_at.and_then(|y| u16::try_from(y).ok()),
+            next: film_at,
+            written_on: is(7),
             press_opens,
         })
     }
@@ -241,6 +262,7 @@ struct Faced(
     Option<crate::Field>,
     Option<system::Place>,
     u32,
+    Option<u32>,
 );
 
 impl Wire for Faced {
@@ -250,9 +272,11 @@ impl Wire for Faced {
         self.2.put(w);
         self.3.put(w);
         self.4.put(w);
+        self.5.put(w);
     }
     fn take(r: &mut Bytes) -> Option<Self> {
         Some(Self(
+            Wire::take(r)?,
             Wire::take(r)?,
             Wire::take(r)?,
             Wire::take(r)?,
@@ -366,6 +390,11 @@ fn afar(pics: &Pics<'static>) {
         free: |p| {
             let _ = app::picture(app::PIC_FREE, p.key(), p.w, p.h);
         },
+        alloc_lent: |w, h, warm| {
+            let k = app::picture(app::PIC_LENT, warm.into(), w, h);
+            (k != u32::MAX).then(|| Pic::of_key(k, w, h))
+        },
+        lent: |p| app::picture(app::PIC_IS_LENT, p.key(), p.w, p.h) == 1,
         renew: |p| {
             let k = app::picture(app::PIC_RENEW, p.key(), p.w, p.h);
             (k != u32::MAX).then(|| Pic::of_key(k, p.w, p.h))
@@ -437,7 +466,7 @@ impl Room {
             out: Answer::new(),
             back: @with Back::new_in,
             bytes: [0; HANDED],
-            pics: @with |m| { Pics::new_in(m, &mut [], &[]); },
+            pics: @with |m| { Pics::none_in(m); },
             parts: [0; PARTS],
         })
     }
@@ -544,6 +573,52 @@ impl Later {
     }
 }
 
+/// The longest record [`Large`] takes: Games' own (its page's state).
+pub const LARGE: usize = 1600;
+
+/// ... and one too long for [`Later`]'s frame (it is on the shell's stack):
+/// it lies in the shell's own memory, as far from the app's as that is.
+/// Games' list was refused by [`Later`]'s 64 bytes, and so gone at the next
+/// start (R1283).
+pub struct Large {
+    name: ([u8; 20], u8),
+    n: u16,
+    vals: [u8; LARGE],
+}
+
+impl Large {
+    /// Nothing asked for.
+    pub const NONE: Self = Self {
+        name: ([0; 20], 0),
+        n: 0,
+        vals: [0; LARGE],
+    };
+
+    /// As [`Later::keep`], for one record a call.
+    pub fn keep(&mut self, name: &[u8], vals: &[u8]) -> bool {
+        let k = name.len();
+        if k == 0 || self.name.1 > 0 && self.name.0[..self.name.1.into()] != *name {
+            return false;
+        }
+        let (Some(to), Some(vs)) = (self.name.0.get_mut(..k), self.vals.get_mut(..vals.len()))
+        else {
+            return false;
+        };
+        to.copy_from_slice(name);
+        vs.copy_from_slice(vals);
+        (self.name.1, self.n) = (k as u8, vals.len() as u16);
+        true
+    }
+
+    /// Written, and empty again.
+    fn write(&mut self, s: &mut Store<'_>) {
+        let k = usize::from(core::mem::take(&mut self.name.1));
+        if k > 0 {
+            let _ = crate::menu::save_to(s, &self.name.0[..k], &self.vals[..self.n.into()]);
+        }
+    }
+}
+
 /// What the runner answers the app's requests from.
 #[derive(Clone, Copy)]
 pub struct From<'a, 'c> {
@@ -555,6 +630,8 @@ pub struct From<'a, 'c> {
     /// Where an app that may only read the organizer has its settings kept
     /// ([`Later`]).
     pub later: Option<&'a RefCell<Later>>,
+    /// ... and a long one ([`Large`]).
+    pub large: Option<&'a RefCell<Large>>,
 }
 
 /// Runs a call behind the app's rights. The bytes are those too long to
@@ -563,7 +640,7 @@ pub type Run<'r> = dyn FnMut(&mut Call<'_, '_, '_, '_>, &[u8], From<'_, '_>) -> 
 
 /// What an app is given besides its call.
 #[derive(Clone, Copy)]
-pub struct Own {
+pub struct Own<'l> {
     /// Its own corner pictures ([`Opening::shapes`](crate:Opening)), in
     /// its memory: the shell sets their paint and reads nothing there.
     pub shapes: Option<&'static Shapes>,
@@ -572,6 +649,9 @@ pub struct Own {
     /// It may change them too (false: shows them only, a change refused by
     /// the lent store itself, [`Store::lend_to_read`]).
     pub writes: bool,
+    /// Where a long record it asks to keep lies till the call is over, if
+    /// it only shows the organizer's.
+    pub large: Option<&'l RefCell<Large>>,
 }
 
 impl Call<'_, '_, '_, '_> {
@@ -579,13 +659,13 @@ impl Call<'_, '_, '_, '_> {
     /// hands: what it needs is copied into `room`, and its answer, drawing,
     /// clipboard and organizer are taken out checked, only when the call
     /// came back. `false`: it faulted, or left something that can't be.
-    pub fn through(&mut self, room: &mut Room, own: Own, run: &mut Run<'_>) -> bool {
+    pub fn through(&mut self, room: &mut Room, own: Own<'_>, run: &mut Run<'_>) -> bool {
         self.made(room, own, run).unwrap_or(false)
     }
 
     #[inline(never)]
     #[cfg_attr(target_os = "none", optimize(size))]
-    fn made(&mut self, room: &mut Room, own: Own, run: &mut Run<'_>) -> Option<bool> {
+    fn made(&mut self, room: &mut Room, own: Own<'_>, run: &mut Run<'_>) -> Option<bool> {
         use rp_hal_mem::uninit_in;
         let Room {
             left,
@@ -682,6 +762,7 @@ impl Call<'_, '_, '_, '_> {
                     pim: kept.filter(|_| own.records).map(|_| &a.store),
                     ms: cx.ms,
                     levels: cx.levels,
+                    motion: cx.motion,
                 });
                 Some(to)
             }
@@ -716,6 +797,7 @@ impl Call<'_, '_, '_, '_> {
             Op::CardAsk => Op::CardAsk,
             Op::PlayerAsk => Op::PlayerAsk,
             Op::StartOpened => Op::StartOpened,
+            Op::LookedAt(yes) => Op::LookedAt(*yes),
             Op::KeptChanged => Op::KeptChanged,
         };
         let (m, rest) = uninit_in::<Op<'_, '_, '_>>(rest)?;
@@ -732,6 +814,7 @@ impl Call<'_, '_, '_, '_> {
             pics: given.and_then(|cx| cx.pics),
             kept: kept.filter(|_| !own.records),
             later: reads.then_some(&later),
+            large: own.large.filter(|_| reads),
         };
         let doubt = |held: &mut Option<core::cell::RefMut<'_, Option<Store<'_>>>>| {
             if let Some(s) = held.as_mut().and_then(|s| s.as_mut()) {
@@ -758,6 +841,9 @@ impl Call<'_, '_, '_, '_> {
             }
             if let Some(s) = held.as_mut().and_then(|s| s.as_mut()) {
                 later.borrow().write(s);
+                if let Some(l) = own.large.filter(|_| reads) {
+                    l.borrow_mut().write(s);
+                }
             }
             let w = With {
                 fonts: cx.fonts,
@@ -804,7 +890,11 @@ pub fn serve(p: &mut dyn Program, op: &mut Op<'_, '_, '_>, out: &mut Answer) {
     match op {
         Op::Draw(f, cx) => p.draw(f, cx),
         Op::Event(e, cx) => out.give(p.event(*e, cx)),
-        Op::Log(b) => out.give(p.log(b)),
+        // (its own words, then the sheet's rows it did: `did`)
+        Op::Log(b) => {
+            let n = p.log(b);
+            out.give(crate::did::say(b, n));
+        }
         Op::Sound => out.give(p.sound()),
         Op::Suggestions => out.give(p.suggestions().map(Text::<SUGGESTION>::of)),
         Op::Caps => out.give(p.caps()),
@@ -834,15 +924,18 @@ pub fn serve_desk(h: &mut dyn Home, op: &mut Op<'_, '_, '_>, out: &mut Answer) {
         Op::StartDraw(f, cx) => h.start_draw(f, cx),
         Op::StartEvent(e, cx) => out.give(h.start_event(*e, cx)),
         Op::StartOpened => h.start_opened(),
+        Op::LookedAt(yes) => h.looked_at(*yes),
         Op::System(s) => h.system(s),
         Op::Bars(f, b, cx) => out.give(h.bars(f, *b, cx)),
         Op::Weather(w) => out.give(h.weather(w)),
         Op::Running(list) => h.running(list),
         Op::CardAsk => out.give(h.card_ask()),
+        Op::RadioAsk => out.give(h.radio_ask()),
         Op::NetAnswer(ok, body, cx) => out.give(h.card_answer(*ok, body, cx)),
         Op::Keep(b) => out.give(h.keep(b)),
         Op::Restore(b) => h.restore(b),
         Op::KeptChanged => out.give(h.kept_changed()),
+        Op::Log(b) => out.give(h.log(b)),
         _ => {}
     }
 }

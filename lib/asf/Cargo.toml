@@ -1,0 +1,13 @@
+[package]
+name = "rp-asf"
+description = "ASF, the file of Windows Media sound and films (.wma, .wmv, .asf), read in place: every packet found by its number, no index and no allocation (ADR-0042 amendment B1)"
+version.workspace = true
+edition.workspace = true
+# Parts follow FFmpeg's reader (src/lib.rs names its author), so the crate is
+# under FFmpeg's terms, not the workspace's.
+license = "LGPL-2.1-or-later"
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

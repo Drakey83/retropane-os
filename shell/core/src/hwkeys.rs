@@ -50,19 +50,40 @@ pub enum Typed {
 const LEAVING: [&str; 5] = ["Done", "Cancel", "Back", "Close", "OK"];
 
 impl Shell {
+    /// Whether Calculator is the program up.
+    fn sums(&self) -> bool {
+        self.screen == Screen::Program
+            && self
+                .program
+                .borrow()
+                .as_ref()
+                .is_some_and(|p| p.title() == "Calculator")
+    }
+
     /// A keyboard's action.
     pub fn typed(&mut self, t: Typed) -> Action {
         // (the on-screen keyboard's choices go as another keyboard types)
         if !matches!(t, Typed::Arrow(_)) {
             self.set_hold(None);
+            // the sizes: Enter takes one, Esc only puts them away
+            if self.sizes_up() {
+                if t == Typed::Enter {
+                    return self.input(Input::Key(Key::Enter));
+                }
+                self.sizes_back();
+                if t == Typed::Back {
+                    return Action::Redraw;
+                }
+            }
         }
-        let own_field = matches!(self.screen, Screen::KeyEntry | Screen::AddPlace);
+        let own_field = self.field_screen();
         let field = self.kb_field().is_some();
         match t {
             Typed::Arrow(k @ (Key::Up | Key::Down | Key::Left | Key::Right)) => {
                 self.input(Input::Key(k))
             }
             Typed::Arrow(_) => Action::Nothing,
+            Typed::Enter if self.focus == Some(Target::Keys) => self.activate(Target::Keys),
             Typed::Enter if own_field => {
                 self.field_done();
                 Action::Redraw
@@ -111,11 +132,26 @@ impl Shell {
             }
             Typed::Back => self.back(),
             Typed::Start => self.activate(Target::Start),
+            // (the stack up: its next card; in an app: the one used before
+            // it, or Today with no other open)
+            Typed::SwitchApps if self.switcher().is_some() => self.input(Input::Key(Key::Down)),
             Typed::SwitchApps => match (self.screen, self.last_app) {
-                (Screen::Program, _) => self.input(Input::Key(Key::Home)),
+                (Screen::Program, _) => match self.open_apps().apps() {
+                    [_, n, ..] if self.app_shown().is_some() => {
+                        let n = *n;
+                        self.input(Input::Key(Key::Home));
+                        self.last_app = Some(n);
+                        Action::OpenProgram(n)
+                    }
+                    _ => self.input(Input::Key(Key::Home)),
+                },
                 (Screen::Today, Some(n)) if self.programs => Action::OpenProgram(n),
                 _ => Action::Nothing,
             },
+            // Calculator has no field: what is typed is its sum. No other
+            // program is sent a letter it has nowhere to show.
+            Typed::Char(c) if self.sums() => self.program_event(rp_app::Event::Char(c)),
+            Typed::Delete if self.sums() => self.program_event(rp_app::Event::Delete),
             // Typing with nothing to type into, Tab without a next field,
             // a shortcut outside a program: nothing.
             _ => Action::Nothing,
@@ -167,13 +203,20 @@ impl Shell {
 
     /// Esc: closes the Start menu; in a program presses its right
     /// softkey when that leaves (Done, Cancel, Back), else goes Home; on
-    /// the shell's own screens goes back; on Today, nothing.
+    /// the shell's own screens goes back; leaves the stack of open apps; on
+    /// Today, nothing.
     fn back(&mut self) -> Action {
         if self.menu_open {
             self.set_menu(false);
             return Action::Redraw;
         }
+        // (the stack of open apps stands over Today)
+        if let Some(a) = self.switcher_back() {
+            return a;
+        }
         match self.screen {
+            // A card held out of the ring: Cancel (R1146).
+            Screen::Today if self.carousel_held => self.input(Input::Key(Key::Home)),
             Screen::Today => Action::Nothing,
             Screen::Program => {
                 if LEAVING.contains(&self.softkeys().1) {

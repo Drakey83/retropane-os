@@ -88,6 +88,7 @@ fn walled(c: &mut Call<'_, '_, '_, '_>) -> bool {
         shapes: None,
         records: true,
         writes: true,
+        large: None,
     };
     ROOM.with_borrow_mut(|room| {
         let ok = c.through(room, own, &mut |c, _, _| {
@@ -251,6 +252,9 @@ impl Program for Guarded {
     fn shows_radios(&self) -> bool {
         self.face().shows_radios
     }
+    fn written_on(&self) -> bool {
+        self.face().written_on
+    }
     fn paced(&self) -> crate::Paced {
         self.face().paced
     }
@@ -302,6 +306,9 @@ impl Program for Guarded {
     }
     fn whole(&self) -> bool {
         self.face().whole
+    }
+    fn film_at(&self) -> Option<u16> {
+        self.face().film_at
     }
     fn player_ask(&mut self) -> Option<NetAsk> {
         self.ask(Op::PlayerAsk, None)
@@ -357,6 +364,9 @@ impl Home for GuardedDesk {
     fn start_opened(&mut self) {
         self.0.call(Op::StartOpened, &mut Answer::new());
     }
+    fn looked_at(&mut self, yes: bool) {
+        self.0.call(Op::LookedAt(yes), &mut Answer::new());
+    }
     fn system(&mut self, s: &system::System) {
         self.0.call(Op::System(s), &mut Answer::new());
     }
@@ -378,11 +388,17 @@ impl Home for GuardedDesk {
     fn quick(&self) -> bool {
         self.0.quick()
     }
+    fn next(&self) -> Option<u32> {
+        self.0.face().next
+    }
     fn card_ask(&mut self) -> Option<NetAsk> {
         self.0.card_ask()
     }
     fn card_answer(&mut self, ok: bool, body: &[u8], cx: &Ctx) -> Reply {
         self.0.ask(Op::NetAnswer(ok, body, cx), Reply::Nothing)
+    }
+    fn radio_ask(&mut self) -> Option<radio::Ask> {
+        self.0.ask(Op::RadioAsk, None)
     }
     fn keep(&self, out: &mut [u8]) -> usize {
         let room = out.len();
@@ -390,6 +406,10 @@ impl Home for GuardedDesk {
     }
     fn restore(&mut self, kept: &[u8]) {
         self.0.call(Op::Restore(kept), &mut Answer::new());
+    }
+    fn log(&mut self, out: &mut [u8]) -> usize {
+        let room = out.len();
+        self.0.ask(Op::Log(out), 0).min(room)
     }
     fn kept_changed(&mut self) -> bool {
         self.0.poll(Poll::Kept, Op::KeptChanged, false, |k| *k)
@@ -464,6 +484,7 @@ mod tests {
             shapes: None,
             records: true,
             writes: true,
+            large: None,
         };
         c.through(r, own, &mut |c, _, _| {
             answer(c);
@@ -583,6 +604,9 @@ mod tests {
         fn shows_radios(&self) -> bool {
             self.0
         }
+        fn written_on(&self) -> bool {
+            self.0
+        }
         fn keyboard(&self) -> Option<Field> {
             self.0.then_some(Field::Phone)
         }
@@ -608,6 +632,7 @@ mod tests {
                     g.over_wallpaper(),
                     g.quick(),
                     g.shows_radios(),
+                    g.written_on(),
                     g.keyboard_next(),
                 ],
                 g.keyboard(),

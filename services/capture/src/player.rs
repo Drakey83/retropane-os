@@ -104,11 +104,22 @@ pub struct Player<'a> {
     /// its words from the recipe's three, width and height; `None`: left
     /// out.
     pub maker: Option<Maker>,
+    /// A film's window ([`crate::event::FILM`]) drawn white where the page
+    /// fills it black: what differs shows how much of the film is seen
+    /// through what the page draws over it.
+    pub white: Option<Rect>,
+    /// The contrast dial its frames are drawn through ([`crate::event::DIAL`]).
+    dial: Option<rp_draw::DialKey>,
     /// The last frame's body, then the one just read.
     buf: Vec<u8>,
     last: usize,
     body: usize,
 }
+
+/// [`Player::take`]'s: the record's length, and what it says.
+pub type Took<'b> = (usize, Option<Item<'b>>);
+/// No record is longer (the packed wallpaper's and the raw one's largest).
+const RECORD: usize = 1 << 20;
 
 /// [`Player::maker`].
 pub type Maker = alloc::boxed::Box<dyn Fn(u32, u32, u32, u16, u16) -> Option<Vec<u32>>>;
@@ -126,19 +137,80 @@ impl<'a> Player<'a> {
         if src.get(..8) != Some(&MAGIC[..]) {
             return Err(Bad::Magic);
         }
-        Ok(Self {
+        Ok(Player::with(src, 8))
+    }
+
+    fn with(src: &'a [u8], at: usize) -> Self {
+        Self {
             src,
-            at: 8,
+            at,
             t: 0,
             fonts: Vec::new(),
             images: Vec::new(),
             arts: Vec::new(),
             pics: BTreeMap::new(),
             maker: None,
+            white: None,
+            dial: None,
             buf: vec![0; 2 * BODY],
             last: 0,
             body: 0,
-        })
+        }
+    }
+
+    /// A stream read as it comes ([`Self::take`]), its [`MAGIC`] left out.
+    #[must_use]
+    pub fn live() -> Player<'static> {
+        Player::with(&[], 0)
+    }
+
+    /// The record at the front of `b`, once all of it is there: its length,
+    /// and what it says (R827: a stream still being made).
+    pub fn take<'b>(&mut self, b: &'b [u8]) -> Result<Option<Took<'b>>, Bad> {
+        let bad = Bad::At(self.at);
+        let mut r = Reader::new(b);
+        let (Some(t), Some(len)) = (r.u8(), r.var()) else {
+            // (a tag and a length are 6 bytes at most)
+            return if b.len() < 6 { Ok(None) } else { Err(bad) };
+        };
+        if len as usize > RECORD {
+            return Err(bad);
+        }
+        let Some(p) = r.bytes(len as usize) else {
+            return Ok(None);
+        };
+        let n = r.at();
+        self.turn();
+        let item = self.one(t, &mut Reader::new(p)).ok_or(bad)?;
+        self.at += n;
+        Ok(Some((n, item)))
+    }
+
+    /// The frame read last becomes the next one's dictionary.
+    fn turn(&mut self) {
+        if self.body > 0 {
+            self.buf.copy_within(self.last..self.last + self.body, 0);
+            self.last = self.body;
+            self.body = 0;
+        }
+    }
+
+    /// The frame read last, as [`Self::again`] takes it.
+    #[must_use]
+    pub fn body(&self) -> &[u8] {
+        &self.buf[self.last..self.last + self.body]
+    }
+
+    /// An earlier frame ([`Self::body`]) made again into `f`, a picture
+    /// `pic` doesn't have left out.
+    pub fn again(
+        &self,
+        body: &[u8],
+        f: &mut Frame,
+        pic: &dyn Fn(u32) -> Option<Pic>,
+    ) -> Result<(), Bad> {
+        self.build(body, f, pic, true)
+            .ok_or(Bad::Undefined(self.at))
     }
 
     /// How far into the recording the next read starts (bytes).
@@ -155,12 +227,7 @@ impl<'a> Player<'a> {
 
     /// The next thing the recording says; `None` at its end.
     pub fn read(&mut self) -> Result<Option<Item<'a>>, Bad> {
-        // The frame read last (made or not) is the next one's dictionary.
-        if self.body > 0 {
-            self.buf.copy_within(self.last..self.last + self.body, 0);
-            self.last = self.body;
-            self.body = 0;
-        }
+        self.turn();
         loop {
             if self.at >= self.src.len() {
                 return Ok(None);
@@ -180,7 +247,7 @@ impl<'a> Player<'a> {
     }
 
     /// One record; `Some(None)` for a definition (nothing to hand out).
-    fn one(&mut self, t: u8, r: &mut Reader<'a>) -> Option<Option<Item<'a>>> {
+    fn one<'b>(&mut self, t: u8, r: &mut Reader<'b>) -> Option<Option<Item<'b>>> {
         Some(match t {
             tag::HEADER => {
                 let n = r.var()? as usize;
@@ -359,6 +426,12 @@ impl<'a> Player<'a> {
                 self.t += u64::from(r.var()?);
                 let kind = r.u8()?;
                 let data = r.bytes(p_len(r))?;
+                if kind == crate::event::DIAL {
+                    self.dial = match *data {
+                        [step, original] => Some((step, original == 1)),
+                        _ => None,
+                    };
+                }
                 Some(Item::Event {
                     t: self.t,
                     kind,
@@ -409,6 +482,7 @@ impl<'a> Player<'a> {
         };
         let mut r = Reader::new(body);
         f.clear();
+        f.set_dial(self.dial);
         // In the order `body::put` writes them: the flags, the streaks'
         // strength, the floor (os-0011's recording stopped replaying at
         // its first frame with both: the floor was read first).
@@ -429,10 +503,16 @@ impl<'a> Player<'a> {
         let n = r.var()?;
         for _ in 0..n {
             let c = match r.u8()? {
-                op::FILL => Cmd::Fill {
-                    r: rect(&mut r)?,
-                    color: r.u32()?,
-                },
+                op::FILL => {
+                    let (r, color) = (rect(&mut r)?, r.u32()?);
+                    // (nothing of the black shows through: kept colours'
+                    // alpha is a step or two under whole)
+                    let hole = self.white == Some(r) && color << 8 == 0 && color >> 24 >= 0xF0;
+                    Cmd::Fill {
+                        r,
+                        color: if hole { color | 0x00FF_FFFF } else { color },
+                    }
+                }
                 op::HGRADIENT => Cmd::HGradient {
                     r: rect(&mut r)?,
                     left: r.u32()?,
@@ -583,20 +663,21 @@ pub(crate) fn font(r: &mut Reader<'_>) -> Option<&'static Font> {
                 });
             }
             let len = r.var()? as usize;
-            Some(&*Box::leak(Box::new(rp_draw::More {
+            (n > 0).then_some(&*Box::leak(Box::new(rp_draw::More {
                 codes: Box::leak(codes.into_boxed_slice()),
                 extras: Box::leak(extras.into_boxed_slice()),
                 cover: Box::leak(r.bytes(len)?.into()),
             })))
         }
     };
+    let glows = r.u8() == Some(1);
     Some(Box::leak(Box::new(Font {
         line,
         ascent,
         first,
         glyphs,
         glow: None,
-        glows: false,
+        glows,
         more,
     })))
 }

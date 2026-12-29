@@ -1,0 +1,111 @@
+# Bluetooth: Dell's figures and ours. Format: docs/drivers/README.md
+title = "Bluetooth"
+dell = ["btd.dll (Widcomm)", "Dell's radio script", "BTHCI.dll", "BTuartDMA.dll", "BTControl.dll", "bthuart.dll", "bthcsr.dll"]
+code = [
+    "drivers/brf6150/",
+    "drivers/pxa-uart/",
+    "services/bt/",
+    "services/bt-x51v/",
+]
+
+[[measure]]
+id = "search"
+what = "Until every device in the room is listed"
+unit = "s"
+better = "lower"
+noise = 5
+test = "the same devices discoverable, Bluetooth Manager against ours, three searches each (R678)"
+
+[[measure]]
+id = "connect"
+what = "From the tap to the headset connected"
+unit = "s"
+better = "lower"
+noise = 5
+test = "an A50 headset paired before, five connects each"
+
+[[measure]]
+id = "range"
+what = "Distance the music holds, one wall between"
+unit = "m"
+better = "higher"
+noise = 5
+test = "the A50 playing the same song, walked away from the X51v"
+
+[[measure]]
+id = "sound-skips"
+what = "Skips in 60 s of music"
+unit = "skips"
+better = "lower"
+noise = 0
+test = "the A50 at the same place, Wi-Fi joined on both"
+
+[[measure]]
+id = "idle-current"
+what = "What Bluetooth on and unused adds to the whole device's current"
+unit = "mA"
+better = "lower"
+noise = 5
+test = "on battery, the screen at one brightness, Wi-Fi off: Bluetooth off, then on and unused, 60 s each, the battery meter's average; the difference, Windows Mobile against ours"
+note = "ours never tells the radio it may sleep; Dell sends 0xFF6C then 0xFF0C. Written for test builds on claude/all-drivers-re-77bef3 (a75cae9d9, RP_BT_SLEEP), never run. Dell's was read with the light off; its off reading moved by 12 mA between two tries (78, 90). Missing: ours, the light off, Bluetooth off then on, 60 s each"
+
+[[measure.dell]]
+value = 55
+date = "2026-12-26"
+run = "docs/reports/runs/2026-12-26-wmrest-2.md"
+log = "local/rp-wm-rest-20261226.txt"
+quote = "BENCH bt_idle 55 mA more with Bluetooth on (90 off, 145 on)"
+
+[[job]]
+id = "19.1"
+what = "Power the radio up and down"
+read = "read"
+source = "docs/hw/bluetooth.md"
+state = "proven"
+code = ["services/bt-x51v"]
+note = "`services/bt-x51v`"
+
+[[job]]
+id = "19.2"
+what = "Load its firmware set-up"
+read = "read"
+source = "docs/hw/bluetooth.md"
+state = "proven"
+code = ["drivers/brf6150"]
+note = "`drivers/brf6150`"
+
+[[job]]
+id = "19.3"
+what = "The fast serial link to it"
+read = "read"
+source = "docs/hw/bluetooth.md"
+state = "proven"
+code = ["services/bt-x51v"]
+note = "`services/bt-x51v`"
+
+[[job]]
+id = "19.4"
+what = "The radio asleep between uses"
+read = "read"
+source = "docs/hw/bluetooth.md"
+state = "part"
+code = ["drivers/brf6150"]
+note = "`drivers/brf6150`: Dell's two commands built, in test images only (`RP_BT_SLEEP`) until a run on the X51v"
+
+[[job]]
+id = "19.5"
+what = "On or off kept through sleep and restart"
+read = "read"
+source = "`BTControl.dll`"
+state = "proven"
+code = ["shell/today/src/osradio.rs"]
+note = "`shell/today/src/osradio.rs`: restart; no sleep yet"
+
+[[job]]
+id = "19.6"
+what = "Bluetooth cards of other makers"
+read = "read"
+source = "docs/hw/other-attachments.md"
+state = "part"
+code = ["drivers/cf-serial/src/radio.rs"]
+note = "`drivers/cf-serial/src/radio.rs`: both of Dell's two framings, and a search that finds which a card speaks, tested against simulated radios; `services/bt-x51v` still names the built-in radio as its port; no such card here"

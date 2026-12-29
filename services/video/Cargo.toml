@@ -9,11 +9,20 @@ publish.workspace = true
 
 [dependencies]
 rp-mpeg4 = { path = "../../lib/mpeg4" }
+rp-mjpeg = { path = "../../lib/mjpeg" }
+rp-mpeg2 = { path = "../../lib/mpeg2" }
+rp-msmpeg4 = { path = "../../lib/msmpeg4" }
+rp-wmv9 = { path = "../../lib/wmv9" }
+rp-voice = { path = "../../lib/voice" }
+rp-asf = { path = "../../lib/asf" }
+rp-mkv = { path = "../../lib/mkv" }
+rp-flv = { path = "../../lib/flv" }
 rp-drv-mved = { path = "../../drivers/mved" }
 # The walled program's memory made in place (`call::Block`).
 rp-hal-mem = { path = "../../hal/mem" }
 # A film's sound (`sound`), by the Music app's own decoders.
 rp-mp3 = { path = "../../lib/mp3" }
+rp-ac3 = { path = "../../lib/ac3" }
 rp-aac = { path = "../../lib/aac" }
 
 [lints]

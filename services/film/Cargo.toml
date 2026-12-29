@@ -11,7 +11,6 @@ publish.workspace = true
 # build: on the PC it is empty (the tests run the engine in place).
 [target.'cfg(target_os = "none")'.dependencies]
 rp-video = { path = "../video" }
-rp-mpeg4 = { path = "../../lib/mpeg4" }
 rp-hal-user = { path = "../../hal/user", features = ["app"] }
 
 [lints]

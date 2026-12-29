@@ -1,0 +1,23 @@
+[package]
+name = "rp-ac3"
+description = "AC-3 (ATSC A/52) for films' sound (ADR-0042 amendment A4): up to 5.1 channels mixed for two ears before the transform, fixed point for the XScale, no allocation, its large buffers lent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# Where each block's noise flags stand, for `tools/video/compare_sound.py`:
+# a decoder's noise is its own, so files are held against FFmpeg without it.
+flags = []
+
+[dependencies]
+rp-mdct = { path = "../mdct" }
+
+[[example]]
+name = "ac3"
+required-features = ["flags"]
+
+[lints]
+workspace = true

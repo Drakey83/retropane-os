@@ -356,7 +356,9 @@ replaced by R124's measurement whatever is voted.
   (recommended); B as built today (first press to Start, ring always).
 - **I9 Task switcher's way in:** A from the status bar only (recommended:
   no new button job); B also Home held 1 s (a new job for Home: your
-  call).
+  call). **Picked again (2026-12-26):** the user asked for a quicker way
+  in and took both: a swipe up from the bottom bar, and Home held
+  (multitasking.md, "A quicker way in", with the directions in the stack).
 - **I10 The Contacts button:** A keeps opening Contacts (WM's job; a
   Contacts app is in the WM5 list, apps-and-packs.md) (recommended); B a
   setting picks its program, Contacts by default.

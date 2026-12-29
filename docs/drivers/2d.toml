@@ -1,0 +1,69 @@
+# 2D drawing: Dell's figures and ours. Format: docs/drivers/README.md
+title = "2D drawing"
+dell = ["ddi_2700g.dll"]
+code = [
+    "drivers/blit2d/",
+    "drivers/mbx-render/",
+]
+
+[[measure]]
+id = "fill"
+what = "Filling the whole screen with one color, finished"
+unit = "ns"
+better = "lower"
+noise = 5
+test = "480 x 640 at 16 bits, 20 fills to a pixel read back (rp-wmbench gdi_fill_screen; rp-mbx built with RP_MBX_RATES, at the OS's clock)"
+note = "ahead by the OS's faster clock: at Windows Mobile's own, ours takes 3,096 us, 4% slower than Dell's; why is open"
+
+[[measure.dell]]
+value = 2982261
+date = "2026-10-23"
+run = "docs/reports/runs/2026-10-23-wm-baseline-stock.md"
+log = "local/rp-wm-baseline-stock.txt"
+quote = "BENCH gdi_fill_screen 2982261 ns"
+
+[[measure.ours]]
+value = 2063800
+date = "2026-12-26"
+run = "docs/reports/runs/2026-12-26-drivers-1a.md"
+log = "local/rp-mbx-rates-20261226.txt"
+quote = "RATE fill 2063800 ns each, 20 full screens at the OS's clock"
+
+[[measure.ours]]
+value = 2064000
+date = "2026-12-28"
+run = "docs/reports/runs/2026-12-28-drivers-os-1.md"
+log = "local/rp-drivers-os-20261228.txt"
+whole_os = true
+quote = "group: 2D fill: 2064000 ns a screen, 20 of them, into the picture at 0x0"
+
+[[measure]]
+id = "copy"
+what = "Copying a whole off-screen picture to the screen, finished"
+unit = "ns"
+better = "lower"
+noise = 5
+test = "480 x 640 at 16 bits, 20 copies to a pixel read back (rp-wmbench gdi_bitblt_screen; rp-mbx built with RP_MBX_RATES, at the OS's clock)"
+note = "ahead by the OS's faster clock: at Windows Mobile's own, ours takes 4,753 us, 5% slower than Dell's; why is open"
+
+[[measure.dell]]
+value = 4527461
+date = "2026-10-23"
+run = "docs/reports/runs/2026-10-23-wm-baseline-stock.md"
+log = "local/rp-wm-baseline-stock.txt"
+quote = "BENCH gdi_bitblt_screen 4527461 ns"
+
+[[measure.ours]]
+value = 3172600
+date = "2026-12-26"
+run = "docs/reports/runs/2026-12-26-drivers-1a.md"
+log = "local/rp-mbx-rates-20261226.txt"
+quote = "RATE copy 3172600 ns each, 20 full screens at the OS's clock"
+
+[[measure.ours]]
+value = 3339400
+date = "2026-12-28"
+run = "docs/reports/runs/2026-12-28-drivers-os-1.md"
+log = "local/rp-drivers-os-20261228.txt"
+whole_os = true
+quote = "group: 2D copy: 3339400 ns a screen, 20 of them, into the picture at 0x0"

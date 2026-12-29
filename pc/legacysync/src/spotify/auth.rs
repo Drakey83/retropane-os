@@ -45,6 +45,24 @@ pub fn percent(s: &str) -> String {
     out
 }
 
+/// Base64 as an address in a page has it (RFC 4648's first alphabet,
+/// padded), put after what `out` holds.
+pub fn base64(b: &[u8], out: &mut String) {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    out.reserve(b.len().div_ceil(3) * 4);
+    for c in b.chunks(3) {
+        let at = |i: usize| u32::from(c.get(i).copied().unwrap_or(0));
+        let v = at(0) << 16 | at(1) << 8 | at(2);
+        for k in 0..4 {
+            out.push(if k <= c.len() {
+                char::from(A[(v >> (18 - 6 * k) & 63) as usize])
+            } else {
+                '='
+            });
+        }
+    }
+}
+
 /// Base64 with the URL alphabet, no padding.
 #[must_use]
 pub fn base64url(b: &[u8]) -> String {
@@ -103,7 +121,7 @@ pub fn came_back(head: &str, state: &str) -> Option<Result<String, String>> {
     Some(if !code.is_empty() && code.chars().all(safe) {
         Ok(code.to_string())
     } else {
-        Err("Spotify gave no code (was it refused?)".into())
+        Err("no code came (was it refused?)".into())
     })
 }
 
@@ -205,24 +223,15 @@ pub fn token_of(status: u32, body: &str) -> Result<(String, u64, Option<String>)
     ))
 }
 
-/// The user signs in: `open` shows the user the page, the browser comes
-/// back to this PC alone, and the sign-in is kept in `dir`.
+/// The browser's way back to this PC, waited for on `l` for five minutes:
+/// the code it brings (Google's sign-in waits here too).
 ///
 /// # Errors
-/// Refused, not answered in five minutes, or not kept.
-pub fn sign_in(
-    dir: &Path,
-    client: &str,
-    open: impl FnOnce(&str) -> Result<(), String>,
-) -> Result<(), String> {
-    use crate::random::new_key;
-    let verifier = new_key()? + &new_key()?;
-    let state = new_key()?;
-    let l = TcpListener::bind(("127.0.0.1", PORT)).map_err(|e| format!("port {PORT}: {e}"))?;
+/// Refused, another sign-in's answer, or none in time.
+pub fn wait_for_code(l: &TcpListener, state: &str) -> Result<String, String> {
     l.set_nonblocking(true).map_err(|e| e.to_string())?;
-    open(&sign_in_url(client, &challenge(&verifier), &state))?;
     let end = Instant::now() + Duration::from_secs(300);
-    let code = loop {
+    loop {
         if Instant::now() > end {
             return Err("no sign-in within five minutes".into());
         }
@@ -234,7 +243,7 @@ pub fn sign_in(
         let _ = c.set_read_timeout(Some(Duration::from_secs(5)));
         let mut b = [0u8; 4096];
         let n = c.read(&mut b).unwrap_or(0);
-        let got = came_back(&String::from_utf8_lossy(&b[..n]), &state);
+        let got = came_back(&String::from_utf8_lossy(&b[..n]), state);
         let say = match &got {
             Some(Ok(_)) => "Signed in. You can close this page.",
             Some(Err(_)) => "Not signed in. See LegacySync.",
@@ -251,9 +260,27 @@ pub fn sign_in(
             say.len()
         );
         if let Some(r) = got {
-            break r?;
+            return r;
         }
-    };
+    }
+}
+
+/// The user signs in: `open` shows the user the page, the browser comes
+/// back to this PC alone, and the sign-in is kept in `dir`.
+///
+/// # Errors
+/// Refused, not answered in five minutes, or not kept.
+pub fn sign_in(
+    dir: &Path,
+    client: &str,
+    open: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    use crate::random::new_key;
+    let verifier = new_key()? + &new_key()?;
+    let state = new_key()?;
+    let l = TcpListener::bind(("127.0.0.1", PORT)).map_err(|e| format!("port {PORT}: {e}"))?;
+    open(&sign_in_url(client, &challenge(&verifier), &state))?;
+    let code = wait_for_code(&l, &state)?;
     let (_, _, refresh) = token(&format!(
         "grant_type=authorization_code&code={code}&redirect_uri={}&client_id={}&code_verifier={verifier}",
         percent(&redirect()),

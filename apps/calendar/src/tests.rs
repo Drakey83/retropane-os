@@ -48,6 +48,7 @@ static LOOK: Look = Look {
     key: &ART,
     key_down: &ART,
     on: &ART,
+    blank: &ART,
 };
 
 use rp_app::PanelArt;
@@ -77,6 +78,7 @@ fn ctx(pim: &'static core::cell::RefCell<Option<Store<'static>>>) -> Ctx<'static
         pim: Some(pim),
         ms: 0,
         levels: None,
+        motion: rp_app::system::Motion::Full,
     }
 }
 
@@ -552,7 +554,7 @@ fn the_dpad_works_the_editor_the_calendars_and_the_quick_add_sheet() {
     for _ in 0..9 {
         c.event(Event::Key(Key::Down), &cx);
     }
-    assert_eq!(c.edit.unwrap().row, Some(8));
+    assert_eq!(c.edit.unwrap().row, Some(9));
     // Right is Delete, left Make a task, the centre More... between.
     c.event(Event::Key(Key::Right), &cx);
     assert!(c.edit.unwrap().confirm_delete);
@@ -568,7 +570,7 @@ fn the_dpad_works_the_editor_the_calendars_and_the_quick_add_sheet() {
         !c.edit.unwrap().more && c.view == View::Edit,
         "Back to the first page"
     );
-    for _ in 0..9 {
+    for _ in 0..10 {
         c.event(Event::Key(Key::Down), &cx);
     }
     c.event(Event::Key(Key::Right), &cx);
@@ -894,13 +896,13 @@ fn several_alerts_are_chips_turned_on_and_off_and_kept() {
     }
     assert_eq!(c.edit.unwrap().alerts, 1 << 1 | 1 << 4);
     // The D-pad: down to the alert row, right to 15 MIN, the centre.
-    for _ in 0..7 {
+    for _ in 0..8 {
         c.event(Event::Key(Key::Down), &cx);
-        if c.edit.unwrap().row == Some(6) {
+        if c.edit.unwrap().row == Some(7) {
             break;
         }
     }
-    assert_eq!(c.edit.unwrap().row, Some(6));
+    assert_eq!(c.edit.unwrap().row, Some(7));
     c.event(Event::Key(Key::Left), &cx);
     c.event(Event::Key(Key::Left), &cx);
     c.event(Event::Key(Key::Left), &cx);
@@ -1879,6 +1881,43 @@ fn an_appointment_s_alert_picker_keeps_its_ring_and_tone() {
     assert_eq!(rp_app::Program::sound(&mut c), Some(3), "tap to hear");
     let e = c.edit.unwrap();
     assert_eq!((e.ring, e.tone), (1, 3));
+    // and the D-pad opens it from the editor's RINGS line
+    c.event(Event::Key(Key::SoftRight), &cx);
+    for _ in 0..7 {
+        c.event(Event::Key(Key::Down), &cx);
+    }
+    c.event(Event::Key(Key::Enter), &cx);
+    assert!(c.alert_pick, "the RINGS line by the D-pad");
+    // (R689) the D-pad alone reaches every key of it and presses them.
+    draw(&mut c, &cx);
+    let keys: std::vec::Vec<Rect> = c.pick_at.targets().collect();
+    for r in keys {
+        for _ in 0..24 {
+            if c.focus.rect() == Some(r) {
+                break;
+            }
+            let at = c.focus.rect().unwrap_or(Rect::new(0, 0, 0, 0));
+            let k = if at.y < r.y {
+                Key::Down
+            } else if at.y > r.y {
+                Key::Up
+            } else if at.x < r.x {
+                Key::Right
+            } else {
+                Key::Left
+            };
+            c.event(Event::Key(k), &cx);
+        }
+        assert_eq!(c.focus.rect(), Some(r), "the D-pad reaches {r:?}");
+    }
+    c.event(Event::Key(Key::Enter), &cx);
+    assert_eq!(
+        rp_app::Program::sound(&mut c),
+        Some(5),
+        "the last tone, heard"
+    );
+    let e = c.edit.as_mut().unwrap();
+    (e.ring, e.tone) = (1, 3);
     c.event(Event::Key(Key::SoftRight), &cx);
     assert!(!c.alert_pick, "Done: back to the editor");
     c.event(Event::Key(Key::SoftRight), &cx);
@@ -2304,7 +2343,8 @@ fn month_and_week_unfold_into_one_another() {
     let mut last = month.clone();
     for k in 1..=motion::FRAMES {
         let now = frame(&mut c);
-        assert_ne!(now, last, "frame {k} moved");
+        // (its last soft steps are under a pixel or two)
+        assert!(now != last || k + 2 > motion::FRAMES, "frame {k} moved");
         assert!(
             c.hits.find(Hit::OpenDay(19_723)).is_some(),
             "frame {k}: the week's targets"
@@ -2697,7 +2737,7 @@ fn the_more_page_by_the_dpad() {
     let cx = ctx(pim);
     let mut c = opened(19_723);
     editing(&mut c, &cx, pim, &[]);
-    for _ in 0..9 {
+    for _ in 0..10 {
         c.event(Event::Key(Key::Down), &cx);
     }
     c.event(Event::Key(Key::Enter), &cx);
@@ -3337,4 +3377,208 @@ fn a_marks_picture_is_its_runs() {
         mark(&mut f, 100, 50, (rows, Some(p)), DIM);
         assert_eq!(f.len(), 1);
     }
+}
+
+/// Puts an appointment of `mins` minutes (0: all day) at `minute`.
+fn put_at(s: &mut Store<'static>, day: i32, minute: u32, mins: u32, title: &[u8], rule: u32) {
+    let at = (date::start_of(day) + minute).to_le_bytes();
+    let mins = mins.to_le_bytes();
+    let rule = rule.to_le_bytes();
+    let one = 1u32.to_le_bytes();
+    let mut t = std::vec![(tag::TITLE, title), (tag::START, &at[..])];
+    if mins == [0; 4] {
+        t.push((tag::ALL_DAY, &one));
+    } else {
+        t.push((tag::MINUTES, &mins));
+    }
+    if rule != [0; 4] {
+        t.push((tag::REPEAT, &rule));
+    }
+    s.put(Kind::Appointment, None, &t).unwrap();
+}
+
+/// Appointments that repeat every day no longer push the rest out of the
+/// views (two of them filled the window's 96 places; the dentist came
+/// after them and was in no view).
+#[test]
+fn daily_appointments_leave_room_for_the_others() {
+    use rp_pim::repeat::{Every, Rule};
+    let pim = store();
+    {
+        let mut g = pim.borrow_mut();
+        let s = g.as_mut().unwrap();
+        let daily = Rule {
+            every: Every::Day,
+            n: 1,
+            days: 0,
+            until: None,
+            after: false,
+        }
+        .pack(19_700);
+        for m in [540, 600, 660, 720, 780] {
+            put_at(s, 19_700, m, 30, b"Every day", daily);
+        }
+        put_at(s, 19_730, 900, 60, b"Dentist", 0);
+    }
+    let cx = ctx(pim);
+    let mut c = opened(19_723);
+    draw(&mut c, &cx);
+    let (list, n) = c.on(19_730);
+    assert_eq!(n, 6);
+    assert_eq!(list[5].title.get(), b"Dentist");
+    assert_eq!((list[0].day, list[0].start), (19_730, 540));
+}
+
+/// Day view on a long, full day: everything is on the page and answers a
+/// tap (an evening appointment was left out, "Free until later" in its
+/// place, and all-day rows ran off the page).
+#[test]
+fn a_long_day_keeps_every_appointment_on_the_page() {
+    let pim = store();
+    let day = 19_723;
+    {
+        let mut g = pim.borrow_mut();
+        let s = g.as_mut().unwrap();
+        for _ in 0..9 {
+            put_at(s, day, 0, 0, b"All day", 0);
+        }
+        for h in [5, 6, 9, 12, 17, 22] {
+            put_at(s, day, h * 60, 60, b"One hour", 0);
+        }
+        put_at(s, day, 23 * 60 + 30, 90, b"Past midnight", 0);
+    }
+    let cx = ctx(pim);
+    let mut c = opened(day);
+    c.show(View::Day);
+    draw(&mut c, &cx);
+    let (list, n) = c.on(day);
+    assert_eq!(n, 16);
+    for a in &list[..n] {
+        let r = c.hits.find(Hit::Appt(a.id, day)).expect("on the page");
+        assert!(r.h >= 26 && r.w >= 60, "{r:?}");
+        assert!(r.bottom() <= BOTTOM, "{r:?}");
+    }
+    // in the day's order, one under the other
+    let tops: std::vec::Vec<u16> = list[9..15]
+        .iter()
+        .map(|a| c.hits.find(Hit::Appt(a.id, day)).unwrap().y)
+        .collect();
+    assert!(tops.is_sorted(), "{tops:?}");
+}
+
+/// Hours that fit keep the even rows they always had.
+#[test]
+fn the_day_s_hours_fold_only_when_they_must() {
+    let even = HourRows::of(8, 18, 100, 600, |_| false);
+    assert_eq!((even.y(8 * 60), even.y(18 * 60)), (100, 600));
+    assert_eq!(even.y(8 * 60 + 30), 125);
+    let long = HourRows::of(0, 24, 100, 500, |h| !(2..=21).contains(&h));
+    assert_eq!(long.y(3 * 60) - long.y(2 * 60), 12);
+    assert!(long.y(60) - long.y(0) >= 30);
+    assert!(long.y(24 * 60) <= 500);
+}
+
+/// Below zero keeps its minus (-5 read as 5).
+#[test]
+fn a_temperature_below_zero_shows_its_minus() {
+    let mut b = Buf::<16>::new();
+    b.deg(-5).s(b"/").deg(12).s(b"/").deg(0);
+    assert_eq!(b.get(), b"-5/12/0");
+}
+
+/// Every setting changes by the stylus and by the D-pad alone, and is
+/// still so when Calendar opens again.
+#[test]
+fn every_setting_by_stylus_and_dpad_survives_a_new_opening() {
+    for dpad in [false, true] {
+        let pim = store();
+        let cx = ctx(pim);
+        let mut c = opened(19_723);
+        draw(&mut c, &cx);
+        c.show_settings();
+        draw(&mut c, &cx);
+        let before = c.prefs;
+        for k in 0..SETTINGS.len() {
+            if dpad {
+                c.event(Event::Key(Key::Down), &cx);
+                draw(&mut c, &cx);
+                c.event(Event::Key(Key::Enter), &cx);
+            } else {
+                // (the D-pad brings the row into the window, the pen taps)
+                while c.set_focus != Some(k) {
+                    c.event(Event::Key(Key::Down), &cx);
+                }
+                draw(&mut c, &cx);
+                let r = c.set_rows[k];
+                let (x, y) = (r.x + 4, r.y + 4);
+                c.event(Event::PenDown { x, y }, &cx);
+                c.event(Event::PenUp { x, y }, &cx);
+            }
+            assert_ne!(c.prefs[k], before[k], "{k} (D-pad {dpad})");
+            draw(&mut c, &cx);
+        }
+        let mut again = opened(19_723);
+        draw(&mut again, &cx);
+        assert_eq!(again.prefs, c.prefs);
+    }
+}
+
+/// Quick add typed and kept: opened by its softkey, Done adds it, and it
+/// is there for the next opening; the menu's Today brings the day back.
+#[test]
+fn a_typed_line_is_added_and_the_menu_goes_back_to_today() {
+    let pim = store();
+    let cx = ctx(pim);
+    let mut c = opened(19_723);
+    draw(&mut c, &cx);
+    c.event(Event::Key(Key::SoftRight), &cx);
+    assert_eq!(c.view, View::New);
+    for b in b"Lunch tomorrow at noon" {
+        c.event(Event::Char(char::from(*b)), &cx);
+    }
+    draw(&mut c, &cx);
+    c.event(Event::Done, &cx);
+    let mut again = opened(19_723);
+    draw(&mut again, &cx);
+    let (list, n) = again.on(19_724);
+    assert_eq!((n, list[0].start), (1, 12 * 60));
+    assert_eq!(list[0].title.get(), b"Lunch");
+    again.day = 19_730;
+    again.picked(menu::Pick::Action(0), &cx);
+    assert_eq!(again.day, cx.now.day);
+}
+
+/// Notes until not one more goes in: then nothing does.
+fn fill(pim: &core::cell::RefCell<Option<Store<'static>>>) -> u32 {
+    let mut g = pim.borrow_mut();
+    let s = g.as_mut().unwrap();
+    let mut last = 0;
+    for len in [2_000, 200, 1] {
+        while let Ok(id) = s.put(Kind::Note, None, &[(tag::TEXT, &[b'x'; 2_000][..len])]) {
+            last = if len == 2_000 { id } else { last };
+        }
+    }
+    last
+}
+
+/// A full store said in the sheet, the words kept to add once there is room.
+#[test]
+fn a_full_store_says_so_and_keeps_the_line() {
+    let pim = store();
+    let cx = ctx(pim);
+    let big = fill(pim);
+    let mut c = opened(19_723);
+    c.view = View::New;
+    for &ch in b"Lunch at noon" {
+        c.event(Event::Char(char::from(ch)), &cx);
+    }
+    assert!(!c.add_typed(&cx));
+    assert_eq!(
+        (c.line_n, c.refused),
+        (13, (13, &b"Not added: no room, remove some first"[..]))
+    );
+    draw(&mut c, &cx);
+    pim.borrow_mut().as_mut().unwrap().remove(big).unwrap();
+    assert!(c.add_typed(&cx));
+    assert_eq!((c.line_n, c.refused.1), (0, &b""[..]));
 }

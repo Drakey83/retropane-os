@@ -182,6 +182,10 @@ pub const SYS_APP: u32 = 21;
 /// still be written, for a program whose file asks for it (ADR-0043 rule 4).
 /// 0 or an error code.
 pub const SYS_PROGRAM: u32 = 22;
+/// Game Mode's game only (R482): whether its last save is whole on the
+/// card, `r0` 1 or 0, said when that changes. The OS says so to the person
+/// if the game then stops answering; a game that never says it has none.
+pub const SYS_SAVED: u32 = 23;
 /// [`SYS_PROGRAM`]: make the pages.
 pub const PROGRAM_PAGES: u32 = 0;
 /// [`SYS_PROGRAM`]: pages to run.
@@ -190,6 +194,73 @@ pub const PROGRAM_CODE: u32 = 1;
 pub const PROGRAM_CONST: u32 = 2;
 /// [`SYS_PROGRAM`]: pages to run that the program writes too.
 pub const PROGRAM_BOTH: u32 = 3;
+/// [`SYS_PROGRAM`]: from now on a fault of this process's that paging can't
+/// settle runs the code at `r1`, once, on the same thread and its stack
+/// (ADR-0043 rule 6), with `r0` the fault's `pc`, `r1` and `r2` the
+/// program's `r0` and `r1`, `r3` the address it touched. The program's
+/// registers wait in the kernel, which writes nothing into its memory. A
+/// fault before that one is done with ends the program.
+pub const PROGRAM_FAULTS: u32 = 4;
+/// [`SYS_PROGRAM`]: the waiting register `r1` (0-15); its value.
+pub const FAULT_READ: u32 = 5;
+/// [`SYS_PROGRAM`]: the waiting register `r1` made `r2`.
+pub const FAULT_WRITE: u32 = 6;
+/// [`SYS_PROGRAM`]: back to the program with the waiting registers.
+pub const FAULT_RESUME: u32 = 7;
+/// [`SYS_PROGRAM`]: nobody's fault: the program ends by it, as it would
+/// have without [`PROGRAM_FAULTS`].
+pub const FAULT_END: u32 = 8;
+/// [`SYS_PROGRAM`], for a process that asked for its faults only, as the
+/// rest here: a thread at `r1` (`extern "C" fn(u32) -> !`) given `r2`; its
+/// place (1-7), or an error code. At most [`PROGRAM_THREADS`] at once.
+pub const THREAD_START: u32 = 9;
+/// [`SYS_PROGRAM`]: the calling thread ends, unless it is the last.
+pub const THREAD_END: u32 = 10;
+/// [`SYS_PROGRAM`]: the calling thread sleeps until [`THREAD_WAKE`] or `r1`
+/// ticks (at most a second's); 1 if it was woken. A wake that comes first
+/// is kept, one of them.
+pub const THREAD_PARK: u32 = 11;
+/// [`SYS_PROGRAM`]: wakes the thread at place `r1`.
+pub const THREAD_WAKE: u32 = 12;
+/// [`SYS_PROGRAM`]: the thread at place `r1` runs at `r2`, 0 the most urgent
+/// to 7, 3 as it started.
+pub const THREAD_URGENCY: u32 = 13;
+/// [`SYS_PROGRAM`]: words `r1`.. of the list of files this program may
+/// read (`rp_kernel_gamemode::files`) into `r2`, `r3` bytes; how many of
+/// them there were. 0: no list.
+pub const FILE_LIST: u32 = 14;
+/// [`SYS_PROGRAM`], with the file's place on the list in `r0`'s upper 24
+/// bits: its bytes from `r1` (a whole number of [`FILE_BLOCK`]s) into `r2`,
+/// `r3` bytes (a multiple of 4, at most [`FILE_MOST`]), zeros past its end;
+/// how many of them are the file's, or an error code.
+pub const FILE_READ: u32 = 15;
+/// [`FILE_READ`]'s step.
+pub const FILE_BLOCK: u32 = 512;
+/// [`FILE_READ`]'s longest.
+pub const FILE_MOST: u32 = 32 << 10;
+/// [`SYS_PROGRAM`]: the space set aside for what this program saves, from
+/// its block `r1` into `r2`, `r3` bytes (whole blocks, at most
+/// [`FILE_MOST`]); 0, or an error code.
+pub const SPACE_READ: u32 = 16;
+/// [`SYS_PROGRAM`]: as [`SPACE_READ`], the bytes at `r2` into the space.
+pub const SPACE_WRITE: u32 = 17;
+/// [`SYS_PROGRAM`]: the space's units (`rp_kernel_gamemode::space`); 0:
+/// there is none, so nothing can be saved.
+pub const SPACE_UNITS: u32 = 18;
+/// [`SYS_PROGRAM`]: the local time, in seconds since 1970-01-01 00:00; 0: it
+/// isn't known.
+pub const PROGRAM_TIME: u32 = 19;
+/// [`SYS_PROGRAM`]: the blocks of the run set aside for a recording of this
+/// program; 0: none is made.
+pub const TAPE_BLOCKS: u32 = 20;
+/// [`SYS_PROGRAM`]: as [`SPACE_WRITE`], into that run. Nothing reads it back:
+/// what the card held there before isn't the program's.
+pub const TAPE_WRITE: u32 = 21;
+/// Threads an old program may have, its first included (ADR-0043).
+pub const PROGRAM_THREADS: u32 = 8;
+/// The stack of an old program's threads past its first.
+pub const SMALL_STACK: u32 = 512 << 10;
+const _: () = assert!((PROGRAM_THREADS - 1) * SMALL_STACK <= STACK_SPAN);
 /// Where a Windows Mobile program is linked and loaded
 /// (`rp_kernel_mm::layout::PROCESS_IMAGE_BASE`; the kernel checks they
 /// agree).
@@ -321,6 +392,165 @@ pub fn program(op: u32, va: u32, len: u32) -> bool {
     arch::syscall(SYS_PROGRAM, op, va, len, 0) == 0
 }
 
+/// [`PROGRAM_FAULTS`]: whether `handler` has this process's faults now.
+#[must_use]
+pub fn faults_to(handler: extern "C" fn(u32, u32, u32, u32) -> !) -> bool {
+    program(PROGRAM_FAULTS, handler as *const () as usize as u32, 0)
+}
+
+/// [`THREAD_START`]: the new thread's place.
+#[must_use]
+pub fn thread_start(entry: extern "C" fn(u32) -> !, arg: u32) -> Option<u32> {
+    let at = entry as *const () as usize as u32;
+    let place = arch::syscall(SYS_PROGRAM, THREAD_START, at, arg, 0);
+    (place < PROGRAM_THREADS).then_some(place)
+}
+
+/// [`THREAD_END`]: comes back only for the last thread.
+pub fn thread_end() {
+    arch::syscall(SYS_PROGRAM, THREAD_END, 0, 0, 0);
+}
+
+/// [`THREAD_PARK`]: whether it was woken.
+pub fn thread_park(ticks: u32) -> bool {
+    arch::syscall(SYS_PROGRAM, THREAD_PARK, ticks, 0, 0) == 1
+}
+
+/// [`THREAD_WAKE`].
+pub fn thread_wake(place: u32) {
+    arch::syscall(SYS_PROGRAM, THREAD_WAKE, place, 0, 0);
+}
+
+/// [`THREAD_URGENCY`].
+#[must_use]
+pub fn thread_urgency(place: u32, urgency: u32) -> bool {
+    program(THREAD_URGENCY, place, urgency)
+}
+
+/// [`FILE_LIST`]: the list's words from `at` into `out`; how many.
+pub fn files_list(at: u32, out: &mut [u32]) -> usize {
+    let to = out.as_mut_ptr() as usize as u32;
+    let n = arch::syscall(SYS_PROGRAM, FILE_LIST, at, to, 4 * out.len() as u32);
+    // (an error code is past any length)
+    (n as usize / 4).min(if n & ERR == ERR { 0 } else { out.len() })
+}
+
+/// [`FILE_READ`]: file `k`'s bytes from `at` to `to`, `len` of them; how many
+/// are its.
+///
+/// # Safety
+/// The kernel writes `len` bytes at `to` (it checks only that the process
+/// may write there): memory no Rust object of the caller's is in, or one it
+/// has for itself, of plain numbers.
+pub unsafe fn file_read(k: u32, at: u32, to: u32, len: u32) -> Option<u32> {
+    let op = k << 8 | FILE_READ;
+    let n = arch::syscall(SYS_PROGRAM, op, at, to, len);
+    (n <= len).then_some(n)
+}
+
+/// [`PROGRAM_TIME`].
+#[must_use]
+pub fn local_time() -> u32 {
+    let s = arch::syscall(SYS_PROGRAM, PROGRAM_TIME, 0, 0, 0);
+    if is_err(s) { 0 } else { s }
+}
+
+/// [`SPACE_UNITS`].
+#[must_use]
+pub fn space_units() -> u32 {
+    let n = arch::syscall(SYS_PROGRAM, SPACE_UNITS, 0, 0, 0);
+    if is_err(n) { 0 } else { n }
+}
+
+/// [`SPACE_READ`]: whether it was done.
+///
+/// # Safety
+/// As [`file_read`].
+#[must_use]
+pub unsafe fn space_read(block: u32, to: u32, len: u32) -> bool {
+    arch::syscall(SYS_PROGRAM, SPACE_READ, block, to, len) == 0
+}
+
+/// [`SPACE_WRITE`]: whether it was done. (Safe: the kernel reads only what
+/// this process may.)
+#[must_use]
+pub fn space_write(block: u32, from: u32, len: u32) -> bool {
+    arch::syscall(SYS_PROGRAM, SPACE_WRITE, block, from, len) == 0
+}
+
+/// [`TAPE_BLOCKS`].
+#[must_use]
+pub fn tape_blocks() -> u32 {
+    let n = arch::syscall(SYS_PROGRAM, TAPE_BLOCKS, 0, 0, 0);
+    if is_err(n) { 0 } else { n }
+}
+
+/// [`TAPE_WRITE`]: `words` (whole blocks, at most [`FILE_MOST`] bytes) from
+/// block `at` on; whether it was done.
+#[must_use]
+pub fn tape_write(at: u32, words: &[u32]) -> bool {
+    let from = words.as_ptr() as usize as u32;
+    arch::syscall(SYS_PROGRAM, TAPE_WRITE, at, from, 4 * words.len() as u32) == 0
+}
+
+/// The top of the stack of an old program's thread at `place`: the first
+/// has [`STACK_SPAN`], the others [`SMALL_STACK`] each below it.
+#[must_use]
+pub const fn program_stack_top(place: u32) -> u32 {
+    match place {
+        0 => STACKS_TOP,
+        k => STACKS_TOP - STACK_SPAN - (k - 1) * SMALL_STACK,
+    }
+}
+
+/// Whether `va` is in the last page of one of an old program's stacks,
+/// which stays unmapped.
+#[must_use]
+pub const fn program_stack_guard(va: u32) -> bool {
+    const FIRST: u32 = STACKS_TOP - STACK_SPAN;
+    if va >= FIRST {
+        va < FIRST + 4096
+    } else {
+        va >= program_stack_top(PROGRAM_THREADS) && va % SMALL_STACK < 4096
+    }
+}
+const _: () = assert!(program_stack_top(1).is_multiple_of(SMALL_STACK));
+
+/// The place of the old program's thread whose stack holds `sp`.
+#[must_use]
+pub const fn program_place(sp: u32) -> u32 {
+    let below = STACKS_TOP.wrapping_sub(sp).wrapping_sub(1);
+    if below < STACK_SPAN {
+        0
+    } else {
+        1 + (below - STACK_SPAN) / SMALL_STACK
+    }
+}
+
+/// [`FAULT_READ`] on the fault this thread is serving.
+#[must_use]
+pub fn fault_register(k: u32) -> u32 {
+    arch::syscall(SYS_PROGRAM, FAULT_READ, k, 0, 0)
+}
+
+/// [`FAULT_WRITE`].
+#[must_use]
+pub fn fault_set(k: u32, v: u32) -> bool {
+    program(FAULT_WRITE, k, v)
+}
+
+/// [`FAULT_RESUME`].
+pub fn fault_resume() -> ! {
+    arch::syscall(SYS_PROGRAM, FAULT_RESUME, 0, 0, 0);
+    exit(ERR | 8) // no fault was waiting
+}
+
+/// [`FAULT_END`].
+pub fn fault_end() -> ! {
+    arch::syscall(SYS_PROGRAM, FAULT_END, 0, 0, 0);
+    exit(ERR | 8) // no fault was waiting
+}
+
 /// Answers the call this activation serves; never comes back.
 pub fn ret(v: u32) -> ! {
     arch::syscall(SYS_RETURN, v, 0, 0, 0);
@@ -346,6 +576,11 @@ pub fn report(a: u32, b: u32, c: u32, d: u32) -> ! {
 #[must_use]
 pub fn cache(op: u32, addr: u32, len: u32) -> u32 {
     arch::syscall(SYS_CACHE, op, addr, len, 0)
+}
+
+/// Whether this game's last save is whole on the card ([`SYS_SAVED`]).
+pub fn saved(whole: bool) {
+    arch::syscall(SYS_SAVED, u32::from(whole), 0, 0, 0);
 }
 
 /// Starts DMA channel `channel` on `chain` ([`SYS_DMA`]): the descriptors

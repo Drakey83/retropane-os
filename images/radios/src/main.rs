@@ -32,6 +32,18 @@
 //!
 //! Then both radios as they were found.
 //!
+//! Built with `RP_RADIOS_IDLE` (R1151, docs/drivers/wifi.toml) it measures
+//! only what a joined, idle Wi-Fi draws from the battery: the chip off; awake
+//! with every network's beacons read, as kit 20 ran for hours; awake with them
+//! shut out; waking for every beacon, both ways (shut out is Dell's); for every
+//! 5th and 10th; every beacon again and off again.
+//! (`RP_RADIOS_RX`, instead: only what the PC sends it, counted.)
+//! (`RP_RADIOS_NETWORK=<name>`: that network alone, open ones too; without
+//! it the strongest saved one, which beside a guest network from the same
+//! box could be either.)
+//! It waits for the dock's power cable to be out (`RP_RADIOS_IDLE=emu`
+//! doesn't: the emulator has no battery to read).
+//!
 //! Rule 0: Dell tested its radios with a person and a second device; Linux's
 //! `hcitool`/`iperf` need a peer. Ours takes the access point and each
 //! radio's own test modes, so a night alone answers it.
@@ -61,7 +73,7 @@ mod image {
     use rp_hal_x51v::{MBX_VRAM_SIZE, cardsink, devices};
     use rp_net::arp::{self, Arp};
     use rp_net::ip;
-    use rp_wifi::radio::{self, Air, Counts, Event, Out, Radio};
+    use rp_wifi::radio::{self, Air, Beacons, Counts, Event, Out, Radio};
     use rp_wifi::session::{Down, Session};
     use rp_wifi_x51v as board;
     use rp_wlan::ccmp::snap;
@@ -87,6 +99,22 @@ mod image {
     const ANSWER_MS: u64 = 1_000;
     /// A nap's longest: the ring read well inside R3's 100 ms.
     const NAP_US: u32 = 20_000;
+    /// `RP_RADIOS_IDLE` at build time: the idle draw's run alone.
+    const IDLE: bool = option_env!("RP_RADIOS_IDLE").is_some();
+    /// Its emulator build: no cable to wait for.
+    const IDLE_EMU: bool = matches!(option_env!("RP_RADIOS_IDLE"), Some(v) if v.len() == 3);
+    /// `RP_RADIOS_RX` at build time: only what the PC sends, counted.
+    const RX: bool = option_env!("RP_RADIOS_RX").is_some();
+    /// `RP_RADIOS_NETWORK` at build time: the only network to join.
+    const NETWORK: Option<&str> = option_env!("RP_RADIOS_NETWORK");
+    /// Where the PC sends, a round's length, and the wait for its first.
+    const RX_PORT: u16 = 47_151;
+    const RX_US: u64 = 5_000_000;
+    const RX_WAIT_US: u64 = 120_000_000;
+    /// Readings a state, half a second of idle before each.
+    const DRAWS: u32 = 10;
+    /// Tries for the cable, a tenth of a second each: ten minutes.
+    const CABLE_TRIES: u32 = 6_000;
     /// Past this the rest is left out and the radios put back.
     const RUN_MS: u64 = 6 * 60 * 1000;
     /// The ring left unread this long restarts the firmware (acx100.md:
@@ -223,6 +251,8 @@ mod image {
         /// The longest the ring went unread, and the time asleep (us).
         gap_us: u64,
         slept_us: u64,
+        /// The beacons shut out while joined, as the OS has them (R1151).
+        shut: bool,
     }
 
     impl<B: RegisterBus> Wifi<B> {
@@ -260,6 +290,12 @@ mod image {
                 self.gap_us = self.gap_us.max(at - last);
                 last = at;
                 let now = at / 1000;
+                let see = match (self.shut && s.up(), s.beacon_due(now)) {
+                    (false, _) => Beacons::All,
+                    (true, true) => Beacons::Ours,
+                    (true, false) => Beacons::None,
+                };
+                let _ = self.r.beacons(see);
                 let (mut met, mut joined, mut lease) = (false, None, None);
                 radio::serve(
                     &mut self.r,
@@ -574,7 +610,12 @@ mod image {
         );
         let _ = writeln!(
             con,
-            "RetroPane radios (unattended)\nWi-Fi and Bluetooth, about 6 minutes; back to the loader by itself"
+            "{}",
+            if IDLE {
+                "RetroPane Wi-Fi draw\nabout 2 minutes; back to the loader by itself"
+            } else {
+                "RetroPane radios (unattended)\nWi-Fi and Bluetooth, about 6 minutes; back to the loader by itself"
+            }
         );
         CLOCK.with(|c| c.0 = rt::ticks());
         let mut out = Log { con: &mut con };
@@ -592,6 +633,197 @@ mod image {
     }
 
     type BoardGpio = Gpio<rp_hal_pxa27x::Mmio>;
+    /// The battery meter over the board's GPIO and CPLD (`rp_drv_battmeter`).
+    type Meter = rp_drv_battmeter::Meter<
+        rp_hal_pxa27x::Mmio,
+        rp_hal_pxa27x::Mmio,
+        rp_hal_pxa27x::Mmio,
+        rp_drv_cpld::handover::Table<'static>,
+    >;
+
+    /// The board's GPIO and CPLD: alone, or held by the battery meter for
+    /// the idle draw's run.
+    enum Board {
+        Plain(BoardGpio, rp_bt_x51v::BoardCpld),
+        Metered(Meter),
+    }
+
+    impl Board {
+        /// Both, lent.
+        fn parts(&mut self) -> (&mut BoardGpio, &mut rp_bt_x51v::BoardCpld) {
+            match self {
+                Self::Plain(g, c) => (g, c),
+                Self::Metered(m) => m.board(),
+            }
+        }
+
+        fn meter(&mut self) -> Option<&mut Meter> {
+            match self {
+                Self::Plain(..) => None,
+                Self::Metered(m) => Some(m),
+            }
+        }
+    }
+
+    /// Waits as the meter asks, the loader told we live.
+    fn settle(us: u32) {
+        rt::delay_us(us);
+        rt::check_in();
+    }
+
+    /// One state's draw: [`DRAWS`] readings, `idle` (half a second of it)
+    /// before each; logged as mean, least and most mA.
+    fn draw_line(out: &mut Log<'_, '_>, m: &mut Meter, what: &str, idle: &mut dyn FnMut()) {
+        let was = m.begin();
+        idle();
+        let (mut sum, mut lo, mut hi) = (0, u32::MAX, 0);
+        for _ in 0..DRAWS {
+            idle();
+            let (ma, _) = m.sample();
+            sum += ma;
+            lo = lo.min(ma);
+            hi = hi.max(ma);
+        }
+        m.end(was);
+        let _ = writeln!(
+            out,
+            "  draw, {what}: {} mA ({lo} to {hi} over {DRAWS} readings), {} mV",
+            sum / DRAWS,
+            m.battery_mv(&mut settle)
+        );
+    }
+
+    /// Half a second of the processor asleep as [`Wifi::serve`] sleeps it,
+    /// no radio.
+    fn quiet() {
+        let end = now_ms() + 500;
+        while now_ms() < end {
+            let at = rt::ticks().wrapping_add(NAP_US / 4 * 13);
+            rt::sleep_until(at, || false);
+            rt::check_in();
+        }
+    }
+
+    /// Three rounds of what the PC sends (R1151, tools/wmbench/udp-send.py),
+    /// each 5 s from its first arrival, counted as `rp-wmudp` counts them
+    /// under Windows Mobile. (The session answers the PC's ARP.)
+    #[inline(never)]
+    fn receive<B: RegisterBus>(out: &mut Log<'_, '_>, w: &mut Wifi<B>) {
+        out.step(4, "receiving from the PC");
+        if !w.join_well(out, None) {
+            let _ = writeln!(out, "  no join: nothing measured");
+            return;
+        }
+        let [a, b, c, d] = w.addr;
+        // (the screen's only: an address of the network stays out of the
+        // log)
+        let _ = writeln!(
+            out.con,
+            "The PC now runs\n  python tools/wmbench/udp-send.py {a}.{b}.{c}.{d}"
+        );
+        for round in 1..=3 {
+            let (mut got, mut bytes, mut first, mut last) = (0u32, 0u64, 0u32, 0u32);
+            let (mut t0, mut now) = (None::<u64>, clock_us());
+            let asked = now;
+            loop {
+                w.serve(
+                    100,
+                    &mut |o| {
+                        if let Out::Payload(snap::IPV4, p) = o
+                            && let Ok(p) = ip::parse(p)
+                            && let Ok((_, RX_PORT, data)) = ip::parse_udp(&p)
+                            && let Some(n) = data.first_chunk::<4>()
+                        {
+                            now = clock_us();
+                            last = u32::from_le_bytes(*n);
+                            if t0.is_none() {
+                                (t0, first) = (Some(now), last);
+                            } else {
+                                got += 1;
+                                bytes += data.len() as u64;
+                            }
+                        }
+                        t0.is_some_and(|t| now - t >= RX_US)
+                    },
+                    &mut || {},
+                );
+                let idle = clock_us() - now;
+                match t0 {
+                    Some(t) if now - t >= RX_US || idle > 1_000_000 => break,
+                    None if clock_us() - asked > RX_WAIT_US => break,
+                    _ => {}
+                }
+            }
+            let Some(t) = t0.filter(|_| got > 0) else {
+                let _ = writeln!(out, "  receive: nothing came from the PC");
+                return;
+            };
+            let ms = ((now - t) / 1000).max(1);
+            let _ = writeln!(
+                out,
+                "  receive {round}: {got} datagrams, {} lost, in {ms} ms: {} kbit/s",
+                last.wrapping_sub(first).wrapping_sub(got),
+                bytes * 8 / ms
+            );
+            // the rest of this burst let go: the next starts after a silence
+            let mut heard = true;
+            while heard {
+                heard = w.serve(
+                    1_000,
+                    &mut |o| matches!(o, Out::Payload(snap::IPV4, _)),
+                    &mut || {},
+                );
+            }
+        }
+    }
+
+    /// The idle draw's states with the network joined (R1151).
+    #[inline(never)]
+    fn idle_draw<B: RegisterBus>(out: &mut Log<'_, '_>, m: &mut Meter, w: &mut Wifi<B>) {
+        out.step(4, "the draw, joined and idle");
+        if !w.join_well(out, None) {
+            let _ = writeln!(out, "  no join: nothing measured");
+            return;
+        }
+        for (what, on, every, shut) in [
+            ("awake, all beacons read, as kit 20", false, 0, false),
+            ("awake", false, 0, true),
+            ("every beacon, all read", true, 0, false),
+            ("every beacon, as Dell's", true, 0, true),
+            ("every 5th beacon", true, 5, true),
+            ("every 10th beacon", true, 10, true),
+            ("every beacon again", true, 0, true),
+        ] {
+            w.shut = shut;
+            if !w.s.as_ref().is_some_and(Session::up) {
+                let _ = writeln!(out, "  the network gone before \"{what}\"");
+                return;
+            }
+            let e = w.r.power_save_every(w.aid, on, every);
+            if let Some(s) = w.s.as_mut()
+                && let Some(n) = s.doze_frame(on, &mut w.bufs.out)
+            {
+                let _ = w.r.send(&w.bufs.out[..n]);
+            }
+            (w.slept_us, w.gap_us) = (0, 0);
+            let (t, c, heals) = (clock_us(), w.counts.taken, w.heals);
+            draw_line(out, m, what, &mut || {
+                w.serve(500, &mut |_| false, &mut || {});
+            });
+            let us = (clock_us() - t).max(1);
+            let _ = writeln!(
+                out,
+                "    set {e:?}, asleep {}% of {} ms, {} frames taken, {} restarts",
+                w.slept_us * 100 / us,
+                us / 1000,
+                w.counts.taken - c,
+                w.heals - heals
+            );
+            // the link still ours, and what the doze costs an answer
+            w.pings(out, what, 10);
+        }
+        let _ = w.r.power_save(w.aid, false);
+    }
 
     /// The board's parts, and how each radio was found.
     #[inline(never)]
@@ -606,7 +838,7 @@ mod image {
             return;
         };
         let mut gpio = Gpio::new(gpio_bus);
-        let (mut cpld, _) = Cpld::adopt(bus, table);
+        let (cpld, _) = Cpld::adopt(bus, table);
         let wifi_was = board::running(|r| cpld.shadow(r), gpio.read(board::WIFI_RESET));
         let bt_was = rp_bt_x51v::powered(&cpld);
         let _ = writeln!(
@@ -615,18 +847,52 @@ mod image {
             if wifi_was { "on" } else { "off" },
             if bt_was { "on" } else { "off" }
         );
-        work(out, &mut gpio, &mut cpld, scratch);
+        let ssp = if IDLE { rt::take_ssp1() } else { None };
+        // a current says nothing without the light it was read at
+        if IDLE && let Some(pwm) = rt::take_pwm0() {
+            let mut light = rp_drv_pxa_pwm::Backlight::new(pwm);
+            let (level, (on, of)) = (light.level(), light.duty());
+            let _ = writeln!(out, "  the light as found: {level}% ({on} of {of} counts)");
+        }
+        let mut board = match ssp {
+            Some(ssp) => Board::Metered(Meter::new(gpio, cpld, ssp)),
+            None => Board::Plain(gpio, cpld),
+        };
+        if IDLE && !IDLE_EMU {
+            let _ = writeln!(
+                out.con,
+                "\n>>> UNPLUG THE DOCK'S POWER CABLE NOW <<<\n>>> leave the USB cable in <<<"
+            );
+            let out_now = board
+                .meter()
+                .is_some_and(|m| m.wait_cable(false, CABLE_TRIES, &mut settle));
+            if !out_now {
+                let _ = writeln!(out, "  the power cable stayed in: nothing measured");
+                return;
+            }
+            let _ = writeln!(out.con, "On battery. Leave the Axim alone for 2 minutes.");
+        }
+        work(out, &mut board, scratch);
+        let (gpio, cpld) = board.parts();
+        if IDLE {
+            board::power_down(gpio, cpld);
+            if let Some(m) = board.meter() {
+                draw_line(out, m, "Wi-Fi off again", &mut quiet);
+            }
+            let _ = writeln!(out, "  Wi-Fi left off");
+            return;
+        }
         // as found: a radio that was off is off again
         if bt_was {
             let _ = writeln!(out, "  Bluetooth left on, as found");
-        } else if rp_bt_x51v::powered(&cpld) {
-            rp_bt_x51v::power_down(&mut gpio, &mut cpld);
+        } else if rp_bt_x51v::powered(cpld) {
+            rp_bt_x51v::power_down(gpio, cpld);
             let _ = writeln!(out, "  Bluetooth off again, as found");
         }
         if wifi_was {
             let _ = writeln!(out, "  Wi-Fi left on, as found, its line quiet");
         } else {
-            board::power_down(&mut gpio, &mut cpld);
+            board::power_down(gpio, cpld);
             let _ = writeln!(out, "  Wi-Fi off again, as found");
         }
     }
@@ -641,6 +907,14 @@ mod image {
     impl Known {
         fn any(&self) -> bool {
             self.store.is_some() || self.text.is_some()
+        }
+
+        /// Whether `b` is a network this run joins.
+        fn joins(&self, file: &[u8], b: &Bss) -> bool {
+            NETWORK.is_none_or(|n| n.as_bytes() == b.name())
+                && (self.pass(file, b.name()).is_some()
+                    || NETWORK.is_some()
+                        && matches!(b.protection, rp_drv_acx100::frame::Protection::Open))
         }
 
         /// `name`'s passphrase, if it is kept (empty: open).
@@ -658,12 +932,7 @@ mod image {
     }
 
     #[inline(never)]
-    fn work(
-        out: &mut Log<'_, '_>,
-        gpio: &mut BoardGpio,
-        cpld: &mut rp_bt_x51v::BoardCpld,
-        scratch: &'static mut [u8],
-    ) {
+    fn work(out: &mut Log<'_, '_>, parts: &mut Board, scratch: &'static mut [u8]) {
         let (mac_room, rest) = scratch.split_at_mut(FILE_ROOM);
         let (rad_room, rest) = rest.split_at_mut(RADIO_ROOM);
         let (script, rest) = rest.split_at_mut(SCRIPT_ROOM);
@@ -731,8 +1000,13 @@ mod image {
         }
 
         out.step(3, "Wi-Fi up, three scans");
-        let t = clock_us();
+        let (gpio, cpld) = parts.parts();
         board::power_down(gpio, cpld);
+        if let Some(m) = parts.meter() {
+            draw_line(out, m, "Wi-Fi off", &mut quiet);
+        }
+        let (gpio, cpld) = parts.parts();
+        let t = clock_us();
         if !board::power_up(gpio, cpld) {
             let _ = writeln!(out, "  the chip didn't power up");
             return;
@@ -798,6 +1072,9 @@ mod image {
         let Some(bss) = found else {
             let _ = writeln!(out, "  no saved network heard: the joins left out");
             r.chip().interrupts_out(0);
+            if IDLE {
+                return;
+            }
             bluetooth(
                 out,
                 gpio,
@@ -828,15 +1105,25 @@ mod image {
             heal_us: 0,
             gap_us: 0,
             slept_us: 0,
+            shut: false,
         };
-        wifi_steps(out, &mut w);
-        bluetooth(
-            out,
-            gpio,
-            cpld,
-            (&script[..script_n], bt_room),
-            Some(&mut w),
-        );
+        if IDLE {
+            if let Some(m) = parts.meter() {
+                idle_draw(out, m, &mut w);
+            }
+        } else if RX {
+            receive(out, &mut w);
+        } else {
+            wifi_steps(out, &mut w);
+            let (gpio, cpld) = parts.parts();
+            bluetooth(
+                out,
+                gpio,
+                cpld,
+                (&script[..script_n], bt_room),
+                Some(&mut w),
+            );
+        }
         w.leave();
         w.pass.wipe();
         let _ = writeln!(
@@ -868,7 +1155,7 @@ mod image {
                 let before = beacons;
                 let e = r.listen(channel, DWELL_US, clock_us, rx, &mut |b, level| {
                     beacons += 1;
-                    if b.b_joins && known.pass(netf, b.name()).is_some() {
+                    if b.b_joins && known.joins(netf, b) {
                         ours = Some(ours.map_or(level, |o| o.max(level)));
                         if best.as_ref().is_none_or(|(_, l)| level > *l) {
                             best = Some((*b, level));

@@ -1003,9 +1003,18 @@ enum
 };
 
 /* CL_CreateCmd, the move made: taped, or replaced by the tape's */
+#ifdef RP_NO_BOT // the game as shipped (in_rp.c)
+static void RP_GhostMove( usercmd_t *cmd ) { }
+#else
+void RP_GhostMove( usercmd_t *cmd ); // bot_rp.c: the runner's own move (K13)
+#endif
+
 void RP_TapeMove( usercmd_t *cmd )
 {
 	usercmd_t *l = &tape.last;
+
+	if( tape.mode != 2 )
+		RP_GhostMove( cmd );
 
 	/* from a segment's save asked to its first frame (the save, the load, the
 	   reconnect): an empty move, recording and replay alike, so what the

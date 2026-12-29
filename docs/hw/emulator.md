@@ -211,3 +211,17 @@ each was proven on the X51v, not by the emulator.
   the counter was last set. `PWRMODE` 2 is taken for deep idle: any
   interrupt ends it, `PWER` isn't looked at, the 3.25 MHz timer runs on and
   `PSSR` shows nothing. So a wake from standby is never shown there.
+- **Modelled on the fork's branch `r740-switches`, not in a release yet
+  (2026-12-25, R740).** Checks that need them print NOT RUN on the pinned
+  emulator; `RETROPANE_QEMU_ANY` with that build runs them:
+  - the power button, hold switch, battery latch, headset button and SD
+    slot switches (`emu-today-switches`);
+  - sleep (`PWRMODE` 3): the peripherals' registers lost, memory kept, a
+    wake by what `PWER` allows, `RCSR` and `PSSR` as after sleep, and a jump
+    to `0xA8200000` as Dell's bootloader is read to make. **What the real
+    bootloader does between is not modelled**; and the clock's alarm fixes
+    above (`RTSR` clearing, the overflow);
+  - the built-in flash, reading only (`x51v-docg3.c`): any command that
+    isn't a read's kills it until the machine starts again. Its pages are
+    made up; its order and registers are from Dell's code, so it shows our
+    driver agrees with that reading, not that the reading is right.

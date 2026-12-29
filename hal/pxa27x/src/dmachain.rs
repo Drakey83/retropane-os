@@ -282,13 +282,17 @@ impl Stream {
     }
 
     fn slot_addr(&self, slots: u32, i: u32) -> u32 {
-        self.base + SLOT * (i % slots)
+        self.base + SLOT * i.checked_rem(slots).unwrap_or(0)
     }
 
     /// Writes descriptors into slots the controller is done with. `clean`
     /// is told each slot written, in order, and must make it visible to the
     /// controller before returning (the new descriptor before the link to
-    /// it).
+    /// it). Nothing in it or in [`Self::poll`] can panic: every wait on a
+    /// card ends here, at the bottom of its caller's stack, and a crash
+    /// report under a check that never fails was the deepest path of two
+    /// images (`cargo xtask stacks`). A ring that isn't one leaves the
+    /// chain as it stands, and the next poll says it failed.
     fn top_up(&mut self, ring: &mut [[u32; 4]], clean: &mut dyn FnMut(usize)) {
         let slots = ring.len() as u32;
         let end = self.count.min(self.loaded + slots);
@@ -299,13 +303,18 @@ impl Stream {
         // descriptor: the ARMv5TE has no divide instruction, so each `%` is
         // a library call (the emulator's SD benches lost 4-20% to them,
         // 2026-10-15).
-        let mut slot = (self.written % slots) as usize;
+        let mut slot = self.written.checked_rem(slots).unwrap_or(0) as usize;
         while self.written < end {
-            ring[slot] = self.shape.descriptor(self.written);
+            let Some(d) = ring.get_mut(slot) else {
+                return;
+            };
+            *d = self.shape.descriptor(self.written);
             clean(slot);
             if self.written > 0 {
                 let prev = if slot == 0 { ring.len() - 1 } else { slot - 1 };
-                ring[prev][0] = self.base + SLOT * slot as u32;
+                if let Some(d) = ring.get_mut(prev) {
+                    d[0] = self.base + SLOT * slot as u32;
+                }
                 clean(prev);
             }
             self.written += 1;
@@ -338,7 +347,7 @@ impl Stream {
             // finished) is the one the moved bytes are in, so at least the
             // ones before it, and it, were loaded.
             let moved = self.shape.moved(seen.dsadr, seen.dtadr);
-            let at_least = (moved / chunk).min(self.count);
+            let at_least = moved.checked_div(chunk).unwrap_or(0).min(self.count);
             self.loaded = self.loaded.max(at_least);
         }
         if self.loaded > self.written {
@@ -356,7 +365,7 @@ impl Stream {
         if seen.ddadr & STOP == 0 || !moved.is_multiple_of(chunk) {
             return Next::Failed;
         }
-        let next = moved / chunk;
+        let next = moved.checked_div(chunk).unwrap_or(0);
         self.loaded = next;
         self.top_up(ring, clean);
         if next < self.written {

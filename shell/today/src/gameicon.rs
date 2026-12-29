@@ -315,6 +315,163 @@ pub fn icon(file: &[u8], work: &mut [u8], out: &mut [u8], side: usize) -> bool {
     true
 }
 
+/// The room [`program`] reads a program's picture into: 64 px at 32 bits,
+/// with its mask.
+pub const PROGRAM_ROOM: usize = 40 + 64 * 64 * 4 + 64 * 8;
+
+/// A program's bytes from a place in its file; false past its end.
+type Read<'r> = &'r mut dyn FnMut(u32, &mut [u8]) -> bool;
+
+/// The entry of the resource directory at `dir` numbered `id` (0: its
+/// first): where it leads, from the resources' own start.
+#[optimize(size)]
+fn res_entry(read: Read<'_>, dir: u32, id: u32) -> Option<u32> {
+    let mut h = [0u8; 16];
+    if !read(dir, &mut h) {
+        return None;
+    }
+    let n = (u16_at(&h, 12)? + u16_at(&h, 14)?).min(256);
+    (0..n).find_map(|k| {
+        let mut e = [0u8; 8];
+        let there = read(dir.checked_add(16 + 8 * k)?, &mut e);
+        (there && (id == 0 || u32_at(&e, 0)? == id)).then(|| u32_at(&e, 4))?
+    })
+}
+
+/// A program's resources: their start in the file, and what an address of
+/// theirs is less in the file.
+struct Resources {
+    at: u32,
+    less: u32,
+}
+
+impl Resources {
+    #[optimize(size)]
+    fn of(read: Read<'_>) -> Option<Self> {
+        let mut b = [0u8; 144];
+        if !read(0, &mut b[..64]) || b[..2] != *b"MZ" {
+            return None;
+        }
+        let pe = u32_at(&b, 0x3C)?;
+        // (a 32-bit program, its third directory the resources)
+        if !read(pe, &mut b) || b[..4] != *b"PE\0\0" || u16_at(&b, 24)? != 0x10B {
+            return None;
+        }
+        let (n, table) = (u16_at(&b, 6)?.min(32), 24 + u16_at(&b, 20)?);
+        let root = u32_at(&b, 24 + 96 + 16).filter(|&r| r != 0)?;
+        (0..n).find_map(|k| {
+            let mut s = [0u8; 40];
+            let there = read(pe.checked_add(table + 40 * k)?, &mut s);
+            let (len, rva, raw) = (u32_at(&s, 16)?, u32_at(&s, 12)?, u32_at(&s, 20)?);
+            let inside = there && root >= rva && root - rva < len;
+            inside.then(|| {
+                Some(Self {
+                    at: (root - rva).checked_add(raw)?,
+                    less: rva.checked_sub(raw)?,
+                })
+            })?
+        })
+    }
+
+    /// Resource `id` (0: the first) of `kind`: its place and length.
+    #[optimize(size)]
+    fn find(&self, read: Read<'_>, kind: u32, id: u32) -> Option<(u32, usize)> {
+        let mut dir = self.at;
+        // its kind, its number, then its first language
+        for id in [kind, id, 0] {
+            let to = res_entry(read, dir, id)? & 0x7FFF_FFFF;
+            dir = self.at.checked_add(to)?;
+        }
+        let mut e = [0u8; 8];
+        if !read(dir, &mut e) {
+            return None;
+        }
+        Some((
+            u32_at(&e, 0)?.checked_sub(self.less)?,
+            u32_at(&e, 4)? as usize,
+        ))
+    }
+}
+
+/// A program's own icon (R682: a Windows Mobile game the user adds is
+/// shown as itself) made `side` px into `out`, `read` giving its file's
+/// bytes: its first icon's smallest picture of `side` or more, else its
+/// largest. `room` is [`PROGRAM_ROOM`] bytes, `work` as [`icon`]'s.
+///
+/// Windows loaded the whole module to ask for its icon; a game's program
+/// is up to several MB, and this reads some 2 KB of it and the picture.
+#[optimize(size)]
+pub fn program(
+    read: Read<'_>,
+    room: &mut [u8],
+    work: &mut [u8],
+    out: &mut [u8],
+    side: usize,
+) -> bool {
+    if out.len() < side * side * 4 {
+        return false;
+    }
+    let Some((w, bits)) = program_picture(read, room, work, side) else {
+        return false;
+    };
+    if ico_read(room, (w, bits, 0), work).is_none() {
+        return false;
+    }
+    key_black(work, w);
+    fit(work, w, out, side);
+    true
+}
+
+/// ... its picture's bytes in `room`: its side and bits a pixel.
+#[optimize(size)]
+fn program_picture(
+    read: Read<'_>,
+    room: &mut [u8],
+    work: &[u8],
+    side: usize,
+) -> Option<(usize, u32)> {
+    const ICON: u32 = 3;
+    const GROUP: u32 = 14;
+    let res = Resources::of(read)?;
+    let (at, len) = res.find(read, GROUP, 0)?;
+    let mut group = [0u8; 6 + 14 * 16];
+    let len = len.min(group.len());
+    if !read(at, &mut group[..len]) {
+        return None;
+    }
+    let mut best: Option<(usize, u32, u32, usize)> = None;
+    for k in 0..(u16_at(&group, 4)? as usize).min(16) {
+        let Some(id) = u16_at(&group[..len], 6 + 14 * k + 12) else {
+            break;
+        };
+        let Some((at, len)) = res.find(read, ICON, id) else {
+            continue;
+        };
+        let mut h = [0u8; 40];
+        if !read(at, &mut h) {
+            continue;
+        }
+        let (w, bits) = (u32_at(&h, 4)? as usize, u16_at(&h, 14)?);
+        let fits = w > 0
+            && w <= MAX_SIDE
+            && w * w * 4 <= work.len()
+            && u32_at(&h, 8)? as usize == 2 * w
+            && u32_at(&h, 16)? == 0
+            && matches!(bits, 1 | 4 | 8 | 24 | 32)
+            && len <= room.len();
+        // (big enough first, then the smaller of those; then its colors)
+        let rank = |w: usize| if w >= side { 2 * MAX_SIDE - w } else { w };
+        let big = |w: usize| (w >= side, rank(w));
+        if fits && best.is_none_or(|(bw, bb, ..)| (big(w), bits) > (big(bw), bb)) {
+            best = Some((w, bits, at, len));
+        }
+    }
+    let (w, bits, at, len) = best?;
+    // (nothing of another program's picture behind a short one)
+    room.fill(0);
+    read(at, &mut room[..len]).then_some((w, bits))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -406,7 +563,7 @@ mod tests {
     #[test]
     fn enlarged_and_shrunk_the_ring_keeps_its_colour_and_a_sharp_edge() {
         let f = ring_ico(32);
-        for side in [48usize, 32, 24] {
+        for side in [64usize, 48, 32, 24] {
             let mut work = vec![0u8; 16 * 1024];
             let mut out = vec![0u8; side * side * 4];
             assert!(icon(&f, &mut work, &mut out, side));
@@ -494,6 +651,73 @@ mod tests {
         let mut small = vec![0u8; 20 * 20 * 4];
         assert_eq!(decode(&f, &mut small), Some(16));
     }
+
+    /// A program of ours with one icon in its resources, laid out as a
+    /// linker does: its icon is read; cut short anywhere, none is, and
+    /// nothing panics.
+    #[test]
+    fn a_program_s_own_icon_is_read_from_its_resources() {
+        let ico = ring_ico(32);
+        let (w, bits, off) = ico_pick(&ico, 64).unwrap();
+        assert_eq!(w, 32);
+        let pic = &ico[off..];
+        let mut f = vec![0u8; 0x400];
+        let put = |f: &mut Vec<u8>, at: usize, b: &[u8]| {
+            let n = f.len().max(at + b.len());
+            f.resize(n, 0);
+            f[at..at + b.len()].copy_from_slice(b);
+        };
+        put(&mut f, 0, b"MZ");
+        put(&mut f, 0x3C, &0x80u32.to_le_bytes());
+        put(&mut f, 0x80, b"PE\0\0");
+        put(&mut f, 0x86, &1u16.to_le_bytes());
+        put(&mut f, 0x94, &0xE0u16.to_le_bytes());
+        put(&mut f, 0x98, &0x10Bu16.to_le_bytes());
+        put(&mut f, 0x98 + 112, &0x5000u32.to_le_bytes());
+        for (k, v) in [0x2000u32, 0x5000, 0x2000, 0x400].into_iter().enumerate() {
+            put(&mut f, 0x80 + 24 + 0xE0 + 8 + 4 * k, &v.to_le_bytes());
+        }
+        // two kinds, each one number, each one language, each its data
+        let r = 0x400;
+        let dir = |f: &mut Vec<u8>, at: usize, e: &[(u32, u32)]| {
+            put(f, r + at + 14, &(e.len() as u16).to_le_bytes());
+            for (k, (id, to)) in e.iter().enumerate() {
+                put(f, r + at + 16 + 8 * k, &id.to_le_bytes());
+                put(f, r + at + 20 + 8 * k, &to.to_le_bytes());
+            }
+        };
+        const SUB: u32 = 0x8000_0000;
+        dir(&mut f, 0, &[(3, SUB | 0x40), (14, SUB | 0x60)]);
+        dir(&mut f, 0x40, &[(7, SUB | 0x80)]);
+        dir(&mut f, 0x60, &[(1, SUB | 0xA0)]);
+        dir(&mut f, 0x80, &[(1033, 0xC0)]);
+        dir(&mut f, 0xA0, &[(1033, 0xD0)]);
+        put(&mut f, r + 0xC0, &0x5200u32.to_le_bytes());
+        put(&mut f, r + 0xC4, &(pic.len() as u32).to_le_bytes());
+        put(&mut f, r + 0xD0, &0x5100u32.to_le_bytes());
+        put(&mut f, r + 0xD4, &20u32.to_le_bytes());
+        put(&mut f, r + 0x104, &1u16.to_le_bytes());
+        put(&mut f, r + 0x100 + 6 + 12, &7u16.to_le_bytes());
+        put(&mut f, r + 0x200, pic);
+        let read = |len: usize, out: &mut [u8]| {
+            let (mut room, mut work) = (vec![0; PROGRAM_ROOM], vec![0; 16 * 1024]);
+            let mut from = |at: u32, b: &mut [u8]| {
+                let at = at as usize;
+                f[..len]
+                    .get(at..at + b.len())
+                    .map(|s| b.copy_from_slice(s))
+                    .is_some()
+            };
+            program(&mut from, &mut room, &mut work, out, 48)
+        };
+        let (mut got, mut want) = (vec![0; 48 * 48 * 4], vec![0; 48 * 48 * 4]);
+        assert!(read(f.len(), &mut got));
+        assert!(icon(&ico, &mut vec![0; 16 * 1024], &mut want, 48));
+        assert!(bits <= 8 && got == want, "the same picture as its .ico");
+        for len in (0..f.len()).step_by(37) {
+            assert!(!read(len, &mut got), "cut at {len}");
+        }
+    }
 }
 
 /// The real game's file through [`icon`] on the PC, for a look sheet
@@ -505,7 +729,7 @@ mod tests {
 fn render_the_games_own_icon() {
     let file = std::fs::read(std::env::var("RP_GAME_ICO").expect("RP_GAME_ICO")).expect("read");
     let dir = std::env::var("RP_GAME_ICO_OUT").expect("RP_GAME_ICO_OUT");
-    for side in [48usize, 32, 24] {
+    for side in [64usize, 48, 32, 24] {
         let mut work = vec![0u8; 16 * 1024];
         let mut out = vec![0u8; side * side * 4];
         assert!(icon(&file, &mut work, &mut out, side));

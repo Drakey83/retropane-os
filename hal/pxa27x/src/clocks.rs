@@ -556,6 +556,95 @@ mod target {
         }
     }
 
+    /// The emulator's check (`cargo xtask emu-volts`): the last writes of
+    /// the voltage pins and of the clock, in order.
+    const ORDER_ON: bool = option_env!("RP_LOW_VOLTS_TEST").is_some();
+    /// Writes kept.
+    pub const ORDER: usize = 16;
+    static mut ORDERS: ([[u32; 3]; ORDER], usize) = ([[0; 3]; ORDER], 0);
+
+    /// One write told, by whoever makes it with interrupts masked: the
+    /// clock about to be `khz` (0: the pins just written), and the pins'
+    /// code as they read now. Nothing in a build that isn't the check's.
+    pub fn order_note(khz: u32) {
+        if !ORDER_ON {
+            return;
+        }
+        let level = crate::diag::pin_level;
+        let pins = u32::from(level(38)) << 2 | u32::from(level(4)) << 1 | u32::from(level(3));
+        // SAFETY: single core, interrupts masked by the caller.
+        let (kept, n) = unsafe { &mut *core::ptr::addr_of_mut!(ORDERS) };
+        kept[*n % ORDER] = [crate::rt::ticks(), khz, pins];
+        *n += 1;
+    }
+
+    /// The writes since the last call, oldest first (the last [`ORDER`]).
+    pub fn orders_taken(mut each: impl FnMut([u32; 3])) {
+        let on = crate::rt::irqs_enabled_now();
+        crate::rt::irq_disable();
+        // SAFETY: as in `order_note`, interrupts masked here.
+        let (kept, n) = unsafe {
+            let o = &mut *core::ptr::addr_of_mut!(ORDERS);
+            (o.0, core::mem::take(&mut o.1))
+        };
+        if on {
+            crate::rt::irq_enable();
+        }
+        for i in n.saturating_sub(ORDER)..n {
+            each(kept[i % ORDER]);
+        }
+    }
+
+    /// While the core's voltage is low: the fastest PLL it carries (kHz), and
+    /// what raises it (`None`: no ceiling).
+    static mut CEILING: (u32, Option<fn()>) = (0, None);
+
+    /// From now on [`change`] calls `raise` before a PLL above `khz`, and
+    /// [`full_volts`] calls it at once (ADR-0031: the voltage's owner sets
+    /// this as it lowers it, so no caller of [`change`] can forget).
+    pub fn ceiling(khz: u32, raise: fn()) {
+        // SAFETY: single core; the caller masks interrupts.
+        unsafe { core::ptr::addr_of_mut!(CEILING).write_volatile((khz, Some(raise))) };
+    }
+
+    /// The voltage is up: no ceiling.
+    pub fn ceiling_off() {
+        // SAFETY: as in `ceiling`.
+        unsafe { core::ptr::addr_of_mut!(CEILING).write_volatile((0, None)) };
+    }
+
+    /// Whether the core's voltage is low (a ceiling is set).
+    #[inline(always)]
+    #[must_use]
+    pub fn volts_low() -> bool {
+        // SAFETY: a plain read; single core.
+        unsafe { core::ptr::addr_of!(CEILING).read_volatile() }
+            .1
+            .is_some()
+    }
+
+    /// The core's voltage up if it is low and the PLL is to be over the
+    /// ceiling, `khz` (also from the abort handler). Comes back only with it
+    /// up; `raise` takes the ceiling off. One copy, small: every image
+    /// carries it, few ever lower.
+    #[cold]
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(size))]
+    pub fn volts_for(khz: u32) {
+        // SAFETY: a plain read; single core.
+        if let (most, Some(raise)) = unsafe { core::ptr::addr_of!(CEILING).read_volatile() }
+            && khz > most
+        {
+            raise();
+        }
+    }
+
+    /// The core's voltage up if it is low, whatever the clock.
+    #[inline(always)]
+    pub fn full_volts() {
+        volts_for(u32::MAX);
+    }
+
     /// Moves to `to`. A turbo/half-turbo-only change is one `CLKCFG` write
     /// (no relock, the memory clock untouched); anything else writes `CCCR`,
     /// then, from one I-cache line so nothing is fetched from SDRAM while
@@ -591,12 +680,14 @@ mod target {
     fn change_by(to: Point, plan: fn(Raw, Point) -> Option<Plan>) -> bool {
         let was = crate::rt::irqs_enabled_now();
         crate::rt::irq_disable();
+        volts_for(to.turbo_khz());
         let Some(p) = plan(read(), to) else {
             if was {
                 crate::rt::irq_enable();
             }
             return false;
         };
+        order_note(to.turbo_khz());
         if p.relock {
             let mdrefr = va(MDREFR);
             // SAFETY: CCCR only takes effect at the next F write.

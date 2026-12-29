@@ -27,6 +27,8 @@ struct Fake {
     sent: Vec<Vec<u8>>,
     /// Refuse every send.
     refuse: bool,
+    /// Sends the chip still has.
+    left: u16,
 }
 
 impl Air for Fake {
@@ -39,7 +41,13 @@ impl Air for Fake {
     }
 
     fn sent(&mut self) -> Option<bool> {
-        self.done.pop_front()
+        let d = self.done.pop_front();
+        self.left = self.left.saturating_sub(u16::from(d.is_some()));
+        d
+    }
+
+    fn waiting(&self) -> u16 {
+        self.left
     }
 
     fn take(&mut self, buf: &mut [u8]) -> Option<usize> {
@@ -217,17 +225,87 @@ fn the_power_block_wakes_every_beacon_or_every_nth() {
 #[test]
 fn the_level_follows_the_access_points_frames() {
     for l in 1..=255u8 {
-        let mut a = averaged(0, l);
+        let mut a = averaged(0, l, false);
         assert_eq!(a / 16, u16::from(l), "the first frame's");
         for _ in 0..200 {
-            a = averaged(a, l);
+            a = averaged(a, l, false);
         }
         assert_eq!(a / 16, u16::from(l), "steady at {l}");
     }
     // 100 to 60: most of the way in a second and a half of beacons
-    let mut a = averaged(0, 100);
+    let mut a = averaged(0, 100, false);
     for _ in 0..15 {
-        a = averaged(a, 60);
+        a = averaged(a, 60, false);
     }
     assert!((60..=66).contains(&(a / 16)), "{}", a / 16);
+    // one beacon in 1.4 s: the same walk in four of them
+    let mut a = averaged(0, 100, true);
+    for _ in 0..4 {
+        a = averaged(a, 60, true);
+    }
+    assert!((60..=63).contains(&(a / 16)), "{}", a / 16);
+}
+
+/// R1151: joined and quiet no beacon reaches the host, and nothing it
+/// serves is lost with them; the one looked for is this network's alone;
+/// a scan has every network's.
+#[test]
+fn the_filter_keeps_what_the_host_serves_and_drops_the_beacons() {
+    const HOST: u16 = 0x0800 | 0x0400 | 0x0040 | 0x0010;
+    let all = rp_drv_acx100::scan::RX_FILTER;
+    assert_eq!(rx_words(false, Beacons::All), all, "a scan's");
+    let none = rx_words(false, Beacons::None);
+    assert_eq!(none, [all[0], HOST]);
+    assert_eq!(none[1] & all[1], none[1], "nothing it didn't have before");
+    assert_eq!(none[1] & 0xCD0, none[1], "nor that Windows Mobile drops");
+    assert_eq!(rx_words(false, Beacons::Ours), [all[0] | 0x20, all[1]]);
+    assert_eq!(rx_words(true, Beacons::All), [all[0] | 0x20, all[1]]);
+    assert_eq!(rx_words(true, Beacons::None), [all[0] | 0x20, HOST]);
+}
+
+/// The goodbye before the power goes: waited for past the frame before it,
+/// its own answer the one given; never longer than told.
+#[test]
+fn the_last_frame_is_waited_for() {
+    let mut air = Fake {
+        left: 2,
+        done: [false, true].into(),
+        ..Fake::default()
+    };
+    assert_eq!(send_last(&mut air, &[1; 26], &mut || true), Some(true));
+    let mut air = Fake {
+        left: 2,
+        done: [true].into(),
+        ..Fake::default()
+    };
+    let mut looks = 0;
+    let got = send_last(&mut air, &[1; 26], &mut || {
+        looks += 1;
+        looks < 5
+    });
+    assert_eq!((got, looks), (None, 5), "its own never finished");
+    air.refuse = true;
+    assert_eq!(send_last(&mut air, &[1; 26], &mut || panic!()), None);
+}
+
+#[test]
+fn a_transfer_keeps_the_chip_awake_and_small_talk_does_not() {
+    let mut b = Burst::default();
+    // ten small packets a beacon, for ten seconds: more frames than wake
+    // Windows Mobile's
+    for ms in (0..10_000).step_by(10) {
+        b.took(90, ms);
+        assert!(!b.on(ms), "{ms}");
+    }
+    // full frames 2 ms apart: awake by the third, and through all of it
+    for ms in (20_000..21_000).step_by(2) {
+        b.took(1_428, ms);
+        assert_eq!(b.on(ms), ms >= 20_004, "{ms}");
+    }
+    assert!(b.on(20_998 + Burst::AFTER_MS - 1) && !b.on(20_998 + Burst::AFTER_MS));
+    // full frames as dozing carries a slow stream: one a beacon
+    for ms in (30_000..40_000).step_by(102) {
+        b.took(1_428, ms);
+        assert!(!b.on(ms), "{ms}");
+    }
 }

@@ -83,11 +83,36 @@ fn wifi(s: &mut Shell) {
 
 /// Half a second run, the clock going on from page to page.
 fn settle(s: &mut Shell) {
+    steps(s, 30, &mut |_| {});
+}
+
+/// `n` steps of 20 ms, each one's frame to `look`.
+fn steps(s: &mut Shell, n: u32, look: &mut dyn FnMut(&Frame)) {
     static CLOCK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1_000);
-    for _ in 0..30 {
+    for _ in 0..n {
         s.tick(CLOCK.fetch_add(20, std::sync::atomic::Ordering::Relaxed));
-        s.frame(&mut Frame::new());
+        let mut f = Box::new(Frame::new());
+        s.frame(&mut f);
+        look(&f);
     }
+}
+
+/// The bar's keyboard button, and size `k`'s key over it once it is held.
+pub(crate) const BUTTON: (u16, u16) = (240, 620);
+pub(crate) const fn size_key(k: usize) -> (u16, u16) {
+    (108 + 43 + 89 * k as u16, 568)
+}
+
+/// The button held, the sizes up; whether the page has the button (a page
+/// of the ring doesn't).
+fn hold_button(s: &mut Shell) -> bool {
+    if !s.keys_shown() {
+        return false;
+    }
+    let (x, y) = BUTTON;
+    s.input(rp_shell::Input::PenDown { x, y });
+    settle(s);
+    true
 }
 
 const PAGES: &[Page] = &[
@@ -128,6 +153,19 @@ const PAGES: &[Page] = &[
         c.show(v);
         open(s, c);
     }),
+    (
+        "contacts-longlabel",
+        true,
+        b"Summer house on the lake",
+        |s| {
+            mock::sample_people(s);
+            let v = rp_app_contacts::View::Edit(rp_app_contacts::EditField::Label(0));
+            let mut c = mock::contacts(v);
+            c.typed_extra(true, b"", b"+493012345678901");
+            c.show(v);
+            open(s, c);
+        },
+    ),
     ("notes-find", true, b"shop", |s| {
         let n = mock::notes(s, rp_app_notes::View::Home);
         open(s, n);
@@ -230,6 +268,9 @@ pub fn mocks() -> Vec<Mock> {
                     ("-accents", Some(ACCENTS.as_bytes())),
                     // the most a frame holds: a held letter's choices too
                     ("-held", Some(ACCENTS.as_bytes())),
+                    // the button held: the sizes; and one chosen, part way
+                    ("-sizes", None),
+                    ("-gliding", None),
                 ] {
                     // (an address takes digits only)
                     if long.is_some() && (!field || words.is_empty() || name == "wifi-ping") {
@@ -247,6 +288,15 @@ pub fn mocks() -> Vec<Mock> {
                             s.set_system(sys);
                             to(s);
                             types(s, long.unwrap_or(words));
+                            if matches!(end, "-sizes" | "-gliding")
+                                && hold_button(s)
+                                && end == "-gliding"
+                            {
+                                let (x, y) = size_key((size as usize + 1) % 3);
+                                s.input(rp_shell::Input::PenMove { x, y });
+                                s.input(rp_shell::Input::PenUp { x, y });
+                                steps(s, 4, &mut |_| {});
+                            }
                             if end == "-held" {
                                 // E
                                 let (x, y) = match size {
@@ -295,7 +345,7 @@ mod tests {
         };
         let mut bad = Vec::new();
         for m in mocks() {
-            if ["-dark", "-long", "-accents", "-held"]
+            if ["-dark", "-long", "-accents", "-held", "-sizes", "-gliding"]
                 .iter()
                 .any(|t| m.name.contains(t))
             {
@@ -345,6 +395,46 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    /// Every page with the keyboard's button goes from every size to every
+    /// other with room in each frame of the way, and types on after it.
+    #[test]
+    fn every_typing_page_changes_its_keys_size() {
+        let icons = crate::emu::today_icons();
+        let (mut with, mut without, mut most) = (0, Vec::new(), (0, ""));
+        for m in mocks() {
+            if ["-long", "-accents", "-held", "-sizes", "-gliding"]
+                .iter()
+                .any(|t| m.name.contains(t))
+            {
+                continue;
+            }
+            let mut s = Box::new(Shell::new(rp_today::shell_fonts(), icons, true));
+            crate::emu::preview_pics().clear();
+            (m.prepare)(&mut s);
+            settle(&mut s);
+            for k in [1, 2, 0, 2, 1, 0] {
+                if !hold_button(&mut s) {
+                    without.push(m.name);
+                    break;
+                }
+                with += 1;
+                let mut look = |f: &Frame| {
+                    assert!(!f.overflowed(), "{}: past the frame's commands", m.name);
+                    most = most.max((f.cmds().count(), m.name));
+                };
+                steps(&mut s, 1, &mut look);
+                let (x, y) = size_key(k);
+                s.input(Input::PenMove { x, y });
+                s.input(Input::PenUp { x, y });
+                steps(&mut s, 14, &mut look);
+                assert_eq!(s.system().keys as usize, k, "{}", m.name);
+            }
+        }
+        println!("{with} changes; the most commands {most:?}; no button: {without:?}");
+        assert!(with > 200 && most.0 <= 250, "{with} {most:?}");
+        assert!(without.is_empty(), "no button: {without:?}");
     }
 
     /// Every page typed on shows its words in the one field: the large
@@ -443,5 +533,47 @@ mod tests {
         }
         println!("the fullest frame: {} commands, {}", most.0, most.1);
         assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+    /// Radio's dial with the keyboard up and no room for its glass's
+    /// pictures (its scale was a command a tick then, some 330 in all: the
+    /// frame's last marks were missing): every mark there, with room over.
+    #[test]
+    fn radios_dial_keeps_its_marks_with_the_picture_store_full() {
+        // a layer of the dial's glass, as the store keeps it
+        const GLASS: (u16, u16) = (58, 150);
+        let icons = crate::emu::today_icons();
+        let mut seen = 0;
+        for m in mocks() {
+            if !m.name.contains("typing-radio") {
+                continue;
+            }
+            let mut s = Box::new(Shell::new(rp_today::shell_fonts(), icons, true));
+            let pics = crate::emu::preview_pics();
+            pics.clear();
+            // (held for a program that never gives one up)
+            let (w, h) = GLASS;
+            pics.set_owner(u8::MAX);
+            while pics.alloc_exact(w, h).is_some() {}
+            pics.set_owner(0);
+            (m.prepare)(&mut s);
+            settle(&mut s);
+            s.redraw_all();
+            let mut f = Box::new(Frame::new());
+            s.frame(&mut f);
+            assert!(!f.overflowed(), "{}", m.name);
+            let n = f.cmds().count();
+            println!("{}: {n} commands", m.name);
+            assert!(n <= 240, "{}: {n}", m.name);
+            let glass = f
+                .cmds()
+                .any(|c| matches!(*c, Cmd::Cover { pic, .. } if (pic.w, pic.h) == GLASS));
+            assert!(!glass, "{}: the store was not full", m.name);
+            let scale = f.cmds().any(
+                |c| matches!(c, Cmd::Text { font, .. } if core::ptr::eq(*font, &rp_app::ticks::TICKS)),
+            );
+            seen += u32::from(scale);
+        }
+        crate::emu::preview_pics().clear();
+        assert!(seen >= 4, "the dial shown on {seen} pages");
     }
 }

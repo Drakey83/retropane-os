@@ -310,7 +310,8 @@ fn a_big_picture_is_defined_a_share_a_frame_and_comes_back_whole() {
     let mut file = Vec::new();
     let mut space = crate::Space::new();
     let mut rec = Recorder::new(space.room(), b"b", 0, &mut file).unwrap();
-    let need = (usize::from(w) * usize::from(h)).div_ceil(crate::PIC_WORDS_A_FRAME);
+    let need =
+        (usize::from(w) * usize::from(h)).div_ceil(crate::PIC_WORDS_ARMING.max(PIC_PART / 4));
     for n in 0..need as u64 + 2 {
         let mut f = Frame::new();
         f.push(Cmd::Pic { x: 0, y: 0, pic });
@@ -414,6 +415,65 @@ fn a_layers_frame_is_never_dropped_and_never_sends_all_its_pictures() {
     }
     assert!(defined, "whole in the end, for the replay to read ahead");
     assert_eq!(frames, 5);
+}
+
+/// today-0274: the first second of a recording ran at 5 to 14 fps, each of
+/// its frames defining a whole share. Now a frame defines little and the
+/// passes between send the rest: fewer frames before the first recorded
+/// than by the frames alone, and never a frame before its picture there.
+#[test]
+fn a_recording_s_first_pictures_are_sent_between_the_frames() {
+    let (w, h) = (96u16, 96u16);
+    let run = |between: usize| {
+        let mut block = alloc::vec![0u32; Pics::words(&[(w, h, 1)])];
+        let pics = Pics::new(&mut block, &[(w, h, 1)]);
+        let pic = pics.alloc(w, h).unwrap();
+        pics.write(pic, |px| {
+            for (i, x) in px.iter_mut().enumerate() {
+                *x = (i as u32).wrapping_mul(2_654_435_761);
+            }
+        });
+        let words = |p: Pic, f: &mut dyn FnMut(&[u32])| pics.read(p, |w| f(w)).is_some();
+        let mut file = Vec::new();
+        let mut space = crate::Space::new();
+        let mut rec = Recorder::new(space.room(), b"b", 0, &mut file).unwrap();
+        assert!(!rec.arm_on(&words, &mut file), "no frame seen yet");
+        let mut n = 0u64;
+        while rec.frames < 2 {
+            let mut f = Frame::new();
+            f.push(Cmd::Pic { x: 0, y: 0, pic });
+            f.push(Cmd::Fill {
+                r: rp_draw::Rect::new(0, 0, 4, 4),
+                color: 0xFF00_0000 | n as u32,
+            });
+            let before = rec.def_bytes;
+            rec.frame(33 * n, &f, 0..0, &words, &mut file);
+            let sent = rec.def_bytes - before;
+            assert!(sent <= PIC_PART as u64 + 64, "{sent} bytes in a frame");
+            for _ in 0..between {
+                rec.arm_on(&words, &mut file);
+            }
+            n += 1;
+            assert!(n < 200, "it begins");
+        }
+        rec.end(33 * n, &mut file);
+        let mut p = Player::new(&file).unwrap();
+        let mut whole = false;
+        while let Some(item) = p.read().unwrap() {
+            match item {
+                Item::Pic { key } => {
+                    let want = pics.read(pic, <[u32]>::to_vec);
+                    assert_eq!(Some(p.pic(key).unwrap().words.clone()), want);
+                    whole = true;
+                }
+                Item::Frame { .. } => assert!(whole, "a frame before its picture"),
+                _ => {}
+            }
+        }
+        rec.arming
+    };
+    let (alone, helped) = (run(0), run(2));
+    assert!(helped * 2 < alone, "{helped} frames against {alone}");
 }
 
 /// R576: a held face's part comes back byte for byte after its head; a
@@ -658,6 +718,8 @@ fn going_between_apps_never_sends_a_font_again() {
     let mut space = crate::Space::new();
     let mut rec = Recorder::new(space.room(), b"r1075", 0, &mut file).unwrap();
     let none = |_: Pic, _: &mut dyn FnMut(&[u32])| false;
+    // recording already, as it was
+    rec.frame(0, &Frame::new(), 0..0, &none, &mut file);
     let mut first = 0;
     for n in 0..40usize {
         let mut f = Frame::new();
@@ -798,6 +860,8 @@ fn a_sleeve_goes_as_its_recipe_and_comes_back_word_for_word() {
     let mut space = crate::Space::new();
     let mut rec = Recorder::new(space.room(), b"test-build", 1000, &mut file).unwrap();
     rec.store = Some(pics);
+    // recording already
+    rec.frame(1000, &Frame::new(), 0..0, &read, &mut file);
     let mut f = Frame::new();
     f.push(Cmd::Pic16 { x: 0, y: 0, pic });
     f.push(Cmd::Pic {
@@ -877,6 +941,8 @@ fn a_turning_label_goes_as_its_recipe_and_comes_back_word_for_word() {
     let mut space = crate::Space::new();
     let mut rec = Recorder::new(space.room(), b"test-build", 1000, &mut file).unwrap();
     rec.store = Some(pics);
+    // recording already
+    rec.frame(1000, &Frame::new(), 0..0, &read, &mut file);
     let mut f = Frame::new();
     f.push(Cmd::Pic { x: 0, y: 0, pic });
     f.push(Cmd::Pic {
@@ -978,6 +1044,14 @@ fn a_font_keeps_its_letters_past_ascii() {
     body::put_font(&base, &mut To(&mut short));
     body::put_font(&with, &mut To(&mut long));
     assert!(long.starts_with(&short));
+    // A glowing font comes back glowing, with those letters or without.
+    for f in [&base, &with] {
+        let mut o = Vec::new();
+        body::put_font(&Font { glows: true, ..*f }, &mut To(&mut o));
+        let back = player::font(&mut wire::Reader::new(&o)).expect("whole");
+        assert!(back.glows && back.more.is_some() == f.more.is_some());
+        assert_eq!(back.width("é".as_bytes()), f.width("é".as_bytes()));
+    }
     for (f, bytes) in [(&base, &short), (&with, &long)] {
         let back = player::font(&mut wire::Reader::new(bytes)).expect("whole");
         let t = "é é".as_bytes();
@@ -997,5 +1071,135 @@ fn a_font_keeps_its_letters_past_ascii() {
     assert!(
         player::font(&mut wire::Reader::new(cut)).is_none(),
         "cut short"
+    );
+}
+
+/// R1244: the contrast dial the glass is drawn through comes back with the
+/// frames drawn under it, though their lists are the same bytes; one that
+/// never moves costs nothing.
+#[test]
+fn the_contrast_dial_comes_back_with_the_frames_drawn_through_it() {
+    let words = |_: Pic, _: &mut dyn FnMut(&[u32])| false;
+    let dials = [
+        None,
+        None,
+        Some((5, false)),
+        Some((5, false)),
+        Some((5, true)),
+        None,
+    ];
+    let mut screen = Frame::new();
+    screen.push(Cmd::Fill {
+        r: Rect::new(0, 0, 10, 10),
+        color: 1,
+    });
+    let mut file = Vec::new();
+    let mut space = crate::Space::new();
+    let mut rec = Recorder::new(space.room(), b"t", 0, &mut file).unwrap();
+    for (i, d) in dials.into_iter().enumerate() {
+        screen.set_dial(d);
+        rec.frame(i as u64, &screen, 0..0, &words, &mut file);
+    }
+    rec.end(9, &mut file);
+    assert_eq!((rec.frames, rec.same), (4, 2), "drawn again when it moved");
+    let mut p = Player::new(&file).unwrap();
+    let (mut got, mut events) = (Vec::new(), 0);
+    while let Some(i) = p.read().unwrap() {
+        match i {
+            Item::Event { kind, .. } => events += usize::from(kind == event::DIAL),
+            Item::Frame { t } => {
+                let mut f = Frame::new();
+                p.frame(&mut f, &|_| None).unwrap();
+                got.push((t, f.dial()));
+            }
+            _ => {}
+        }
+    }
+    let want = [
+        (0, None),
+        (2, Some((5, false))),
+        (4, Some((5, true))),
+        (5, None),
+    ];
+    assert_eq!(got, want);
+    assert_eq!(events, 3);
+}
+
+/// R827: a recording read as it comes, cut anywhere, says the same things in
+/// the same order as the whole file; and a stream watched as it is made has
+/// its first frame before that frame's pictures.
+#[test]
+fn a_stream_read_as_it_comes_says_what_the_file_does() {
+    let pics: &'static rp_draw::pics::Pics<'static> =
+        Box::leak(Box::new(rp_draw::pics::Pics::new(
+            Box::leak(vec![0u32; 256 * 256 * 2].into_boxed_slice()),
+            &[(256, 256, 2)],
+        )));
+    let big = pics.alloc(256, 256).unwrap();
+    pics.write(big, |w| {
+        for (i, w) in w.iter_mut().enumerate() {
+            *w = (i as u32).wrapping_mul(0x9E37_79B9);
+        }
+    });
+    let read = |p, f: &mut dyn FnMut(&[u32])| pics.read(p, |w| f(w)).is_some();
+    let mut file = Vec::new();
+    let mut space = crate::Space::new();
+    let mut rec = Recorder::new(space.room(), b"t", 0, &mut file).unwrap();
+    rec.at_once();
+    let mut f = Frame::new();
+    f.push(Cmd::Pic {
+        x: 0,
+        y: 0,
+        pic: big,
+    });
+    rec.frame(5, &f, 0..0, &read, &mut file);
+    assert_eq!((rec.frames, rec.waited, rec.owes()), (1, 0, true));
+    while rec.catch_up(&read, &mut file) {}
+    assert!(!rec.owes());
+    f.clear();
+    f.push(Cmd::Fill {
+        r: rp_draw::Rect::new(1, 2, 3, 4),
+        color: 9,
+    });
+    rec.frame(20, &f, 0..0, &read, &mut file);
+    rec.event(30, event::LOOK, &[1, 50], &mut file);
+    rec.end(40, &mut file);
+
+    let say = |i: &Item<'_>| std::format!("{i:?}");
+    let mut whole = Vec::new();
+    let mut p = Player::new(&file).unwrap();
+    while let Some(i) = p.read().unwrap() {
+        whole.push(say(&i));
+    }
+    for step in [1, 7, 512, 5000] {
+        let (mut p, mut got, mut said) = (Player::live(), Vec::new(), Vec::new());
+        let mut first = None;
+        for part in file[8..].chunks(step) {
+            got.extend_from_slice(part);
+            let mut at = 0;
+            while let Some((n, item)) = p.take(&got[at..]).unwrap() {
+                if let Some(i) = item {
+                    if let Item::Frame { .. } = i {
+                        let body = p.body().to_vec();
+                        let mut g = Frame::new();
+                        p.again(&body, &mut g, &|_| None).unwrap();
+                        first.get_or_insert((g.cmds().count(), said.len()));
+                    }
+                    said.push(say(&i));
+                }
+                at += n;
+            }
+            got.drain(..at);
+        }
+        assert_eq!(said, whole, "in pieces of {step}");
+        // (the header, then the frame, its picture left out of it)
+        assert_eq!(first, Some((0, 1)));
+        assert!(got.is_empty());
+    }
+    // what is no record is said, never waited for
+    assert!(
+        Player::live()
+            .take(&[1, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 1])
+            .is_err()
     );
 }

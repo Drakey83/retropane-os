@@ -38,7 +38,8 @@ pub(super) fn keys_pass(
             let _ = rp_app::menu::load_from(s, b"Music", &mut buttons);
         }
         let job = buttons[place];
-        if music_on && job > 0 {
+        // (an alarm ringing over the lock takes every button: R1182)
+        if music_on && job > 0 && !shell.alarm_on_lock() {
             if e.kind == Kind::Down {
                 *media = Some(match job {
                     1 => b"pause",
@@ -50,17 +51,40 @@ pub(super) fn keys_pass(
             return;
         }
         match key_of(e.vk) {
-            Some(Key::Enter) if e.kind == Kind::Hold => {
-                // (the on-screen keyboard's accents, R1128)
-                if shell.input(Input::Held(Key::Enter)) == Action::Redraw {
+            Some(k @ (Key::Enter | Key::Home)) if e.kind == Kind::Hold => {
+                // (the on-screen keyboard's accents, R1128; the open apps,
+                // R1197)
+                if shell.input(Input::Held(k)) == Action::Redraw {
                     *key_redraw = true;
+                }
+            }
+            Some(Key::Enter) if matches!(e.kind, Kind::Up { .. }) => {
+                ls.input_ms = now_ms;
+                // (an alarm's hold over the lock ends, R1182; and, not held,
+                // the bar's keyboard button is tapped by the D-pad)
+                *key_redraw |= shell.enter_up();
+                if matches!(e.kind, Kind::Up { after_hold: false })
+                    && shell.input(Input::Lifted(Key::Enter)) == Action::Redraw
+                {
+                    *key_redraw = true;
+                }
+                // The centre let go: the carousel opens a card on the lift,
+                // so that a press held can lift the card instead (R1146).
+                match shell.centre(false) {
+                    a @ (Action::OpenProgram(_) | Action::Changed(_)) => *key_act = a,
+                    Action::Redraw => *key_redraw = true,
+                    _ => {}
                 }
             }
             Some(k) if matches!(e.kind, Kind::Down | Kind::Repeat) => {
                 ls.trail
                     .push(now_ms as u32, rp_today::trail::What::Key(k.name()), screen);
                 ls.input_ms = now_ms;
-                match shell.input(Input::Key(k)) {
+                let act = match k {
+                    Key::Enter => shell.centre(true),
+                    k => shell.input(Input::Key(k)),
+                };
+                match act {
                     Action::BackToLoader => *back = true,
                     a @ (Action::OpenProgram(_)
                     | Action::Changed(_)
@@ -99,7 +123,6 @@ pub(super) fn act_pass(
     pc: Option<rp_graphics::ClientId>,
     pages: &mut [Option<(rp_graphics::Handle, u32)>; 3],
     now_ms: u64,
-    pages_lent: u8,
     serve_now: &mut bool,
     card: &mut Option<(crate::image::Card, u32)>,
     cpu: &mut rp_gfx::render::CpuRenderer<'_>,
@@ -113,6 +136,7 @@ pub(super) fn act_pass(
     match *act {
         Action::BackToLoader => *back = true,
         Action::Calibrated(c) => {
+            super::align::done(*cal, c, shell.aligned());
             *cal = c;
             let _ = rp_logln!(
                 RunLog,
@@ -135,7 +159,7 @@ pub(super) fn act_pass(
             let t0 = rt::ticks();
             let depth = if dithered { Depth::Rgb565 } else { Depth::Full };
             rp_today::load_wallpaper(gfx.two_d(), ls.wallpaper, depth, ls.wall);
-            shell.set_wall_hue(ls.wall.hue());
+            shell.set_wall(ls.wall.found());
             gfx.two_d().wallpaper_changed();
             let _ = rp_logln!(
                 RunLog,
@@ -159,7 +183,6 @@ pub(super) fn act_pass(
             pending.get_or_insert(since);
         }
         Action::OpenProgram(n) => {
-            // The file buffer is this program's now.
             if shell.drop_behind() {
                 let _ = rp_logln!(
                     RunLog,
@@ -172,9 +195,20 @@ pub(super) fn act_pass(
             // Android trims what isn't on screen as an app comes to
             // the front; ours lends Hourly's picture (not the page
             // shown) when the pool can't hold the compose's 3 MiB.
+            // (the screen kept as this press began, the ring not lifted)
+            if let Some(r) = ls.ring3d.as_mut() {
+                r.lift_drop(gfx);
+            }
+            // A page part way made goes first: nobody has seen it.
+            let short = |(free, largest): (u32, u32)| free < 3 << 20 || largest < 1 << 20;
+            if let Some(pc) = pc
+                && short(gfx.pool_room())
+            {
+                let _ = super::draw::part_made_lent(gfx, pc, ls);
+            }
             let (free, largest) = gfx.pool_room();
             if let Some(pc) = pc
-                && (free < 3 << 20 || largest < 1 << 20)
+                && short((free, largest))
                 && ls.shown_tab != Some(1)
                 && let Some((h, k)) = pages[1].take()
             {
@@ -185,7 +219,8 @@ pub(super) fn act_pass(
                     ls.list_rounds = 1;
                     let _ = rp_logln!(
                         RunLog,
-                        "list: room made as an app opens at {now_ms} ms (the pool {free} bytes free, its largest block {largest}): the pages lent their pictures: {pages_lent:#05b} (Hourly 0b010)"
+                        "list: room made as an app opens at {now_ms} ms (the pool {free} bytes free, its largest block {largest}): the pages lent their pictures: {:#05b} (Hourly 0b010)",
+                        ls.pages_lent
                     );
                 } else {
                     pages[1] = Some((h, k));
@@ -211,24 +246,23 @@ pub(super) fn act_pass(
                 pending.get_or_insert(since);
                 return true;
             }
-            let file = &mut *ls.prog_file;
             let t0 = rt::ticks();
             // what the press read ahead (M3b), the rest now
-            let mut pr = match ls.pack_ahead.take() {
-                Some((i, r)) if i == ni => r,
-                _ => pack_read(ni, stem),
+            let came = match ls.coming.as_deref_mut() {
+                Some(coming) => rooms::place(
+                    shell,
+                    (ni, pack_read(ni, stem)),
+                    coming,
+                    card,
+                    (&mut *ls.game_file, &mut *ls.prog_scratch),
+                ),
+                None => rooms::Came::none(),
             };
-            let ahead = pr.read();
-            let read = card.as_mut().and_then(|(c, start)| {
-                rp_hal_x51v::cardsink::settle_sd();
-                pack_len(pr.finish(c, *start, file), stem, file.len())
-            });
-            let read_us = rt::ticks().wrapping_sub(t0) / 13 * 4;
-            let loaded = read.map(|len| rooms::place(shell, ni, &file[..len], ls.prog_scratch));
+            let (ahead, read_us) = (came.ahead, came.read_us);
             let mut opening = rp_app::Opening::new(shell.today_days());
             opening.intent = shell.take_intent();
             opening.system = shell.system();
-            match loaded {
+            match came.placed {
                 Some(Ok(placed)) => {
                     if !walled::open(ni, placed, &mut opening) {
                         opening_fault();
@@ -239,13 +273,14 @@ pub(super) fn act_pass(
                             let _ = rp_logln!(
                                 RunLog,
                                 "program: {name} read in {read_us} us ({} bytes, {ahead} of them read ahead on the press), loaded in {} us; its place on the card {}",
-                                read.unwrap_or(0),
+                                came.bytes,
                                 rt::ticks().wrapping_sub(t0) / 13 * 4 - read_us,
                                 place_said(ni)
                             );
                             let t1 = rt::ticks();
                             shell.open_program_n(n, p);
                             let opened = rt::ticks().wrapping_sub(t1) / 13 * 4;
+                            super::system::AGAIN.with(rp_today::again::Again::opened);
                             let a = AHEAD_SEEN.with(|s| *s);
                             let w = WAIT_SEEN.with(|w| *w);
                             let _ = rp_logln!(
@@ -303,38 +338,8 @@ pub(super) fn act_pass(
             while matches!(gfx.poll(&mut ls.gclock), Step::Wait(_)) {}
             match r {
                 RecAct::Start => {
-                    rec_start(
-                        &mut *ls.recording,
-                        card,
-                        shell,
-                        now_ms,
-                        ls.map_scratch,
-                        ls.wallpaper,
-                    );
-                    // Every page drawn again into the recording
-                    // (its pictures were made before it began),
-                    // and no frame started from a screen kept
-                    // before it.
-                    if ls.recording.live.is_some() {
-                        for (_, k) in pages.iter_mut().flatten() {
-                            *k ^= 1;
-                        }
-                        // R905 (2026-12-19: the video left out the top
-                        // half of Weather's Hourly page): a page being
-                        // made ahead a band at a time had its bands above
-                        // the one in hand made before the recording, never
-                        // in it; it starts over from its top
-                        if let Some((job, i, _, _)) = ls.page_job.as_mut() {
-                            let _ = rp_logln!(
-                                RunLog,
-                                "recorder: page {i} was made ahead to row {}: started over from its top, into the recording (R905)",
-                                job.top
-                            );
-                            job.top = 0;
-                            job.key = rp_today::KEY_START;
-                        }
-                        ls.pages_check = true;
-                    }
+                    // (the tap answered first: `rec_due`)
+                    ls.recording.asked = Some(now_ms);
                 }
                 RecAct::Stop => {
                     // The faces still owed read out whole first.
@@ -387,6 +392,9 @@ pub(super) fn act_pass(
                 // Today's cards (R665): the slot draws them next
                 // frame; only kept.
                 | Change::Today(_)
+                // The ring's cards in another order (R1146): the carousel
+                // shows them already; only kept.
+                | Change::Ring(_)
                 // Which sounds the OS makes (R781): the shell's
                 // chimes read it; only kept.
                 | Change::Sounds(_)
@@ -403,7 +411,10 @@ pub(super) fn act_pass(
                 | Change::StartHidden(_)
                 // The on-screen keyboard's size: the shell draws it so
                 // from the next time it comes up; only kept.
-                | Change::Keys(_) => {}
+                | Change::Keys(_)
+                // Its other alphabets (R1282): the shell's keyboard reads
+                // them; only kept.
+                | Change::Alphabets(_) => {}
                 // The clock set by hand (Settings > Clock & alarms): as
                 // the PC's time over the dock is taken (the frame loop
                 // anchors it to the real-time clock and the card).
@@ -418,6 +429,7 @@ pub(super) fn act_pass(
             }
             ls.sys.save |= !matches!(c, Change::Volume(_) | Change::Mute(_));
             log_system("changed", &shell.system());
+            log_glass(shell);
             pending.get_or_insert(since);
         }
         Action::Game(n) => {
@@ -438,8 +450,11 @@ pub(super) fn act_pass(
                 grants,
                 ..
             } = games[usize::from(n).min(games.len() - 1)];
-            // The swap file first (the game's file buffer is
-            // its zeros' buffer the one time it is made).
+            // The swap file first.
+            // (programs come in from the card through it, R1189: what the
+            // last one left would be frozen with the shell; zeros cost
+            // the freeze nothing)
+            ls.game_file.fill(0);
             if ls.swap_place.is_none() {
                 ls.swap_place = open_swap(card, ls.cf, ls.game_file);
             }
@@ -467,9 +482,15 @@ pub(super) fn act_pass(
             // it has them (the runner's PE is past the shell's own
             // buffer, os-build.md O4c-7), else into that buffer.
             let read = card.as_mut().and_then(|(c, start)| {
-                match rp_kernel_os::with_game_file(|buf| read_pack(c, *start, stem, buf)) {
-                    Some(r) => r.map(|n| (n, true)),
-                    None => read_pack(c, *start, stem, ls.game_file).map(|n| (n, false)),
+                match rp_kernel_os::with_game_file(|buf| {
+                    let n = read_pack(c, *start, stem, buf)?;
+                    // (whether it is the one that runs old programs)
+                    let old = rp_kernel_os::OLD_PROGRAMS
+                        && buf.get(..n).is_some_and(rp_today::oldfiles::is_host);
+                    Some((n, old))
+                }) {
+                    Some(r) => r.map(|(n, old)| (n, true, old)),
+                    None => read_pack(c, *start, stem, ls.game_file).map(|n| (n, false, false)),
                 }
             });
             match read {
@@ -477,7 +498,14 @@ pub(super) fn act_pass(
                     let _ = rp_logln!(RunLog, "game: {name}: no file on the card");
                     shell.tell("This game isn't on the card");
                 }
-                Some((len, lent)) => {
+                Some((len, lent, old)) => {
+                    if let Some(net) = ls.net.as_mut() {
+                        // (the game is the cards' owner next)
+                        net.reset();
+                        pccards::stop(net, card, ls.cf, false);
+                    }
+                    shell.game_starts(n);
+                    games::tell_where(n, card);
                     let read_us = rt::ticks().wrapping_sub(t0) / 13 * 4;
                     let _ = rp_logln!(
                         RunLog,
@@ -506,8 +534,12 @@ pub(super) fn act_pass(
                     if shell.radar_idle(true) {
                         weather::radar_release(radar, ls, shell, gfx, radar_job, true);
                     }
-                    ls.pack_ahead = None;
-                    ls.prog_file.fill(0);
+                    // (a station's logo half made: its room too, R1050)
+                    crate::oslogo::forget();
+                    ls.globe.to_logo();
+                    if let Some(c) = ls.coming.as_deref_mut() {
+                        *c = rp_today::program::Coming::none();
+                    }
                     ls.prog_scratch.fill(0);
                     // R995: the default pack's packed file (~1.41 MB, its
                     // pictures already compressed: ~390 of the freeze's
@@ -525,6 +557,24 @@ pub(super) fn act_pass(
                         dropped.count_ones(),
                         rp_kernel_os::free_frames().0
                     );
+                    // (its list where the game's file would be, free when
+                    // the kernel lent the room for that)
+                    let (image, files) = if lent {
+                        let files = if old {
+                            old_program(
+                                card,
+                                ls.game_file,
+                                ls.prog_scratch,
+                                ((ls.clock_ms + now_ms as i64) / 1000) as u32,
+                            )
+                        } else {
+                            None
+                        };
+                        (rp_kernel_os::GameImage::Lent(len), files)
+                    } else {
+                        let file = &ls.game_file[..len];
+                        (rp_kernel_os::GameImage::Bytes(file), None)
+                    };
                     // The 2700G lent (os-build.md O4c-7): the
                     // display's registers kept, the screen shown
                     // copied into the page layer's scratch (idle in
@@ -551,20 +601,40 @@ pub(super) fn act_pass(
                     // not the game's; the 2700G is taken back below,
                     // once the kernel has returned.
                     let mut resume = || rt::check_in();
-                    // The "Game not responding" question: its look
-                    // is still to be drawn (the shell is frozen
-                    // while it is up, so the kernel's plane will
-                    // show it); Power held 3 s closes the game.
-                    let mut ask = |up: bool| {
+                    // "Half-Life has stopped answering" (R482): over the
+                    // frozen picture, answered by D-pad or stylus; Power
+                    // held 3 s still closes the game.
+                    let asking = core::cell::RefCell::new(super::question::Asking::new());
+                    let mut ask = |up: Option<bool>| {
+                        let shown = asking.borrow_mut().show(name, up);
                         let _ = rp_logln!(
                             RunLog,
                             "game: {name} {}",
-                            if up {
-                                "not responding (5 s with no system call)"
-                            } else {
-                                "responding again"
+                            match up {
+                                Some(_) if !shown => {
+                                    "not responding (5 s with no system call); the question NOT shown (the game's picture lies in its place)"
+                                }
+                                Some(true) => {
+                                    "not responding (5 s with no system call): asked, its last save on the card"
+                                }
+                                Some(false) => {
+                                    "not responding (5 s with no system call): asked, no save known to be on the card"
+                                }
+                                None => "the question taken away",
                             }
                         );
+                    };
+                    let cal = *cal;
+                    let mut answer = || {
+                        let a = asking.borrow_mut().answer(&cal);
+                        if let Some(wait) = a {
+                            let _ = rp_logln!(
+                                RunLog,
+                                "game: {name}: the answer is {}",
+                                if wait { "Wait" } else { "Close game" }
+                            );
+                        }
+                        a
                     };
                     // The unattended game test holds Power for the
                     // player after `AUTO_GAME_END_S`.
@@ -577,16 +647,14 @@ pub(super) fn act_pass(
                                     // capped so the product can't
                                     > AUTO_GAME_END_S.min(1_300) * 3_250_000)
                     };
-                    let swap = ls.swap_place.and_then(|(p, cf)| {
+                    // (the kernel writes it: never with the lock tab on)
+                    let sd_ours = !super::visiting() && !ls.switches.no_writes();
+                    let swap = ls.swap_place.filter(|s| s.1 != 0 || sd_ours);
+                    let swap = swap.and_then(|(p, cf)| {
                         // (on CF the SD card's identity is unused)
                         let card = match card.as_ref().and_then(|(c, _)| c.sd_identity()) {
                             Some(id) => id,
-                            None if cf != 0 => Identity {
-                                rca: 0,
-                                high_capacity: false,
-                                wide: false,
-                                blocks: 0,
-                            },
+                            None if cf != 0 => NO_CARD,
                             None => return None,
                         };
                         Some(rp_kernel_os::Swap {
@@ -594,6 +662,7 @@ pub(super) fn act_pass(
                             blocks: p.blocks,
                             card,
                             cf,
+                            cf_timing: ls.cf.as_ref().and_then(|(c, _)| c.cf_timing()),
                         })
                     });
                     // M7b: a playing headset's stream handed to
@@ -672,18 +741,16 @@ pub(super) fn act_pass(
                     // (the game checks in in the loop's place: R796)
                     rt::loop_watch_off();
                     let (outcome, costs) = rp_kernel_os::run_game(&mut rp_kernel_os::Game {
-                        image: if lent {
-                            rp_kernel_os::GameImage::Lent(len)
-                        } else {
-                            rp_kernel_os::GameImage::Bytes(&ls.game_file[..len])
-                        },
+                        image,
                         large,
                         grants,
                         suspend: &mut suspend,
                         resume: &mut resume,
                         ask: &mut ask,
+                        answer: &mut answer,
                         power_held: &mut power,
                         swap,
+                        files,
                         handed: &mut handed[..handed_len],
                     });
                     sound::bt(|bt| {
@@ -747,10 +814,14 @@ pub(super) fn act_pass(
                         // there, and it answers
                         c.shut();
                     } else {
-                        keep_claims(card, "after the game");
+                        super::recorder::tape_after_game(ls.recording, card, ls.prog_scratch);
+                        if keep_claims(card, "after the game") {
+                            put_saves(card, ls.game_file, ls.prog_scratch);
+                        }
                     }
                     // Whatever was pressed meanwhile was the game's.
                     let _ = pen_irq.take();
+                    ls.switches.after_game(now_ms, gpio);
                     // The brightness's backlight written again.
                     ls.backlight_on = 0;
                     // The 2700G back: the last screen shown at once,
@@ -767,12 +838,15 @@ pub(super) fn act_pass(
                     }
                     idle_slow(true);
                     rp_today::load_wallpaper(gfx.two_d(), ls.wallpaper, Depth::Rgb565, ls.wall);
-                    shell.set_wall_hue(ls.wall.hue());
+                    shell.set_wall(ls.wall.found());
                     gfx.two_d().wallpaper_changed();
                     ls.wall_id += 1;
                     gfx.two_d().wallpaper_is(ls.wall_id);
                     // The pages' pictures: made again (lent, as to
                     // the radar), the one on the layer in place.
+                    if let Some(pc) = pc {
+                        let _ = super::draw::part_made_lent(gfx, pc, ls);
+                    }
                     for i in 0..3 {
                         if ls.shown_tab == Some(i as u8) {
                             ls.page_light[i] = None;
@@ -828,6 +902,7 @@ fn drop_default_pack(ls: &mut Loop<'static>, def_file: &mut [u8]) {
         return;
     }
     def_file.fill(0);
+    ls.tail.forget();
     ls.def_index = None;
     ls.def_load = None;
     ls.def_failed = false;

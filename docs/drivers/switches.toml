@@ -1,0 +1,16 @@
+# Power button, hold switch, latch, headset button, card detect: Dell's figures and ours. Format: docs/drivers/README.md
+title = "Switches and card detect"
+dell = ["keybddr.dll", "wavedev.dll"]
+code = [
+    "drivers/switches/",
+    "shell/today/src/image/switches.rs",
+]
+
+[[measure]]
+id = "hold"
+what = "Buttons that act while the hold switch is on"
+unit = "presses"
+better = "lower"
+noise = 0
+test = "Hold on, 20 presses of the D-pad's centre, hold off: presses a program receives. Windows Mobile's side: rp-wmdrivers' key count, not written yet; ours: the run log"
+note = "Which of Dell's drivers reads the hold switch is that branch's to name. Built on claude/all-drivers-re-77bef3, joined into kit 22 (2026-12-26). Never compared, and never run on the X51v by this record"

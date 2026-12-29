@@ -2138,6 +2138,99 @@ fn a_run_search_wraps_once_then_says_fragmented() {
     }
 }
 
+/// ADR-0036 decision 6: a file of an erase block or more begins on one, by
+/// every way its room is chosen, on both systems; a smaller one stays at the
+/// first fit; with no boundary free the first fit still takes it.
+#[test]
+fn a_big_file_begins_on_an_erase_block() {
+    const AU: usize = 4 << 20;
+    let on = |lba: u32| lba.is_multiple_of(crate::ERASE);
+    for (fs, cluster) in [
+        (crate::mkfs::Fs::Fat16, 4096),
+        (crate::mkfs::Fs::Fat32, 512),
+        (crate::mkfs::Fs::ExFat, 4096),
+    ] {
+        let (d, base) = small_fat(fs, 64 * 1024 * 1024 / 512, cluster);
+        let mut v = AnyVolume::mount(d, base).unwrap();
+        let mut scratch = vec![0u8; 8192];
+        v.put("small.bin", &pattern(9000, 1), &mut scratch).unwrap();
+        let small = v.extent("small.bin").unwrap();
+        v.put("next.bin", &pattern(9000, 2), &mut scratch).unwrap();
+        let next = v.extent("next.bin").unwrap();
+        assert!(
+            next.lba > small.lba && next.lba - small.lba < 64,
+            "{fs:?}: small files side by side"
+        );
+        // Whole, staged, and by the recorder's search.
+        let data = pattern(AU, 3);
+        v.put("whole.bin", &data, &mut scratch).unwrap();
+        assert!(on(v.extent("whole.bin").unwrap().lba), "{fs:?}: put");
+        let s = v.stage("staged.bin", AU + 5000, &mut scratch).unwrap();
+        assert!(on(s.lba), "{fs:?}: stage");
+        v.commit("staged.bin", s, &mut scratch).unwrap();
+        let mut search = crate::RunSearch::new(AU);
+        let s = loop {
+            if let Some(s) = v.search_step(&mut search, 64, &mut scratch).unwrap() {
+                break s;
+            }
+        };
+        assert!(on(s.lba), "{fs:?}: search");
+        v.commit("searched.bin", s, &mut scratch).unwrap();
+        assert_eq!(read_any(&mut v, "whole.bin"), data, "{fs:?}");
+        assert_eq!(read_any(&mut v, "next.bin"), pattern(9000, 2), "{fs:?}");
+        // A small file on every boundary left: none begins a run now.
+        let mut n = 0;
+        while let Ok(s) = v.stage("block.bin", AU, &mut scratch) {
+            if !on(s.lba) {
+                break;
+            }
+            let mut one = s;
+            (one.clusters, one.len, one.sectors) = (1, cluster as usize, cluster / 512);
+            v.commit(&std::format!("block{n}.bin"), one, &mut scratch)
+                .unwrap();
+            n += 1;
+            assert!(n < 32, "{fs:?}: never filled");
+        }
+        // Whether one fits or not, `fits` says the same, and what is
+        // written reads back.
+        let fits = v.fits(AU, &mut scratch).unwrap();
+        assert_eq!(
+            fits,
+            v.stage("last.bin", AU, &mut scratch).is_ok(),
+            "{fs:?}"
+        );
+    }
+}
+
+/// The boundary itself: clusters that never line up are left alone, and one
+/// past the look isn't taken.
+#[test]
+fn erase_blocks_are_found_from_the_cards_own_start() {
+    assert_eq!(crate::on_erase(24_576, 64, 2), Some(2));
+    assert_eq!(crate::on_erase(24_576, 64, 3), Some(130));
+    assert_eq!(crate::on_erase(24_576, 64, 130), Some(130));
+    assert_eq!(crate::on_erase(24_640, 64, 2), Some(2 + 127));
+    assert_eq!(crate::on_erase(24_577, 64, 2), None);
+    assert_eq!(crate::on_erase(0, 8, u32::MAX), None);
+    let v = (24_576, 64, 1 << 20);
+    // Every place taken but the first fit: it stays.
+    let mut asked = 0;
+    let r = crate::placed(v, 3, 128, &mut |_, _| {
+        asked += 1;
+        Ok(Err(0))
+    });
+    assert_eq!(r, Ok(3));
+    assert!(asked <= crate::ERASE_LOOK + 1, "{asked}");
+    // Taken up to 20 clusters before the end asked: on from there.
+    let r = crate::placed(v, 3, 128, &mut |lo, hi| {
+        Ok(if lo < 300 { Err(20) } else { Ok(hi - 128) })
+    });
+    assert_eq!(r, Ok(386));
+    // Under a block: never moved, nothing read.
+    let r = crate::placed(v, 3, 127, &mut |_, _| panic!("read"));
+    assert_eq!(r, Ok(3));
+}
+
 /// Audit C118: `fits` answers what `stage` would, with nothing written, on
 /// FAT and exFAT, empty and fragmented (every other file removed: the free
 /// space is many 64-cluster runs, so a file far under the free total can

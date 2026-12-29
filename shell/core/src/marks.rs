@@ -21,6 +21,9 @@ pub(crate) const RUNE: u8 = CLOSE + 1;
 /// Bluetooth with a device: a dot each side.
 pub(crate) const RUNE_LINKED: u8 = CLOSE + 2;
 
+/// The radar's play triangle (20 across, 28 down).
+pub(crate) const PLAY: u8 = CLOSE + 3;
+
 /// A mark as it is drawn: `B` bytes of two pixels, `w` across.
 struct Ink<const B: usize> {
     w: i32,
@@ -111,6 +114,30 @@ pub(crate) const RUNE_W: u16 = 16;
 /// (20 rows: the arrowhead's foot is one under the upright's)
 const RUNE_BYTES: usize = RUNE_W as usize * 20 / 2;
 
+/// The triangle, right-pointing, its edges in 16 steps from 4 x 4 samples
+/// a pixel.
+const fn play() -> [u8; 280] {
+    let (w, h) = (20i32, 28i32);
+    let mut px = [0u8; 280];
+    let mut at = 0;
+    while at < w * h {
+        let (x, y) = (at % w, at / w);
+        let mut hits = 0;
+        let mut k = 0;
+        while k < 16 {
+            let dy = (8 * y + 2 * (k / 4) + 1 - 4 * h).abs();
+            if dy * w <= 4 * h * w - (h / 2) * (8 * x + 2 * (k % 4) + 1) {
+                hits += 1;
+            }
+            k += 1;
+        }
+        let v = if hits > 15 { 15 } else { hits as u8 };
+        px[(at / 2) as usize] |= if at % 2 == 0 { v << 4 } else { v };
+        at += 1;
+    }
+    px
+}
+
 const fn glyph(w: u8, h: u8, cover: &'static [u8]) -> Glyph {
     Glyph {
         w,
@@ -123,12 +150,13 @@ const fn glyph(w: u8, h: u8, cover: &'static [u8]) -> Glyph {
     }
 }
 
-static GLYPHS: [Glyph; 5] = [
+static GLYPHS: [Glyph; 6] = [
     glyph(30, 27, &const { keys(false) }),
     glyph(30, 27, &const { keys(true) }),
     glyph(13, 13, &const { close() }),
     glyph(RUNE_W as u8, 20, &const { rune(false) }),
     glyph(RUNE_W as u8, 20, &const { rune(true) }),
+    glyph(20, 28, &const { play() }),
 ];
 
 /// The shade of the bars' other shapes (minimize, the speaker, the battery)
@@ -166,6 +194,20 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn the_play_mark_is_a_smooth_triangle() {
+        // R161: the stepped one looked broken. Solid at its left middle,
+        // clear at its right corners, its edges in shades between.
+        let g = MARKS.glyph(PLAY).unwrap();
+        assert_eq!((g.w, g.h), (20, 28));
+        let a = |x: usize, y: usize| {
+            let i = y * 20 + x;
+            g.cover[i / 2] >> (4 * (1 - i % 2)) & 15
+        };
+        assert_eq!((a(1, 14), a(19, 0), a(19, 27)), (15, 0, 0));
+        assert!((0..560).any(|i| (1..15).contains(&a(i % 20, i / 20))));
     }
 
     #[test]

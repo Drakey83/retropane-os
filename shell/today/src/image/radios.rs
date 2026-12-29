@@ -5,6 +5,7 @@
 
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use rp_today::btswitch;
 
 /// Bluetooth input in the OS (ADR-0033 P-S3, R667): the service and its
 /// port, there only while a bonded device may connect (R7: no bonds,
@@ -64,7 +65,7 @@ pub(super) struct Bt {
     pub(super) rx_kept: Option<&'static mut rp_bt_x51v::Rx>,
     /// A chime going to the headset (M6): its samples made as they
     /// go, when it began (ms) and the frames sent.
-    pub(super) hs: Option<(rp_audio::chime::Sound, u32, u32)>,
+    pub(super) hs: Option<(rp_player::bell::Voice, u32, u32)>,
     /// When the headset's last sound ended (its stream paused 5 s on).
     pub(super) hs_idle: Option<u32>,
     /// `hs` is silence held while the volume sheet is open (R857): the
@@ -101,12 +102,20 @@ pub(super) struct Bt {
 
 /// The OS's own card as Bluetooth's files (`rp_bt::bonds::Keep`): the
 /// sealed bonds and TI's set-up script, through the image's card and
-/// its read scratch, never a second owner of the controller.
+/// its read scratch, never a second owner of the controller. With another
+/// card in the slot there are none: no key is written to it or taken from it.
 pub(super) struct OsFiles<'a>(&'a mut Option<(Card, u32)>);
+
+impl<'a> OsFiles<'a> {
+    /// `card`'s own.
+    pub(super) fn on(card: &'a mut Option<(Card, u32)>) -> Self {
+        Self(card)
+    }
+}
 
 impl rp_bt::bonds::Keep for OsFiles<'_> {
     fn read(&mut self, path: &str, buf: &mut [u8]) -> Option<usize> {
-        let (c, start) = self.0.as_mut()?;
+        let (c, start) = self.0.as_mut().filter(|_| !super::visiting())?;
         rp_hal_x51v::cardsink::settle_sd();
         let mut vol = AnyVolume::mount(&mut *c, *start).ok()?;
         let (mut len, mut over) = (0usize, false);
@@ -123,7 +132,7 @@ impl rp_bt::bonds::Keep for OsFiles<'_> {
     }
 
     fn write(&mut self, path: &str, data: &[u8]) -> bool {
-        let Some((c, start)) = self.0.as_mut() else {
+        let Some((c, start)) = self.0.as_mut().filter(|_| !super::visiting()) else {
             return false;
         };
         rp_hal_x51v::cardsink::settle_sd();
@@ -200,9 +209,19 @@ pub(super) fn bt_start(
     }
     // raised from the loop, Today already on the screen
     let _ = (gpio, cpld);
+    // switched off by hand: it stays off over a restart (R1284)
+    let mut kept = [0u8; 2];
+    let read = bonds::Keep::read(&mut files, btswitch::PATH, &mut kept);
+    if !btswitch::on_at_start(read, &kept) {
+        let _ = writeln!(RunLog, "bluetooth: off at start, as the owner left it");
+        return Some(b);
+    }
     b.deferred = Some(rp_app::radio::Ask::Power(true));
     Some(b)
 }
+
+/// The last switch of Bluetooth, to be kept on the card.
+static BT_LEFT: rt::Global<Option<bool>> = rt::Global::new(None);
 
 /// The slot filled, straight in (its own frame: the inquiry's 1.3 KB
 /// list made beside the load and the bring-up, never under them).
@@ -1389,6 +1408,7 @@ pub(super) fn bt_pass(
     // the bond store sealed once the tap that changed it has its answer
     if let Some(t) = b.save_owed
         && ms.wrapping_sub(t) >= SAVE_AFTER_MS
+        && !super::visiting()
     {
         b.save_owed = None;
         bt_save(b, card);
@@ -1544,6 +1564,9 @@ pub(super) fn bt_pass(
     }
     while let Some(a) = shell.take_radio_ask() {
         use rp_app::radio::Ask;
+        if let Some(on) = btswitch::left_at(a) {
+            BT_LEFT.with(|l| *l = Some(on));
+        }
         // one that powers the radio up waits a pass: the frame that
         // shows it turning on goes first
         if b.port.is_none() && needs_radio(a) {
@@ -1609,8 +1632,9 @@ pub(super) fn wifi_pass(
     // the switch: kept on the card when the user moves it, read back once
     // after start (on: Wi-Fi up, the saved network joined by itself); both
     // when nothing moves (R884: the write, in the switch's own pass as it
-    // slid, held the screen 131-211 ms, today-0179)
-    let still = super::draw::at_rest(shell);
+    // slid, held the screen 131-211 ms, today-0179) (and not while another
+    // card is in the slot: it waits for ours)
+    let still = super::draw::at_rest(shell) && !super::visiting();
     if let Some(on) = still.then(crate::oswifi::take_wanted).flatten() {
         let ok =
             rp_bt::bonds::Keep::write(&mut OsFiles(card), crate::oswifi::ON_PATH, &[u8::from(on)]);
@@ -1626,6 +1650,14 @@ pub(super) fn wifi_pass(
             let _ = writeln!(RunLog, "wi-fi: on at start, as the owner left it");
             crate::oswifi::queue(Ask::WifiPower(true));
         }
+    }
+    if let Some(on) = still.then(|| BT_LEFT.with(Option::take)).flatten() {
+        let ok = rp_bt::bonds::Keep::write(&mut OsFiles(card), btswitch::PATH, &[u8::from(on)]);
+        let _ = writeln!(
+            RunLog,
+            "bluetooth: switched {} by the owner, kept {ok}",
+            if on { "on" } else { "off" }
+        );
     }
     if crate::osradio::check_wants_wifi(now_ms) {
         crate::oswifi::queue(Ask::WifiPower(true));
@@ -1756,7 +1788,8 @@ pub(super) fn radio_kind(k: Option<rp_bt::bonds::Kind>) -> rp_app::radio::Kind {
 #[optimize(size)]
 pub(super) fn bt_tell(b: &mut Bt, shell: &mut Shell) {
     use rp_app::radio::Note;
-    let open = shell.program_open();
+    // (the map over Today shows the paired devices too, R843)
+    let open = shell.program_open() || shell.radio_map_open();
     if open == b.told {
         return;
     }
@@ -1803,6 +1836,7 @@ pub(super) fn radios_pass(
     let radios = radios_now(w, b);
     let was = shell.radios();
     let redraw = shell.set_radios(radios);
+    shell.set_radio_pc(crate::osradio::pc_name());
     let mut cpld = cpld;
     // The radio light (R738, read from Dell's kernel, `nk` 0x8c2548c4
     // and its table; cpld.md): CPLD 0x10's bits 0x10-0x80 its pattern,
@@ -1843,6 +1877,10 @@ pub(super) fn radios_pass(
     if radios != was
         && let Some(c) = cpld
     {
+        super::power::radios_are(
+            !matches!(radios.wifi, rp_app::radio::WifiNow::Off),
+            !matches!(radios.bt, rp_app::radio::BtNow::Off),
+        );
         let _ = writeln!(
             RunLog,
             "radios: wifi {} bt {} at {now_ms} ms; CPLD 0x02 {:04X} 0x10 {:04X} 0x16 {:04X} 0x18 {:04X} 0x1A {:04X} 0x1C {:04X}",

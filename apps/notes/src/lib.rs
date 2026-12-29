@@ -13,8 +13,10 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+use rp_app::did;
 use rp_app::kit::{self, DIM, TEXT, tint};
 use rp_app::menu::{self, Menu, Setting};
+use rp_app::several::{self, Several};
 use rp_app::{
     Argb, Ctx, Event, Field, Frame, Key, MARGIN, Pic, Program, Rect, Reply, Text, W, WIDE,
 };
@@ -699,7 +701,12 @@ enum Line {
     Ink,
 }
 
-/// A note as the views show it (copied from the store).
+/// Notes the home holds.
+pub const NOTES: usize = 250;
+
+/// A note as the home keeps it, its first lines read from the store as
+/// its sheet is drawn ([`Row::lines`]). (Its lines kept here, there was
+/// room for 24, and the 25th was in no list and no search: R689.)
 #[derive(Clone, Copy, Debug)]
 struct Row {
     id: u32,
@@ -709,9 +716,12 @@ struct Row {
     paper: u8,
     /// Whether the note holds the search typed (title or text).
     found: bool,
-    lines: [Line; 12],
-    n: usize,
-    /// It holds strokes (its own ink field: the first pages hold them).
+    /// Written lines its sheet shows, 3 at most, and whether it holds a
+    /// checklist.
+    n: u8,
+    checks: bool,
+    /// It holds strokes (its own ink field: the first pages hold them), or
+    /// a place for them.
     inked: bool,
     /// When it was last changed, minutes from 1970 (0: never stamped).
     changed: u32,
@@ -728,8 +738,8 @@ impl Row {
             pinned: r.num(tag::PINNED) == Some(1),
             paper: r.num(tag::PAPER).unwrap_or(0).min(2) as u8,
             found: true,
-            lines: [Line::Ink; 12],
             n: 0,
+            checks: false,
             inked: !r.text(tag::INK).is_empty(),
             changed: r.num(tag::CHANGED).unwrap_or(0),
             folder: Text::of(
@@ -739,12 +749,22 @@ impl Row {
                     .unwrap_or(&[]),
             ),
         };
-        for l in r.text(tag::TEXT).split(|&c| c == b'\n') {
-            if row.n == row.lines.len() {
-                break;
+        for l in Self::lines(r) {
+            match l {
+                Line::Ink => row.inked = true,
+                Line::Check(..) => row.checks = true,
+                Line::Text(_) => {}
             }
+            row.n += u8::from(row.n < 3 && !matches!(l, Line::Ink));
+        }
+        row
+    }
+
+    /// The lines of its text.
+    fn lines(r: &rp_pim::store::Rec<'_>) -> impl Iterator<Item = Line> {
+        r.text(tag::TEXT).split(|&c| c == b'\n').map(|l| {
             let l = l.strip_prefix(&[doc::CONT]).unwrap_or(l);
-            row.lines[row.n] = if doc::ink_block(l).is_some() {
+            if doc::ink_block(l).is_some() {
                 Line::Ink
             } else if let Some(t) = l.strip_prefix(b"[x] ") {
                 Line::Check(Text::of(t), true)
@@ -752,15 +772,26 @@ impl Row {
                 Line::Check(Text::of(t), false)
             } else {
                 Line::Text(Text::of(l))
-            };
-            row.n += 1;
-        }
-        row
+            }
+        })
     }
+}
 
-    fn has_ink(&self) -> bool {
-        self.inked || self.lines[..self.n].iter().any(|l| matches!(l, Line::Ink))
+/// `v` as digits.
+fn digits(mut v: usize, out: &mut [u8]) -> usize {
+    let mut b = [0u8; 5];
+    let mut n = b.len();
+    loop {
+        n -= 1;
+        b[n] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 || n == 0 {
+            break;
+        }
     }
+    let k = b.len() - n;
+    out[..k].copy_from_slice(&b[n..]);
+    k
 }
 
 /// A tool of the note's strip.
@@ -986,12 +1017,14 @@ const FILES_VIEW: Rect = Rect::new(PAPER.x + 16, 160, PAPER.w - 32, 40 * FILE_RO
 
 /// The Notes program.
 pub struct Notes {
-    rows: [Option<Row>; 24],
+    rows: [Option<Row>; NOTES],
+    /// Notes there was no room for, said on the home.
+    n_more: usize,
     /// The home's kinetic scroll, its window, and each sheet's place in it
     /// (top from the list's top, height), by its place in the order (R414).
     home_scroll: rp_app::scroll::List,
     home_view: Rect,
-    home_at: [(i32, u16); 24],
+    home_at: [(i32, u16); NOTES],
     /// The note's tool and pen colour; the stroke being written; where the
     /// ink panel lies on screen; the checklist rows on screen; typing.
     tool: Tool,
@@ -1037,6 +1070,9 @@ pub struct Notes {
     hold: Option<(u8, u8)>,
     ask: Option<u8>,
     ask_key: Rect,
+    /// Choosing several offered beside it, and those chosen (R692).
+    several_key: Rect,
+    several: Several,
     ask_held: bool,
     /// Typing was refused (the note's text is full): said in the tray.
     text_full: bool,
@@ -1632,6 +1668,8 @@ macro_rules! notes_start {
             hold: None,
             ask: None,
             ask_key: Rect::new(0, 0, 0, 0),
+            several_key: Rect::new(0, 0, 0, 0),
+            several: Several::new(),
             ask_held: false,
             text_full: false,
             redo: [0; REDO_ROOM],
@@ -1666,10 +1704,17 @@ macro_rules! notes_start {
             confirm_delete: false,
             cards: [(Rect::new(0, 0, 0, 0), 0); 12],
             n_cards: 0,
-            rows: [None; 24],
-            home_scroll: rp_app::scroll::List::new(),
+            rows: @each None,
+            n_more: 0,
+            home_scroll: {
+                // (sheets of all heights: one cut by the page's foot fades
+                // there, finding 23, never left out)
+                let mut l = rp_app::scroll::List::new();
+                l.fades = true;
+                l
+            },
             home_view: Rect::new(0, 0, 0, 0),
-            home_at: [(0, 0); 24],
+            home_at: @each (0, 0),
             seen: None,
             view: View::Home,
             ink: [None; kit::INK_LAYERS as usize],
@@ -1776,7 +1821,8 @@ impl Notes {
             return;
         }
         self.seen = Some(store.changes());
-        self.rows = [None; 24];
+        self.rows.fill(None);
+        self.n_more = store.all(Kind::Note).skip(NOTES).count();
         for (slot, r) in self.rows.iter_mut().zip(store.all(Kind::Note)) {
             *slot = Some(Row::of(&r));
         }
@@ -2114,6 +2160,7 @@ impl Notes {
                 }
                 if k == 2 {
                     self.said = b"COPIED";
+                    did::did(did::w(8));
                     return;
                 }
                 let n = b - a + 1;
@@ -2291,6 +2338,7 @@ impl Notes {
             self.said = b"PASTED WHAT FIT: THE NOTE IS FULL";
         } else if n > 0 {
             self.said = b"PASTED";
+            did::stored(did::w(8));
         }
         n
     }
@@ -2339,8 +2387,8 @@ impl Notes {
             && (self.folder.is_empty() || r.folder.get() == self.folder.get())
             && match self.filter {
                 1 => r.pinned,
-                2 => r.lines[..r.n].iter().any(|l| matches!(l, Line::Check(..))),
-                3 => r.has_ink(),
+                2 => r.checks,
+                3 => r.inked,
                 _ => true,
             }
     }
@@ -2348,8 +2396,8 @@ impl Notes {
     /// The notes the home shows, in its order (pinned first), as their
     /// places in the store's order (what `View::Note` names). Indices: a
     /// copy of all the rows was 17 KB on the stack.
-    fn order(&self) -> ([u8; 24], usize) {
-        let mut order = [0u8; 24];
+    fn order(&self) -> ([u8; NOTES], usize) {
+        let mut order = [0u8; NOTES];
         let mut no = 0;
         for want in [true, false] {
             let from = no;
@@ -2362,8 +2410,8 @@ impl Notes {
                 }
             }
             // Settings' Order within the pinned and the rest (Windows
-            // Mobile's Sort By; an insertion sort over 24 at most, equal
-            // ones in the store's order).
+            // Mobile's Sort By; each finds its place by halves, equal ones
+            // in the store's order).
             let key = |k: u8| -> (u32, [u8; 16]) {
                 let Some(r) = self.rows[usize::from(k)].as_ref() else {
                     return (0, [0; 16]);
@@ -2381,12 +2429,17 @@ impl Notes {
             };
             for i in from + 1..no {
                 let (who, kk) = (order[i], key(order[i]));
-                let mut j = i;
-                while j > from && key(order[j - 1]) > kk {
-                    order[j] = order[j - 1];
-                    j -= 1;
+                let (mut a, mut b) = (from, i);
+                while a < b {
+                    let mid = (a + b) / 2;
+                    if key(order[mid]) > kk {
+                        b = mid;
+                    } else {
+                        a = mid + 1;
+                    }
                 }
-                order[j] = who;
+                order.copy_within(a..i, a + 1);
+                order[a] = who;
             }
         }
         (order, no)
@@ -2509,11 +2562,17 @@ impl Notes {
         most: usize,
         q: &[u8],
     ) -> u16 {
-        let lines = note.lines[..note.n]
+        let guard = cx.pim.and_then(|c| c.try_borrow().ok());
+        let rec = guard
+            .as_ref()
+            .and_then(|g| g.as_ref())
+            .and_then(|s| s.get(note.id));
+        for l in rec
             .iter()
+            .flat_map(Row::lines)
             .filter(|l| !matches!(l, Line::Ink))
-            .take(most);
-        for l in lines {
+            .take(most)
+        {
             match l {
                 Line::Text(t) => marked(f, (x, y), cx.fonts.ui, INK_DIM, t.get(), max, q),
                 Line::Check(t, done) => {
@@ -2521,13 +2580,13 @@ impl Notes {
                         r: Rect::new(x, y - 13, 13, 13),
                         color: INK_DIM,
                     });
-                    if *done {
+                    if done {
                         f.push(rp_app::Cmd::Fill {
                             r: Rect::new(x + 3, y - 10, 7, 7),
                             color: INK_DIM,
                         });
                     }
-                    let col = if *done { INK_DONE } else { INK_DIM };
+                    let col = if done { INK_DONE } else { INK_DIM };
                     marked(f, (x + 20, y), cx.fonts.ui, col, t.get(), max - 20, q);
                 }
                 Line::Ink => {}
@@ -2559,11 +2618,23 @@ impl Notes {
         if usize::from(self.first) >= no {
             self.first_page();
         }
+        if no > 0 {
+            did::shown(did::b(1));
+            if qn > 0 {
+                did::did(did::b(7));
+            }
+            if self.prefs[P_ORDER] != 0 {
+                did::shown(did::w(12));
+            }
+            if !self.folder.is_empty() {
+                did::did(did::w(13));
+            }
+        }
         // The band (R469): the name, how many notes and pinned ones, the
         // menu's dots at its right.
         let all = self.rows.iter().flatten().count();
         let pinned = self.rows.iter().flatten().filter(|n| n.pinned).count();
-        let mut live = [0u8; 32];
+        let mut live = [0u8; 48];
         let mut ln = 0;
         let parts: [(usize, &[u8]); 2] = [
             (all, if all == 1 { b" note" } else { b" notes" }),
@@ -2579,13 +2650,15 @@ impl Notes {
                     ln += 1;
                 }
             }
-            if v >= 10 {
-                live[ln] = b'0' + (v / 10 % 10) as u8;
+            ln += digits(v, &mut live[ln..]);
+            for &c in word {
+                live[ln] = c;
                 ln += 1;
             }
-            live[ln] = b'0' + (v % 10) as u8;
-            ln += 1;
-            for &c in word {
+        }
+        // Never left out in silence.
+        if self.n_more > 0 {
+            for &c in b" \x80 more on the card" {
                 live[ln] = c;
                 ln += 1;
             }
@@ -2607,12 +2680,7 @@ impl Notes {
                 k += 1;
             }
             let all = self.rows.iter().flatten().count();
-            if all >= 10 {
-                s[k] = b'0' + (all / 10) as u8;
-                k += 1;
-            }
-            s[k] = b'0' + (all % 10) as u8;
-            k += 1;
+            k += digits(all, &mut s[k..]);
             for &c in if all == 1 { &b" note"[..] } else { b" notes" } {
                 s[k] = c;
                 k += 1;
@@ -2626,6 +2694,24 @@ impl Notes {
         let top = SEARCH.y + SEARCH.h + 8;
         let view = Rect::new(0, top, W, bottom - top);
         self.home_view = view;
+        // How tall it is, before any of it is drawn: a page at rest ends
+        // each column on its last whole sheet.
+        let tall = |n: &Row| {
+            let lines = u16::from(n.n);
+            let ink = n.inked;
+            42 + lines * 22 + if ink { kit::INK_MINI.1 + 4 } else { 0 }
+        };
+        let mut ends = [0i32; 2];
+        for (k, &place) in order[..no].iter().enumerate() {
+            match self.rows[usize::from(place)].as_ref() {
+                Some(n) if k == 0 && n.pinned => ends = [162; 2],
+                Some(n) => ends[usize::from(ends[1] < ends[0])] += i32::from(tall(n)) + 8,
+                None => {}
+            }
+        }
+        let content = ends[0].max(ends[1]) + 8;
+        self.home_scroll
+            .fit(content.clamp(0, 60_000) as u16, view.h);
         let off = self.home_scroll.offset();
         let outer = self.home_scroll.window(f, view);
         // Any part of a sheet inside the window, cut at its edge (R471).
@@ -2673,6 +2759,7 @@ impl Notes {
                 kit::keep(kit::mix(note.colour, 0xFF00_0000, 0xB0)),
                 b"PINNED",
             );
+            let chosen = self.several.has(note.id);
             let title: &[u8] = if note.title.is_empty() {
                 b"New note"
             } else {
@@ -2684,10 +2771,14 @@ impl Notes {
                 cx.fonts.title,
                 INK,
                 title,
-                r.w - 48,
+                r.w - 48 - if chosen { 28 } else { 0 },
                 &query[..qn],
             );
-            let ink = note.has_ink();
+            // Chosen: the check in the sheet's corner, as the others' (R692).
+            if chosen {
+                self.several.check(f, cx, r.right() - 34, r.y + 10, 24);
+            }
+            let ink = note.inked;
             Self::paper_lines(
                 f,
                 cx,
@@ -2722,12 +2813,8 @@ impl Notes {
                 continue;
             };
             let c = usize::from(col_y[1] < col_y[0]);
-            let ink = note.has_ink();
-            let lines = note.lines[..note.n]
-                .iter()
-                .filter(|l| !matches!(l, Line::Ink))
-                .count()
-                .min(3) as u16;
+            let ink = note.inked;
+            let lines = u16::from(note.n);
             let h = 42 + lines * 22 + if ink { kit::INK_MINI.1 + 4 } else { 0 };
             if k < self.home_at.len() {
                 self.home_at[k] = (col_y[c], h);
@@ -2778,7 +2865,9 @@ impl Notes {
             } else {
                 note.title.get()
             };
-            let pin = if note.pinned { 40 } else { 0 };
+            // Chosen: the check in its corner (R692), PIN's place its.
+            let chosen = self.several.has(note.id);
+            let pin = if note.pinned || chosen { 40 } else { 0 };
             marked(
                 f,
                 (r.x + 12, r.y + 26),
@@ -2788,7 +2877,9 @@ impl Notes {
                 r.w - 24 - pin,
                 &query[..qn],
             );
-            if note.pinned {
+            if chosen {
+                self.several.check(f, cx, r.right() - 32, r.y + 8, 24);
+            } else if note.pinned {
                 kit::right(
                     f,
                     r.right() - 10,
@@ -2819,9 +2910,6 @@ impl Notes {
             }
             self.card_hit(r.intersect(&view), place);
         }
-        let content = col_y[0].max(col_y[1]) + 8;
-        self.home_scroll
-            .fit(content.clamp(0, 60_000) as u16, view.h);
         self.home_scroll.close(f, cx, view, outer);
         self.next = next as u8;
         if no == 0 {
@@ -2847,12 +2935,7 @@ impl Notes {
                 (no, b""),
             ];
             for (v, sep) in parts {
-                if v >= 10 {
-                    s[k] = b'0' + (v / 10) as u8;
-                    k += 1;
-                }
-                s[k] = b'0' + (v % 10) as u8;
-                k += 1;
+                k += digits(v, &mut s[k..]);
                 for &c in sep {
                     s[k] = c;
                     k += 1;
@@ -2871,7 +2954,14 @@ impl Notes {
         if let Some(place) = self.ask {
             match self.cards[..self.n_cards].iter().find(|c| c.1 == place) {
                 Some(&(r, _)) => {
-                    let key = Rect::new(r.x + 10, r.y + r.h / 2 - 20, r.w.min(220) - 20, 40);
+                    // The two keys on the sheet, whole in the window.
+                    let y = (r.y + r.h / 2)
+                        .saturating_sub(43)
+                        .clamp(view.y, view.bottom().saturating_sub(86));
+                    let key = Rect::new(r.x + 10, y, r.w.min(220) - 20, 40);
+                    several::offer(f, cx, key);
+                    self.several_key = key;
+                    let key = Rect::new(key.x, y + 46, key.w, 40);
                     kit::key(f, cx, key, kit::KeyState::Down);
                     kit::centred(
                         f,
@@ -2895,6 +2985,9 @@ impl Notes {
         let Some(note) = self.rows.get(usize::from(i)).copied().flatten() else {
             return;
         };
+        if note.n > 0 && note.inked && note.checks {
+            did::shown(did::b(5));
+        }
         // The paper: warm, ruled every 28 px.
         let paper = PAPER;
         f.push(rp_app::Cmd::Fill {
@@ -2928,7 +3021,7 @@ impl Notes {
         let (title, tcol): (&[u8], Argb) = if naming == Some(Naming::Title) {
             (&self.name[..self.name_n], ink)
         } else if note.title.is_empty() {
-            (b"New note", kit::keep(0x8020_2A38))
+            (b"New note", kit::keep(0x9020_2A38))
         } else {
             (note.title.get(), ink)
         };
@@ -3263,7 +3356,7 @@ impl Notes {
                 hint.y + 22,
                 cx.fonts.label,
                 DIM,
-                b"EXPORT TO THE CARD, RETROPANE\\NOTES",
+                b"EXPORT TO THE CARD'S RETROPANE FOLDER",
             );
             kit::centred(
                 f,
@@ -3331,24 +3424,7 @@ impl Notes {
 
     /// The menu row's words.
     fn menu_words(&self, note: &Row) -> [&'static [u8]; 6] {
-        match self.menu_row {
-            1 => [b"TEXT", b"MARKDOWN", b"SVG", b"PNG", b"RTF", b""],
-            // MORE once the card has more than a page (R408: the list
-            // stopped at eight, and the kit-note.md was past it).
-            2 => [b"BACK", b"", b"", b"", b"", b""],
-            _ => [
-                if note.pinned { b"UNPIN" } else { b"PIN" },
-                b"COLOR",
-                [&b"RULED"[..], b"PLAIN", b"GRID"][usize::from(note.paper)],
-                b"EXPORT",
-                b"IMPORT",
-                if self.confirm_delete {
-                    b"DELETE?"
-                } else {
-                    b"DELETE"
-                },
-            ],
-        }
+        menu_words(self.menu_row, note.pinned, note.paper, self.confirm_delete)
     }
 
     /// The palette tray: the colour wells (the chosen one in the glow), the
@@ -3500,11 +3576,41 @@ impl Notes {
     }
 }
 
+/// The words of the menu's row `row` for a note (the PC's check measures
+/// them in the real letters against [`menu_key`]).
+#[must_use]
+pub fn menu_words(row: u8, pinned: bool, paper: u8, sure: bool) -> [&'static [u8]; 6] {
+    match row {
+        1 => [b"TEXT", b"MARKDOWN", b"SVG", b"PNG", b"RTF", b""],
+        // MORE once the card has more than a page (R408: the list
+        // stopped at eight, and the kit-note.md was past it).
+        2 => [b"BACK", b"", b"", b"", b"", b""],
+        _ => [
+            if pinned { b"UNPIN" } else { b"PIN" },
+            b"COLOR",
+            [&b"RULED"[..], b"PLAIN", b"GRID"][usize::from(paper)],
+            b"EXPORT",
+            b"IMPORT",
+            if sure { b"DELETE?" } else { b"DELETE" },
+        ],
+    }
+}
+
 /// Menu key `k` of `n` across the strip (the emulator's checks tap them).
 #[must_use]
 pub const fn menu_key(k: u16, n: u16) -> Rect {
-    let w = (STRIP.w - 12) / n;
-    Rect::new(STRIP.x + 6 + k * w, STRIP.y + 6, w - 4, 36)
+    // The longest word has the room the short ones don't use: MARKDOWN,
+    // second of the five export kinds, ran over its key's edges at an even
+    // share, and DELETE?, last of the six, touched them.
+    let (long, more) = match n {
+        5 => (1, 28),
+        6 => (5, 8),
+        _ => (0, 0),
+    };
+    let w = (STRIP.w - 12 - more) / n;
+    let x = STRIP.x + 6 + k * w + if k > long { more } else { 0 };
+    let wide = if k == long { more } else { 0 };
+    Rect::new(x, STRIP.y + 6, w - 4 + wide, 36)
 }
 
 impl Notes {
@@ -3596,6 +3702,10 @@ impl Notes {
         };
         // A stroke that didn't fit is said, not dropped in silence
         // (2026-11-14: strokes stopped showing with no word why).
+        if kept {
+            did::stored(did::b(3));
+            did::stored(did::w(2));
+        }
         if tool != Tool::Erase {
             self.ink_full = !kept;
         } else if kept {
@@ -3628,6 +3738,8 @@ impl Notes {
     /// The last stroke taken out (UNDO), or the last character typed;
     /// kept for REDO.
     fn undo(&mut self, cx: &Ctx, id: u32) {
+        did::did(did::b(10));
+        did::did(did::w(7));
         // A cut or a paste first, the last thing done.
         if let Some(s) = self.sel_undo.take() {
             self.sel_redo = self.sel_step(cx, id, s);
@@ -3766,6 +3878,8 @@ impl Notes {
                 .is_some_and(|k| append(cx, id, k, &bytes[..len]))
         };
         if back {
+            did::did(did::b(10));
+            did::did(did::w(7));
             self.redo_n = from;
         }
     }
@@ -3777,6 +3891,9 @@ impl Notes {
             return;
         };
         self.text_full = !append(cx, id, k, c.encode_utf8(&mut [0; 4]).as_bytes());
+        if !self.text_full {
+            did::stored(did::w(1));
+        }
         self.follow = true;
     }
 
@@ -3818,7 +3935,9 @@ impl Notes {
 
     /// Checklist line `line` ticked or unticked.
     fn toggle(&mut self, cx: &Ctx, id: u32, line: usize) {
-        let _ = text_op(cx, id, &doc::Edit::Tick(line));
+        if text_op(cx, id, &doc::Edit::Tick(line)).is_ok() {
+            did::stored(did::b(6));
+        }
     }
 
     /// A new note, empty, its ink block ready: its place in the list.
@@ -3826,6 +3945,11 @@ impl Notes {
         let cell = cx.pim?;
         let mut guard = cell.try_borrow_mut().ok()?;
         let store = guard.as_mut()?;
+        // (One the home could not show is not made: its place would be
+        // another note's.)
+        if store.all(Kind::Note).count() >= NOTES {
+            return None;
+        }
         let colour = 1u32.to_le_bytes();
         // The paper chosen in Settings (R412).
         let paper = u32::from(self.prefs[P_PAPER]).to_le_bytes();
@@ -3886,6 +4010,12 @@ impl Notes {
             )
             .ok()?;
         self.opened();
+        if typing {
+            did::stored(did::w(3));
+        }
+        if !title.is_empty() {
+            did::stored(did::w(4));
+        }
         self.type_new = caret.filter(|_| typing);
         store
             .all(Kind::Note)
@@ -3966,6 +4096,9 @@ impl Notes {
         }
         f[nf] = (tag::TITLE, &title[..tl]);
         f[nf + 1] = (tag::CHANGED, &stamp);
+        if store.all(Kind::Note).count() >= NOTES {
+            return None;
+        }
         let copy = store.put(Kind::Note, None, &f[..nf + 2]).ok()?;
         // Its pages (text and ink), named by the copy.
         let mut kids = [0u32; doc::MAX_CHUNKS + PAGES];
@@ -4022,7 +4155,16 @@ impl Notes {
         let Some(store) = guard.as_mut() else { return };
         // Only this field changes: the store keeps every other one.
         let b = v.map(u32::to_le_bytes);
-        let _ = store.change(id, &[(which, b.as_ref().map_or(&[][..], |b| &b[..]))]);
+        if store
+            .change(id, &[(which, b.as_ref().map_or(&[][..], |b| &b[..]))])
+            .is_ok()
+        {
+            match which {
+                tag::PINNED => did::stored(did::b(2)),
+                tag::PAPER => did::stored(did::b(4)),
+                _ => {}
+            }
+        }
     }
 
     fn open_id(&self) -> Option<u32> {
@@ -4307,6 +4449,8 @@ impl Notes {
             Ok(()) if end => {
                 self.job = Job::None;
                 self.said = b"IMPORTED";
+                did::stored(did::b(8));
+                did::stored(did::w(22));
                 self.menu = false;
                 self.menu_row = 0;
                 self.follow = true;
@@ -4430,6 +4574,7 @@ impl Notes {
             w[self.when_n] = b' ';
             let _ = append(cx, id, line, &w[..=self.when_n]);
             self.when_n = 0;
+            did::stored(did::w(9));
             return;
         }
         let k = if self.when_n > 0 { k - 1 } else { k };
@@ -4450,6 +4595,7 @@ impl Notes {
             .rposition(|c| !(c.is_ascii_alphabetic() || *c == b'\''))
             .map_or(0, |i| i + 1);
         let typed = len - start;
+        did::did(did::b(11));
         let word = self.sugg[k];
         if n > typed {
             let mut rest = [0u8; words::WORD_MAX + 1];
@@ -4540,6 +4686,7 @@ impl Program for Notes {
 
     fn softkeys(&self) -> (&'static str, &'static str) {
         match self.view {
+            View::Home if self.several.on() => self.several.softkeys(),
             View::Home => ("Back", "New"),
             _ if self.page.is_some() => ("Back", ""),
             View::Note(_) => ("Back", ""),
@@ -4571,6 +4718,10 @@ impl Program for Notes {
             }
         }
         self.paint(cx);
+        if self.view != View::Home {
+            self.several.end();
+        }
+        self.several.ready(cx, 24);
         if !self.prefs_read {
             self.prefs_read = true;
             menu::load(cx, b"Notes", &mut self.prefs);
@@ -4633,7 +4784,13 @@ impl Program for Notes {
         self.home_scroll.moving() || self.files_scroll.moving()
     }
 
+    fn written_on(&self) -> bool {
+        matches!(self.view, View::Note(_))
+            && matches!(self.tool, Tool::Pen | Tool::Marker | Tool::Erase)
+    }
+
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
+        let _by = did::by(&e);
         if self.page.is_some() {
             return self.settings_event(e, cx);
         }
@@ -4646,8 +4803,9 @@ impl Program for Notes {
             return self.folders_event(e, cx);
         }
         // A note's title or folder named by a tap (the pen never writes
-        // there: the ink starts under the title).
-        if let (View::Note(_), false) = (self.view, self.menu) {
+        // there: the ink starts under the title). Never under the open
+        // three-dot menu: zoomed, the band's keys took its Delete (R689).
+        if let (View::Note(_), false) = (self.view, self.menu || self.more.is_open()) {
             match e {
                 Event::PenDown { x, y } | Event::PenMove { x, y }
                     if TITLE_LINE.contains_point(x, y)
@@ -4658,6 +4816,7 @@ impl Program for Notes {
                 }
                 Event::PenUp { x, y } if ZOOM_KEY.contains_point(x, y) => {
                     self.zoom = !self.zoom;
+                    did::did(did::w(6));
                     self.pan = 0;
                     self.follow = self.typing;
                     return Reply::Redraw;
@@ -4683,10 +4842,10 @@ impl Program for Notes {
                     return Reply::Redraw;
                 }
                 Event::PenUp { x, y } if TITLE_LINE.contains_point(x, y) => {
-                    return self.start_naming(Naming::Title);
+                    return self.start_naming(Naming::Title, cx);
                 }
                 Event::PenUp { x, y } if FOLDER_KEY.contains_point(x, y) => {
-                    return self.start_naming(Naming::Folder);
+                    return self.start_naming(Naming::Folder, cx);
                 }
                 _ => {}
             }
@@ -4885,6 +5044,11 @@ impl Program for Notes {
                 } else {
                     self.job = Job::None;
                     self.said = b"SAVED IN RETROPANE ON THE CARD";
+                    did::did(did::b(8));
+                    did::did(did::w(22));
+                    if matches!(fmt, export::Format::Text | export::Format::Rtf) {
+                        did::did(did::w(20));
+                    }
                 }
                 Reply::Redraw
             }
@@ -4986,6 +5150,22 @@ impl Notes {
             }
         }
         match (e, self.view) {
+            // Choosing: Cancel, or those chosen deleted (it asks once more).
+            (Event::Key(Key::SoftLeft), View::Home) if self.several.on() => {
+                self.several.end();
+                Reply::Redraw
+            }
+            (Event::Key(Key::SoftRight), View::Home) if self.several.on() => {
+                if self.several.delete() {
+                    let mut several = core::mem::take(&mut self.several);
+                    for &id in several.ids() {
+                        self.delete_note(cx, id);
+                    }
+                    several.end();
+                    self.several = several;
+                }
+                Reply::Redraw
+            }
             (Event::Key(Key::SoftLeft), View::Home) if !self.folder.is_empty() => {
                 self.folder = Text::EMPTY;
                 self.first_page();
@@ -5141,7 +5321,8 @@ impl Notes {
                 self.hold = self.cards[..self.n_cards]
                     .iter()
                     .find(|(r, _)| r.contains_point(x, y))
-                    .map(|c| (c.1, 0));
+                    .map(|c| (c.1, 0))
+                    .filter(|_| !self.several.on());
                 if self.hold.is_some() && self.ask.is_none() {
                     Reply::Animate
                 } else {
@@ -5180,11 +5361,15 @@ impl Notes {
                 self.down_y = None;
                 self.hold = None;
                 let place = self.ask.take();
-                if self.ask_key.contains_point(x, y)
-                    && let Some(row) =
-                        place.and_then(|p| self.rows.get(usize::from(p)).copied().flatten())
+                if let Some(id) = place
+                    .and_then(|p| self.rows.get(usize::from(p))?.as_ref())
+                    .map(|r| r.id)
                 {
-                    self.delete_note(cx, row.id);
+                    if self.ask_key.contains_point(x, y) {
+                        self.delete_note(cx, id);
+                    } else if self.several_key.contains_point(x, y) {
+                        self.several.start(Some(id));
+                    }
                 }
                 Reply::Redraw
             }
@@ -5238,8 +5423,10 @@ impl Notes {
                 }
                 // The chosen sheet brought into view (R414).
                 if let Some(&(t, h)) = self.home_at.get(usize::from(self.sel)) {
-                    self.home_scroll
-                        .show(t, i32::from(h), i32::from(self.home_view.h));
+                    // whole over the more-below key, or it isn't drawn: the
+                    // window as shown, which ends on a whole tile
+                    let shown = rp_app::scroll::whole_tiles(self.home_view).h;
+                    self.home_scroll.show(t, i32::from(h), i32::from(shown));
                 }
                 Reply::Redraw
             }
@@ -5249,8 +5436,7 @@ impl Notes {
                     self.keys = true;
                     return Reply::Redraw;
                 }
-                self.view = View::Note(order[usize::from(self.sel)]);
-                self.opened();
+                self.take_or_open(order[usize::from(self.sel)]);
                 Reply::Redraw
             }
             (Event::Char(c), View::Home) if self.searching => {
@@ -5282,8 +5468,7 @@ impl Notes {
                     .find(|(r, _)| r.contains_point(x, y))
                 {
                     Some(&(_, k)) => {
-                        self.view = View::Note(k);
-                        self.opened();
+                        self.take_or_open(k);
                         Reply::Redraw
                     }
                     None => Reply::Nothing,
@@ -5479,6 +5664,17 @@ impl Notes {
         }
     }
 
+    /// The note in row `k`: opened, or while choosing several, chosen.
+    fn take_or_open(&mut self, k: u8) {
+        let id = self.rows.get(usize::from(k)).and_then(Option::as_ref);
+        if let (true, Some(row)) = (self.several.on(), id) {
+            self.several.toggle(row.id);
+        } else {
+            self.view = View::Note(k);
+            self.opened();
+        }
+    }
+
     /// Note `id` taken out of the store, its ink pages and text pages with
     /// it.
     fn delete_note(&mut self, cx: &Ctx, id: u32) {
@@ -5491,7 +5687,9 @@ impl Notes {
                 let _ = store.remove(p);
             }
             doc::remove_pages(store, id);
-            let _ = store.remove(id);
+            if store.remove(id).is_ok() {
+                did::stored(did::w(16));
+            }
         }
     }
 
@@ -5616,11 +5814,17 @@ impl Notes {
     }
 
     /// Naming begun: what is there now in the line, the keyboard up.
-    fn start_naming(&mut self, what: Naming) -> Reply {
+    fn start_naming(&mut self, what: Naming, cx: &Ctx) -> Reply {
         let now: Text<64> = match what {
+            // (Whole, from the store: the home's row holds its first 32
+            // bytes, and Done on a longer one cut it there.)
             Naming::Title => self
-                .open_row()
-                .map_or(Text::EMPTY, |r| Text::of(r.title.get())),
+                .open_id()
+                .and_then(|id| {
+                    let g = cx.pim?.try_borrow().ok()?;
+                    Some(Text::of(g.as_ref()?.get(id)?.text(tag::TITLE)))
+                })
+                .unwrap_or(Text::EMPTY),
             Naming::Folder => self
                 .open_row()
                 .map_or(Text::EMPTY, |r| Text::of(r.folder.get())),
@@ -5686,10 +5890,10 @@ impl Notes {
         buf[..n].copy_from_slice(&typed[..n]);
         let name = &buf[..n];
         let (folders, _, nf) = self.folder_list();
-        let ids: ([u32; 24], usize) = match what {
+        let ids: ([u32; NOTES], usize) = match what {
             Naming::Title | Naming::Folder => match self.open_id() {
                 Some(id) => {
-                    let mut a = [0u32; 24];
+                    let mut a = [0u32; NOTES];
                     a[0] = id;
                     (a, 1)
                 }
@@ -5700,7 +5904,7 @@ impl Notes {
                 if name.is_empty() || name == old.get() {
                     return;
                 }
-                let mut a = [0u32; 24];
+                let mut a = [0u32; NOTES];
                 let mut m = 0;
                 for r in self.rows.iter().flatten() {
                     if r.folder.get() == old.get() {
@@ -5733,8 +5937,20 @@ impl Notes {
             tag::CATEGORIES
         };
         for &id in &ids.0[..ids.1] {
+            // Left as it was: a title longer than the line stays whole.
+            if store
+                .get(id)
+                .is_some_and(|r| r.text(t).get(..64).unwrap_or(r.text(t)) == name)
+            {
+                continue;
+            }
             if store.change(id, &[(t, name)]).is_err() {
                 self.said = b"NOT KEPT: THE STORE IS FULL";
+            } else {
+                did::stored(did::w(14));
+                if t == tag::CATEGORIES {
+                    did::stored(did::w(13));
+                }
             }
         }
     }
@@ -5762,12 +5978,7 @@ impl Notes {
         };
         let count = |v: usize, out: &mut [u8; 12]| -> usize {
             let mut k = 0;
-            if v >= 10 {
-                out[k] = b'0' + (v / 10 % 10) as u8;
-                k += 1;
-            }
-            out[k] = b'0' + (v % 10) as u8;
-            k += 1;
+            k += digits(v, &mut out[..]);
             for &c in if v == 1 { &b" note"[..] } else { b" notes" } {
                 out[k] = c;
                 k += 1;
@@ -5912,7 +6123,7 @@ impl Notes {
                 self.focus.clear();
                 self.first_page();
             }
-            FolderHit::Rename(k) => return self.start_naming(Naming::Rename(k)),
+            FolderHit::Rename(k) => return self.start_naming(Naming::Rename(k), cx),
             FolderHit::Delete(k) if self.folder_ask == Some(k) => {
                 self.folder_ask = None;
                 let old = names[k];
@@ -5948,7 +6159,7 @@ impl Notes {
                     menu::Action::new(b"New note", b"typed or written by pen"),
                     menu::Action::new(b"Import a file", b"from the card, as a new note"),
                     menu::Action::new(b"Folders", b"open, rename or delete one"),
-                    none,
+                    menu::Action::new(several::WORDS, b"to delete them together"),
                     none,
                     none,
                     none,
@@ -5977,7 +6188,7 @@ impl Notes {
         if matches!(self.view, View::Note(_)) {
             7
         } else {
-            3
+            4
         }
     }
 
@@ -5986,6 +6197,10 @@ impl Notes {
     fn picked(&mut self, p: menu::Pick, cx: &Ctx) -> Reply {
         // The home's two (R403): a new note, or a new note that the
         // note's own Import (its action 4) then fills from the card.
+        if let (menu::Pick::Action(3), View::Home) = (p, self.view) {
+            self.several.start(None);
+            return Reply::Redraw;
+        }
         if let (menu::Pick::Action(2), View::Home) = (p, self.view) {
             self.folders = true;
             self.folder_ask = None;
@@ -6013,6 +6228,7 @@ impl Notes {
                     self.stamp(cx, id);
                     match self.copy_note(cx, id) {
                         Some(i) => {
+                            did::stored(did::w(15));
                             self.refresh(cx);
                             self.view = View::Note(i);
                             self.opened();

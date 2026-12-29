@@ -830,8 +830,8 @@ pub const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "eol: a mixed-endings working copy let through",
         file: "xtask/src/eol.rs",
-        from: "field == \"w/crlf\" || field == \"w/mixed\"",
-        to: "field == \"w/crlf\"",
+        from: "is(\"w/crlf\") || is(\"w/mixed\")",
+        to: "is(\"w/crlf\")",
         check: Check::Host(&[
             "-p",
             "xtask",
@@ -841,8 +841,8 @@ pub const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "eol: the index's endings judged instead of the working copy's",
         file: "xtask/src/eol.rs",
-        from: "field == \"w/crlf\" || field == \"w/mixed\"",
-        to: "field == \"i/crlf\" || field == \"w/mixed\"",
+        from: "is(\"w/crlf\") || is(\"w/mixed\")",
+        to: "is(\"i/crlf\") || is(\"w/mixed\")",
         check: Check::Host(&["-p", "xtask", "eol::tests"]),
     },
     Mutant {
@@ -1447,7 +1447,7 @@ pub const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "rp-threads records no thread switches (the trace over USB shows none)",
         file: "boot/threads/src/main.rs",
-        from: "            trace(Kind::Switch, u32::from(cur.0), u32::from(next.0));",
+        from: "            trace_at(now, Kind::Switch, u32::from(cur.0), u32::from(next.0));",
         to: "",
         check: Check::Emu(crate::emu::boot_loader_trace),
     },
@@ -2119,8 +2119,8 @@ pub const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "chain: the speaker's filter on the headphones too",
         file: "services/audio/src/chain.rs",
-        from: "        if speaker {",
-        to: "        if true {",
+        from: "        if speaker {\n            return self.run_speaker(",
+        to: "        if true {\n            return self.run_speaker(",
         check: Check::Host(&[
             "-p",
             "rp-audio",
@@ -2609,6 +2609,21 @@ pub const MUTANTS: &[Mutant] = &[
         ]),
     },
     Mutant {
+        name: "cardback: another card's place taken for this one's",
+        file: "shell/today/src/cardback.rs",
+        from: "    } else if lba >> VISIT == visit {",
+        to: "    } else if lba >> VISIT <= visit {",
+        check: Check::Host(&["-p", "rp-today", "--lib", "cardback::"]),
+    },
+    Mutant {
+        name: "ontime: the old word left standing after a start",
+        file: "shell/today/src/ontime.rs",
+        from: "        let due = !self.begun
+            || self.used",
+        to: "        let due = self.used",
+        check: Check::Host(&["-p", "rp-today", "--lib", "ontime::"]),
+    },
+    Mutant {
         name: "sdcard: a multi-block write past the end taken",
         file: "drivers/sdcard/src/lib.rs",
         from: "        assert_eq!(buf.len() % BLOCK, 0, \"not a whole number of blocks\");
@@ -2920,8 +2935,8 @@ pub const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "2D renderer: fills drawn whole under the fills that write over them (R414, Notes' paper)",
         file: "drivers/mbx-render/src/lib.rs",
-        from: "    (cut && (fill || p.n == 0) && !(p.n == 1 && p.r[0] == t)).then_some(p)",
-        to: "    (cut && (fill || p.n == 0) && !(p.n == 1 && p.r[0] == t)).then_some(p).filter(|_| false)",
+        from: "    let all = less(&|_| true).filter(|p| fill || p.n == 0);",
+        to: "    let all = less(&|_| true).filter(|p| fill && p.n == 0);",
         check: Check::Host(&["-p", "rp-mbx-render", "opaque_paper_is_drawn_once_not_once_a_fill"]),
     },
     Mutant {

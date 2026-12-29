@@ -68,6 +68,9 @@ const LAYOUT: Layout = Layout {
 /// stops and says it was missed.
 const RING_EVERY_MS: u32 = 2_500;
 const RISE_FROM: u32 = 20;
+/// How long after the D-pad's middle counts as held (450 ms) it stops an
+/// alarm over the lock: a second in all.
+const STOP_HOLD_MS: u32 = 550;
 const RISE_MS: u32 = 30_000;
 const MISSED_MS: u32 = 5 * 60_000;
 /// An alarm's snoozes, minutes (the pick, `r411-alarm-ringing`).
@@ -130,13 +133,21 @@ struct Due {
     id: u32,
     at: u32,
     start: u32,
+    /// A plain reminder that came due on an empty battery: never sounded,
+    /// said as missed.
+    missed: bool,
 }
 
 const NO_DUE: Due = Due {
     id: 0,
     at: 0,
     start: 0,
+    missed: false,
 };
+
+/// The minute the battery ran out, kept with the records while it is owed
+/// ([`Shell::empty_began`]).
+const EMPTY_NAME: &[u8] = b"Empty battery";
 
 /// The organiser's state (small: the records are in the memory given).
 pub(crate) struct Apps {
@@ -156,6 +167,12 @@ pub(crate) struct Apps {
     /// Snoozed alerts and the minute each comes back.
     snoozed: [(Due, u32); DUE_MAX],
     n_snoozed: u8,
+    /// The battery ran out at this minute, and the reminders due since are
+    /// not all shown yet.
+    pub(crate) owed: Option<u32>,
+    /// It came from the card, from a run before this one: the next look goes
+    /// back to it, once.
+    look_back: bool,
     /// An alert has just come up (or come back from a snooze), or an
     /// alarm's next ring is due: the image sounds it once
     /// ([`Shell::take_chime`]).
@@ -172,6 +189,8 @@ pub(crate) struct Apps {
     /// down on the banner (its lift is the banner's, wherever it is).
     press: Option<u8>,
     down_on_banner: bool,
+    /// The D-pad's middle held on an alarm over the lock: when it stops it.
+    stop_at: Option<u32>,
     /// The program's last pen-down changed what it drew (a press shown):
     /// its lift is drawn whatever the program answers (R688).
     pub(crate) down_drew: bool,
@@ -189,12 +208,15 @@ impl Apps {
             gone: [(0, 0); 4],
             snoozed: [(NO_DUE, 0); DUE_MAX],
             n_snoozed: 0,
+            owed: None,
+            look_back: false,
             chime: None,
             radio: [None; 4],
             ringing: None,
             sound_due: false,
             press: None,
             down_on_banner: false,
+            stop_at: None,
             down_drew: false,
         }
     }
@@ -271,6 +293,7 @@ impl Shell {
     /// The store finished loading (or its records changed outside the
     /// shell): reminders are looked for.
     pub fn pim_loaded(&mut self) {
+        self.empty_loaded();
         self.apps.planned = None;
         self.reminders_tick();
         self.volume_loaded();
@@ -281,6 +304,26 @@ impl Shell {
     pub fn pim_changed(&mut self) {
         self.pim_loaded();
         self.restate();
+    }
+
+    /// How the records stand with the PC changed (R940): LegacySync's app,
+    /// if it is the one open, hears a tick and asks again; no other does,
+    /// and it never asks by a clock.
+    pub fn sync_changed(&mut self) {
+        if self.screen == super::Screen::Program
+            && self
+                .open_n
+                .is_some_and(|o| o.0 == rp_app::system::LEGACYSYNC)
+        {
+            self.prog_anim = Some(self.now);
+        }
+    }
+
+    /// Now, as a day count and the day's minute.
+    #[must_use]
+    pub fn day_minute(&self) -> (i32, u16) {
+        let t = self.time;
+        (self.today(), u16::from(t.hour) * 60 + u16::from(t.minute))
     }
 
     /// The year (the shell's [`super::Time`] has none). Without it the year
@@ -341,16 +384,76 @@ impl Shell {
         self.apps.next_due = Some(next);
     }
 
+    /// The battery has just run out (2026-12-26, relayed: at 0% alarms and
+    /// timers still ring, plain reminders don't, and one that came due shows
+    /// as missed after charging). The minute goes to the card with the rest:
+    /// the power may end before the dock.
+    pub(crate) fn empty_began(&mut self) {
+        let now = self.minute_now();
+        self.apps.owed.get_or_insert(now);
+        self.empty_keep();
+    }
+
+    /// The owed minute (0: none) into the store, once it is loaded.
+    fn empty_keep(&mut self) {
+        let m = self.apps.owed.unwrap_or(0).to_le_bytes();
+        if let Some(s) = self.lent.store.get_mut().as_mut().filter(|s| s.loaded())
+            && (m != [0; 4] || empty_kept(s).is_some())
+        {
+            rp_app::menu::save_to(s, EMPTY_NAME, &m);
+        }
+    }
+
+    /// The store is there: a minute kept before the power ended is owed yet.
+    fn empty_loaded(&mut self) {
+        let kept = self.lent.store.get_mut().as_ref().and_then(empty_kept);
+        if let Some(m) = kept {
+            self.apps.look_back |= self.apps.owed.is_none_or(|o| m < o);
+            self.apps.owed = Some(self.apps.owed.map_or(m, |o| o.min(m)));
+        }
+        self.empty_keep();
+    }
+
+    /// Power again: what was missed comes up, silent.
+    pub(crate) fn empty_over(&mut self) {
+        self.apps.owed = None;
+        self.empty_keep();
+        if self.apps.due[..usize::from(self.apps.n_due)]
+            .iter()
+            .any(|d| d.missed)
+        {
+            self.wake_for_alert();
+            self.dirty(Rect::new(0, 0, W, H));
+        }
+    }
+
     /// `d` onto the banner ([`Apps::show`]); an alarm before the reminders
     /// waiting there: behind one left unanswered it only chimed, and with
     /// the banner full it was lost (R1182). Whether it is new.
-    fn join(&mut self, d: Due) -> bool {
+    fn join(&mut self, mut d: Due) -> bool {
         let alarm = {
             let store = self.lent.store.borrow();
             let s = store.as_ref();
             s.and_then(|s| s.get(d.id).map(|r| ring_of(s, &r).0)) == Some(true)
         };
+        // a plain one on an empty battery: shown as missed, no sound, no
+        // light, and with the banner full it waits for room
+        // (one waiting so already is still the same one)
+        let aside = self.apps.snoozed[..usize::from(self.apps.n_snoozed)]
+            .iter()
+            .any(|s| s.0.id == d.id && s.0.missed);
+        let owed = self.battery_empty() || self.apps.owed.is_some_and(|m| d.at >= m);
+        d.missed |= aside || !alarm && owed;
         let n = usize::from(self.apps.n_due);
+        if d.missed && n == DUE_MAX && self.apps.due.iter().all(|x| x.id != d.id) {
+            let k = usize::from(self.apps.n_snoozed);
+            // (once: a change of the records finds it again)
+            if k < DUE_MAX && self.apps.snoozed[..k].iter().all(|s| s.0.id != d.id) {
+                self.apps.snoozed[k] = (d, 0);
+                self.apps.n_snoozed += 1;
+            }
+            return false;
+        }
         if alarm && n == DUE_MAX && self.apps.due.iter().all(|x| x.id != d.id) {
             // the last one waiting makes room, back in five minutes
             let k = usize::from(self.apps.n_snoozed);
@@ -371,6 +474,13 @@ impl Shell {
         new
     }
 
+    /// Whether record `id`'s alert is on the banner as missed: no sound.
+    fn hushed(&self, id: u32) -> bool {
+        self.apps.due[..usize::from(self.apps.n_due)]
+            .iter()
+            .any(|d| d.id == id && d.missed)
+    }
+
     /// The clock's minute changed: alerts now due join the banner.
     pub(crate) fn reminders_tick(&mut self) {
         let now = self.minute_now();
@@ -378,12 +488,13 @@ impl Shell {
         let mut k = 0;
         while k < usize::from(self.apps.n_snoozed) {
             let (d, until) = self.apps.snoozed[k];
-            if until <= now {
+            let room = usize::from(self.apps.n_due) < DUE_MAX;
+            if until <= now && (room || !d.missed) {
                 let last = usize::from(self.apps.n_snoozed) - 1;
                 self.apps.snoozed[k] = self.apps.snoozed[last];
                 self.apps.n_snoozed -= 1;
                 if self.join(d) {
-                    self.apps.sound_due = true;
+                    self.apps.sound_due |= !self.hushed(d.id);
                     self.dirty(Rect::new(0, 0, W, H));
                 }
             } else {
@@ -428,19 +539,25 @@ impl Shell {
         } else {
             after
         };
-        let mut fresh = [NO_DUE; DUE_MAX];
+        // back from an empty battery: every one since it ran out, the plain
+        // ones over by now too
+        let back = core::mem::take(&mut self.apps.look_back);
+        let owed = self.apps.owed.filter(|_| back);
+        let from = owed.map_or(from, |m| from.min(m.saturating_sub(1)));
+        let mut fresh = [NO_DUE; 2 * DUE_MAX];
         let mut n = 0;
         if let Some(s) = self.lent.store.borrow().as_ref() {
             let gone = &self.apps.gone;
             let (before, on) = birthday_rule(s);
             for r in s.all(Kind::Contact).filter(|_| on) {
                 remind::birthdays(&r, from, now, before, BIRTHDAY_AT, &mut |a| {
-                    if (a.at > after || !gone.contains(&(a.id, a.at))) && a.end > now && n < DUE_MAX
-                    {
+                    let live = a.end > now || owed.is_some_and(|m| a.at >= m) && !ring_of(s, &r).0;
+                    if (a.at > after || !gone.contains(&(a.id, a.at))) && live && n < fresh.len() {
                         fresh[n] = Due {
                             id: a.id,
                             at: a.at,
                             start: a.start,
+                            missed: false,
                         };
                         n += 1;
                     }
@@ -450,12 +567,13 @@ impl Shell {
                 remind::alerts(&r, from, now, &mut |a| {
                     // Due since the last look (or missed by a change and
                     // not yet answered), and not already over.
-                    if (a.at > after || !gone.contains(&(a.id, a.at))) && a.end > now && n < DUE_MAX
-                    {
+                    let live = a.end > now || owed.is_some_and(|m| a.at >= m) && !ring_of(s, &r).0;
+                    if (a.at > after || !gone.contains(&(a.id, a.at))) && live && n < fresh.len() {
                         fresh[n] = Due {
                             id: a.id,
                             at: a.at,
                             start: a.start,
+                            missed: false,
                         };
                         n += 1;
                     }
@@ -464,13 +582,18 @@ impl Shell {
         }
         let mut new = false;
         for d in &fresh[..n] {
-            new |= self.join(*d);
+            if self.join(*d) {
+                new = true;
+                self.apps.sound_due |= !self.hushed(d.id);
+            }
         }
         self.apps.checked = Some(now);
         self.reminders_plan();
         if new {
-            self.apps.sound_due = true;
             self.dirty(Rect::new(0, 0, W, H));
+        }
+        if self.apps.owed.is_some() && !self.battery_empty() {
+            self.empty_over();
         }
         if core::mem::take(&mut self.apps.sound_due) {
             self.alert_sounds();
@@ -556,6 +679,40 @@ impl Shell {
         }
     }
 
+    /// The next minute the device must come out of its sleep for
+    /// (`rp_kernel_power::rest`): [`Self::next_reminder`]'s, but on an empty
+    /// battery only an alarm's, a snoozed one's too (the ruling,
+    /// 2026-12-26). Looked for then, once a sleep; nothing is kept for it.
+    #[must_use]
+    pub fn next_wake(&self) -> Option<u32> {
+        if !self.battery_empty() {
+            return self.next_reminder();
+        }
+        let store = self.lent.store.borrow();
+        let s = store.as_ref()?;
+        let after = self.apps.checked.unwrap_or_else(|| self.minute_now());
+        let end = after.saturating_add(PLAN_AHEAD);
+        let mut next = None;
+        let mut sooner = |at: u32| next = Some(next.map_or(at, |n: u32| n.min(at)));
+        for (d, until) in &self.apps.snoozed[..usize::from(self.apps.n_snoozed)] {
+            if s.get(d.id).is_some_and(|r| ring_of(s, &r).0) {
+                sooner(*until);
+            }
+        }
+        for r in s.all(Kind::Appointment).chain(s.all(Kind::Task)) {
+            if ring_of(s, &r).0
+                && let Some(at) = remind::next(&r, after, end)
+            {
+                sooner(at);
+            }
+        }
+        let (before, on) = birthday_rule(s);
+        for r in s.all(Kind::Contact).filter(|r| on && ring_of(s, r).0) {
+            remind::birthdays(&r, after, end, before, BIRTHDAY_AT, &mut |a| sooner(a.at));
+        }
+        next
+    }
+
     /// Whether a reminder has come up since this was last asked: the
     /// image plays its sound once for it (2026-11-15; the banner was
     /// silent).
@@ -568,6 +725,13 @@ impl Shell {
         let muted =
             self.volume_muted() && !(self.alarm_up() && self.system.sounds.alarms_through_mute);
         self.apps.chime.take().filter(|_| !muted)
+    }
+
+    /// Whether the OS may play its own sound now, as it starts or as it
+    /// stops (R860): on in Settings > Sounds & notifications, not muted.
+    #[must_use]
+    pub const fn may_sound_itself(&self) -> bool {
+        self.system.sounds.start_stop && !self.volume_muted()
     }
 
     /// The open program's next question for the radios (R667: the
@@ -584,7 +748,8 @@ impl Shell {
     /// at the chime's level.
     pub(crate) fn play_tone(&mut self, tone: u8) {
         self.apps.chime = Some(Sound {
-            tone: tone.min(5),
+            // (the drivers' test's build has one more, 20 s long)
+            tone: tone.min(5 + option_env!("RP_TODAY_DRIVERS").is_some() as u8),
             level: 100,
         });
     }
@@ -597,6 +762,10 @@ impl Shell {
             return;
         }
         let d = self.apps.due[0];
+        // (behind an alarm just stopped)
+        if d.missed {
+            return;
+        }
         self.wake_for_alert();
         // one already ringing rings on, as loud as it has got: a reminder
         // that joins behind it doesn't begin it again
@@ -734,6 +903,71 @@ impl Shell {
         }
     }
 
+    /// Whether an alarm rings over the lock: its card is answered there, the
+    /// PIN still asked for everything else (the pick A, 2026-12-26, R1182).
+    #[must_use]
+    pub fn alarm_on_lock(&self) -> bool {
+        self.lock.is_some() && self.alarm_up()
+    }
+
+    /// Input while an alarm rings over the lock: the card's keys by stylus;
+    /// without looking, any arrow or program button snoozes five minutes and
+    /// the D-pad's middle held a second stops it (a short press does
+    /// nothing, so a fumble never turns an alarm off). The pad under the
+    /// card takes nothing. `None` with no alarm there.
+    pub(crate) fn alarm_lock_input(&mut self, e: super::Input) -> Option<Action> {
+        use super::{Input, Key};
+        if !self.alarm_on_lock() {
+            // rung out with the pen or the middle still down on it
+            self.enter_up();
+            if core::mem::take(&mut self.apps.down_on_banner) {
+                self.apps.press = None;
+                return Some(Action::Nothing);
+            }
+            return None;
+        }
+        // (a digit under the pen as the card came: let go)
+        if let Some(l) = self.lock.as_mut() {
+            l.pressed = None;
+        }
+        Some(match e {
+            Input::Key(Key::Enter | Key::Wireless) => Action::Nothing,
+            Input::Key(_) => self.banner_key(1),
+            Input::Held(Key::Enter) => {
+                self.apps.stop_at = Some(self.now.wrapping_add(STOP_HOLD_MS));
+                self.apps.press = Some(0);
+                self.dirty(ALARM.card);
+                Action::Redraw
+            }
+            e => self.banner_input(e).unwrap_or(Action::Nothing),
+        })
+    }
+
+    /// The D-pad's middle let go: a hold not yet a second long stops
+    /// nothing. Whether the card changed.
+    pub fn enter_up(&mut self) -> bool {
+        let held = self.apps.stop_at.take().is_some();
+        if held {
+            self.apps.press = None;
+            self.dirty(ALARM.card);
+        }
+        held
+    }
+
+    /// The middle held its whole second on an alarm over the lock: stopped.
+    pub(crate) fn alarm_hold_tick(&mut self) -> Option<Action> {
+        let at = self.apps.stop_at?;
+        if !self.alarm_on_lock() {
+            self.enter_up();
+            return None;
+        }
+        if self.now.wrapping_sub(at) >= 1 << 31 {
+            return None;
+        }
+        self.enter_up();
+        Some(self.banner_key(0))
+    }
+
     /// The banner's key `k` (0 5 MIN, 1 15 MIN, 2 DISMISS, 3 OPEN) on its
     /// first alert.
     fn banner_key(&mut self, k: usize) -> Action {
@@ -860,6 +1094,8 @@ impl Shell {
         let missed = self.apps.ringing.is_some_and(|g| g.missed && g.id == d.id);
         let mut head = Line::new().push(if missed {
             &b"MISSED ALARM  "[..]
+        } else if d.missed {
+            b"MISSED  "
         } else if person {
             b"BIRTHDAY  "
         } else if task {
@@ -867,7 +1103,16 @@ impl Shell {
         } else {
             b"CALENDAR  "
         });
-        head = if d.start > now {
+        head = if d.missed {
+            // (its time is on the last line)
+            head.push(if person {
+                &b"BIRTHDAY"[..]
+            } else if task {
+                b"TASKS"
+            } else {
+                b"CALENDAR"
+            })
+        } else if d.start > now {
             let m = d.start - now;
             if m < 60 {
                 head.push(b"IN ").num(m as i32).push(b" MIN")
@@ -1097,6 +1342,12 @@ impl Shell {
             );
         }
     }
+}
+
+/// The minute [`EMPTY_NAME`] keeps, if one is owed.
+fn empty_kept(s: &Store<'static>) -> Option<u32> {
+    let mut b = [0u8; 4];
+    (rp_app::menu::load_from(s, EMPTY_NAME, &mut b) && b != [0; 4]).then(|| u32::from_le_bytes(b))
 }
 
 /// An app's settings bytes from the store (`rp_app::menu::save`'s record).

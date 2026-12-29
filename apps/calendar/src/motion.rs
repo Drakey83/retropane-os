@@ -8,34 +8,53 @@
 //!   a curve from a toolkit (CSS's ease-out `cubic-bezier(.215,.61,.355,1)`,
 //!   iOS's springs) and time-based steps, and they page a strip on how far
 //!   it was dragged or how fast it was flung.
-//! - **Ours.** The steps are the X51v's frames, not a clock's: the shell
-//!   sends a tick about 30 ms after each frame (the 33 ms rule) and every
-//!   frame is held to that budget, so a fixed count of [`FRAMES`] frames
-//!   *is* the duration (about 180 ms, inside design-language.md's
-//!   150-250 ms) and a frame is never skipped or doubled to catch up with a
-//!   clock. The curve is a table of [`FRAMES`] eased positions fitted to
-//!   those frames: each frame moves less than the one before (a
-//!   deceleration the eye reads as settling), the first moves under half
-//!   the way (no jump on the first frame), the last two together move under
-//!   4% (the arrival lands softly on the exact pixel). A released strip
-//!   pages on distance or on the pen's speed, measured from the touch
-//!   filter's own samples.
-//! - **Why it wins.** A clock-driven curve on this panel would drop frames
-//!   to keep time whenever a frame ran long and stutter; ours has nothing
-//!   to drop: the same six pictures every time, each inside its budget,
-//!   and the drawing is the renderer's ordinary draw-list difference, so
-//!   only what moved is drawn again (the strip's 448 x 62 band; the zoom's
-//!   card).
+//! - **Ours.** One step a refresh of the X51v's panel, [`FRAMES`] of them
+//!   (about 180 ms, inside design-language.md's 150-250 ms), from a table
+//!   of eased positions fitted to those steps: each moves less than the
+//!   one before (a deceleration the eye reads as settling), the first
+//!   under a third of the way (no jump on the first frame), the last two
+//!   together under 4% (the arrival lands softly on the exact pixel). The
+//!   clock says how many steps a frame takes ([`steps`]): one while frames
+//!   keep up, two where one took two refreshes, and the last is always
+//!   shown. A released strip pages on distance or on the pen's speed,
+//!   measured from the touch filter's own samples.
+//! - **Why it wins.** Until R1153 the steps were six, one a 30 ms tick: 33
+//!   fps however cheap the frame, and longer than 180 ms whenever a frame
+//!   ran over. A frame that keeps up now shows twice the positions in the
+//!   same time; one that can't shows the same ones the six did. The drawing
+//!   is the renderer's ordinary draw-list difference, so only what moved
+//!   is drawn again (the strip's 448 x 62 band; the zoom's card).
 
 use rp_app::Rect;
 
-/// Frames a motion takes (at the shell's ~30 ms ticks: ~180 ms).
-pub const FRAMES: u8 = 6;
+/// Steps a motion takes, one a refresh (16.6 ms: ~180 ms in all).
+pub const FRAMES: u8 = 11;
+
+/// How many steps are due at `now` (ms), the last taken at `last` (`None`:
+/// the first). At least one, so a tick always moves it; the shell's tick is
+/// 16 ms and the loop's own, so a second is owed only past a refresh and a
+/// half.
+#[must_use]
+pub const fn steps(last: Option<u32>, now: u32) -> u8 {
+    let Some(last) = last else { return 1 };
+    let gone = now.wrapping_sub(last);
+    if gone >= 1000 {
+        return FRAMES;
+    }
+    // (nearest whole refresh, 16.57 ms)
+    match (gone * 100 + 828) / 1657 {
+        0 => 1,
+        n if n > FRAMES as u32 => FRAMES,
+        n => n as u8,
+    }
+}
 
 /// How far along the motion is at frame `k` (1..=[`FRAMES`]), 256ths:
-/// 1 - (1 - t)^3 at t = k / 6, rounded, the last exactly 256. Moves per
-/// frame: 108, 72, 44, 23, 8, 1.
-pub const EASE: [u16; FRAMES as usize + 1] = [0, 108, 180, 224, 247, 255, 256];
+/// 1 - (1 - t)^3 at t = k / 11, to the nearest or one off it so that each
+/// step is shorter than the last, the end exactly 256. Moves per frame: 64,
+/// 52, 41, 33, 25, 17, 12, 6, 3, 2, 1.
+pub const EASE: [u16; FRAMES as usize + 1] =
+    [0, 64, 116, 157, 190, 215, 232, 244, 250, 253, 255, 256];
 
 /// The week strip's width: seven 64 px days.
 pub const STRIP_W: i16 = 448;
@@ -159,13 +178,28 @@ mod tests {
         let steps: Vec<u16> = EASE.windows(2).map(|w| w[1] - w[0]).collect();
         assert!(steps.windows(2).all(|w| w[1] < w[0]), "{steps:?}");
         assert!(steps[0] < 128);
-        assert!(steps[4] + steps[5] < 11, "the arrival soft: under 4%");
+        let soft = steps[steps.len() - 2] + steps[steps.len() - 1];
+        assert!(soft < 11, "the arrival soft: under 4%");
         // Exact ends whatever the distance (the last frame is the
         // destination's own picture: no pop when the motion ends).
         for (a, b) in [(0, 448), (-448, 0), (17, -301), (0, 0)] {
             assert_eq!(lerp(a, b, FRAMES), b);
             assert_eq!(lerp(a, b, 0), a);
         }
+    }
+
+    /// R1153: one step a refresh, two where a frame took two; the first
+    /// step and a clock that stood still move one; never more than all.
+    #[test]
+    fn a_step_a_refresh_and_a_late_frame_takes_its_two() {
+        assert_eq!(steps(None, 5000), 1);
+        for (gap, want) in [(0, 1), (16, 1), (18, 1), (24, 1), (26, 2), (33, 2), (50, 3)] {
+            assert_eq!(steps(Some(100), 100 + gap), want, "{gap} ms");
+        }
+        assert_eq!(steps(Some(0), 60_000), FRAMES);
+        assert_eq!(steps(Some(u32::MAX - 7), 8), 1, "over the clock's wrap");
+        // ~180 ms at 60 frames a second and at 30 alike
+        assert_eq!((u32::from(FRAMES) * 1657 + 50) / 100, 182);
     }
 
     #[test]

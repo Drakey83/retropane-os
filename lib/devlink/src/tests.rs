@@ -4,6 +4,8 @@ use rp_crypto::x25519;
 
 use crate::frame::{DATA_MAX, Frame, HEAD, Kind, LZ4, PAYLOAD_MAX, Reader, TAG, head};
 use crate::noise::{Handshake, Key, Role, Session};
+use crate::pairing::{Code, Device, Pc, Tries};
+use crate::partners::{Allowed, FILE, MOST, NAME, Partner, Partners, Refused, SealKey};
 use crate::{Bad, PROLOGUE};
 
 fn hex(s: &str) -> Vec<u8> {
@@ -380,4 +382,175 @@ fn hostile_bytes_never_panic_and_never_open() {
             assert!(i.read(&mut m).is_err());
         }
     }
+}
+
+/// An `XX` session's two ends, their fresh keys made from `n`.
+fn met(n: u32) -> (Session, Session) {
+    // (hashed: X25519 ignores a key's lowest three bits)
+    let mut e = number(n ^ 0x5000_0000);
+    let mut i = Handshake::xx(Role::Initiator, PROLOGUE, PC, e);
+    e[9] ^= 0x40;
+    let mut r = Handshake::xx(Role::Responder, PROLOGUE, X51V, e);
+    while !i.done() {
+        let (a, b) = if i.ours() {
+            (&mut i, &mut r)
+        } else {
+            (&mut r, &mut i)
+        };
+        let mut m = [0; 256];
+        let n = a.write(&[], &mut m).unwrap();
+        b.read(&mut m[..n]).unwrap();
+    }
+    (i.finish().unwrap(), r.finish().unwrap())
+}
+
+fn number(n: u32) -> [u8; 32] {
+    rp_crypto::Sha256::digest(&n.to_le_bytes())
+}
+
+#[test]
+fn both_screens_show_the_same_six_digits() {
+    let mut seen = std::collections::HashSet::new();
+    for n in 0..40 {
+        let (i, r) = met(n);
+        let (pc, dev) = (
+            Pc::new(&i, number(n)).unwrap(),
+            Device::new(&r, number(n + 1000)).unwrap(),
+        );
+        let (ours, wait) = pc.promised(dev.promise());
+        let (theirs, shown) = dev.answer(&ours);
+        assert_eq!(wait.revealed(&theirs), Ok(shown));
+        let t = shown.text();
+        assert!(t[3] == b' ' && t.iter().filter(|c| c.is_ascii_digit()).count() == 6);
+        seen.insert(t);
+    }
+    assert!(seen.len() > 38, "a code a pairing, not one for all");
+    let (i, r) = met(1);
+    assert!(Pc::new(&r, [0; 32]).is_err() && Device::new(&i, [0; 32]).is_err());
+}
+
+/// Somebody in the middle with a session to each end. Whatever they do,
+/// the last number that decides a code reaches them after they are bound,
+/// so they can't choose: the codes meet no oftener than by luck.
+#[test]
+fn in_the_middle_the_two_codes_differ() {
+    let shown = |k: u32| -> (Code, Code) {
+        let ((pc_end, _), (_, dev_end)) = (met(2 * k), met(2 * k + 1));
+        // their best order: the X51v's code settled first, then the PC's
+        let dev = Device::new(&dev_end, number(k)).unwrap();
+        let _ = dev.promise();
+        let (_, on_device) = dev.answer(&number(k + 7));
+        let mine = number(k + 9);
+        let promise = {
+            // (what an honest X51v on the PC's session would promise)
+            let (i, r) = met(2 * k);
+            assert_eq!(i.hash(), pc_end.hash());
+            Device::new(&r, mine).unwrap().promise()
+        };
+        let (_, wait) = Pc::new(&pc_end, number(k + 11)).unwrap().promised(promise);
+        (wait.revealed(&mine).unwrap(), on_device)
+    };
+    for k in 0..60 {
+        let (a, b) = shown(k);
+        assert_ne!(a, b, "attempt {k}");
+    }
+    // having seen the PC's number they want another of their own: refused
+    let (i, r) = met(5);
+    let dev = Device::new(&r, number(1)).unwrap();
+    let (_, wait) = Pc::new(&i, number(2)).unwrap().promised(dev.promise());
+    assert_eq!(wait.revealed(&number(3)), Err(Bad));
+    // a promise recorded from another session is no promise in this one
+    let (_, old) = met(6);
+    let stale = Device::new(&old, number(1)).unwrap().promise();
+    let (_, wait) = Pc::new(&i, number(2)).unwrap().promised(stale);
+    assert_eq!(wait.revealed(&number(1)), Err(Bad));
+}
+
+#[test]
+fn three_pairings_then_a_minute() {
+    let mut t = Tries::default();
+    for now in [0, 5, 10] {
+        assert!(t.begin(now));
+    }
+    assert!(!t.begin(11) && !t.begin(60_009));
+    assert!(t.begin(60_010) && t.begin(60_011));
+    t.allowed();
+    assert!((0..3).all(|_| t.begin(60_012)) && !t.begin(60_013));
+}
+
+fn some_partners() -> Partners {
+    let mut p = Partners::new();
+    let may = Allowed::INSTALL.and(Allowed::TIME);
+    assert!(
+        p.allow(Partner::new([1; 32], "Desk PC", may, 100))
+            .is_none()
+    );
+    assert!(
+        p.allow(Partner::new([2; 32], "Laptop", Allowed::FILES, 50))
+            .is_none()
+    );
+    p
+}
+
+#[test]
+fn the_list_opens_only_as_this_x51v_sealed_it() {
+    let (secret, mac) = ([9; 32], [2, 0, 0, 0, 0, 1]);
+    let key = SealKey::new(&secret, &mac);
+    let list = some_partners();
+    let f = list.seal(&key);
+    assert_eq!(Partners::open(&f, &key), Ok(list));
+    for at in 0..FILE {
+        let mut g = f;
+        g[at] ^= 1;
+        assert_eq!(Partners::open(&g, &key), Err(Refused), "byte {at}");
+    }
+    for n in [0, 1, FILE - 1] {
+        assert_eq!(Partners::open(&f[..n], &key), Err(Refused));
+    }
+    // the card in another Axim (its secret along with it), or the key lost
+    let moved = SealKey::new(&secret, &[2, 0, 0, 0, 0, 2]);
+    assert_eq!(Partners::open(&f, &moved), Err(Refused));
+    assert_eq!(
+        Partners::open(&f, &SealKey::new(&[8; 32], &mac)),
+        Err(Refused)
+    );
+    // an empty list is a list: "none", not "refused"
+    let none = Partners::new().seal(&key);
+    assert_eq!(Partners::open(&none, &key), Ok(Partners::new()));
+}
+
+#[test]
+fn a_removed_pc_is_gone_and_a_full_list_drops_the_one_unseen_longest() {
+    let mut p = some_partners();
+    let desk = p.get(&[1; 32]).unwrap();
+    assert!(desk.allowed.has(Allowed::TIME) && !desk.allowed.has(Allowed::INTERNET));
+    p.get_mut(&[1; 32]).unwrap().allowed = Allowed::NOTHING;
+    // paired again: the same entry
+    assert!(
+        p.allow(Partner::new([1; 32], "Desk", Allowed::SYNC, 101))
+            .is_none()
+    );
+    assert_eq!(
+        (p.iter().count(), p.get(&[1; 32]).unwrap().name()),
+        (2, "Desk")
+    );
+    for k in 3..=MOST as u8 {
+        assert!(
+            p.allow(Partner::new([k; 32], "x", Allowed::NOTHING, 200))
+                .is_none()
+        );
+    }
+    let gone = p.allow(Partner::new([99; 32], "New", Allowed::NOTHING, 300));
+    assert_eq!(gone.unwrap().name(), "Laptop");
+    assert!(p.get(&[2; 32]).is_none() && p.iter().count() == MOST);
+    assert!(p.remove(&[1; 32]) && !p.remove(&[1; 32]) && p.get(&[1; 32]).is_none());
+    // a hostile name is cut on a character's edge and shows nothing odd
+    let n = Partner::new(
+        [0; 32],
+        &format!("a\n\u{7}{}", "\u{e9}".repeat(40)),
+        Allowed::NOTHING,
+        0,
+    );
+    assert!(n.name().starts_with('a') && n.name().len() <= NAME);
+    assert!(n.name().chars().skip(1).all(|c| c == '\u{e9}'));
 }

@@ -19,7 +19,7 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::aac::AacStream;
 use super::link::{self, Hub};
@@ -105,10 +105,31 @@ impl Default for Meter {
 /// The path a listener asks for: `/spotify?k=<key>`.
 pub const PATH: &str = "/spotify";
 
-/// Connections at once: the X51v's, and room for ones it lost that this
-/// PC hasn't noticed yet; more are dropped unread.
-/// (One on the home network is two: its sealed end and its own.)
-const AT_ONCE: usize = 16;
+/// Connections that haven't shown the key yet, at once: from this PC
+/// (Tailscale's end of its tunnel, so the whole internet's while Funnel is
+/// on) and from the home network, counted apart, so strangers on one never
+/// shut the X51v out of the other; more are dropped unread. One that has
+/// shown the key is counted no longer.
+const WAITING: [usize; 2] = [64, 16];
+
+/// How long a connection has in all to show the key: one that sends a byte
+/// now and then doesn't hold its place.
+const PROVE: Duration = if cfg!(test) {
+    Duration::from_secs(1)
+} else {
+    Duration::from_secs(10)
+};
+
+/// What `conn` sends next, by `until` at the latest.
+pub(super) fn read_by(conn: &mut TcpStream, b: &mut [u8], until: Instant) -> Result<usize, String> {
+    let left = until.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err("no key in time".into());
+    }
+    conn.set_read_timeout(Some(left))
+        .and_then(|()| conn.read(b))
+        .map_err(|e| e.to_string())
+}
 
 /// The longest request head read (a station's GET is a few hundred bytes).
 const HEAD_MAX: usize = 4096;
@@ -196,25 +217,37 @@ pub use crate::random::new_key;
 /// # Errors
 /// The request couldn't be read, or the encoder or source failed.
 pub fn serve_one<S: Source>(
-    mut conn: TcpStream,
+    conn: TcpStream,
     key: &str,
     hub: &dyn Hub,
     turn: &AtomicU32,
     (rate, channels, kbps): (u32, u16, u32),
     open: impl Fn() -> Result<S, String>,
 ) -> Result<(), String> {
-    conn.set_read_timeout(Some(Duration::from_secs(5)))
-        .map_err(|e| e.to_string())?;
+    served(conn, key, hub, turn, (rate, channels, kbps), open, &|| ())
+}
+
+/// [`serve_one`], `proved` told once the listener has shown the key.
+fn served<S: Source>(
+    mut conn: TcpStream,
+    key: &str,
+    hub: &dyn Hub,
+    turn: &AtomicU32,
+    (rate, channels, kbps): (u32, u16, u32),
+    open: impl Fn() -> Result<S, String>,
+    proved: &dyn Fn(),
+) -> Result<(), String> {
+    let until = Instant::now() + PROVE;
     let mut head = Vec::new();
     let mut buf = [0u8; 512];
     while !head.windows(4).any(|w| w == b"\r\n\r\n") {
-        let n = conn.read(&mut buf).map_err(|e| e.to_string())?;
+        let n = read_by(&mut conn, &mut buf, until)?;
         if n == 0 {
             return Err("the listener left before its request".into());
         }
         head.extend_from_slice(&buf[..n]);
         if super::near::is_hello(&head) {
-            return super::near::run(conn, &head, key);
+            return super::near::run(conn, &head, key, until, proved);
         }
         if head.len() > HEAD_MAX {
             let _ = conn.write_all(b"HTTP/1.0 431 Request Header Fields Too Large\r\n\r\n");
@@ -228,13 +261,22 @@ pub fn serve_one<S: Source>(
         let _ = conn.write_all(b"HTTP/1.0 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
         return Err("a request in the clear over the network".into());
     }
+    conn.set_read_timeout(Some(Duration::from_secs(5)))
+        .map_err(|e| e.to_string())?;
     if let Ok(true) = asked(&head, key, link::PATH) {
+        proved();
         let at = head.windows(4).position(|w| w == b"\r\n\r\n");
         let rest = &head[at.map_or(head.len(), |i| i + 4)..];
+        if let Some(to) = super::raw::to(&head) {
+            return super::raw::run(conn, rest, to, hub);
+        }
         return link::run(conn, rest, hub, turn, (rate, channels, kbps), open);
     }
     let body = match allowed(&head, key) {
-        Ok(b) => b,
+        Ok(b) => {
+            proved();
+            b
+        }
         Err(status) => {
             let _ = conn
                 .write_all(format!("HTTP/1.0 {status}\r\nContent-Length: 0\r\n\r\n").as_bytes());
@@ -284,18 +326,26 @@ pub fn serve<S: Source>(
     hub: &dyn Hub,
     open: impl Fn() -> Result<S, String> + Sync,
 ) -> Result<(), String> {
-    let (turn, busy, open) = (AtomicU32::new(0), AtomicUsize::new(0), &open);
-    let (turn, busy) = (&turn, &busy);
+    let (turn, waiting, open) = (AtomicU32::new(0), [const { AtomicUsize::new(0) }; 2], &open);
+    let (turn, waiting) = (&turn, &waiting);
     std::thread::scope(|all| {
         for conn in listener.incoming() {
             let conn = conn.map_err(|e| e.to_string())?;
-            if busy.fetch_add(1, Ordering::SeqCst) >= AT_ONCE {
-                busy.fetch_sub(1, Ordering::SeqCst);
+            let from = usize::from(!conn.peer_addr().is_ok_and(|a| a.ip().is_loopback()));
+            let waiting = &waiting[from];
+            if waiting.fetch_add(1, Ordering::SeqCst) >= WAITING[from] {
+                waiting.fetch_sub(1, Ordering::SeqCst);
                 continue;
             }
             all.spawn(move || {
-                let _ = serve_one(conn, key, hub, turn, format, open);
-                busy.fetch_sub(1, Ordering::SeqCst);
+                let held = std::cell::Cell::new(true);
+                let done = || {
+                    if held.replace(false) {
+                        waiting.fetch_sub(1, Ordering::SeqCst);
+                    }
+                };
+                let _ = served(conn, key, hub, turn, format, open, &done);
+                done();
             });
         }
         Ok(())

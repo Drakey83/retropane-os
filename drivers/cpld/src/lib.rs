@@ -12,6 +12,7 @@
 use rp_hal_api::RegisterBus16;
 
 pub mod handover;
+pub mod light;
 
 /// Register offsets. What each bit does, and how sure we are, is
 /// `docs/hw/cpld.md`'s register table (the source of truth: these comments
@@ -47,6 +48,9 @@ pub mod reg {
     /// 1, set = held in reset, likely), backlight enable (bit 2, confirmed),
     /// display (bit 3, guess).
     pub const CTL18: usize = 0x18;
+    /// The backup cell's charger (bit 1, likely; never cleared outside a run
+    /// built for it), the notification light's power (bit 3, likely).
+    pub const PWR1A: usize = 0x1A;
     /// Wi-Fi sequence step 2 (bit 0, likely), audio codec power (bit 1,
     /// confirmed: the audio service's `CODEC_POWER`), USB / dock (bit 3,
     /// likely; set docked).
@@ -108,6 +112,11 @@ const CF_POWER_2: u16 = 0x1000;
 const CF_RESET: u16 = 0x0002;
 const BACKLIGHT_ENABLE: u16 = 0x0004;
 const SD_POWER: u16 = 0x0001;
+/// `0x14` bit 2, as Dell's `peripheral.dll` and `serial32.dll` both set it
+/// (docs/hw/serial.md "Which attachment is on").
+const DOCK_PORT: u16 = 0x0004;
+/// `0x04` bit 9: the serial cradle's connect line (docs/hw/serial.md).
+const CRADLE: u16 = 0x0200;
 /// From setting the LCD-type readout's enable to reading it. Dell's driver
 /// waits ~1 ms (a 1 ms sleep), AxDroid 1 ms before and 1 ms after: copied,
 /// not measured (open: the device's shortest working wait).
@@ -222,8 +231,14 @@ impl<B: RegisterBus16, S: Shadow> Cpld<B, S> {
     /// readout's enable on, a wait, the read, the enable off. The other
     /// bits in `0x1E` (battery and charger, docs/hw/cpld.md) are kept.
     pub fn panel(&mut self, delay: &mut impl Delay) -> Panel {
+        self.panel_after(PANEL_ID_SETTLE_US, delay)
+    }
+
+    /// [`Self::panel`] after `us` of settling (the test that finds the
+    /// shortest wait that still reads it right: `rp-storfast` W1).
+    pub fn panel_after(&mut self, us: u32, delay: &mut impl Delay) -> Panel {
         self.set(reg::LCD_ID, LCD_ID_ENABLE);
-        delay.delay_us(PANEL_ID_SETTLE_US);
+        delay.delay_us(us);
         let id = self.bus.read16(reg::LCD_ID);
         self.clear(reg::LCD_ID, LCD_ID_ENABLE);
         Panel::from_id(id)
@@ -236,6 +251,23 @@ impl<B: RegisterBus16, S: Shadow> Cpld<B, S> {
         } else {
             self.clear(reg::PWR16, SD_POWER);
         }
+    }
+
+    /// Joins the serial port to the dock connector, for a serial cradle or
+    /// the snap-on keyboard; off with anything else on it, or nothing.
+    pub fn set_dock_port(&mut self, on: bool) {
+        if on {
+            self.set(reg::PWR14, DOCK_PORT);
+        } else {
+            self.clear(reg::PWR14, DOCK_PORT);
+        }
+    }
+
+    /// Whether the serial cradle says its cable is connected.
+    pub fn cradle_connected(&mut self) -> bool {
+        let s = self.bus.read16(reg::STATUS04);
+        // all ones: the bus isn't answering
+        s != 0xFFFF && s & CRADLE != 0
     }
 
     /// Whether a CompactFlash card is in the slot (status bit 1 clear).
@@ -283,6 +315,18 @@ impl<B: RegisterBus16, S: Shadow> Cpld<B, S> {
         }
     }
 
+    /// The light's driver on while the light is (`lit`), off with it: at
+    /// brightness 0 it still draws 24 mA (`power-0001`, docs/hw/battery.md).
+    /// Call it before the PWM's duty goes up and after it reaches 0. Writes
+    /// only a change, and says whether there was one.
+    pub fn light_driver(&mut self, lit: bool) -> bool {
+        let change = (self.shadow(reg::CTL18) & BACKLIGHT_ENABLE != 0) != lit;
+        if change {
+            self.set_backlight_enable(lit);
+        }
+        change
+    }
+
     /// Holds (`true`) or releases the CompactFlash card's RESET line.
     pub fn set_cf_reset(&mut self, held: bool) {
         if held {
@@ -323,6 +367,34 @@ mod tests {
     }
 
     #[test]
+    fn the_lights_driver_follows_the_light_and_writes_only_a_change() {
+        // the CF reset (bit 1) and the display's (bit 3) stay as they are
+        let mut own = [0; REGS];
+        own[reg::CTL18 / 2] = 0x000E;
+        let mut cpld = Cpld::new(MockBus::new(), Own(own));
+        assert!(!cpld.light_driver(true));
+        assert!(cpld.light_driver(false));
+        assert!(!cpld.light_driver(false));
+        assert!(cpld.light_driver(true));
+        let bus = cpld.into_inner();
+        assert_eq!(bus.writes(), [(reg::CTL18, 0x000A), (reg::CTL18, 0x000E)]);
+    }
+
+    #[test]
+    fn the_loader_after_a_program_that_stopped_dark_gets_the_light_back() {
+        let mut table = handover::encode(&handover::DEFAULTS);
+        let (mut c, _) = Cpld::adopt(MockBus::new(), &mut table);
+        assert!(!c.light_driver(true), "a lit start writes nothing");
+        c.light_driver(false);
+        assert_eq!(c.into_inner().writes().len(), 1);
+        let (mut c, src) = Cpld::adopt(MockBus::new(), &mut table);
+        assert_eq!(src, handover::Source::Resumed);
+        assert!(c.light_driver(true));
+        let lit = handover::DEFAULTS[reg::CTL18 / 2];
+        assert_eq!(c.into_inner().writes(), [(reg::CTL18, u32::from(lit))]);
+    }
+
+    #[test]
     fn an_acknowledge_writes_the_flags_back_and_leaves_the_shadow() {
         let mut bus = MockBus::new();
         bus.script_reads(reg::IRQ, &[0x00ca]);
@@ -360,6 +432,16 @@ mod tests {
 
     /// The CF slot's power follows Windows Mobile's order and leaves the
     /// SD card's and the Wi-Fi's bits in the same registers alone.
+    #[test]
+    fn the_dock_port_is_one_bit_beside_the_amplifier_and_the_display() {
+        let mut cpld = Cpld::new(MockBus::new(), zero());
+        cpld.set(reg::PWR14, 0x000A);
+        cpld.set_dock_port(true);
+        assert_eq!(cpld.shadow(reg::PWR14), 0x000E);
+        cpld.set_dock_port(false);
+        assert_eq!(cpld.shadow(reg::PWR14), 0x000A);
+    }
+
     #[test]
     fn cf_power_is_two_stages_and_keeps_other_bits() {
         let mut cpld = Cpld::new(MockBus::new(), zero());

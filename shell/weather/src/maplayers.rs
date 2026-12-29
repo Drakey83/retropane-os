@@ -123,12 +123,83 @@ pub fn unpack_layer(file: &[u8], k: usize, out: &mut [u8]) -> Result<(), Error> 
         Ok(n) if n == PLANE => {}
         _ => return Err(Error::Stream),
     }
+    sum_rows(out);
+    Ok(())
+}
+
+/// Output bytes unpacked a step ([`Unfold::step`]): ~1.5 ms on the X51v
+/// (its log, kit 21: 1,774,080 bytes in 169 ms, the rows' sums with them).
+const UNFOLD: usize = 16 * 1024;
+
+/// A `RPML` file unpacked a small step at a time, so the caller can stop
+/// for a finger between any two ([`unpack_layer`] holds it ~21 ms). ~3 KB:
+/// keep it off the stack.
+pub struct Unfold {
+    u: rp_inflate::Unpacker,
+    layer: usize,
+    /// The layer's stream is out; its rows are still differences.
+    flat: bool,
+}
+
+impl Default for Unfold {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Unfold {
+    /// At a file's start.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            u: rp_inflate::Unpacker::new(),
+            layer: 0,
+            flat: false,
+        }
+    }
+
+    /// Back at a file's start (another file, or after an error).
+    pub const fn restart(&mut self) {
+        self.u.restart();
+        (self.layer, self.flat) = (0, false);
+    }
+
+    /// One step more of `file` into `out` ([`BYTES`]; the same two each
+    /// time): whether every layer is out.
+    ///
+    /// # Errors
+    /// As [`unpack`]'s; [`Self::restart`] before another try.
+    pub fn step(&mut self, file: &[u8], out: &mut [u8]) -> Result<bool, Error> {
+        if out.len() != BYTES {
+            return Err(Error::Room);
+        }
+        if self.layer >= LAYERS {
+            return Ok(true);
+        }
+        let out = &mut out[self.layer * PLANE..(self.layer + 1) * PLANE];
+        if self.flat {
+            sum_rows(out);
+            self.u.restart();
+            (self.layer, self.flat) = (self.layer + 1, false);
+            return Ok(self.layer == LAYERS);
+        }
+        let (a, b) = streams(file)?[self.layer];
+        match self.u.zlib(&file[a..b], out, UNFOLD) {
+            Ok(None) => {}
+            Ok(Some(n)) if n == PLANE => self.flat = true,
+            _ => return Err(Error::Stream),
+        }
+        Ok(false)
+    }
+}
+
+/// Each row's bytes from the differences the file keeps.
+fn sum_rows(out: &mut [u8]) {
     for row in out.as_chunks_mut::<W>().0 {
         for x in 1..W {
             row[x] = row[x].wrapping_add(row[x - 1]);
         }
     }
-    Ok(())
 }
 
 /// Unpacks a `RPML` file into `out` ([`BYTES`]: the layers one after
@@ -151,7 +222,7 @@ pub fn unpack(file: &[u8], out: &mut [u8]) -> Result<(), Error> {
 /// A layered map's file from its layers ([`BYTES`]), as the PC's drawer
 /// writes it (`tools/maps/radar_layers.py`, and rp-today's build for its
 /// stand-in): for the tests.
-#[cfg(test)]
+#[cfg(any(test, feature = "pc"))]
 #[must_use]
 pub fn pack(layers: &[u8]) -> std::vec::Vec<u8> {
     let mut f = MAGIC.to_vec();
@@ -359,8 +430,15 @@ pub fn rain_over(m: u32, c: u32, look: Look) -> u32 {
 
 /// The whole view in `look` into `out` ([`W`] x [`H`]).
 pub fn colour(layers: &[u8], look: Look, out: &mut [u32]) {
+    colour_rows(layers, look, 0..H, out);
+}
+
+/// `rows` of the view in `look` into their place in `out`: [`colour`] in
+/// parts.
+pub fn colour_rows(layers: &[u8], look: Look, rows: core::ops::Range<usize>, out: &mut [u32]) {
     let land = lit(look);
-    for (y, row) in out.as_chunks_mut::<W>().0.iter_mut().enumerate().take(H) {
+    let some = out.as_chunks_mut::<W>().0.iter_mut().enumerate().take(H);
+    for (y, row) in some.take(rows.end).skip(rows.start) {
         colour_with(&land, layers, y, look, row);
     }
 }
@@ -451,6 +529,47 @@ mod tests {
         let mut out = vec![0u8; BYTES];
         assert_eq!(unpack(&file(&l), &mut out), Ok(()));
         assert!(out == l);
+    }
+
+    /// R1198: in steps it is the same map, a damaged one is refused, and
+    /// one begun again after a stop starts clean.
+    #[test]
+    fn a_map_unpacked_and_coloured_in_steps_is_the_same() {
+        let (l, mut out) = (layers(), vec![0u8; BYTES]);
+        let good = file(&l);
+        let mut u = Unfold::new();
+        for _ in 0..5 {
+            assert_eq!(u.step(&good, &mut out), Ok(false));
+        }
+        u.restart();
+        out.fill(0xA5);
+        let mut n = 0;
+        while !u.step(&good, &mut out).unwrap() {
+            n += 1;
+            assert!(n < 1000, "never done");
+        }
+        assert!(out == l);
+        assert_eq!(u.step(&good, &mut out), Ok(true), "stays done");
+        u.restart();
+        let mut bad = good.clone();
+        let last = bad.len() - 1;
+        bad[last] ^= 1;
+        let e = loop {
+            match u.step(&bad, &mut out) {
+                Ok(done) => assert!(!done, "a damaged map passed"),
+                Err(e) => break e,
+            }
+        };
+        assert_eq!(e, Error::Stream);
+        let (mut a, mut b) = (vec![0u32; W * H], vec![0u32; W * H]);
+        for look in [Look::Night, Look::Paper] {
+            colour(&l, look, &mut a);
+            b.fill(0);
+            for y in (0..H).step_by(32) {
+                colour_rows(&l, look, y..(y + 32).min(H), &mut b);
+            }
+            assert!(a == b, "{look:?}");
+        }
     }
 
     /// Hostile input (docs/security.md): every header field and the stream

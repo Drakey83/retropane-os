@@ -73,6 +73,75 @@ The other fields are the same in every entry: LCCR3 0x04F00001. MDCNFG 0x0ACB2BC
 | Normal-suspend wake set-up (PWER/PRER/PFER/PKWR) | computed at runtime from saved variables (8c25216c-8c252184; PKWR from 0xAC001058 with bit 10 conditionally cleared at 8c2495b0). **Read 2026-12-25 (`0x8c2520f0`, `0x8c249464`):** PWER `0x80007803` (GPIO 0, 1, 11-14 and the RTC), PRER `0x6803` (rising: 0, 1, 11, 13, 14), PFER `0x5803` (falling: 0, 1, 11, 12, 14); first the CPLD's `0x00` written `0x3FF` (every pending flag cleared) and its `0x02` written `0x2FD`. PKWR's keys come from two settings (`0x2C300` and `0x40000`). With no usable battery only GPIO0, 11, 14 (PWER `0x4801`, the RTC too in one case) | 8c2520f0, 8c249464, 8c24a33c | high (code) |
 | Debug/POST port | phys 0x14000000 receives 0xA1-0xA6 (exceptions), 0xAA-0xAC (boot) and 0xC3 (deep sleep) | 8c201020ff, 8c24688c | high |
 
+**Coming back from sleep (D: the kernel's start `0x8c2010cc`, its sleep entry
+`0x8c246150` and its resume `0x8c24643c`, read 2026-12-25; likely).** The
+kernel does its own resume; Dell's bootloader only has to bring the memory
+back and start the kernel's image again:
+
+1. Before sleeping, the kernel writes a record of 54 words at the bottom of
+   the RAM (physical `0xA8000000`): where to go on, the CPU's control word,
+   page table and domains, every mode's registers, the GPIO alternates,
+   directions and edges, the OS timers. Its checksum goes to `PSPR` (the low
+   two bits kept as they were).
+2. At **every** start the kernel's image begins the same way (`0xA8200000`
+   jumps to `0xA8201000`): `RCSR` is read, then cleared. Bit 2 (woke from
+   sleep) and a matching checksum: load the four CPU words from the record
+   and jump to its first word. No match: an ordinary cold start.
+3. The resume puts the registers back and clears the flags of what woke it.
+
+The checksum is weak: only bit 0 of each word counts, so it tells a lost
+memory from a kept one, not a damaged record from a good one.
+
+**For ours:** a sleeping RetroPane needs its own few instructions at physical
+`0xA8200000` and `0xA8201000`, its own record with a real checksum, and the
+kernel's image kept clear of both. **To confirm on the X51v before relying on
+it:** that the bootloader, after sleep, jumps there without loading the
+system from the flash over it. The first try is a sleep with the clock's
+alarm set, attended: if it fails, it ends in a cold start of Windows Mobile,
+nothing lost but the unsaved.
+
+**The pins just before Dell's sleep (D: `0x8c2496a0`, read 2026-12-25;
+high).** After its record is made and before the RAM's refresh is handed over:
+
+| Register | Value for a sleep |
+|---|---|
+| `PGSR1` (`0x40F00024`) | bit 11 (GPIO43) set only when a setting asks; bit 4 (GPIO36) set on one board type, else cleared |
+| `PGSR3` (`0x40F0002C`) | bits 21 and 22 set (GPIO117 and 118, the I2C bus, held high) |
+| `GPDR0` to `GPDR3` | `0xFBFB861C`, `0xFCEFBFFF`, `0x1207FFFF`, `0x007FE7C0` |
+| `GAFR0L` to `GAFR3U` | `0`, `0x510`, `0x8`, `0`, `0xA0000000`, `0x500002`, `0x53C`, `0`: every pin plain but the memory bus's |
+
+The other sleep levels are set elsewhere (not found in the kernel's sleep
+path; most likely by the bootloader). The kernel first drops to its 91 MHz
+point, voltage with it, and waits about 25 ms.
+
+**Ours (2026-12-25, PC tests only, R740; on the branch `claude/battery-sleep`,
+docs/design/sleep.md): `rp_hal_pxa27x::sleep`.** No memory
+is set aside: a jump of 8 bytes is swapped into `0xA8200000` and `0xA8201000`
+just before the sleep and out again at the wake; the record's check covers
+every bit; the voltage pins (GPIO3, 4, 38), the clock and SDRAM's refresh stay
+as the bootloader leaves them (before the sleep, since 2026-12-26, 91 MHz:
+"The clock over a sleep" below). The image `rp-power` with `RP_POWER_SLEEP` is
+the first run: its log lists every register as the bootloader left it, which
+is what the OS's own resume will be built from.
+
+**Windows Mobile's power states (D: the ROM's registry and `pm.dll`, read
+2026-12-25).** The power manager holds a table of system states, each with
+the level (0 = on to 4 = off) every device goes to:
+
+| State | Devices | Backlight | Screen | Also |
+|---|---|---|---|---|
+| Backlight off | 0 | 4 | on | |
+| Screen off | 0 | 4 | 4 | |
+| User idle | 2 | 4 | 4 | |
+| Unattended | 0 | 4 | 4 | sound at 4 unless a program holds it |
+| Resuming | 2 | 4 | 4 | the 15 s after a wake nobody asked for |
+| Suspend | 3 | | | network cards 4 |
+| Reboot, cold reboot | 4 | | | |
+
+A program can hold one device at a level (`SetPowerRequirement`), and a state
+can't take the device below it. The time to suspend: 3 minutes on battery,
+never on the dock, 15 s in "resuming" on either; the screen after 60 s.
+
 **Standby (`PWRMODE` 2), from Linux's working PXA27x code (facts only, read
 2026-12-25: `mach-pxa/standby.S`, `pxa27x.c`, `pxa2xx-regs.h`; Intel's manual
 could not be fetched that night).** Dell never uses it.
@@ -86,6 +155,24 @@ could not be fetched that night).** Dell never uses it.
 - The core goes on at the next instruction (inferred: that code clears
   `PSSR` right after), then `PSSR` PH (bit 4) and STS (bit 3) are cleared.
 - `PSSR`: SSS 0, BFS 1, VFS 2, STS 3, PH 4, RDH 5, OTGPH 6.
+
+**The voltage in standby** (Intel's PXA270 datasheet 280002 and design guide
+280001-002, read 2026-12-26):
+
+| Fact | From |
+|---|---|
+| Core 1.045 V least, 1.1 typical, 1.21 most (recommended) | datasheet table 5-6 |
+| Lowest draw wants the core and the SRAM at 1.1 V | design guide 5.6 |
+| Wake to run mode: 0.43 ms at least, 11.4 ms at most | datasheet table 6-9 |
+| Outputs hold "the standby, sleep, or deep-sleep state" until `PSSR` PH is cleared | datasheet table 4-2, note 3 |
+
+- So never from 624 MHz's voltage (Dell's 1574 mV). Of the codes only `000`
+  (1050) and `100` (1163) lie inside, by the labels: the rail is unmeasured.
+- **`PGSR` in standby: not clear.** The same note names it for sleep alone, so
+  ours takes it to count: the three voltage pins' `PGSR` bits must be their
+  levels, or no standby (`standby::fit`).
+- Not found: the Developer's Manual's own words on this. Its copies could not
+  be opened that day.
 
 Ours: `rp_hal_pxa27x::standby`. **Not run on the X51v:** attended.
 
@@ -122,3 +209,49 @@ Ours: `rp_hal_pxa27x::standby`. **Not run on the X51v:** attended.
 - `CLKCFG` read `0xB` as Windows Mobile left it: bit 1 (F) reads back as
   last written. Written without F by a put-back, it reads `0x9`; the point
   (turbo, fast bus) is the same.
+
+## What each reset does to the clock and the pins
+
+Intel's PXA27x Developer's Manual (280000), read online 2026-12-25: 3.4.4 to
+3.4.7, tables 3-2 and 3-31. Confirmed by the datasheet; not measured here.
+
+| Reset | I/O pins | `CCCR`, `CKEN`, `CCSR` | Core after it |
+|---|---|---|---|
+| Power-on, the reset pin | reset state | reset | L 7, 2N 2: 91 MHz |
+| Watchdog | reset state | reset | 91 MHz |
+| GPIO1 | reset state | **kept** | as it was |
+
+The watchdog also drops `PWR_EN` and `SYS_EN` and follows a power-on's timing
+(3.4.5.1). For the core voltage's pins (GPIO3, 4, 38) a watchdog reset is
+therefore the same start as putting the battery in.
+
+**The clock over a sleep** (the same manual, 3.6.9.1 to 3.6.9.4, read
+2026-12-26; not measured here): the PLL starts again with `CCCR`'s multipliers
+and the turbo off, so a sleep from 624 MHz (L 16, 2N 6) would wake at 208 MHz,
+on whatever voltage the pins give then. The pins hold their `PGSR` levels
+asleep. Dell's kernel goes to its index 0 first (91 MHz, the lowest voltage)
+and waits 25 ms. So do we (`rp_hal_pxa27x::sleep`):
+
+| Register at the sleep | Dell's | Ours |
+|---|---|---|
+| `CCCR` | `0x107` | `0x107`, or no sleep |
+| `CLKCFG` | T, HT, B off | the same |
+| `MDREFR` interval and dividers | `0x201EE015` | the same, or no sleep |
+| `MSC0`, `MCMEM`, `MCATT`, `MCIO` | the faster 91 MHz row | left as at 208 MHz: more wait states than 91 MHz needs |
+| Voltage pins | `0,0,0` (1050) | not written: as they were, higher or the same |
+
+**Ways back that don't depend on the sleep itself** (2026-12-26):
+
+| Way | Holds? | From |
+|---|---|---|
+| A second RTC alarm | no: one line, one enable (`PWER` bit 31), so it fails with the first | the manual |
+| The watchdog | no: the OS timer's 3.25 MHz clock is off asleep | the manual |
+| The reset button | yes, with a hand: Windows Mobile. No restore prompt seen after it so far, not proven never | done on the X51v many times |
+| GPIO99 (`reboot-wm`) | awake only: it takes running code | X51v, 2026-10-17 |
+| Standby first (`PWRMODE` 2) | tries the same alarm line without the bootloader; needs the clock and the voltage down first (section 3); itself not run here yet | the manual, Linux |
+
+**Dell's restore prompt** is in the bootloader, which no image we hold
+contains, so what it tests is not known from code. What is seen so far, not proven: it comes
+after a watchdog reset, and has not come after the reset button or GPIO99. The kernel
+reads `RCSR`'s four reset bits and clears them (`0x8c20118c`), so that bit is
+the likely test (inferred).

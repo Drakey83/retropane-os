@@ -115,6 +115,18 @@ macro_rules! files_start {
     };
 }
 
+/// Why the card didn't take a file, from the reason it gives
+/// (`rp_player::cardfiles`), short enough for the status line.
+fn not_saved(why: &[u8]) -> &'static [u8] {
+    match why {
+        b"the card is full" => b"Not saved: the card is full",
+        b"no card" | b"the card not readable" => b"Not saved: no SD card",
+        b"too big to write" => b"Not saved: too large a file",
+        b"the app's file was short" => b"Not saved: it changed meanwhile, try again",
+        _ => b"Not saved: the card refused it",
+    }
+}
+
 impl Files {
     /// Nothing asked yet, for files of `kind` (`ics`, `vcf`).
     #[must_use]
@@ -258,7 +270,7 @@ impl Files {
                 self.status = Text::of(match (ok, from) {
                     (true, From::Card) => b"Saved in the card's RetroPane folder",
                     (true, From::Pc) => b"Saved in Documents\\RetroPane on your PC",
-                    (false, From::Card) => b"The card didn't take the file",
+                    (false, From::Card) => not_saved(body),
                     (false, From::Pc) => b"No connection to your PC (the dock)",
                 });
                 Got::Said
@@ -598,6 +610,25 @@ mod tests {
         assert_eq!(f.answer(true, b""), Got::Said);
         assert_eq!(f.putting(), None);
         assert_eq!(f.status.get(), b"Saved in the card's RetroPane folder");
+        // refused: why, whole on the line, and it can be tried again
+        for (why, said) in [
+            (
+                &b"the card is full"[..],
+                &b"Not saved: the card is full"[..],
+            ),
+            (b"no card", b"Not saved: no SD card"),
+            (b"too big to write", b"Not saved: too large a file"),
+            (
+                b"the app's file was short",
+                b"Not saved: it changed meanwhile, try again",
+            ),
+            (b"", b"Not saved: the card refused it"),
+        ] {
+            f.put(From::Card, 12_345, b"tasks-2026-12-09.ics");
+            f.card_ask().unwrap();
+            assert_eq!(f.answer(false, why), Got::Said);
+            assert_eq!((f.status.get(), f.putting()), (said, None));
+        }
     }
 
     #[test]

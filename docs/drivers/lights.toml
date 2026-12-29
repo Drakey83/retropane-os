@@ -1,0 +1,47 @@
+title = "Lights"
+dell = ["nleddrvr.dll"]
+code = ["drivers/cpld/src/light.rs"]
+
+[[measure]]
+id = "delay"
+what = "From an alarm to its light"
+unit = "ms"
+better = "lower"
+test = "ten alarms filmed with the screen, the frame the light comes on after the alarm shows, the median"
+note = "Emulator only so far"
+
+[[job]]
+id = "3.1"
+what = "The charge light: charging, charged, fault"
+read = "read"
+source = "docs/hw/battery.md; `nk.exe` `0x8c25475c`"
+state = "declined"
+code = []
+note = "nothing to build: Dell's kernel asks for a charge light and this board shows none from software; the light seen is the charger's own, and works with any system"
+
+[[job]]
+id = "3.2"
+what = "The notification light: on, off, blinking for alarms"
+read = "read"
+source = "`nleddrvr.dll`; `nk.exe` `0x8c254684`"
+state = "emulator"
+code = ["drivers/cpld/src/light.rs"]
+note = "off in the OS until `rp-boardbit` shows it on the X51v: only a build with `RP_TODAY_LIGHT` writes it. `drivers/cpld/src/light.rs`: blinks from an alarm until someone touches the device, and for a low battery (R418); host tests only; the blink and colour wait for a look at the X51v"
+
+[[job]]
+id = "3.3"
+what = "The Bluetooth light (GPIO22), lit with the radio"
+read = "read"
+source = "docs/hw/bluetooth.md"
+state = "emulator"
+code = ["services/bt-x51v/src/x51v.rs"]
+note = "`services/bt-x51v/src/x51v.rs` (R738)"
+
+[[job]]
+id = "3.4"
+what = "The Wi-Fi light"
+read = "read"
+source = "docs/hw/bluetooth.md"
+state = "part"
+code = []
+note = "no Dell driver drives it (every program searched): the radio's own; the spec is R738"

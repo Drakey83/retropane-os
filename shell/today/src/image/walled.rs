@@ -14,7 +14,7 @@ use super::*;
 use core::cell::RefCell;
 use core::ops::Range;
 use rp_app::Shapes;
-use rp_app::call::{Call, From, Left, Own, Room};
+use rp_app::call::{Call, From, Large, Left, Own, Room};
 use rp_draw::pics::{Pic, Pics};
 use rp_hal_user::app as ask;
 use rp_kernel_os::Right;
@@ -47,6 +47,8 @@ pub(super) struct Desk {
     pub(super) pics: Pics<'static>,
     /// Settings on their way to or from an app.
     pub(super) answers: [u8; KEPT],
+    /// A long record an app that may only read the organizer keeps.
+    pub(super) large: RefCell<Large>,
 }
 
 /// The desk made in `room`, `pics` making the picture store's.
@@ -60,6 +62,7 @@ pub(super) fn desk(
         frame: @with Frame::new_in,
         pics: @with pics,
         answers: [0; KEPT],
+        large: RefCell::new(Large::NONE),
     }))
 }
 
@@ -103,6 +106,7 @@ const NOWHERE: Place = Place {
 struct Apps {
     calls: &'static mut Calls,
     answers: &'static mut [u8; KEPT],
+    large: &'static RefCell<Large>,
     slots: [Place; DESKTOP + 1],
     /// The program that may reach its memory now.
     now: Option<usize>,
@@ -147,7 +151,8 @@ fn may_keep(n: usize, name: &[u8]) -> bool {
         SETTINGS => true,
         MUSIC => name.starts_with(b"Music"),
         // (R844: what its Music card keeps, written after the call)
-        PAGES => matches!(name, b"Music lately" | b"Music resume"),
+        // (and Games' own list, R1283)
+        PAGES => matches!(name, b"Music lately" | b"Music resume" | b"Games page"),
         _ => false,
     }
 }
@@ -162,7 +167,7 @@ pub(super) const DESKTOP: usize = rp_today::program::PROGRAMS.len();
 #[cfg_attr(target_os = "none", optimize(size))]
 pub(super) fn start(
     calls: &'static mut [u32],
-    answers: &'static mut [u8; KEPT],
+    (answers, large): (&'static mut [u8; KEPT], &'static RefCell<Large>),
     own: Memory,
 ) -> Result<(), &'static str> {
     use rp_kernel_os::app_may;
@@ -180,6 +185,7 @@ pub(super) fn start(
     APPS.put(Apps {
         calls,
         answers,
+        large,
         slots: [NOWHERE; DESKTOP + 1],
         now: None,
         records: own.records,
@@ -343,6 +349,16 @@ impl Asks<'_, '_> {
             };
             return p.map(|p| p.key());
         }
+        // (an app's own asks are never lent: only the desktop may)
+        if op == ask::PIC_LENT {
+            return pics
+                .lends()
+                .then(|| pics.alloc_lent(w, h, key == 1))?
+                .map(|p| p.key());
+        }
+        if op == ask::PIC_IS_LENT {
+            return Some(u32::from(pics.lent(pic)));
+        }
         if held.is_some() || !pics.is_mine(pic) {
             return None;
         }
@@ -384,6 +400,12 @@ impl Asks<'_, '_> {
         // (the values too when loading: a short record leaves the rest)
         if !app_copy_in(name, named) || !app_copy_in(vals, vals_to) || !may_keep(self.n, named) {
             return None;
+        }
+        if let Some(large) = self.from.large
+            && save
+            && len > 64
+        {
+            return Some(large.borrow_mut().keep(named, vals_to));
         }
         if let Some(later) = self.from.later {
             return Some(save && later.borrow_mut().keep(named, vals_to));
@@ -457,6 +479,7 @@ fn call_in(a: &mut Apps, c: &mut Call<'_, '_, '_, '_>) -> bool {
     let Apps {
         calls,
         answers,
+        large,
         long: lends,
         ..
     } = a;
@@ -465,6 +488,7 @@ fn call_in(a: &mut Apps, c: &mut Call<'_, '_, '_, '_>) -> bool {
         shapes: p.shapes,
         records: records(n).is_some(),
         writes: records(n) == Some(Right::Write),
+        large: Some(*large),
     };
     let ok = c.through(&mut calls.room, own, &mut |c, long, from| {
         use rp_kernel_os::app_may;

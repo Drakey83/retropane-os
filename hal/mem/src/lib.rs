@@ -357,6 +357,15 @@ pub fn bytes_as_words_mut(bytes: &mut [u8]) -> Option<&mut [u32]> {
     Some(unsafe { core::slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<u32>(), len) })
 }
 
+/// [`bytes_as_words_mut`] to read only: a picture's pixels, four at a load.
+pub fn bytes_as_words(bytes: &[u8]) -> Option<&[u32]> {
+    if bytes.as_ptr() as usize & 3 != 0 {
+        return None;
+    }
+    // SAFETY: as [`bytes_as_words_mut`]'s, shared.
+    Some(unsafe { core::slice::from_raw_parts(bytes.as_ptr().cast::<u32>(), bytes.len() / 4) })
+}
+
 /// A `T`'s room carved from the start of `bytes` (after the padding its
 /// alignment needs), uninitialised, and the bytes after it; `None` when
 /// they are too few. For a part made once with [`in_place!`] in a scratch

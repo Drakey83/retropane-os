@@ -1286,10 +1286,9 @@ impl Line {
 impl Face {
     fn report(&mut self, l: &Layout, b: &[u8], now_ms: u32, out: &mut dyn FnMut(Event)) {
         // (a rollover or a damaged report: the last state stands)
-        let Ok(mut s) = rp_hid::read(l, b) else {
+        let Ok(mut s) = rp_hid::read_held(l, b, &self.last) else {
             return;
         };
-        rp_hid::keep(l, b, &self.last, &mut s);
         self.last = s;
         let mut act = |a| out(Event::Action(a));
         if let Some((pad, axes)) = &self.pad {

@@ -20,18 +20,26 @@
 
 pub mod capture;
 pub mod desk;
+pub mod dock;
+pub mod explorer;
 pub mod game;
+pub mod google;
 pub mod ini;
+pub mod leftovers;
 pub mod levels;
+pub mod oldgame;
 pub mod radio;
 pub mod random;
 pub mod recordings;
 pub mod registration;
+pub mod screen;
 pub mod select;
 pub mod spotify;
 pub mod stage;
 #[cfg(windows)]
 pub mod stream;
 pub mod sync;
+#[cfg(windows)]
+pub mod tiles;
 #[cfg(windows)]
 pub mod window;

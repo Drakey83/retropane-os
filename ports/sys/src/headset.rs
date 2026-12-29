@@ -15,6 +15,7 @@
 //! until the OS is back. A few hundred bytes of state and no thread of
 //! its own: it runs in every port-layer call's pump.
 
+use rp_audio::cuts::{Cuts, Gap, Short};
 use rp_audio::radio::SoftRing;
 use rp_bt::a2dp::Stream;
 use rp_bt::handover::{Handed, Media};
@@ -59,6 +60,34 @@ pub const SLOT: usize = 1_024;
 /// off the stack.
 pub const HELD: usize = 32;
 
+/// What the headset holds (ms: the A50's delay report says 200). Sound this
+/// late still joins on without a gap; past it the headset has already
+/// played silence, so the rest is not owed.
+///
+/// Rule 0. Windows Mobile's and Linux's senders owe the whole wait. So did
+/// ours: after a stall every millisecond of it was encoded and sent, late
+/// frames as silence (today-0248: 26 in a minute, each inside what the
+/// headset held), a level's load as a second of backlog that filled the
+/// hold of 32 packets and then dropped them one at a time, each a cut of
+/// its own (today-0165: 277). Now the engine reads only what the game has
+/// really written and waits for the rest, the wait up to this long is
+/// caught up when the game writes again, and what is past it is one cut.
+pub const HOLDS_MS: u32 = 200;
+/// [`HOLDS_MS`] in frames.
+const HOLDS: u64 = HOLDS_MS as u64 * 441 / 10;
+
+/// A wait is caught up at this many times real time once the headset has
+/// half its store again, so the frame after a slow one doesn't pay for it
+/// all (the encoder took 134 ms of a second in today-0248: 130 ms of sound
+/// at once is 17 ms of one frame; the 30 ms past half the store and
+/// [`AFTER_WAIT_MS`] more, 5 ms).
+const CATCH_UP: u32 = 3;
+/// A pass this long after the last (ms) is itself after a slow frame:
+/// [`AFTER_WAIT_MS`] of the rest then, not its own length three times over.
+const WAITED_MS: u32 = 50;
+/// See [`WAITED_MS`] (ms).
+const AFTER_WAIT_MS: u32 = 10;
+
 /// The game's sound into a handed headset stream.
 pub struct Headset<'a, L: Line> {
     sound: Sound<'a, SoftRing>,
@@ -89,6 +118,13 @@ pub struct Headset<'a, L: Line> {
     pub held_most: u8,
     /// Packets dropped with the hold full.
     pub dropped: u32,
+    /// The cuts, by cause, and the one being heard now.
+    pub cuts: Cuts,
+    gap: Gap,
+    /// Frames past the headset's store, under a millisecond's, kept.
+    past: u32,
+    /// The last pass (ms), for the catch-up's pace.
+    fed_at: u32,
     /// The bitpool steered to what the link carries (kit os-0019, the
     /// user; the hold full and 16-29% dropped at the OS's bitpool 28, held
     /// the whole game): the OS's own rate control, a window each 500 ms.
@@ -187,6 +223,10 @@ impl<'a, L: Line> Headset<'a, L> {
             held_n: 0,
             held_most: 0,
             dropped: 0,
+            cuts: Cuts::NONE,
+            gap: Gap::NONE,
+            past: 0,
+            fed_at: 0,
             rate: rp_bt::a2dp::Rate::new(),
             win_t: 0,
             win_bytes: 0,
@@ -303,7 +343,7 @@ impl<'a, L: Line> Headset<'a, L> {
         }
         let t1 = tick();
         self.line_ticks += u64::from(t1.wrapping_sub(t0));
-        let (ring, dma) = self.sound.ring_and_dma();
+        let (_, dma) = self.sound.ring_and_dma();
         if dma.piece() == 0 {
             // not started: the clock starts with it
             self.clocked = false;
@@ -313,7 +353,39 @@ impl<'a, L: Line> Headset<'a, L> {
         if !self.clocked {
             dma.clock_from(now_ms);
             self.clocked = true;
+            self.fed_at = now_ms;
         }
+        // past what the headset holds: played as silence already
+        let past = dma.owed(now_ms).saturating_sub(HOLDS);
+        let mut tail = false;
+        if past > 0 {
+            dma.forgive(past);
+            tail = self.gap.ms() == 0;
+            self.past += past as u32;
+            let ms = self.past * 10 / 441;
+            self.past -= ms * 441 / 10;
+            if ms > 0 {
+                self.gap.past(ms, &mut self.cuts);
+            }
+        } else if dma.owed(now_ms) <= HOLDS / 2 {
+            self.gap.over();
+        }
+        // at once what brings the headset back to half its store, the rest
+        // at CATCH_UP times real time
+        // (1 ms at least: a second pass in the same millisecond still finds
+        // out whether the game has sound)
+        let since = now_ms.wrapping_sub(self.fed_at);
+        self.fed_at = now_ms;
+        let rest = if since > WAITED_MS {
+            AFTER_WAIT_MS
+        } else {
+            (since * CATCH_UP).max(1)
+        };
+        let most = dma.owed(now_ms).saturating_sub(HOLDS / 2) + u64::from(rest) * 441 / 10;
+        // The radio behind by all the headset holds: no more encoded for it
+        // until it takes some.
+        let backlog = u32::from(self.held_n) * self.stream.packet_ms() >= HOLDS_MS;
+        let judged = past;
         let (media, line, out, stream) = (
             &mut self.media,
             &mut self.line,
@@ -336,7 +408,7 @@ impl<'a, L: Line> Headset<'a, L> {
         // the radio's share inside the encoder's pass, taken out after
         let mut sending = 0u32;
         let t2 = tick();
-        let fed = dma.feed(ring, now_ms, &mut |pcm| {
+        let mut sink = |pcm: &[i16]| {
             if media.stop().is_none() {
                 stream.push(pcm, &mut |p| {
                     packets += 1;
@@ -371,7 +443,26 @@ impl<'a, L: Line> Headset<'a, L> {
                     *held_most = (*held_most).max(*held_n);
                 });
             }
-        });
+        };
+        let mut fed = 0;
+        let short = loop {
+            if backlog {
+                break Some(Short::Air);
+            }
+            let ahead = self.sound.sound_ahead(tail);
+            let (ring, dma) = self.sound.ring_and_dma();
+            let n = dma.feed_most(ring, now_ms, ahead.min(most - fed), &mut sink);
+            fed += n;
+            if dma.owed(now_ms) == 0 || fed >= most {
+                break None;
+            }
+            if n == 0 {
+                break Some(Short::Sound);
+            }
+            // (read on: what the game wrote further ahead is mixed in)
+            self.sound.wake(now_ms);
+        };
+        self.gap.ended(short);
         let pass = tick().wrapping_sub(t2);
         self.enc_ticks += u64::from(pass.wrapping_sub(sending));
         self.line_ticks += u64::from(sending);
@@ -379,9 +470,19 @@ impl<'a, L: Line> Headset<'a, L> {
         self.steer(now_ms);
         if self.media.stop().is_none() {
             self.judge.pass(now_ms, full);
+            // (the radio's losses alone teach the headset's level: a level's
+            // load says nothing of the air)
+            let mut lost = if self.gap.of(Short::Air) > 0 {
+                judged
+            } else {
+                0
+            };
             if dropped > 0 {
-                let lost = fed * u64::from(dropped) / u64::from(packets) * 1000 / 44_100;
-                self.judge.lost(u32::try_from(lost).unwrap_or(u32::MAX));
+                lost += fed * u64::from(dropped) / u64::from(packets);
+            }
+            if lost > 0 {
+                self.judge
+                    .lost(u32::try_from(lost * 1000 / 44_100).unwrap_or(u32::MAX));
             }
         }
     }
@@ -496,6 +597,7 @@ impl<L: Line> Voice for Headset<'_, L> {
             self.low_bitpool,
             m.stop()
         );
+        let _ = writeln!(out, "sound: the headset's cuts: {}", self.cuts);
         if let Some((_, per_ms)) = self.clock {
             // the time as a share of the sound's own time: of each second
             // played, how many ms went to the encoder and the radio

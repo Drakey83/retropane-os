@@ -17,15 +17,17 @@ use std::process::Command;
 /// The tracked files whose working copy holds a CRLF line ending (all CRLF
 /// or mixed), from `git ls-files --eol -z`: entries `i/<index> w/<working>
 /// attr/<attributes>\t<path>`, NUL-separated. Binary files (`w/-text`) and
-/// files missing from the working tree (`w/`) aren't text with endings.
+/// files missing from the working tree (`w/`) aren't text with endings, and
+/// one `.gitattributes` calls binary (`attr/-text`) is kept to the byte,
+/// whatever its endings: LegacySync's driver package, whose signed catalog
+/// holds each file's hash.
 fn crlf_files(listing: &str) -> Vec<&str> {
     listing
         .split('\0')
         .filter_map(|entry| {
             let (info, path) = entry.split_once('\t')?;
-            info.split_whitespace()
-                .any(|field| field == "w/crlf" || field == "w/mixed")
-                .then_some(path)
+            let is = |what: &str| info.split_whitespace().any(|field| field == what);
+            ((is("w/crlf") || is("w/mixed")) && !is("attr/-text")).then_some(path)
         })
         .collect()
 }
@@ -163,6 +165,17 @@ mod tests {
         ]
         .join("\0");
         assert!(crlf_files(&listing).is_empty());
+    }
+
+    #[test]
+    fn a_file_kept_to_the_byte_may_have_any_endings() {
+        let listing = [
+            "i/crlf  w/crlf  attr/-text            \tpc/legacysync/a.inf",
+            CRLF,
+            "",
+        ]
+        .join("\0");
+        assert_eq!(crlf_files(&listing), ["boot/glesfeat/src/main.rs"]);
     }
 
     #[test]

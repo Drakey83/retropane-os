@@ -46,7 +46,12 @@ clear), and what RetroPane's loader now does before it touches the card:
 | 1 | Power off: clear CPLD `0x10` bit 12, ~10 ms, clear CPLD `0x16` bit 1 | 308 ms |
 | 2 | Power on: set CPLD `0x16` bit 1, ~10 ms, set CPLD `0x10` bit 12 | 100 ms |
 | 3 | Hold RESET: set CPLD `0x18` bit 1 | 100 ms (Windows Mobile); RetroPane: **100 µs** (2026-10-16) |
-| 4 | Release RESET: clear CPLD `0x18` bit 1 | until GPIO84 is high |
+| 4 | Release RESET: clear CPLD `0x18` bit 1 | 650 ms, fixed (Windows Mobile, read 2026-12-27); RetroPane: until GPIO84 is high |
+
+Every one of Dell's waits is a plain sleep that asks the card nothing (`pcc_socket.dll`'s reset, read with
+its calls named, 2026-12-27): 310 + 100 + 100 + 650 ms, 1.16 s for any card, and the same function gives
+Wi-Fi 30 + 30 + 1 + 500 ms. After a card's change the slot's next interrupt is let in 1.1 s later. So 308 and 100 ms are
+choices, not something the card asked for (R1336 measures what it does ask for).
 
 Power-down is step 1 alone. The CPLD's registers are shared with other
 devices (SD power, Wi-Fi, the **backlight enable in `0x18` bit 2**) and
@@ -370,5 +375,20 @@ card, and until now nothing looked at the slot, so a card swapped while it ran
 could have had those written over its own files. Now CPLD `0x04` bit 1 is read
 every pass, before the card is used: at the first look without a card the slot
 is left alone until a restart, and after a game the volume's serial is compared
-too. Built, its parts tested on the PC, not run. To do: the
+too. Built, its parts tested on the PC; run in the emulator only. To do: the
 same card, or another, taken up again without a restart, as the SD slot's is.
+
+## Windows Mobile's CF disk driver, read with REA (`atadisk.dll` A08, 2026-12-27)
+
+Facts only; the driver is Microsoft's own, 82 functions, as Dell shipped it.
+
+- **At most 64 sectors a command** (32 KiB), reads and writes; ours sends up to 256.
+- **The processor asks for every sector and carries every word:** it reads the status over and over until
+  the card is ready, up to 9 s, then moves the 512 bytes two at a time, each through a call of its own to the
+  socket layer. No DMA, no interrupt for the data, and only the one-sector-a-request commands. So the
+  processor is busy for the whole of a transfer. Ours reads by DMA through the socket's window and uses the
+  card's several-sectors-a-request mode where it has one.
+- **A failed read is asked again up to 6 times,** from the sector it failed at. A failed write is not.
+- **The socket's time is one for every card** (docs/research/storage-speed.md A1); nothing in the driver
+  measures the card. Ours finds each card's own.
+- Nothing here is faster than ours by its design. The record's figures (cf.toml) still decide.

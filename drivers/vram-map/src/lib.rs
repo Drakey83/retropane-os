@@ -334,6 +334,10 @@ pub trait LocalMem {
     fn release(&mut self) -> bool {
         true
     }
+    /// What else reads this memory from now on, for the writes' times
+    /// ([`StagingMem::times`]): a frame on its way through the engines, a
+    /// second plane on the display.
+    fn working(&mut self, _frame: bool, _second_plane: bool) {}
 }
 
 // The map is checked when anything using it builds.
@@ -342,12 +346,23 @@ const _: () = assert!(check(&MAP).is_ok());
 /// Blocks a [`Pool`] can track.
 pub const BLOCKS: usize = 32;
 
-/// A first-fit allocator over a region, with no heap: up to [`BLOCKS`]
-/// free blocks, in address order, merged when freed next to each other.
+/// A piece under this many bytes is a small one in a [`Pool::two_ended`]:
+/// a ring face or an app's picture (147,456) is, a page (658,560 and up) or
+/// a list's texture (524,288 and up) isn't. (ADR-0011's amendment of
+/// 2026-12-26: 700,000 did no better than first fit on kit 20's history.)
+pub const SMALL: u32 = 200_000;
+
+/// An allocator over a region, with no heap: up to [`BLOCKS`] free blocks,
+/// in address order, merged when freed next to each other. First fit, or
+/// with [`Self::two_ended`] the small pieces from the top.
 #[derive(Clone, Debug)]
 pub struct Pool {
     free: [(u32, u32); BLOCKS],
     n: usize,
+    /// Pieces under this go to the top (0: first fit for all).
+    small: u32,
+    /// What was asked of it, for the log.
+    tape: Option<&'static tape::Tape>,
 }
 
 impl Pool {
@@ -356,7 +371,30 @@ impl Pool {
     pub const fn new(region: Region) -> Self {
         let mut free = [(0, 0); BLOCKS];
         free[0] = (region.at, region.size);
-        Self { free, n: 1 }
+        Self {
+            free,
+            n: 1,
+            small: 0,
+            tape: None,
+        }
+    }
+
+    /// A pool over `region`, all free, where pieces under [`SMALL`] are
+    /// placed from the top down and the others from the bottom up, first fit
+    /// each: what comes and goes with an app leaves no gap between the
+    /// large ones (ADR-0011's amendment of 2026-12-26).
+    #[must_use]
+    pub const fn two_ended(region: Region) -> Self {
+        let mut p = Self::new(region);
+        p.small = SMALL;
+        p
+    }
+
+    /// The same pool, every take, give and refusal put on `tape`.
+    #[must_use]
+    pub const fn taped(mut self, tape: &'static tape::Tape) -> Self {
+        self.tape = Some(tape);
+        self
     }
 
     /// Bytes free in all.
@@ -374,38 +412,70 @@ impl Pool {
     /// `size` bytes at a multiple of `align` (a power of two), or `None`
     /// if no free block fits (or the free list is full).
     pub fn alloc(&mut self, size: u32, align: u32) -> Option<u32> {
+        let at = self.place(size, align);
+        if let Some(tape) = self.tape {
+            match at {
+                Some(at) => tape.took(at, size, self.largest()),
+                None => tape.refused(size, self.largest()),
+            }
+        }
+        at
+    }
+
+    fn place(&mut self, size: u32, align: u32) -> Option<u32> {
         if size == 0 || !align.is_power_of_two() {
             return None;
         }
-        for k in 0..self.n {
-            let (at, len) = self.free[k];
-            let start = at.checked_add(align - 1)? & !(align - 1);
-            let pad = start - at;
-            if pad.checked_add(size)? > len {
+        let top = size < self.small;
+        let mut found: Option<(usize, u32)> = None;
+        for (k, &(at, len)) in self.free[..self.n].iter().enumerate() {
+            let start = if top {
+                (at + len).saturating_sub(size) & !(align - 1)
+            } else {
+                at.checked_add(align - 1)? & !(align - 1)
+            };
+            if start < at || (start - at).checked_add(size)? > len {
                 continue;
             }
-            let rest = len - pad - size;
-            match (pad > 0, rest > 0) {
-                (false, false) => self.remove(k),
-                (false, true) => self.free[k] = (start + size, rest),
-                (true, false) => self.free[k] = (at, pad),
-                (true, true) => {
-                    if self.n == BLOCKS {
-                        return None;
-                    }
-                    self.free[k] = (at, pad);
-                    self.insert(k + 1, (start + size, rest));
-                }
+            found = Some((k, start));
+            // (from the top: the last that fits, so on to the end)
+            if !top {
+                break;
             }
-            return Some(start);
         }
-        None
+        let (k, start) = found?;
+        let (at, len) = self.free[k];
+        let pad = start - at;
+        let rest = len - pad - size;
+        match (pad > 0, rest > 0) {
+            (false, false) => self.remove(k),
+            (false, true) => self.free[k] = (start + size, rest),
+            (true, false) => self.free[k] = (at, pad),
+            (true, true) => {
+                if self.n == BLOCKS {
+                    return None;
+                }
+                self.free[k] = (at, pad);
+                self.insert(k + 1, (start + size, rest));
+            }
+        }
+        Some(start)
     }
 
     /// Gives back `size` bytes at `at` (as `alloc` returned them). Returns
     /// false, changing nothing, if they overlap free space (a double free)
     /// or the free list is full.
     pub fn free(&mut self, at: u32, size: u32) -> bool {
+        let back = self.put_back(at, size);
+        if let Some(tape) = self.tape
+            && back
+        {
+            tape.gave(at, size);
+        }
+        back
+    }
+
+    fn put_back(&mut self, at: u32, size: u32) -> bool {
         let Some(end) = at.checked_add(size) else {
             return false;
         };
@@ -454,8 +524,9 @@ impl Pool {
 
 pub mod held;
 pub mod staged;
+pub mod tape;
 pub use held::{HELD_WORDS, Held};
-pub use staged::{Sender, Staged, StagedStats, StagingMem};
+pub use staged::{Sender, Staged, StagedStats, StagingMem, WriteTimes, Writes};
 
 #[cfg(test)]
 mod tests;

@@ -26,9 +26,13 @@ use rp_app::{Ctx, Frame, MARGIN, MapAsk, Pic, Rect};
 /// The zooms the map offers (+ and -): 10 is ~50 km across at mid
 /// latitudes (the town and its roads: Natural Earth's finest, the relay's
 /// last), each step out twice as wide, 6 ~900 km (the state or the region
-/// round it). 6 and 7 added after run today-0016: the same data, ~1.2 s
-/// to draw on the PC; street level needs street data (R477).
-pub const ZOOMS: core::ops::RangeInclusive<u8> = 6..=10;
+/// round it). 6 and 7 added after run today-0016. From 11 the streets
+/// with their names (R477, the pick B), at 16 single blocks.
+pub const ZOOMS: core::ops::RangeInclusive<u8> = 6..=16;
+/// The closest zoom with no streets, always to be had once seen.
+pub const TOWN: u8 = 10;
+/// The first zoom an area can be kept from (about 12 km across).
+pub const AREA_FROM: u8 = 12;
 /// The zoom a map opens at.
 pub const OPENS_AT: u8 = 10;
 
@@ -43,6 +47,54 @@ pub const ZOOM_KEYS: [Rect; 2] = {
         Rect::new(x, MAP_AT.1 + 62, 44, 44),
     ]
 };
+
+/// The key that keeps the area shown (R477).
+pub const KEEP_KEY: Rect = Rect::new(
+    MAP_AT.0 + 12,
+    MAP_AT.1 + rp_app::kit::MAP_PIC.1 - 50,
+    164,
+    40,
+);
+
+/// How the area under the map stands (the OS's answers to `CARDAREA`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Area {
+    /// Not said yet, or none can be kept here: no key.
+    #[default]
+    None,
+    /// It can be kept.
+    Free,
+    /// Being kept: this many of its pieces of this many.
+    Part(u16, u16),
+    /// The same, with no connection to go on.
+    Waits,
+    /// Kept: it opens with no connection.
+    Kept,
+    /// Being let go.
+    Going,
+}
+
+impl Area {
+    /// The OS's word for it.
+    #[must_use]
+    pub fn of(b: &[u8]) -> Self {
+        let mut w = b.split(|&c| c == b' ');
+        let word = w.next().unwrap_or_default();
+        let mut n = || -> u16 {
+            w.next()
+                .and_then(|w| core::str::from_utf8(w).ok()?.parse().ok())
+                .unwrap_or(0)
+        };
+        match word {
+            b"free" => Self::Free,
+            b"part" => Self::Part(n(), n()),
+            b"waits" => Self::Waits,
+            b"kept" => Self::Kept,
+            b"going" => Self::Going,
+            _ => Self::None,
+        }
+    }
+}
 
 /// The address's card under the map (a tap copies it).
 pub const ADDRESS_CARD: Rect = Rect::new(
@@ -94,6 +146,23 @@ pub struct MapPage {
     /// whole address found nothing, so it is asked again without its
     /// street (then its city); a pin found so is near, not at, the place.
     pub wider: u8,
+    /// How the area shown stands, and the question about it: to be asked,
+    /// asked, and the passes since (asked again while it is being kept).
+    pub area: Area,
+    /// See [`Self::area`].
+    pub ask_area: bool,
+    /// See [`Self::area`].
+    pub area_asked: bool,
+    /// See [`Self::area`].
+    pub passes: u8,
+    /// The keep key was pressed: said with the next question.
+    pub press: bool,
+    /// The keep key was pressed on a kept area: pressed again it goes.
+    pub sure: bool,
+    /// The D-pad is on the keep key.
+    pub on_keep: bool,
+    /// + found no streets: said on the address's card until the next key.
+    pub no_streets: bool,
 }
 
 impl MapPage {
@@ -114,6 +183,14 @@ impl MapPage {
             pin: None,
             copied: 0,
             wider: 0,
+            area: Area::None,
+            ask_area: false,
+            area_asked: false,
+            passes: 0,
+            press: false,
+            sure: false,
+            on_keep: false,
+            no_streets: false,
         }
     }
 
@@ -136,11 +213,110 @@ impl MapPage {
             return false;
         }
         self.zoom = z;
+        (self.area, self.sure, self.on_keep) = (Area::None, false, false);
+        (self.ask_area, self.no_streets) = (false, false);
         if self.status == Status::Shown {
             self.status = Status::Drawing;
         }
         true
     }
+
+    /// The shell's answer for the map asked: closer than the town with no
+    /// streets to be had, the town's map again.
+    pub fn answered(&mut self, pic: Option<Pic>) {
+        self.pic = pic.map(|p| (p, self.zoom));
+        if pic.is_some() {
+            self.status = Status::Shown;
+            self.ask_area = self.zoom >= AREA_FROM;
+        } else if self.zoom > TOWN {
+            self.zoom_by(TOWN as i8 - self.zoom as i8);
+            (self.status, self.no_streets) = (Status::Drawing, true);
+        } else {
+            self.status = Status::NoMap;
+        }
+    }
+
+    /// The question about the area shown, if it is time for it: asked once
+    /// a map, on a press, and now and then while the area is being kept.
+    pub fn area_ask(&mut self) -> Option<rp_app::Text<64>> {
+        if self.area_asked || self.status != Status::Shown || self.zoom < AREA_FROM {
+            return None;
+        }
+        let moving = matches!(self.area, Area::Part(..) | Area::Waits | Area::Going);
+        self.passes = self.passes.wrapping_add(1);
+        if !(self.ask_area || self.press || moving && self.passes.is_multiple_of(32)) {
+            return None;
+        }
+        let (lat, lon) = self.at?;
+        let press = core::mem::take(&mut self.press);
+        (self.ask_area, self.area_asked) = (false, true);
+        let mut t = rp_app::Text::<64>::of(b"");
+        for v in [lat, lon, i32::from(self.zoom)] {
+            push_number(&mut t, v);
+        }
+        push(&mut t, if press { b"press" } else { b"?" });
+        Some(t)
+    }
+
+    /// The keep key pressed: whether anything changed.
+    pub fn press_keep(&mut self) -> bool {
+        match self.area {
+            Area::None | Area::Going => return false,
+            Area::Free => self.press = true,
+            // What took minutes to come goes on a second press only.
+            _ if self.sure => (self.press, self.sure) = (true, false),
+            _ => self.sure = true,
+        }
+        true
+    }
+
+    /// The keep key's words.
+    fn keep_words(&self) -> rp_app::Text<24> {
+        let mut t = rp_app::Text::<24>::of(b"");
+        match self.area {
+            _ if self.sure => push(&mut t, b"Remove area?"),
+            Area::None | Area::Free => push(&mut t, b"Keep this area"),
+            Area::Part(n, of) => {
+                push(&mut t, b"Keeping ");
+                push_number(&mut t, i32::from(n) * 100 / i32::from(of.max(1)));
+                let n = t.get().len() - 1;
+                t = rp_app::Text::of(&t.get()[..n]);
+                push(&mut t, b"%");
+            }
+            Area::Waits => push(&mut t, b"Waiting for Wi-Fi"),
+            Area::Kept => push(&mut t, b"Area kept"),
+            Area::Going => push(&mut t, b"Removing..."),
+        }
+        t
+    }
+}
+
+/// `b` on the end of `t`, as much of it as fits.
+fn push<const N: usize>(t: &mut rp_app::Text<N>, b: &[u8]) {
+    let mut all = [0u8; N];
+    let n = t.get().len();
+    let m = b.len().min(N - n);
+    all[..n].copy_from_slice(t.get());
+    all[n..n + m].copy_from_slice(&b[..m]);
+    *t = rp_app::Text::of(&all[..n + m]);
+}
+
+/// `v` and a space on the end of `t`.
+fn push_number<const N: usize>(t: &mut rp_app::Text<N>, v: i32) {
+    let (mut d, mut k, mut u) = ([b' '; 12], 11, v.unsigned_abs());
+    loop {
+        k -= 1;
+        d[k] = b'0' + (u % 10) as u8;
+        u /= 10;
+        if u == 0 {
+            break;
+        }
+    }
+    if v < 0 {
+        k -= 1;
+        d[k] = b'-';
+    }
+    push(t, &d[k..]);
 }
 
 /// The address's two lines as one ("2100 Clarendon Blvd, Arlington, VA
@@ -339,7 +515,12 @@ pub fn draw(f: &mut Frame, cx: &Ctx, page: &mut MapPage, name: &[u8], street: &[
             }
             // Natural Earth's credit (public domain, credited anyway) on
             // its own small glass.
-            let credit = b"Natural Earth";
+            // (the town's comes from street data too where no relay is)
+            let credit: &[u8] = if page.zoom > TOWN {
+                b"OpenStreetMap"
+            } else {
+                b"Natural Earth, OpenStreetMap"
+            };
             let cw = cx.fonts.label.width(credit) + 12;
             let at = Rect::new(map.right() - cw - 6, map.bottom() - 22, cw, 18);
             f.push(rp_app::Cmd::Tint {
@@ -351,6 +532,9 @@ pub fn draw(f: &mut Frame, cx: &Ctx, page: &mut MapPage, name: &[u8], street: &[
         _ => {
             let (line1, line2): (&[u8], &[u8]) = match page.status {
                 Status::Finding => (b"Finding the address...", b""),
+                Status::Drawing | Status::Shown if page.zoom > TOWN => {
+                    (b"Getting the streets...", b"")
+                }
                 Status::Drawing | Status::Shown => (b"Drawing the map...", b""),
                 Status::NotFound => (
                     b"The address wasn't found on the map",
@@ -397,6 +581,14 @@ pub fn draw(f: &mut Frame, cx: &Ctx, page: &mut MapPage, name: &[u8], street: &[
         let c = if live { TEXT } else { kit::alpha(DIM, 0x70) };
         kit::centred(f, r, r.y + r.h / 2 + 9, cx.fonts.num, c, word);
     }
+    if page.area != Area::None && page.status == Status::Shown {
+        let r = KEEP_KEY;
+        kit::key(f, cx, r, kit::KeyState::Rest);
+        kit::centred(f, r, r.y + 26, cx.fonts.ui, TEXT, page.keep_words().get());
+        if page.on_keep {
+            kit::focus_ring(f, r);
+        }
+    }
     // The address on a card of glass under the map.
     let strip = ADDRESS_CARD;
     kit::panel(f, cx, strip);
@@ -427,6 +619,16 @@ pub fn draw(f: &mut Frame, cx: &Ctx, page: &mut MapPage, name: &[u8], street: &[
             cx.fonts.label,
             tint::CONTACTS,
             b"STREET NOT FOUND: NEAR",
+        );
+    }
+    if page.no_streets && page.copied == 0 {
+        kit::right(
+            f,
+            strip.right() - 14,
+            strip.y + 26,
+            cx.fonts.label,
+            tint::CONTACTS,
+            b"NO STREETS WITHOUT WI-FI",
         );
     }
     if page.copied > 0 {
@@ -477,8 +679,11 @@ mod tests {
     fn zoom_stays_in_its_range() {
         let mut p = MapPage::new(1, Some((1, 2)));
         assert_eq!(p.zoom, OPENS_AT);
-        assert!(!p.zoom_by(1), "10 is the relay's last");
-        for _ in 0..4 {
+        for _ in 0..6 {
+            assert!(p.zoom_by(1));
+        }
+        assert!(!p.zoom_by(1), "16: single blocks");
+        for _ in 0..10 {
             assert!(p.zoom_by(-1));
         }
         assert!(!p.zoom_by(-1));

@@ -13,7 +13,8 @@ rendered screens. So the tints are as quiet as the look wants and never
 fall below legibility.
 
 Run: python -I tools/shell-assets/accents.py [strength] [--write]
-  strength: the chroma kept, 0..1 (1 = the current colours).
+  strength: the chroma kept, 0..1 (1 = the original colours; the shipped
+    set is 0.55).
   --write:  rewrites the colour constants in apps/api/src/kit.rs.
 """
 
@@ -174,8 +175,28 @@ def light_twin(rgb, floor, glass=None):
     return in_gamut(0.05, C, h)
 
 
+# Weather's rain is the one accent that is a small word (a chance of rain
+# in every row), and stands on glass lighter than GLASS where the user sets
+# the dark look's lightest shade: 3.6:1 there (R901's measure of every word
+# at every setting). Its lightness is raised, hue and chroma kept, to read
+# this much stronger than the floor on GLASS.
+RAIN_MORE = 1.30
+
+
+def lifted(rgb, more):
+    L, C, h = to_oklch(rgb)
+    want = contrast(rgb, GLASS) * more
+    cand = rgb
+    while L < 0.97 and contrast(cand, GLASS) < want:
+        L += 0.005
+        cand = in_gamut(L, C, h)
+    return cand
+
+
 def palette(strength):
-    return {k: mute(v, strength) for k, v in ORIGINAL.items()}
+    p = {k: mute(v, strength) for k, v in ORIGINAL.items()}
+    p["W_RAIN"] = lifted(p["W_RAIN"], RAIN_MORE)
+    return p
 
 
 def rust(rgb):

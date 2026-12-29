@@ -52,6 +52,7 @@ static LOOK: Look = Look {
     key: &ART,
     key_down: &ART,
     on: &ART,
+    blank: &ART,
 };
 
 use rp_app::PanelArt;
@@ -83,6 +84,7 @@ pub(super) fn ctx(
         pim: Some(pim),
         ms: 0,
         levels: None,
+        motion: rp_app::system::Motion::Full,
     }
 }
 
@@ -1267,6 +1269,35 @@ fn the_three_dot_menu_opens_a_notes_actions() {
     assert_eq!(n.page, None);
 }
 
+/// Zoomed in, the band that slides the sheet lies under the three-dot
+/// menu's Delete row: the menu has the tap, and the note goes (R689).
+#[test]
+fn zoomed_in_the_menus_every_row_still_answers() {
+    let pim = store();
+    let cx = ctx(pim);
+    let mut n = opened(19_723);
+    draw(&mut n, &cx);
+    n.event(Event::Key(Key::SoftRight), &cx);
+    draw(&mut n, &cx);
+    let tap = |n: &mut Notes, r: Rect| {
+        let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+        n.event(Event::PenDown { x, y }, &cx);
+        n.event(Event::PenUp { x, y }, &cx)
+    };
+    tap(&mut n, ZOOM_KEY);
+    draw(&mut n, &cx);
+    let row = rp_app::menu::Menu::row(7, 5);
+    let (x, y) = (row.x + row.w / 2, row.y + row.h / 2);
+    assert!(n.zoom && n.pan_band().contains_point(x, y));
+    tap(&mut n, rp_app::menu::MORE);
+    draw(&mut n, &cx);
+    tap(&mut n, row);
+    assert!(n.confirm_delete, "Delete asks");
+    draw(&mut n, &cx);
+    tap(&mut n, menu_key(5, 6));
+    assert_eq!(pim.borrow().as_ref().unwrap().all(Kind::Note).count(), 0);
+}
+
 /// R697 (the recording, kits os-0022 and os-0023): no app's band draws
 /// over the title bar, whatever clip the app has set. The band's glass
 /// was tucked 14 rows above its top "under" the bar, but the bar is drawn
@@ -1314,6 +1345,71 @@ fn no_apps_band_draws_over_the_title_bar() {
     }
 }
 
+/// Notes' home at rest is sheets down to the page's foot, the ones cut there
+/// drawn and faded (finding 23: from f131f37de on they were left out whole, so
+/// a sheet that didn't fit vanished). The D-pad reaches every sheet.
+#[test]
+fn the_sheets_under_a_pinned_one_show_at_rest() {
+    let pim = store();
+    let one = 1u32.to_le_bytes();
+    for k in 0..12u8 {
+        let title = [b'N', b'o', b't', b'e', b' ', b'A' + k];
+        // (of all heights, so the two columns' ends never meet)
+        let text = &b"one\ntwo\nthree"[..[3, 7, 13, 7, 13][usize::from(k) % 5]];
+        let mut fields = std::vec![(tag::TITLE, &title[..]), (tag::TEXT, text)];
+        if k == 0 {
+            fields.push((tag::PINNED, &one[..]));
+        }
+        pim.borrow_mut()
+            .as_mut()
+            .unwrap()
+            .put(Kind::Note, None, &fields)
+            .unwrap();
+    }
+    let cx = ctx(pim);
+    let mut n = opened(19_723);
+    // (the very first frame too: a still page isn't drawn again)
+    let mut f = Box::new(Frame::new());
+    rp_app::guard::draw_through(&mut n, &mut f, &cx);
+    let (win, _) = f.moving().expect("the sheets' window");
+    let foot = win.bottom();
+    assert!(foot + 16 > n.home_view.bottom(), "{win:?} ends early");
+    let (order, no) = n.order();
+    let sheets = std::vec::Vec::from(&n.cards[..n.n_cards]);
+    assert!(sheets.len() >= 3, "{sheets:?}");
+    // One is cut by the foot, and it is drawn there, then faded over.
+    let cut = (0..no).any(|k| {
+        let (y, h) = n.home_at[k];
+        let y = i32::from(n.home_view.y) + y;
+        y < i32::from(foot) && y + i32::from(h) > i32::from(foot)
+    });
+    assert!(cut, "no sheet to cut: the test shows nothing");
+    let faded = f.cmds().any(
+        |c| matches!(c, rp_app::Cmd::Fade { r, up: false, .. } if r.bottom() == foot && r.h > 0),
+    );
+    assert!(faded, "the cut sheet doesn't fade");
+    for k in 0..no {
+        let y = i32::from(n.home_view.y) + n.home_at[k].0;
+        let there = sheets.iter().any(|s| s.1 == order[k]);
+        assert_eq!(there, y < i32::from(foot), "sheet {k}: left out");
+    }
+    // The D-pad down through all of them.
+    n.home_scroll.top();
+    draw(&mut n, &cx);
+    for k in 0..no {
+        n.event(Event::Key(Key::Down), &cx);
+        draw(&mut n, &cx);
+        let sel = order[usize::from(n.sel)];
+        assert!(
+            n.cards[..n.n_cards]
+                .iter()
+                .any(|(r, p)| *p == sel && r.h >= 64),
+            "press {k}: the sheet in focus, {sel}, isn't shown"
+        );
+    }
+    assert_eq!(usize::from(n.sel) + 1, no, "the last one reached");
+}
+
 #[test]
 fn settings_your_apps_opens_notes_on_its_settings_page() {
     // R775 (full-screen-apps.md F6): Settings > YOUR APPS opens Notes
@@ -1326,4 +1422,174 @@ fn settings_your_apps_opens_notes_on_its_settings_page() {
     draw(n, &cx);
     n.event(Event::Key(Key::SoftLeft), &cx);
     assert_eq!(n.page, None);
+}
+
+/// R692: a chosen note shows its check whichever sheet it is on: the large
+/// one that leads the page had none (seen in a preview, before it went to
+/// the user, 2026-12-26).
+#[test]
+fn a_chosen_note_shows_its_check_on_the_large_sheet_too() {
+    let pim = store();
+    let one = 1u32.to_le_bytes();
+    for title in [&b"First"[..], b"Second"] {
+        let fields = [(tag::TITLE, title), (tag::PINNED, &one[..])];
+        pim.borrow_mut()
+            .as_mut()
+            .unwrap()
+            .put(Kind::Note, None, &fields)
+            .unwrap();
+    }
+    let cx = ctx(pim);
+    let mut n = opened(19_723);
+    draw(&mut n, &cx);
+    n.picked(menu::Pick::Action(3), &cx);
+    let keys = |n: &mut Notes| {
+        let mut f = Box::new(Frame::new());
+        rp_app::guard::draw_through(&mut *n, &mut f, &cx);
+        // (with no picture's slot the check is a lit key)
+        f.cmds()
+            .filter(|c| matches!(c, rp_app::Cmd::Panel { .. } | rp_app::Cmd::Pic { .. }))
+            .count()
+    };
+    let none = keys(&mut n);
+    let sheets = [n.cards[0].0, n.cards[1].0];
+    assert!(
+        sheets[0].w > sheets[1].w,
+        "the large sheet, then a small one"
+    );
+    for (k, r) in sheets.into_iter().enumerate() {
+        let (x, y) = (r.x + 9, r.y + 9);
+        n.event(Event::PenDown { x, y }, &cx);
+        n.event(Event::PenUp { x, y }, &cx);
+        assert_eq!(keys(&mut n), none + k + 1, "sheet {k}'s check");
+    }
+}
+
+/// R692 (design pick A): a note held offers "Select several" beside
+/// Delete; then taps choose, the check in each one's corner, and the
+/// softkey deletes them together once it has asked.
+#[test]
+fn a_note_held_chooses_several_and_deletes_them_together() {
+    let pim = store();
+    many(pim, 5);
+    let cx = ctx(pim);
+    let mut n = opened(19_723);
+    draw(&mut n, &cx);
+    let count = || {
+        let g = pim.borrow();
+        g.as_ref().unwrap().all(Kind::Note).count()
+    };
+    let tap = |n: &mut Notes, r: Rect| {
+        let (x, y) = (r.x + 9, r.y + 9);
+        n.event(Event::PenDown { x, y }, &cx);
+        n.event(Event::PenUp { x, y }, &cx);
+        draw(n, &cx);
+    };
+    let (r, place) = n.cards[1];
+    let (x, y) = (r.x + 30, r.y + 12);
+    n.event(Event::PenDown { x, y }, &cx);
+    while n.event(Event::Tick, &cx) == Reply::Animate {}
+    n.event(Event::PenUp { x, y }, &cx);
+    draw(&mut n, &cx);
+    assert_eq!(n.ask, Some(place));
+    assert!(n.several_key.bottom() < n.ask_key.y, "two keys, apart");
+    let key = n.several_key;
+    tap(&mut n, key);
+    assert_eq!(n.softkeys(), ("Cancel", "Delete 1"));
+    let other = n.cards[0].0;
+    tap(&mut n, other);
+    assert_eq!((n.view, n.softkeys().1), (View::Home, "Delete 2"));
+    n.event(Event::Key(Key::SoftRight), &cx);
+    assert_eq!((n.softkeys().1, count()), ("Tap again", 5));
+    n.event(Event::Key(Key::SoftRight), &cx);
+    draw(&mut n, &cx);
+    assert_eq!((n.softkeys(), count()), (("Back", "New"), 3));
+    // The menu's row begins it for the D-pad, whose centre key chooses.
+    n.picked(menu::Pick::Action(3), &cx);
+    n.event(Event::Key(Key::Down), &cx);
+    n.event(Event::Key(Key::Enter), &cx);
+    assert_eq!((n.view, n.softkeys()), (View::Home, ("Cancel", "Delete 1")));
+    n.event(Event::Key(Key::SoftLeft), &cx);
+    assert_eq!((n.softkeys(), count()), (("Back", "New"), 3));
+}
+
+/// Every note is on the home, found and opened (24 were, and the rest in
+/// no list), and a checklist is one wherever in the note it starts.
+#[test]
+fn two_hundred_notes_are_all_on_the_home() {
+    let pim = store();
+    {
+        let mut g = pim.borrow_mut();
+        let s = g.as_mut().unwrap();
+        for k in 0..200u32 {
+            let title = std::format!("Note {k:03}");
+            let when = (1000 + k).to_le_bytes();
+            let text: &[u8] = if k == 7 {
+                b"1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n[ ] milk"
+            } else {
+                b"Words"
+            };
+            s.put(
+                Kind::Note,
+                None,
+                &[
+                    (tag::TITLE, title.as_bytes()),
+                    (tag::TEXT, text),
+                    (tag::CHANGED, &when),
+                ],
+            )
+            .unwrap();
+        }
+    }
+    let cx = ctx(pim);
+    let mut n = opened(19_723);
+    draw(&mut n, &cx);
+    let (order, no) = n.order();
+    assert_eq!((no, n.n_more), (200, 0));
+    let title = |n: &Notes, k: u8| n.rows[usize::from(k)].unwrap().title;
+    assert_eq!(title(&n, order[0]).get(), b"Note 199", "last changed first");
+    assert_eq!(title(&n, order[199]).get(), b"Note 000");
+    // The D-pad walks to the last of them and opens it.
+    for _ in 0..200 {
+        n.event(Event::Key(Key::Down), &cx);
+        draw(&mut n, &cx);
+    }
+    n.event(Event::Key(Key::Enter), &cx);
+    let View::Note(i) = n.view else {
+        panic!("{:?}", n.view)
+    };
+    assert_eq!(title(&n, i).get(), b"Note 000");
+    n.event(Event::Key(Key::SoftLeft), &cx);
+    n.filter = 2;
+    assert_eq!(n.order().1, 1, "the checklist, on its 14th line");
+}
+
+/// Done on a title left as it was keeps all of it.
+#[test]
+fn a_long_title_survives_its_naming_line() {
+    let pim = store();
+    let long = b"The long title of a note about the summer trip to the lake";
+    let id = {
+        let mut g = pim.borrow_mut();
+        let s = g.as_mut().unwrap();
+        s.put(Kind::Note, None, &[(tag::TITLE, long), (tag::TEXT, b"x")])
+            .unwrap()
+    };
+    let cx = ctx(pim);
+    let mut n = opened(19_723);
+    draw(&mut n, &cx);
+    n.view = View::Note(0);
+    n.opened();
+    draw(&mut n, &cx);
+    let _ = n.start_naming(Naming::Title, &cx);
+    n.keep_name(&cx);
+    assert_eq!(
+        pim.borrow()
+            .as_ref()
+            .unwrap()
+            .get(id)
+            .unwrap()
+            .text(tag::TITLE),
+        long
+    );
 }

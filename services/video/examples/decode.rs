@@ -5,10 +5,12 @@
 use std::io::Write;
 
 use rp_drv_mved::{Frame420, twin::Twin, unit::Unit};
-use rp_mpeg4::{Decoder, Kind};
+use rp_mpeg4::Kind;
 use rp_video::{
+    ahead::{Ahead, Fetch},
     clip::{Clip, ROOM as CLIP_ROOM, Source, Stream},
-    draw::{Frames, SUM, add, picture},
+    draw::{Frames, SUM, add},
+    parse::Decoder,
 };
 
 struct File(Vec<u8>);
@@ -54,7 +56,10 @@ fn main() {
     let mut out = std::io::BufWriter::new(std::fs::File::create(out).expect("the output"));
     let mut decoder = Box::new(Decoder::new());
     let setup = clip.video_setup().to_vec();
-    decoder.find(&setup, &mut 0).expect("the description");
+    decoder
+        .begin(clip.video, clip.size, &setup)
+        .expect("the description");
+    let mut work = vec![0xEE; decoder.work()];
     let mut unit: Option<Chip> = None;
     let (mut past, mut future, mut have) = (0, 1, false);
     let (mut kinds, mut concealed, mut words) = ([0; 3], 0, 0);
@@ -72,17 +77,29 @@ fn main() {
     };
     let mut size = (0, 0);
     let mut sum = SUM;
-    while let Some(p) = clip.next(&mut file) {
-        if p.stream != Stream::Video {
-            continue;
+    // As the player reads it: a program stream's pictures joined.
+    let mut room = vec![0; 2 << 20];
+    let mut ahead = Ahead::new(&mut room);
+    loop {
+        while ahead.peek(Stream::Sound, 0).is_some() {
+            ahead.used(Stream::Sound);
         }
-        let data = file.0[p.at as usize..][..p.len as usize].to_vec();
+        let Some((_, data)) = ahead.peek(Stream::Video, 0) else {
+            if ahead.fetch(&mut clip, &mut file) == Fetch::End
+                && ahead.peek(Stream::Video, 0).is_none()
+            {
+                break;
+            }
+            continue;
+        };
+        let data = data.to_vec();
+        ahead.used(Stream::Video);
         let mut from = 0;
         while let Some(vop) = decoder.find(&data, &mut from).expect("a picture") {
-            let vol = *decoder.vol().unwrap();
+            let vol = decoder.shape().unwrap();
             size = (vol.width.into(), vol.height.into());
             let (unit, f, len) = unit.get_or_insert_with(|| {
-                let (c, r) = vol.size();
+                let (c, r) = vol.blocks;
                 let f = Frame420::new(c as u32 * 16, r as u32 * 16).unwrap();
                 let len = f.bytes() * 3;
                 let mut twin = Twin::new(vec![0; len]);
@@ -92,11 +109,12 @@ fn main() {
             if !vop.coded {
                 continue;
             }
-            let anchor = vop.kind != Kind::B;
+            let anchor = vop.kind != Kind::B && !vop.spare;
+            if have && (anchor || vop.spare) {
+                save(&unit.port().memory, f, future * f.bytes(), size);
+                have = false;
+            }
             if anchor {
-                if have {
-                    save(&unit.port().memory, f, future * f.bytes(), size);
-                }
                 (past, future) = (future, past);
                 have = true;
             }
@@ -107,10 +125,11 @@ fn main() {
                 frame: *f,
                 turn: rp_video::draw::Turn::Upright,
                 out: at(slot),
-                past: at(past),
+                past: at(if vop.spare { future } else { past }),
                 future: at(if anchor { past } else { future }),
             };
-            let (report, _) = picture(&mut decoder, unit, &data, &vop, &frames, *len)
+            let (report, _) = decoder
+                .picture(unit, &data, &vop, &frames, *len, &mut work)
                 .unwrap_or_else(|e| panic!("{e:?}"));
             unit.wait().unwrap();
             assert_eq!(unit.port().oddity, None, "the words are the chip's");
@@ -123,7 +142,7 @@ fn main() {
             }
         }
     }
-    if let Some((unit, f, _)) = &mut unit {
+    if let (true, Some((unit, f, _))) = (have, &mut unit) {
         save(&unit.port().memory, f, future * f.bytes(), size);
     }
     eprintln!(

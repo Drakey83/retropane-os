@@ -11,7 +11,7 @@
 
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream, UdpSocket};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rp_hublink::near::{self, FRAME, HELLO, HI, NONCE, OVER};
 
@@ -39,11 +39,18 @@ pub fn is_hello(b: &[u8]) -> bool {
 }
 
 /// Connection `conn`, whose first bytes are `first`, unsealed into a new
-/// connection to this server, and back, until either ends.
+/// connection to this server, and back, until either ends. The key is shown
+/// by `until`, and `proved` told then.
 ///
 /// # Errors
 /// It ended before it was set up.
-pub fn run(mut conn: TcpStream, first: &[u8], key: &str) -> Result<(), String> {
+pub fn run(
+    mut conn: TcpStream,
+    first: &[u8],
+    key: &str,
+    until: Instant,
+    proved: &dyn Fn(),
+) -> Result<(), String> {
     let e = |e: std::io::Error| e.to_string();
     let mut hi = [0u8; HELLO];
     let n = first.len();
@@ -51,7 +58,7 @@ pub fn run(mut conn: TcpStream, first: &[u8], key: &str) -> Result<(), String> {
         return Err("more than a hello".into());
     }
     hi[..n].copy_from_slice(first);
-    conn.read_exact(&mut hi[n..]).map_err(e)?;
+    exact(&mut conn, &mut hi[n..], Some(until))?;
     let (mut x51v, mut pc) = ([0u8; NONCE], [0u8; NONCE]);
     x51v.copy_from_slice(&hi[6..]);
     super::random::fill(&mut pc)?;
@@ -60,7 +67,8 @@ pub fn run(mut conn: TcpStream, first: &[u8], key: &str) -> Result<(), String> {
     // the server behind is spent on it)
     let mut f = [0u8; FRAME + OVER];
     conn.write_all(&pc).map_err(e)?;
-    let n = frame(&mut conn, &mut up, &mut f)?;
+    let n = frame(&mut conn, &mut up, &mut f, Some(until))?;
+    proved();
     let port = conn.local_addr().map_err(e)?.port();
     let mut own = TcpStream::connect(("127.0.0.1", port)).map_err(e)?;
     own.write_all(&f[2..2 + n]).map_err(e)?;
@@ -79,7 +87,7 @@ pub fn run(mut conn: TcpStream, first: &[u8], key: &str) -> Result<(), String> {
     std::thread::scope(|all| {
         all.spawn(|| {
             let mut f = [0u8; FRAME + OVER];
-            while let Ok(n) = frame(&mut conn2, &mut up, &mut f) {
+            while let Ok(n) = frame(&mut conn2, &mut up, &mut f, None) {
                 if own2.write_all(&f[2..2 + n]).is_err() {
                     break;
                 }
@@ -97,11 +105,30 @@ pub fn run(mut conn: TcpStream, first: &[u8], key: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// `b` filled from `c`, by `until` if there is one.
+fn exact(c: &mut TcpStream, mut b: &mut [u8], until: Option<Instant>) -> Result<(), String> {
+    let Some(until) = until else {
+        return c.read_exact(b).map_err(|e| e.to_string());
+    };
+    while !b.is_empty() {
+        match super::serve::read_by(c, b, until)? {
+            0 => return Err("it left".into()),
+            n => b = &mut b[n..],
+        }
+    }
+    Ok(())
+}
+
 /// The next frame of `c` into `f`, opened: how long it is, from `f[2]`.
-fn frame(c: &mut TcpStream, up: &mut near::Way, f: &mut [u8]) -> Result<usize, String> {
-    c.read_exact(&mut f[..2]).map_err(|e| e.to_string())?;
+fn frame(
+    c: &mut TcpStream,
+    up: &mut near::Way,
+    f: &mut [u8],
+    until: Option<Instant>,
+) -> Result<usize, String> {
+    exact(c, &mut f[..2], until)?;
     let n = near::length([f[0], f[1]]).ok_or("not a frame")?;
-    c.read_exact(&mut f[2..2 + n]).map_err(|e| e.to_string())?;
+    exact(c, &mut f[2..2 + n], until)?;
     if !up.open(&mut f[..2 + n]) {
         return Err("a frame that isn't the X51v's".into());
     }

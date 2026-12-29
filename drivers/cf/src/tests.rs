@@ -78,6 +78,9 @@ struct Card {
     /// Writes need a longer cycle than this (a card slower to write than to
     /// read): shorter ones store wrong data.
     write_below: u32,
+    /// At this timing (`MCMEM`) a write to an address register lands with a
+    /// bit wrong.
+    spoils_lba_at: Option<u32>,
     too_fast_hangs: bool,
 }
 
@@ -159,6 +162,7 @@ impl Card {
             too_fast_below: 0,
             garble_at: None,
             write_below: 0,
+            spoils_lba_at: None,
             too_fast_hangs: false,
         }
     }
@@ -437,6 +441,7 @@ impl RegisterBus8 for Common {
         c.accesses += 1;
         match offset {
             reg::STATUS_COMMAND => c.command(value),
+            reg::LBA0 if c.spoils_lba_at == Some(c.mcmem) => c.regs[reg::LBA0] = value ^ 4,
             o if o < 16 => c.regs[o] = value,
             _ => {}
         }
@@ -1317,6 +1322,46 @@ fn the_data_timing_covers_only_the_data_words() {
     TIMED.with(|t| *t.borrow_mut() = None);
 }
 
+/// With quick commands a write's command goes at the read timing; a card
+/// whose registers read back wrong there gets it at the command timing,
+/// that one and every later one, and no other sector is touched.
+#[test]
+fn a_quick_command_goes_only_once_its_address_reads_back() {
+    for wrong in [false, true] {
+        let (c, mut cf, _, t) = tuned(20, false);
+        let Tuned::Applied { was, now, .. } = t else {
+            panic!("{t:?}");
+        };
+        TIMED.with(|t| *t.borrow_mut() = Some(c.clone()));
+        cf.quick_commands();
+        assert!(!cf.commands_are_quick(), "no write timing yet");
+        cf.write_data_at(set_mcmem, now, was, was);
+        cf.quick_commands();
+        let before = c.borrow().disk.clone();
+        c.borrow_mut().spoils_lba_at = wrong.then_some(now);
+        let mut seen = Vec::new();
+        cf.write_blocks_marked(20, &[0x5Au8; 2 * SECTOR], &mut |p| {
+            seen.push((p, c.borrow().mcmem));
+        })
+        .unwrap();
+        assert_eq!(
+            seen[0],
+            (WritePhase::Command, if wrong { was } else { now })
+        );
+        assert_eq!(cf.commands_are_quick(), !wrong);
+        assert_eq!(c.borrow().mcmem, now, "back at the read timing");
+        let after = c.borrow().disk.clone();
+        for (k, (a, b)) in after.chunks(SECTOR).zip(before.chunks(SECTOR)).enumerate() {
+            if (20..22).contains(&k) {
+                assert!(a.iter().all(|&b| b == 0x5A), "sector {k}");
+            } else {
+                assert_eq!(a, b, "sector {k}");
+            }
+        }
+        TIMED.with(|t| *t.borrow_mut() = None);
+    }
+}
+
 /// A marked write is the same write, its phases reported in order: per
 /// command, the command, the data timing, a DRQ and the data per sector, the
 /// command timing, done; the socket at the data timing exactly between
@@ -1554,12 +1599,53 @@ fn an_adopted_card_takes_multiple_mode_or_keeps_single() {
     let mut buf = vec![0u8; 64 * SECTOR];
     cf.read_blocks(7, &mut buf).expect("read");
     assert!(buf[..] == c.borrow().disk[7 * SECTOR..71 * SECTOR]);
+    // Not asked to prove the wide window, it stays at the port, an engine
+    // given or not (the OS without RP_TODAY_CF_DMA)
+    assert_eq!(cf.read_path(), ReadPath::Port16);
+    let id = cf.identity();
+    let mut cf = cf.with_dma(FakeDma::new(&c), 0x3C00_0000);
+    cf.read_blocks(7, &mut buf).expect("read");
+    assert!(buf[..] == c.borrow().disk[7 * SECTOR..71 * SECTOR]);
+    assert_eq!(cf.read_path(), ReadPath::Port16);
+    assert_eq!(c.borrow().window_reads, 0);
+    let (attr, common, dma) = cf.into_parts();
+    assert_eq!(dma.sectors, 0);
+    // R1151: the wide window proven, so the engine can be too, and the
+    // same identity an attach gives
+    let mut cf = CfCard::adopt(attr, common, SECTORS);
+    cf.take_multiple();
+    cf.prove_window();
+    assert_eq!(cf.read_path(), ReadPath::Window32);
+    let mut cf = cf.with_dma(FakeDma::new(&c), 0x3C00_0000);
+    assert_eq!((cf.read_path(), cf.identity()), (ReadPath::Dma, id));
+    cf.read_blocks(7, &mut buf).expect("read");
+    assert!(buf[..] == c.borrow().disk[7 * SECTOR..71 * SECTOR]);
+    let (attr, common, _) = cf.into_parts();
+    let cf = init(&c, attr, common).map_err(|e| e.0).expect("taken");
+    assert_eq!(cf.identity(), id);
     // one that offers nothing
     let (c, attr, common) = card_with_data();
     let mut cf = CfCard::adopt(attr, common, SECTORS);
     assert_eq!(cf.take_multiple(), 0);
+    // given no engine and not asked for more, as the OS has it by default
+    // (R1159): the port, and no engine tried
+    let mut cf = cf.with_dma(None::<FakeDma>, 0);
+    assert_eq!(cf.read_path(), ReadPath::Port16);
     assert_eq!(cf.block_sectors(), 1);
     cf.read_blocks(7, &mut buf).expect("read");
     assert!(buf[..] == c.borrow().disk[7 * SECTOR..71 * SECTOR]);
     assert_eq!(c.borrow().busy_data, 0);
+}
+
+#[test]
+fn the_register_check_gives_no_command_and_counts_wrong_bytes() {
+    let (c, attr, common) = card_with_data();
+    let mut cf = init(&c, attr, common).ok().unwrap();
+    let before = c.borrow().commands.len();
+    assert_eq!(cf.register_errors(100).unwrap(), 0);
+    assert_eq!(c.borrow().commands.len(), before, "no command given");
+    // The card reads as before after it.
+    let mut buf = [0u8; SECTOR];
+    cf.read_blocks(5, &mut buf).unwrap();
+    assert_eq!(buf[..], c.borrow().disk[5 * SECTOR..6 * SECTOR]);
 }

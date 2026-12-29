@@ -55,6 +55,31 @@ fn every_block_type_decodes_as_zlib_made_it() {
     }
 }
 
+/// The same, a part at a time (an icon's picture beside a moving sky): any
+/// part's size gives the same bytes, and the same unpacker takes the next
+/// stream after one that failed.
+#[test]
+fn a_stream_unpacked_in_parts_is_the_whole_ones_bytes() {
+    let mut u = Unpacker::new();
+    for (name, z, raw) in CASES {
+        for bytes in [1, 7, 512, 8192] {
+            let mut out = vec![0u8; raw.len()];
+            u.restart();
+            assert!(u.zlib(&z[..z.len() / 2], &mut out, usize::MAX).is_err());
+            u.restart();
+            let mut parts = 0;
+            let n = loop {
+                parts += 1;
+                if let Some(n) = u.zlib(z, &mut out, bytes).unwrap() {
+                    break n;
+                }
+                assert!(parts <= raw.len() + 2, "{name} by {bytes}: it ends");
+            };
+            assert_eq!((n, &out[..]), (raw.len(), raw), "{name} by {bytes}");
+        }
+    }
+}
+
 #[test]
 fn too_small_an_output_is_full_never_a_write_past_it() {
     for (name, z, raw) in CASES {

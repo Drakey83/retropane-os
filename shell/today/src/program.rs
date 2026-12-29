@@ -5,26 +5,27 @@
 //! An app is a PE user image (`hal/user/user.x`, `xtask/src/userimg.rs`)
 //! kept as a file: in internal storage once RetroPane is installed, on the
 //! SD card in this test stage (the same file, only the storage under it
-//! differs: bare metal first). Opening one reads the file into one buffer
-//! (a press has often read it already), then lays it out in the program's
-//! own memory ([`load`], `rp_kernel_os::room_open`), as much as it needs,
-//! every absolute address relocated to where that is.
+//! differs: bare metal first). Opening one reads the file a piece at a time
+//! straight into the program's own memory ([`Coming`],
+//! `rp_kernel_os::room_open`), as much as it needs (a press has often read
+//! much of it already), then relocates every absolute address to where
+//! that is.
 //!
 //! Iterate, don't imitate (rule 0): Windows Mobile ran each app as a
 //! process from ROM or RAM, in one of 32 slots; a shell with its apps
 //! compiled in (our first version) had to fit them all in one image; our
 //! second gave each a fixed 320 KiB of the shell's own memory, read and
 //! slid into shape there (R548), with a tenth app nowhere to go and every
-//! press reading over whatever the slot held. Ours reads into one buffer
-//! nothing else lives in and takes pages only as the program's own file
-//! says, so an app costs storage until it is opened and only its own size
-//! then; the copy from the buffer is the same work as the slide was.
+//! press reading over whatever the slot held. Our third read into one buffer
+//! of 352 KiB, held for good and used for under a second an opening. Ours
+//! has no buffer: it takes pages only as the program's own file says, and
+//! each piece read is where it will run (R1189).
 
 use rp_kernel_pe::{Image, MACHINE_ARM, PAGE, Relocations, dir, scn};
 
 /// The programs, in the Start menu's order: the name and the card file's
 /// stem (`<stem>A.PAK`,... as `cargo xtask load` puts them).
-pub const PROGRAMS: [(&str, [u8; 5]); 10] = [
+pub const PROGRAMS: [(&str, [u8; 5]); 11] = [
     ("Calendar", *b"APCAL"),
     ("Contacts", *b"APCON"),
     ("Tasks", *b"APTSK"),
@@ -39,6 +40,8 @@ pub const PROGRAMS: [(&str, [u8; 5]); 10] = [
     ("Music", *b"APMUS"),
     // The films on the cards (R1111).
     ("Videos", *b"APVID"),
+    // The PC and what syncs with it (R940).
+    ("LegacySync", *b"APSYN"),
 ];
 
 /// Where the program of `stem` stands in [`PROGRAMS`]: an index worked out
@@ -81,6 +84,11 @@ pub struct GamePort {
     /// Its own icon's files on the card, the first found taken
     /// ([`crate::gameicon`]: an ICO, else a TGA).
     pub icon: &'static [&'static str],
+    /// Its pictures for the Games card on the card, the first found taken:
+    /// its own last frame, else its title's (R682;
+    /// `rp_app_home::GAME_PICTURE_BYTES`: 448 x 280, then 144 x 84, at 16
+    /// bits a pixel). Made from the game's own files, never in the OS.
+    pub picture: &'static [&'static str],
 }
 
 /// The game ports, in [`rp_app::system::GAMES`]' order. Half-Life's file
@@ -93,7 +101,12 @@ pub const GAMES: [GamePort; 1] = [GamePort {
     large: 0,
     grants: &rp_hal_user::grants::RUNNER,
     icon: &["Ports/valve/game.ico", "Ports/valve/game.tga"],
+    picture: &["rp-xash/last.565", "rp-xash/title.565"],
 }];
+
+/// Where a port reads the folder its game's folder is in, when that is not
+/// `Ports` (R682; `ports/runner`'s `WHERE_FILE`).
+pub const GAME_WHERE: &str = "rp-xash/where.txt";
 
 /// The most memory a program may take, its zeroed RAM too: a room's
 /// addresses (`rp_kernel_os::ROOM`). What it takes is what its file says,
@@ -101,23 +114,17 @@ pub const GAMES: [GamePort; 1] = [GamePort {
 /// each of nine had 320 KiB of the RAM pool for good (R779 M5a, R780),
 /// open or not, and a tenth had nowhere to go.
 pub const ROOM: usize = 1 << 20;
-/// The largest app's file: the buffer an app's or a page's file is read
-/// into, the press's read ahead too, before it is laid out in the app's
-/// own memory (the largest, 2026-12-24: Music's, 343,552 B; `cargo xtask
-/// cross` holds every app's file under it). TLS's program and the music
-/// decoders' need none of it: they are laid into their own pages as they
-/// are read ([`load_as_read`], R1057; TLS's 418 KB with Mozilla's roots
-/// had made it 448 KiB).
-pub const FILE: usize = 352 * 1024;
 /// The buffer Game Mode's start keeps: the zeros written when the swap
 /// file is first made, and a small game's file when the kernel lends no
-/// megabytes for it (the probe game is 5,632 bytes). The apps and the
-/// Classic desktop don't use it: they are read into their slots (R548;
-/// it was their 224 KiB file buffer until 2026-12-05).
+/// megabytes for it (the probe game is 5,632 bytes). The rest of the time
+/// each piece of a program's file comes into it from the card, on its way
+/// to the program's own memory (R1189): a card command costs its start-up
+/// whatever its length, so the pieces are long, and in memory that was
+/// there and idle.
 pub const GAME_FILE: usize = 64 * 1024;
 /// The largest relocation table read.
 pub const RELOCS: usize = 16 * 1024;
-/// The scratch [`load`] needs, and the piece an app's memory is kept and
+/// The scratch a load needs (its relocation table), and the piece an app's memory is kept and
 /// brought back by (`rp_draw::frozen::BLOCK`).
 pub const SCRATCH: usize = RELOCS;
 const _: () = assert!(SCRATCH >= rp_draw::frozen::BLOCK);
@@ -155,60 +162,6 @@ pub struct Placed {
     pub len: usize,
 }
 
-/// Lays `file` out at address `at`, relocated to it. `room` makes the
-/// memory, once the file is found good (how many bytes, zeroed, whole
-/// pages, and `scratch` to use meanwhile; `false`: there isn't any);
-/// `page` then hands each page to be
-/// filled (`false`: it can't). `scratch` holds the relocation table
-/// ([`SCRATCH`] bytes, never on the stack: the image's 24 KiB stack
-/// overflowed with it there, emu-apps 2026-11-14).
-#[allow(clippy::type_complexity)]
-pub fn load(
-    file: &[u8],
-    at: u32,
-    scratch: &mut [u8],
-    room: &mut dyn FnMut(usize, &mut [u8]) -> bool,
-    page: &mut dyn FnMut(usize, &mut dyn FnMut(&mut [u8; PAGE as usize])) -> bool,
-) -> Result<Placed, Refused> {
-    if !at.is_multiple_of(PAGE) {
-        return Err(Refused::Misaligned);
-    }
-    let (image, len, own) = looked_at(file, scratch.len())?;
-    let read = |off: u32, buf: &mut [u8]| -> Result<(), ()> {
-        let off = off as usize;
-        let src = off
-            .checked_add(buf.len())
-            .and_then(|end| file.get(off..end));
-        buf.copy_from_slice(src.ok_or(())?);
-        Ok(())
-    };
-    let rd = image.dirs[dir::BASERELOC];
-    if !room(len, scratch) {
-        return Err(Refused::NoMemory);
-    }
-    // The relocation table, read from the image's view.
-    let table = scratch.get_mut(..rd.size as usize).ok_or(Refused::TooBig)?;
-    image
-        .read_view(rd.rva, table, read)
-        .map_err(|_| Refused::NotProgram)?;
-    let relocs = Relocations::new(table).map_err(|_| Refused::NotProgram)?;
-    let delta = at.wrapping_sub(image.image_base);
-    for p in 0..image.pages() {
-        let mut whole = false;
-        let there = page(p as usize, &mut |out| {
-            whole = image.load_page(p, out, &relocs, delta, read).is_ok();
-        });
-        if !there || !whole {
-            return Err(Refused::NotProgram);
-        }
-    }
-    Ok(Placed {
-        entry: at + image.entry,
-        own,
-        len,
-    })
-}
-
 /// The image `file` starts with (its headers are enough), the bytes it
 /// takes and where what it may change starts, once it is found good: ARM,
 /// not too big, no code it could write, an entry, and a relocation table
@@ -239,28 +192,163 @@ fn looked_at(file: &[u8], scratch: usize) -> Result<(Image, usize, usize), Refus
 /// headers.
 pub const HEAD: usize = 1024;
 
-/// [`load`] with the file read as it goes (R1057): `next` fills what it can
-/// of a buffer with the file's next bytes and says how many (0: the end;
-/// `None`: it can't be read), and each piece is laid straight into the
-/// program's own pages, relocated there once all of it has come. No buffer
-/// holds the file, so none has to be as big as the biggest program.
+/// A page of the memory a program is laid in handed over to be filled or
+/// read (`false`: it isn't there).
+pub type PageOf<'a> = &'a mut dyn FnMut(usize, &mut dyn FnMut(&mut [u8; PAGE as usize])) -> bool;
+
+/// A program part way into its own memory (R1189): what its headers said
+/// and how much of its file lies in place. It stops after any piece and
+/// goes on with the next, and says nothing of an entry until the file is
+/// whole and moved ([`Self::done`]).
 ///
 /// Iterate: Windows CE mapped a file and read a page at each fault; ours
 /// until 2026-12-24 kept the largest program's file in a buffer of the
-/// RAM pool for good (448 KiB for TLS's roots). A PE file's sections lie
-/// in the order of their addresses, so one read from end to end fills the
-/// pages in one pass, 16 KB at a time through the scratch every load has.
-#[allow(clippy::type_complexity)]
+/// RAM pool for good (352 KiB for the apps' until 2026-12-26, used for
+/// under a second an opening). A PE file's sections lie in the order of
+/// their addresses, so one read from end to end fills the pages in one
+/// pass, whoever reads the next piece and whenever: the storage worker
+/// while the stylus is down, the shell from the tap on.
+pub struct Laying {
+    image: Image,
+    at: u32,
+    own: usize,
+    len: usize,
+    file: usize,
+    whole: bool,
+}
+
+impl Laying {
+    /// The program whose file starts with `head` ([`HEAD`] bytes, or all
+    /// of a shorter one), to lie at address `at`; nothing laid yet.
+    ///
+    /// # Errors
+    /// As [`load_as_read`]'s, before any memory is asked for.
+    pub fn new(head: &[u8], at: u32) -> Result<Self, Refused> {
+        if !at.is_multiple_of(PAGE) {
+            return Err(Refused::Misaligned);
+        }
+        let (image, len, own) = looked_at(head, SCRATCH)?;
+        Ok(Self {
+            image,
+            at,
+            own,
+            len,
+            file: 0,
+            whole: true,
+        })
+    }
+
+    /// The memory it takes, zeroed: whole pages.
+    #[must_use]
+    #[allow(clippy::len_without_is_empty)] // (never empty: it has an entry)
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    /// The file's next bytes put where they belong.
+    pub fn put(&mut self, bytes: &[u8], page: PageOf<'_>) {
+        let whole = &mut self.whole;
+        self.image.lay(self.file as u32, bytes, |rva, part| {
+            *whole &= over(page, rva as usize, part.len(), &mut |k, out| {
+                out.copy_from_slice(&part[k..k + out.len()]);
+            });
+        });
+        self.file += bytes.len();
+    }
+
+    /// The whole file put: every address in it moved to where it lies.
+    /// `scratch` holds the relocation table ([`SCRATCH`] bytes, never on
+    /// the stack: the image's 24 KiB stack overflowed with it there,
+    /// emu-apps 2026-11-14).
+    ///
+    /// # Errors
+    /// A file cut short, or a page that wasn't there.
+    pub fn done(&self, scratch: &mut [u8], page: PageOf<'_>) -> Result<Placed, Refused> {
+        let image = &self.image;
+        let ends = |s: &rp_kernel_pe::Section| s.raw_offset as usize + s.raw_size as usize;
+        let end = image
+            .sections()
+            .filter(|s| s.characteristics & scn::UNINIT == 0)
+            .map(ends)
+            .max();
+        if !self.whole || end.is_none_or(|e| self.file < e) {
+            return Err(Refused::NotProgram);
+        }
+        // the relocation table out of the pages, then each page's values:
+        // the four bytes before it as they were, those after it not yet
+        // touched
+        let rd = image.dirs[dir::BASERELOC];
+        let table = scratch.get_mut(..rd.size as usize).ok_or(Refused::TooBig)?;
+        if !over(page, rd.rva as usize, table.len(), &mut |k, out| {
+            table[k..k + out.len()].copy_from_slice(out);
+        }) {
+            return Err(Refused::NotProgram);
+        }
+        let relocs = Relocations::new(table).map_err(|_| Refused::NotProgram)?;
+        let delta = self.at.wrapping_sub(image.image_base);
+        let mut prev = [0u8; 4];
+        for p in 0..image.pages() {
+            let start = (p * PAGE) as usize;
+            let mut after = [0u8; 4];
+            if p + 1 < image.pages()
+                && !over(page, start + PAGE as usize, 4, &mut |_, out| {
+                    after.copy_from_slice(out);
+                })
+            {
+                return Err(Refused::NotProgram);
+            }
+            let mut was = [0u8; 4];
+            let there = over(page, start, PAGE as usize, &mut |_, out| {
+                if let Ok(out) = <&mut [u8; PAGE as usize]>::try_from(out) {
+                    was.copy_from_slice(&out[PAGE as usize - 4..]);
+                    relocs.apply(p, out, prev, after, delta);
+                }
+            });
+            if !there {
+                return Err(Refused::NotProgram);
+            }
+            prev = was;
+        }
+        Ok(Placed {
+            entry: self.at + image.entry,
+            own: self.own,
+            len: self.len,
+        })
+    }
+}
+
+/// The `n` bytes from `rva` in the pages, each page's part handed to `f`
+/// with how far into the bytes it is.
+fn over(page: PageOf<'_>, rva: usize, n: usize, f: &mut dyn FnMut(usize, &mut [u8])) -> bool {
+    let mut k = 0;
+    while k < n {
+        let (p, off) = ((rva + k) / PAGE as usize, (rva + k) % PAGE as usize);
+        let m = (n - k).min(PAGE as usize - off);
+        if !page(p, &mut |out| f(k, &mut out[off..off + m])) {
+            return false;
+        }
+        k += m;
+    }
+    true
+}
+
+/// A program laid out at address `at`, relocated to it, as its file is
+/// read (R1057): `next` fills what it can of a buffer with the file's next
+/// bytes and says how many (0: the end; `None`: it can't be read), and
+/// each piece goes straight into the program's own pages. `room` makes the
+/// memory, once the headers are found good (how many bytes, zeroed, whole
+/// pages, and `scratch` to use meanwhile; `false`: there isn't any);
+/// `page` then hands over each page. `scratch` is of [`SCRATCH`] bytes.
+///
+/// # Errors
+/// Why it isn't there ([`Refused`]).
 pub fn load_as_read(
     next: &mut dyn FnMut(&mut [u8]) -> Option<usize>,
     at: u32,
     scratch: &mut [u8],
     room: &mut dyn FnMut(usize, &mut [u8]) -> bool,
-    page: &mut dyn FnMut(usize, &mut dyn FnMut(&mut [u8; PAGE as usize])) -> bool,
+    page: PageOf<'_>,
 ) -> Result<Placed, Refused> {
-    if !at.is_multiple_of(PAGE) {
-        return Err(Refused::Misaligned);
-    }
     let mut head = [0u8; HEAD];
     let mut got = 0;
     while got < HEAD {
@@ -269,91 +357,189 @@ pub fn load_as_read(
             n => got += n,
         }
     }
-    let (image, len, own) = looked_at(&head[..got], scratch.len())?;
-    if !room(len, scratch) {
+    let mut to = Laying::new(&head[..got], at)?;
+    if !room(to.len(), scratch) {
         return Err(Refused::NoMemory);
     }
-    // the bytes from `rva` in the pages, each page's part handed to `f`
-    let mut over = |rva: usize, n: usize, f: &mut dyn FnMut(usize, &mut [u8])| -> bool {
-        let mut k = 0;
-        while k < n {
-            let (p, off) = ((rva + k) / PAGE as usize, (rva + k) % PAGE as usize);
-            let m = (n - k).min(PAGE as usize - off);
-            if !page(p, &mut |out| f(k, &mut out[off..off + m])) {
-                return false;
-            }
-            k += m;
-        }
-        true
-    };
-    let mut whole = true;
-    let mut put = |file: usize, bytes: &[u8]| {
-        image.lay(file as u32, bytes, |rva, part| {
-            whole &= over(rva as usize, part.len(), &mut |k, out| {
-                out.copy_from_slice(&part[k..k + out.len()]);
-            });
-        });
-    };
-    put(0, &head[..got]);
-    let mut file = got;
+    to.put(&head[..got], page);
     loop {
         match next(scratch).ok_or(Refused::NotProgram)? {
-            0 => break,
-            n => {
-                put(file, &scratch[..n]);
-                file += n;
+            0 => return to.done(scratch, page),
+            n => to.put(&scratch[..n], page),
+        }
+    }
+}
+
+/// The memory a program is laid in, as [`Coming`] asks for it.
+pub trait Room {
+    /// `bytes` of it made, zeroed (`false`: there isn't any for it).
+    fn open(&mut self, bytes: usize) -> bool;
+    /// Its page `p` handed to `fill` (`false`: not there).
+    fn page(&mut self, p: usize, fill: &mut dyn FnMut(&mut [u8; PAGE as usize])) -> bool;
+}
+
+/// How far a program on its way in is.
+// (one of them ever, and it is worked on where it lies: nothing to box)
+#[allow(clippy::large_enum_variant)]
+enum Way {
+    /// Nothing read yet.
+    New,
+    /// Its memory made, its file going in.
+    In(Laying),
+    /// No more of it is read: why.
+    Not(Refused),
+}
+
+/// A program coming in from the card, a piece at a time (R1189): a press's
+/// read ahead in the storage worker's time, the tap's the rest. It lies in
+/// one place and is worked on there (its headers are most of a KB).
+///
+/// Rule 0: Android prewarms the apps a model predicts and Windows Mobile
+/// read one on the release. Ours starts on the press, the one moment the
+/// next app is known, and what is read is already where it will run: the
+/// tap has only the rest to read and the addresses to move. A press is
+/// still a guess, so its [`Room`] gives it free memory only.
+pub struct Coming {
+    n: usize,
+    read: PackRead,
+    way: Way,
+    /// A piece is under way. A fault in the card's driver ends one where
+    /// it is (R847), and what was half done is never gone on with.
+    busy: bool,
+}
+
+impl Coming {
+    /// No program.
+    #[must_use]
+    pub const fn none() -> Self {
+        Self::new(usize::MAX, PackRead::new([0; 5]))
+    }
+
+    /// Program `n`'s file as `read` finds it, nothing read yet.
+    #[must_use]
+    pub const fn new(n: usize, read: PackRead) -> Self {
+        Self {
+            n,
+            read,
+            way: Way::New,
+            busy: false,
+        }
+    }
+
+    /// Which program it is (`None`: none).
+    #[must_use]
+    pub const fn program(&self) -> Option<usize> {
+        if self.n == usize::MAX {
+            None
+        } else {
+            Some(self.n)
+        }
+    }
+
+    /// Its file's read: how far it is and what its next piece needs.
+    #[must_use]
+    pub const fn file(&self) -> &PackRead {
+        &self.read
+    }
+
+    /// Whether there is more to read now.
+    #[must_use]
+    pub const fn wants(&self) -> bool {
+        self.n != usize::MAX
+            && !self.busy
+            && self.read.end().is_none()
+            && !matches!(self.way, Way::Not(_))
+    }
+
+    /// Whether some of it lies in its memory, fit to go on with: its read
+    /// still going or whole. One that ended any other way (a card that
+    /// misread once under the press) is read afresh by the tap.
+    #[must_use]
+    pub const fn laid(&self) -> bool {
+        !self.busy
+            && matches!(self.way, Way::In(_))
+            && matches!(self.read.end(), None | Some(PackEnd::Read(_)))
+    }
+
+    /// Why no more of it is read, if that is so.
+    #[must_use]
+    pub const fn refused(&self) -> Option<Refused> {
+        match self.way {
+            Way::Not(why) => Some(why),
+            _ => None,
+        }
+    }
+
+    /// What the stylus is down on now would open program `now` (`None`:
+    /// nothing, or it is up), whose file `file` finds. The same as before
+    /// goes on; another starts over, and what was coming in is said, its
+    /// number and the bytes read of it, for its memory to be given back.
+    pub fn follow(
+        &mut self,
+        now: Option<usize>,
+        file: impl FnOnce(usize) -> PackRead,
+    ) -> Option<(usize, usize)> {
+        if self.program() == now {
+            return None;
+        }
+        let was = self.program().map(|n| (n, self.read.read()));
+        *self = now.map_or(Self::none(), |n| Self::new(n, file(n)));
+        was
+    }
+
+    /// Its file's next piece, at most `buf`'s length ([`HEAD`] bytes at
+    /// least), read from the card's volume at `start` and laid in `room`
+    /// at address `at`; the first makes the room.
+    pub fn step<D: rp_hal_api::BlockDevice>(
+        &mut self,
+        (card, start): (&mut D, u32),
+        buf: &mut [u8],
+        at: u32,
+        room: &mut dyn Room,
+    ) {
+        if !self.wants() {
+            return;
+        }
+        self.busy = true;
+        let mut got = 0;
+        // (the headers whole before they are looked at)
+        let least = if let Way::New = self.way { HEAD } else { 1 };
+        while got < least {
+            match self.read.next(card, start, &mut buf[got..]) {
+                // (the read says why)
+                None => {
+                    self.busy = false;
+                    return;
+                }
+                Some(0) => break,
+                Some(n) => got += n,
             }
         }
-    }
-    // (a file cut short must not run as if it were whole)
-    let ends = |s: &rp_kernel_pe::Section| s.raw_offset as usize + s.raw_size as usize;
-    let end = image
-        .sections()
-        .filter(|s| s.characteristics & scn::UNINIT == 0)
-        .map(ends)
-        .max();
-    if !whole || end.is_none_or(|e| file < e) {
-        return Err(Refused::NotProgram);
-    }
-    // the relocation table out of the pages, then each page's values: the
-    // four bytes before it as they were, those after it not yet touched
-    let rd = image.dirs[dir::BASERELOC];
-    let table = scratch.get_mut(..rd.size as usize).ok_or(Refused::TooBig)?;
-    if !over(rd.rva as usize, table.len(), &mut |k, out| {
-        table[k..k + out.len()].copy_from_slice(out);
-    }) {
-        return Err(Refused::NotProgram);
-    }
-    let relocs = Relocations::new(table).map_err(|_| Refused::NotProgram)?;
-    let delta = at.wrapping_sub(image.image_base);
-    let mut prev = [0u8; 4];
-    for p in 0..image.pages() {
-        let start = (p * PAGE) as usize;
-        let mut after = [0u8; 4];
-        if p + 1 < image.pages()
-            && !over(start + PAGE as usize, 4, &mut |_, out| {
-                after.copy_from_slice(out)
-            })
-        {
-            return Err(Refused::NotProgram);
+        if let Way::New = self.way {
+            self.way = match Laying::new(&buf[..got], at) {
+                Ok(to) if room.open(to.len()) => Way::In(to),
+                Ok(_) => Way::Not(Refused::NoMemory),
+                Err(why) => Way::Not(why),
+            };
         }
-        let mut was = [0u8; 4];
-        let there = over(start, PAGE as usize, &mut |_, out| {
-            if let Ok(out) = <&mut [u8; PAGE as usize]>::try_from(out) {
-                was.copy_from_slice(&out[PAGE as usize - 4..]);
-                relocs.apply(p, out, prev, after, delta);
-            }
-        });
-        if !there {
-            return Err(Refused::NotProgram);
+        if let Way::In(to) = &mut self.way {
+            to.put(&buf[..got], &mut |p, fill| room.page(p, fill));
         }
-        prev = was;
+        self.busy = false;
     }
-    Ok(Placed {
-        entry: at + image.entry,
-        own,
-        len,
-    })
+
+    /// The whole file read ([`Self::step`] until it no longer
+    /// [`Self::wants`]): the program moved to where it lies
+    /// ([`Laying::done`]). `None`: there is no such file on the card, or it
+    /// can't be read.
+    pub fn done(&self, scratch: &mut [u8], page: PageOf<'_>) -> Option<Result<Placed, Refused>> {
+        match (&self.way, self.read.end()) {
+            _ if self.busy => None,
+            (Way::Not(why), _) => Some(Err(*why)),
+            (Way::In(to), Some(PackEnd::Read(_))) => Some(to.done(scratch, page)),
+            _ => None,
+        }
+    }
 }
 
 /// Where what `image` may change starts: its first section it may write.
@@ -479,8 +665,10 @@ pub const DIRECT_PIECE: u32 = 2 * 3250;
 pub enum PackEnd {
     /// The whole file read: its length.
     Read(usize),
-    /// No part on the card, or the card not readable.
+    /// The card was read and holds no part of it.
     Missing,
+    /// The card, or a part on it, could not be read: it may be the next time.
+    Unread,
     /// Past the slot: how many bytes it reached.
     TooBig(usize),
 }
@@ -572,7 +760,7 @@ impl PackRead {
                 return;
             };
             if direct(card, lba, self.off, o).is_err() {
-                self.end = Some(PackEnd::Missing);
+                self.end = Some(PackEnd::Unread);
                 return;
             }
             self.at += want;
@@ -582,7 +770,7 @@ impl PackRead {
         // (as `&mut D`: the one copy of the FAT reader every card read
         // uses, not a second built for this)
         let Ok(mut vol) = rp_fat::AnyVolume::mount(&mut *card, start) else {
-            self.end = Some(PackEnd::Missing);
+            self.end = Some(PackEnd::Unread);
             return;
         };
         let name = [
@@ -598,7 +786,7 @@ impl PackRead {
             b'K',
         ];
         let Ok(file) = core::str::from_utf8(&name) else {
-            self.end = Some(PackEnd::Missing);
+            self.end = Some(PackEnd::Unread);
             return;
         };
         let (at, mut over) = (self.at, false);
@@ -628,7 +816,7 @@ impl PackRead {
                 }
             }
             Err(rp_fat::Error::NotFound) if self.off == 0 => self.end = Some(self.whole()),
-            Err(_) => self.end = Some(PackEnd::Missing),
+            Err(_) => self.end = Some(PackEnd::Unread),
         }
     }
 
@@ -671,7 +859,7 @@ impl PackRead {
             self.step(card, start, out, out.len());
         }
         match self.end {
-            Some(PackEnd::Missing | PackEnd::TooBig(_)) => None,
+            Some(PackEnd::Missing | PackEnd::Unread | PackEnd::TooBig(_)) => None,
             _ => Some(self.at),
         }
     }
@@ -1097,6 +1285,16 @@ mod tests {
         );
     }
 
+    /// R1193: only a card that was read says a pack isn't on it.
+    #[test]
+    fn a_card_that_cannot_be_read_never_says_a_pack_is_missing() {
+        let mut out = vec![0u8; 4096];
+        assert_eq!(
+            PackRead::new(*b"OTHER").finish(&mut Card(vec![0; 512 * 64]), 0, &mut out),
+            PackEnd::Unread
+        );
+    }
+
     /// A card image as a block device.
     struct Card(Vec<u8>);
 
@@ -1195,27 +1393,64 @@ mod tests {
         out
     }
 
-    /// `file` laid out at `at` in memory made when it is asked for: what
-    /// `load` said, and the memory; and the same of it laid out as it is
-    /// read (R1057), in pieces of several sizes.
+    /// Memory made when it is asked for.
+    #[derive(Default)]
+    struct Mem {
+        bytes: Vec<u8>,
+        /// None to be had, or its pages gone again.
+        none: bool,
+        gone: bool,
+    }
+
+    impl Room for Mem {
+        fn open(&mut self, bytes: usize) -> bool {
+            assert!(bytes.is_multiple_of(4096) && self.bytes.is_empty());
+            if !self.none {
+                self.bytes.resize(bytes, 0);
+            }
+            !self.none
+        }
+        fn page(&mut self, p: usize, fill: &mut dyn FnMut(&mut [u8; 4096])) -> bool {
+            let there = self.bytes.as_chunks_mut::<4096>().0.get_mut(p);
+            there.filter(|_| !self.gone).map(fill).is_some()
+        }
+    }
+
+    /// `file` laid out at `at`: what was said, and the memory; the same
+    /// whatever the size of its pieces, and page for page what the PE
+    /// reader makes of the whole file (`Image::load_page`, another way
+    /// there).
     fn laid(file: &[u8], at: u32) -> (Result<Placed, Refused>, Vec<u8>) {
-        let whole = laid_by(file, at, None);
-        for piece in [1, 512, 4096 + 7, 1 << 20] {
-            let read = laid_by(file, at, Some(piece));
-            assert_eq!(read.0, whole.0, "as read, {piece} at a time");
-            if whole.0.is_ok() {
-                assert!(read.1 == whole.1, "as read, {piece} at a time");
+        let whole = laid_by(file, at, 1 << 20);
+        for piece in [1, 512, 4096 + 7] {
+            assert!(laid_by(file, at, piece) == whole, "{piece} at a time");
+        }
+        if whole.0.is_ok() {
+            let image = Image::parse(file).map_err(|e| e.name()).unwrap();
+            let read = |off: u32, b: &mut [u8]| -> Result<(), ()> {
+                b.copy_from_slice(&file[off as usize..off as usize + b.len()]);
+                Ok(())
+            };
+            let rd = image.dirs[dir::BASERELOC];
+            let mut table = vec![0; rd.size as usize];
+            assert!(image.read_view(rd.rva, &mut table, read).is_ok());
+            let relocs = Relocations::new(&table).map_err(|e| e.name()).unwrap();
+            for (p, got) in whole.1.as_chunks::<4096>().0.iter().enumerate() {
+                let mut want = [0u8; 4096];
+                let delta = at.wrapping_sub(image.image_base);
+                let ok = image.load_page(p as u32, &mut want, &relocs, delta, read);
+                assert!(ok.is_ok() && *got == want, "page {p}");
             }
         }
         whole
     }
 
-    fn laid_by(file: &[u8], at: u32, piece: Option<usize>) -> (Result<Placed, Refused>, Vec<u8>) {
+    fn laid_by(file: &[u8], at: u32, piece: usize) -> (Result<Placed, Refused>, Vec<u8>) {
         let mut sc = vec![0xA5u8; SCRATCH];
-        let mem = core::cell::RefCell::new(Vec::new());
+        let mem = core::cell::RefCell::new(Mem::default());
         let mut from = 0;
         let mut next = |out: &mut [u8]| {
-            let n = out.len().min(piece.unwrap_or(0)).min(file.len() - from);
+            let n = out.len().min(piece).min(file.len() - from);
             out[..n].copy_from_slice(&file[from..from + n]);
             from += n;
             Some(n)
@@ -1223,23 +1458,188 @@ mod tests {
         let mut room = |len: usize, sc: &mut [u8]| {
             // (making the room may use the scratch: `rooms::make_way`)
             sc.fill(0x5A);
-            assert!(len.is_multiple_of(4096) && mem.borrow().is_empty());
-            mem.borrow_mut().resize(len, 0u8);
-            true
+            mem.borrow_mut().open(len)
         };
-        let mut page = |page: usize, fill: &mut dyn FnMut(&mut [u8; 4096])| {
-            let mut m = mem.borrow_mut();
-            let Some(p) = m.as_chunks_mut::<4096>().0.get_mut(page) else {
-                return false;
-            };
-            fill(p);
-            true
+        let r = load_as_read(&mut next, at, &mut sc, &mut room, &mut |p, fill| {
+            mem.borrow_mut().page(p, fill)
+        });
+        (r, mem.into_inner().bytes)
+    }
+
+    /// `file` staged on a card as TESTP's parts, `cuts` where one ends.
+    fn staged(file: &[u8], cuts: &[usize]) -> (Card, u32) {
+        let mut names = Vec::new();
+        let mut from = 0;
+        for (k, &to) in cuts.iter().chain([&file.len()]).enumerate() {
+            names.push((
+                format!("TESTP{}.PAK", (b'A' + k as u8) as char),
+                &file[from..to],
+            ));
+            from = to;
+        }
+        let files: Vec<(&str, &[u8])> = names.iter().map(|(n, d)| (n.as_str(), *d)).collect();
+        let (img, start) = card_of(&files);
+        (Card(img), start)
+    }
+
+    const AT: u32 = 0x8030_0000;
+
+    /// The rest of `c` read and laid, and the program moved into place.
+    fn tapped(
+        c: &mut Coming,
+        card: &mut (Card, u32),
+        m: &mut Mem,
+    ) -> Option<Result<Placed, Refused>> {
+        let mut buf = vec![0; GAME_FILE];
+        while c.wants() {
+            c.step((&mut card.0, card.1), &mut buf, AT, m);
+        }
+        c.done(&mut vec![0; SCRATCH], &mut |p, fill| m.page(p, fill))
+    }
+
+    /// R1189: whatever a press read of it before the tap, in whatever
+    /// pieces and across its file's parts, the program is the one an
+    /// opening with no press lays out; and it says nothing of an entry
+    /// before its file is whole.
+    #[test]
+    fn a_program_pressed_for_any_time_opens_as_one_only_tapped() {
+        let file = program();
+        let (want, bytes) = laid(&file, AT);
+        for cuts in [&[][..], &[HEAD + 100, 0x2200], &[0x1800]] {
+            let mut card = staged(&file, cuts);
+            for (most, times) in [(HEAD, 0), (HEAD, 1), (HEAD, 5), (4096, 2), (512 * 9, 99)] {
+                let mut c = Coming::new(3, PackRead::new(*b"TESTP"));
+                let mut m = Mem::default();
+                let mut buf = vec![0; most];
+                for _ in 0..times {
+                    c.step((&mut card.0, card.1), &mut buf, AT, &mut m);
+                    assert!(c.laid());
+                    if c.wants() {
+                        let early = c.done(&mut vec![0; SCRATCH], &mut |p, f| m.page(p, f));
+                        assert_eq!(early, None, "part of it is no program");
+                    }
+                }
+                assert!(c.file().read() <= file.len());
+                assert_eq!(tapped(&mut c, &mut card, &mut m), Some(want));
+                assert_eq!(c.file().read(), file.len());
+                assert!(m.bytes == bytes, "{most} at a time, {times} times");
+            }
+        }
+    }
+
+    /// R1189: a press with too little free memory reads one piece and no
+    /// more, and takes none; the tap starts again with room made for it.
+    #[test]
+    fn a_press_with_no_free_memory_takes_none_and_reads_no_more() {
+        let file = program();
+        let mut card = staged(&file, &[]);
+        let mut m = Mem {
+            none: true,
+            ..Mem::default()
         };
-        let r = match piece {
-            None => load(file, at, &mut sc, &mut room, &mut page),
-            Some(_) => load_as_read(&mut next, at, &mut sc, &mut room, &mut page),
+        let mut c = Coming::new(3, PackRead::new(*b"TESTP"));
+        let mut buf = vec![0; HEAD];
+        for _ in 0..3 {
+            c.step((&mut card.0, card.1), &mut buf, AT, &mut m);
+        }
+        assert_eq!(
+            (c.file().read(), c.wants(), c.laid(), c.refused()),
+            (HEAD, false, false, Some(Refused::NoMemory))
+        );
+        assert!(m.bytes.is_empty());
+        let mut again = Coming::new(3, PackRead::new(*b"TESTP"));
+        let r = tapped(&mut again, &mut card, &mut Mem::default());
+        assert!(matches!(r, Some(Ok(_))));
+    }
+
+    /// R1189: its memory gone under it (given back to something else), its
+    /// file cut short, or the card pulled part way: never a program.
+    #[test]
+    fn a_program_part_in_never_opens_once_its_memory_or_card_is_gone() {
+        let file = program();
+        let mut buf = vec![0; HEAD];
+        let press = |card: &mut (Card, u32), m: &mut Mem, buf: &mut [u8]| {
+            let mut c = Coming::new(3, PackRead::new(*b"TESTP"));
+            for _ in 0..3 {
+                c.step((&mut card.0, card.1), buf, AT, m);
+            }
+            assert!(c.laid() && c.wants());
+            c
         };
-        (r, mem.into_inner())
+        let (mut card, mut m) = (staged(&file, &[]), Mem::default());
+        let mut c = press(&mut card, &mut m, &mut buf);
+        m.gone = true;
+        assert_eq!(
+            tapped(&mut c, &mut card, &mut m),
+            Some(Err(Refused::NotProgram))
+        );
+        // (its pages there again, but a piece was lost)
+        let mut m = Mem::default();
+        let mut c = press(&mut card, &mut m, &mut buf);
+        m.gone = true;
+        c.step((&mut card.0, card.1), &mut buf, AT, &mut m);
+        m.gone = false;
+        assert_eq!(
+            tapped(&mut c, &mut card, &mut m),
+            Some(Err(Refused::NotProgram))
+        );
+        // the card pulled
+        let mut m = Mem::default();
+        let mut c = press(&mut card, &mut m, &mut buf);
+        let mut pulled = (Card(Vec::new()), card.1);
+        assert_eq!(tapped(&mut c, &mut pulled, &mut m), None);
+        assert!(!c.laid() && !c.wants());
+        // cut short
+        let mut card = staged(&file[..file.len() - 0x400], &[]);
+        let mut m = Mem::default();
+        let mut c = press(&mut card, &mut m, &mut buf);
+        assert_eq!(
+            tapped(&mut c, &mut card, &mut m),
+            Some(Err(Refused::NotProgram))
+        );
+    }
+
+    /// R1189: a press held goes on with its program; slid off, let go (a
+    /// game, sleep and an opening all come after the stylus is up) or moved
+    /// to another, it says whose memory is to be given back, once.
+    #[test]
+    fn a_press_that_ends_or_moves_gives_back_what_it_read() {
+        let file = program();
+        let mut card = staged(&file, &[]);
+        let find = |_: usize| PackRead::new(*b"TESTP");
+        let mut c = Coming::none();
+        let mut m = Mem::default();
+        assert_eq!(c.follow(None, |_| panic!()), None);
+        assert_eq!(c.follow(Some(8), find), None);
+        assert!(c.wants() && !c.laid());
+        c.step((&mut card.0, card.1), &mut [0; HEAD], AT, &mut m);
+        // held: nothing starts over
+        assert_eq!(c.follow(Some(8), |_| panic!()), None);
+        assert!(c.laid());
+        // another
+        assert_eq!(c.follow(Some(2), find), Some((8, HEAD)));
+        assert_eq!((c.program(), c.laid()), (Some(2), false));
+        // let go before a byte was read
+        assert_eq!(c.follow(None, |_| panic!()), Some((2, 0)));
+        assert_eq!(c.follow(None, |_| panic!()), None);
+        assert!(!c.wants());
+    }
+
+    #[test]
+    fn what_is_no_program_or_not_there_takes_no_memory() {
+        let mut card = staged(&[0x4D; 5000], &[]);
+        let mut m = Mem::default();
+        let mut c = Coming::new(3, PackRead::new(*b"TESTP"));
+        assert_eq!(
+            tapped(&mut c, &mut card, &mut m),
+            Some(Err(Refused::NotProgram))
+        );
+        let mut c = Coming::new(3, PackRead::new(*b"OTHER"));
+        assert_eq!(tapped(&mut c, &mut card, &mut m), None);
+        assert!(m.bytes.is_empty());
+        let mut none = Coming::none();
+        assert!(!none.wants() && none.program().is_none());
+        assert_eq!(tapped(&mut none, &mut card, &mut m), None);
     }
 
     #[test]
@@ -1292,24 +1692,23 @@ mod tests {
     fn no_memory_is_said_and_a_page_not_there_is_a_failure() {
         let file = program();
         let mut sc = vec![0u8; SCRATCH];
+        let run = |sc: &mut [u8], room: &mut dyn FnMut(usize, &mut [u8]) -> bool| {
+            let mut from = 0;
+            let mut next = |out: &mut [u8]| {
+                let n = out.len().min(file.len() - from);
+                out[..n].copy_from_slice(&file[from..from + n]);
+                from += n;
+                Some(n)
+            };
+            load_as_read(&mut next, 0, sc, room, &mut |_, _| false)
+        };
         let mut asked = 0;
-        let mut never = |_: usize, _: &mut dyn FnMut(&mut [u8; 4096])| -> bool { panic!() };
-        let r = load(
-            &file,
-            0,
-            &mut sc,
-            &mut |len, _| {
-                asked = len;
-                false
-            },
-            &mut never,
-        );
+        let r = run(&mut sc, &mut |len, _| {
+            asked = len;
+            false
+        });
         assert_eq!((r, asked), (Err(Refused::NoMemory), 0x8000));
-        let r = load(&file, 0, &mut sc, &mut |_, _| true, &mut |_, _| false);
-        assert_eq!(r, Err(Refused::NotProgram));
-        // No room for the relocations.
-        let r = load(&file, 0, &mut [0; 8], &mut |_, _| true, &mut never);
-        assert_eq!(r, Err(Refused::TooBig));
+        assert_eq!(run(&mut sc, &mut |_, _| true), Err(Refused::NotProgram));
     }
 
     #[test]
@@ -1345,6 +1744,16 @@ mod tests {
         // name the same app.
         assert_eq!(PROGRAMS.len(), rp_app::system::APPS.len());
         assert_eq!(GAMES.len(), rp_app::system::GAMES.len());
+        // (on the Games card while its folder in Ports is there)
+        for (g, folder) in GAMES.iter().zip(rp_app::system::GAME_FOLDERS) {
+            let at = std::format!("Ports/{folder}/");
+            assert!(g.icon.iter().all(|i| i.starts_with(&at)), "{folder}");
+        }
+        // R482: each one's name is cut for the question over it
+        let cut = rp_graphics::question::words::NAMES;
+        for g in &GAMES {
+            assert!(cut.iter().any(|(n, _)| *n == g.name), "{}", g.name);
+        }
         for (g, want) in GAMES.iter().zip(rp_app::system::GAMES) {
             assert_eq!(g.name, want);
             assert!(g.large.is_multiple_of(1 << 20));

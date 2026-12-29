@@ -3,6 +3,7 @@
 //! judges itself against these numbers.
 //!
 //! `RP_FILM=full`: `target/clips/film-*` (`tools/video/clips.py film`).
+//! `RP_FILM=clip`: the clip `rp-wmrest` times Dell's decoder with.
 //! `RP_FILM=small`: the engine's two test films, for the emulator, drawn
 //! by the decoder's twin; `chip`: the same two sent to the chip itself (in
 //! the emulator, which has none: that it gives up cleanly). Unset: no films (what CI builds, no ffmpeg
@@ -13,7 +14,7 @@
 use std::{env, fmt::Write, fs, path::Path};
 
 use rp_drv_mved::{twin::Twin, unit::Unit};
-use rp_mpeg4::Decoder;
+use rp_video::parse::Decoder;
 use rp_video::{
     clip::{Clip, ROOM},
     draw::{Turn, shown_sum},
@@ -24,6 +25,9 @@ const SMALL: [&str; 2] = ["small.avi", "small.mp4"];
 /// Of the owner's film's size, and of the next multiple of 16.
 const WIDTHS: [&str; 2] = ["film-wide.avi", "film-wide144.avi"];
 const FULL: [&str; 3] = ["film-qvga.avi", "film-vga.mp4", "film-vga30.avi"];
+/// The clip Windows Mobile's decoder is timed with too, silent
+/// (`tools/wmbench/make-clip.ps1`; docs/drivers/video.toml `decode`).
+const CLIP: [&str; 1] = ["clip-mute.avi"];
 /// As the image's.
 const EACH: usize = 0x0009_0000;
 const FRAMES: usize = 6;
@@ -68,6 +72,7 @@ fn main() {
     let (from, names) = match which.as_str() {
         "" => ("", &[][..]),
         "small" | "chip" => ("../../services/video/testdata", &SMALL[..]),
+        "clip" => ("../../target/wmbench", &CLIP[..]),
         // (one: the widths have a pattern of their own)
         "widths-small" => ("../../services/video/testdata", &SMALL[..1]),
         "widths" => ("../../target/clips", &WIDTHS[..]),

@@ -25,6 +25,10 @@ members = [
     "drivers/gfx",
     "drivers/draw",
     "drivers/pxa-keypad",
+    "drivers/switches",
+    "drivers/pxa-lcd",
+    "drivers/cf-serial",
+    "drivers/docg3",
     "drivers/pxa-gpio",
     "drivers/pxa-ssp",
     "drivers/tsc2046",
@@ -47,21 +51,27 @@ members = [
     "kernel/mm",
     "kernel/pe",
     "lib/lz4",
+    "lib/mjpeg",
+    "lib/mpeg2",
+    "lib/msmpeg4",
     "lib/mpeg4",
     "lib/hublink",
     "lib/devlink",
     "lib/decode-call",
     "lib/log-macro",
     "lib/inflate",
+    "lib/drawn-by",
     "kernel/sched",
     "kernel/gamemode",
     "kernel/os",
     "kernel/fat",
+    "lib/cradle",
     "lib/crypto",
     "lib/tls",
     "lib/tls-relay",
     "services/net",
     "services/bt",
+    "services/ir",
     "services/hid",
     "services/devdb",
     "services/sbc",
@@ -70,6 +80,12 @@ members = [
     "services/decode",
     "services/tls",
     "lib/mp3",
+    "lib/ac3",
+    "lib/wma",
+    "lib/wmv9",
+    "lib/asf",
+    "lib/flv",
+    "lib/mkv",
     "lib/alac",
     "lib/flac",
     "lib/aac",
@@ -83,6 +99,8 @@ members = [
     "boot/hello",
     "boot/light",
     "boot/handover",
+    "boot/asfound",
+    "boot/boardbit",
     "boot/nightlight",
     "boot/display-cal",
     "boot/looks",
@@ -160,17 +178,20 @@ members = [
     "apps/tasks",
     "apps/notes",
     "apps/calculator",
+    "images/drivertest",
     "apps/settings",
     "apps/classic",
     "apps/home",
     "apps/wireless",
     "apps/music",
     "apps/videos",
+    "apps/legacysync",
     "shell/scene",
     "drivers/ring",
     "personality/ce/api",
     "personality/ce/cab",
     "personality/ce/setup",
+    "personality/ce/gles",
     "personality/ce/host",
     "tools/romdump",
     "tools/apiscan",
@@ -217,6 +238,12 @@ trim-paths = "object"
 # can't be missed, and LLVM never inlines across the two, so each side's
 # callees stay with it. A no-op in the ARM images. (The toolchain warns that
 # `thumb-mode` is unstable: R967, checked at every toolchain bump.)
+# Its pictures' codes are about 1 % of the processor's time (some 100,000 a
+# second, an estimate): smaller, not faster.
+[profile.release.package.rp-msmpeg4]
+opt-level = "s"
+[profile.release.package.rp-wmv9]
+opt-level = 2
 [profile.release.package.rp-draw]
 rustflags = ["-Ctarget-feature=-thumb-mode"]
 [profile.release.package.rp-gfx]
@@ -238,6 +265,10 @@ rustflags = ["-Ctarget-feature=-thumb-mode"]
 [profile.release.package.rp-lz4]
 rustflags = ["-Ctarget-feature=-thumb-mode"]
 [profile.release.package.rp-mp3]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-wma]
+rustflags = ["-Ctarget-feature=-thumb-mode"]
+[profile.release.package.rp-ac3]
 rustflags = ["-Ctarget-feature=-thumb-mode"]
 [profile.release.package.rp-flac]
 rustflags = ["-Ctarget-feature=-thumb-mode"]
@@ -278,8 +309,12 @@ panic = "abort"
 # which compiler_builtins doesn't give this target, and the link fails.
 # ADR-0005 rule 8: cold code is built for size. The bring-up image runs once;
 # hot paths (hal/mem, display fills) keep opt-level 3 in their own crates.
+[profile.release.package.rp-tone]
+opt-level = "s"
 [profile.release.package.rp-hello]
 opt-level = "z"
+[profile.release.package.rp-drv-docg3]
+opt-level = "s"
 # AAC (R758): built for size, "s" (2026-12-13): at level 3 its pipeline
 # was 57 KB of code, inlined and unrolled; one frame's work (two 2,048-point
 # IMDCTs, the Huffman reads) is a small part of a frame's 23 ms either way.
@@ -337,6 +372,11 @@ opt-level = "z"
 # ruling is to shrink, not raise it.
 [profile.release.package.rp-app]
 opt-level = "z"
+# Classic describes frames too: 339 KB of code at opt-level 3 with its
+# widgets (380 KB of memory open), 206 KB so (2026-12-28). The Slide show's
+# picture, made a pixel at a time, keeps its speed (apps/classic/src/slides.rs).
+[profile.release.package.rp-app-classic]
+opt-level = "z"
 [profile.release.package.rp-app-calendar]
 opt-level = "z"
 [profile.release.package.rp-app-contacts]
@@ -388,6 +428,10 @@ opt-level = "z"
 # The hand-over report runs once and prints a few lines (cold): built for
 # size, 26,712 -> 25,196 B loaded (2026-11-19, R332: 88 B over its budget
 # after the runtime's tick hook and sampler check).
+[profile.release.package.rp-boardbit]
+opt-level = "z"
+[profile.release.package.rp-asfound]
+opt-level = "z"
 [profile.release.package.rp-handover]
 opt-level = "z"
 # The graphics service plans and books frames (which engine, which screen,
@@ -436,3 +480,15 @@ opt-level = "z"
 # Image loading runs once per page per image (cold, ADR-0005 rule 8).
 [profile.release.package.rp-kernel-pe]
 opt-level = "z"
+# The old programs' loader and their files' names (ADR-0043): once a start,
+# once an open. What a program calls all the time is rp-hal-ce, at 3. Both
+# are Thumb (ADR-0015): a third smaller, so the whole library stays in 64 KiB;
+# the program itself only meets ARM code (hal/ce/src/edge.rs).
+# Neither may load or store two registers at once (`ldrd`, `strd`: the v5TE
+# step): an old program's stack is aligned to 4 bytes, by Windows CE's
+# convention, and ours, below it, to no more; those need 8.
+[profile.release.package.rp-ce]
+opt-level = "z"
+rustflags = ["-Ctarget-feature=+thumb-mode,-v5te"]
+[profile.release.package.rp-hal-ce]
+rustflags = ["-Ctarget-feature=+thumb-mode,-v5te"]

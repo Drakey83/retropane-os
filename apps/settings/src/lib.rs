@@ -25,11 +25,13 @@
 #![forbid(unsafe_code)]
 
 use rp_app::aurora::{self, Style};
+use rp_app::did;
 use rp_app::kit::{self, DIM, Focus, Hits, KeyState, TEXT, tint};
 use rp_app::scroll::{Answer, List};
 use rp_app::system::{
     AppBackground, CONTRAST_DEFAULT, CONTRAST_MAX, Change, Color, Desktop, KeySize,
-    LIGHT_LEVEL_MIN, Light, Motion, Name, Place, Power, SWATCHES, System, Wallpaper,
+    LIGHT_LEVEL_WAKE, Light, Motion, Name, Phones, Place, Power, SWATCHES, System, Tone, Wallpaper,
+    light_level_at, light_level_next, light_level_place,
 };
 use rp_app::{
     Argb, Cmd, Ctx, Event, Field, Frame, Key, MARGIN, NetAsk, Pic, Program, Rect, Reply, Text, W,
@@ -62,6 +64,8 @@ pub enum Page {
     /// Notifications): the volume and mute, which sounds play, and Music's
     /// own sound settings.
     Sounds,
+    /// Headphones: how they sound (R740), from Sounds & notifications.
+    Headphones,
     /// Brightness & power (R783; Windows Mobile 5's Backlight and Power):
     /// the screen's light, when the clock face takes over on battery and
     /// on the dock, and the battery's charge.
@@ -106,7 +110,7 @@ struct Applet {
 const GROUPS: [&[u8]; 4] = [b"PERSONAL", b"SYSTEM", b"CONNECTIONS", b"YOUR APPS"];
 
 /// Every applet (docs/design/core-apps-list.md batches 3, 4 and 7).
-const APPLETS: [Applet; 21] = [
+const APPLETS: [Applet; 23] = [
     Applet {
         name: b"Wallpaper",
         note: b"Your picture under the glass",
@@ -144,7 +148,7 @@ const APPLETS: [Applet; 21] = [
     },
     Applet {
         name: b"Sounds & notifications",
-        note: b"The volume, which sounds play",
+        note: b"Volume, headphones, which sounds play",
         group: 0,
         page: Some(Page::Sounds),
         opens: None,
@@ -197,6 +201,13 @@ const APPLETS: [Applet; 21] = [
         group: 2,
         page: None,
         opens: Some(Place::Bluetooth),
+    },
+    Applet {
+        name: b"LegacySync",
+        note: b"Your PC, and what syncs with it",
+        group: 2,
+        page: None,
+        opens: Some(Place::App(rp_app::system::LEGACYSYNC)),
     },
     Applet {
         name: b"Weather",
@@ -255,6 +266,13 @@ const APPLETS: [Applet; 21] = [
         group: 3,
         page: None,
         opens: Some(Place::AppSettings(rp_app::system::VIDEOS)),
+    },
+    Applet {
+        name: b"LegacySync",
+        note: b"When it syncs",
+        group: 3,
+        page: None,
+        opens: Some(Place::AppSettings(rp_app::system::LEGACYSYNC)),
     },
 ];
 
@@ -419,10 +437,18 @@ pub enum Hit {
     Volume,
     /// Sounds: the mute switch.
     Mute,
+    /// Sounds: the Headphones page.
+    Headphones,
+    /// Headphones: choice `n` of [`Phones::NAMES`].
+    PhoneSound(u8),
+    /// Headphones: the bass (0), treble (1) or 3D sound (2) slider.
+    Tone(u8),
     /// Sounds: reminders' chime on or off.
     Reminders,
     /// Sounds: an alarm ringing through mute.
     AlarmsMuted,
+    /// Sounds: the OS's own as it starts and stops, on or off (R860).
+    StartStop,
     /// Sounds: Music's own sound settings (the equalizer, leveling, the
     /// speaker's tuning).
     MusicSound,
@@ -434,6 +460,8 @@ pub enum Hit {
     Button(u8),
     /// Buttons & input: the on-screen keyboard's size (R1128).
     KeySize(u8),
+    /// Buttons & input: the keyboard's other alphabet `n`, on or off.
+    Alphabet(u8),
     /// Buttons & input: Start menu entry `n` shown or left out.
     StartEntry(u8),
     /// Clock & alarms: the hand-set time's hour (0), minute (1) or day
@@ -483,11 +511,11 @@ pub struct Settings {
     page: Page,
     list: List,
     view: Rect,
-    hits: Hits<Hit, 40>,
+    hits: Hits<Hit, 48>,
     /// Every target in the list's own rows (drawn or not): what the D-pad
     /// walks, so a row scrolled out of the window is still one arrow away
     /// (the rule, 2026-12-03).
-    nav: Hits<Hit, 40>,
+    nav: Hits<Hit, 48>,
     /// The focus, in the list's rows.
     focus: Focus,
     /// The list's top on the screen at the last draw (rows to screen).
@@ -588,6 +616,8 @@ pub struct Settings {
     contrast_sliding: bool,
     /// Whether the pen is on the Sounds page's volume slider (R781).
     volume_sliding: bool,
+    /// The Headphones page's slider under the pen.
+    tone_sliding: Option<u8>,
     /// The scratch a tile's planes are unpacked into.
     thumb_buf: [u8; THUMB_BYTES],
 }
@@ -652,6 +682,7 @@ macro_rules! settings_start {
             level_sliding: false,
             contrast_sliding: false,
             volume_sliding: false,
+            tone_sliding: None,
             thumb_buf: @each 0,
         })
     };
@@ -687,6 +718,9 @@ impl Settings {
         // the title bar's volume sheet's SETTINGS (R781)
         if intent == rp_app::INTENT_SOUNDS {
             s.go(Page::Sounds);
+        }
+        if intent == rp_app::INTENT_CLOCK {
+            s.go(Page::Clock);
         }
         s
     }
@@ -753,6 +787,7 @@ impl Settings {
         self.level_sliding = false;
         self.contrast_sliding = false;
         self.volume_sliding = false;
+        self.tone_sliding = None;
         if p == Page::Home {
             self.draft_glass = glass_shown(&self.sys);
         }
@@ -849,6 +884,7 @@ impl Settings {
     // ---- Drawing ----
 
     fn home(&mut self, f: &mut Frame, cx: &Ctx) {
+        did::shown(did::b(1));
         kit::large_title(
             f,
             cx,
@@ -1072,9 +1108,9 @@ impl Settings {
             && self.list.shows(view, y - 16, 20)
         {
             let note: &[u8] = match self.sys.motion {
-                Motion::Full => b"FULL: THE SKY, MENUS AND WINDOWS",
-                Motion::Calm => b"CALM: MENUS AND WINDOWS, NEVER THE SKY",
-                Motion::None => b"NONE: EVERYTHING APPEARS AT ONCE",
+                Motion::Full => b"FULL: EVERYTHING, LIVE WEATHER TOO",
+                Motion::Calm => b"CALM: LIVE WEATHER OFF",
+                Motion::None => b"NONE: PAGES AND MENUS OPEN AT ONCE",
             };
             kit::text(f, MARGIN + 4, sy, cx.fonts.label, DIM, note);
         }
@@ -1112,7 +1148,7 @@ impl Settings {
         if let Some(c) = self.card_at(f, cx, y, 2) {
             if let Some(r0) = c.row(0) {
                 kit::text(f, r0.x + 12, r0.y + 32, cx.fonts.ui, TEXT, b"Brightness");
-                slider(f, cx, slider_track(r0), self.sys.light_level);
+                light_slider(f, cx, slider_track(r0), self.sys.light_level);
             }
             if let Some(r1) = c.row(1) {
                 let word = if self.sys.original { DIM } else { TEXT };
@@ -1615,8 +1651,28 @@ impl Settings {
         self.target(Hit::Volume, row, y + 4);
         self.target(Hit::Mute, row, y + 4 + i32::from(kit::ROW));
         y += 2 * i32::from(kit::ROW) + 8 + 10;
+        head(f, self, &mut y, b"HEADPHONES");
+        if let Some(r) = self.card_at(f, cx, y, 1).and_then(|c| c.row(0)) {
+            let k = usize::from(sys.sounds.phones.kind).min(Phones::NAMES.len() - 1);
+            let mut said = [0u8; 8];
+            let n = Phones::NAMES[k].len();
+            said[..n].copy_from_slice(Phones::NAMES[k]);
+            said[n..n + 2].copy_from_slice(b" >");
+            kit::row_words(
+                f,
+                cx,
+                r,
+                0,
+                b"Headphones",
+                b"Bass, treble, 3D sound",
+                &said[..n + 2],
+                DIM,
+            );
+        }
+        self.target(Hit::Headphones, row, y + 4);
+        y += i32::from(kit::ROW) + 8 + 10;
         head(f, self, &mut y, b"SOUNDS FOR");
-        if let Some(c) = self.card_at(f, cx, y, 2) {
+        if let Some(c) = self.card_at(f, cx, y, 3) {
             if let Some(r0) = c.row(0) {
                 kit::row_words(
                     f,
@@ -1643,10 +1699,24 @@ impl Settings {
                 );
                 switch(f, cx, switch_rect(r1), sys.sounds.alarms_through_mute);
             }
+            if let Some(r2) = c.row(2) {
+                kit::row_words(
+                    f,
+                    cx,
+                    r2,
+                    0,
+                    b"Startup and shutdown",
+                    b"As RetroPane starts and stops",
+                    b"",
+                    DIM,
+                );
+                switch(f, cx, switch_rect(r2), sys.sounds.start_stop);
+            }
         }
         self.target(Hit::Reminders, row, y + 4);
         self.target(Hit::AlarmsMuted, row, y + 4 + i32::from(kit::ROW));
-        y += 2 * i32::from(kit::ROW) + 8 + 10;
+        self.target(Hit::StartStop, row, y + 4 + 2 * i32::from(kit::ROW));
+        y += 3 * i32::from(kit::ROW) + 8 + 10;
         head(f, self, &mut y, b"MUSIC");
         if let Some(r0) = self.card_at(f, cx, y, 1).and_then(|c| c.row(0)) {
             kit::row_words(
@@ -1666,6 +1736,94 @@ impl Settings {
         self.list.close(f, cx, view, outer);
     }
 
+    /// Headphones (R740, the pick B, 2026-12-26): the sound drawn as a
+    /// curve, the ready-made sounds, and the bass, treble and 3D sound
+    /// sliders. Windows Mobile had three sliders and no picture of what
+    /// they did. Fits its window: nothing here scrolls.
+    fn phones_page(&mut self, f: &mut Frame, cx: &Ctx) {
+        kit::large_title(
+            f,
+            cx,
+            36,
+            b"Headphones",
+            kit::tagline(b"How they sound, wired or Bluetooth"),
+            tint::WEATHER,
+        );
+        self.top = i32::from(self.view.y);
+        let phones = self.sys.sounds.phones;
+        let now = phones.now();
+        curve(f, cx, Rect::new(MARGIN, 120, WIDE, 176), now);
+        let chips = Rect::new(MARGIN, 310, WIDE, 40);
+        let chosen = usize::from(phones.kind);
+        kit::chips(f, cx, chips, &Phones::NAMES, chosen, tint::WEATHER);
+        for i in 0..Phones::NAMES.len() {
+            let r = kit::chip(chips, Phones::NAMES.len(), i);
+            self.target(Hit::PhoneSound(i as u8), r, i32::from(r.y));
+        }
+        let Some(card) = kit::group_at(f, cx, MARGIN, 364, WIDE, 3, 0) else {
+            return;
+        };
+        for k in 0..3u8 {
+            let Some(r) = card.row(u16::from(k)) else {
+                continue;
+            };
+            let names: [&[u8]; 3] = [b"Bass", b"Treble", b"3D sound"];
+            kit::text(
+                f,
+                r.x + 12,
+                r.y + 23,
+                cx.fonts.ui,
+                TEXT,
+                names[usize::from(k)],
+            );
+            let t = slider_track(r);
+            let v = tone_value(now, k);
+            let (at, said) = if k == 2 {
+                (v as u8 * 25 / 2, WIDE_SAID[usize::from(now.wide.min(8))])
+            } else {
+                // as it is: a mark on the track
+                f.push(Cmd::Tint {
+                    r: Rect::new(t.x + t.w * 4 / 10 - 1, t.y - 7, 2, 18),
+                    color: kit::alpha(TEXT, 0x90),
+                });
+                let i = (v - Phones::STEPS.0).clamp(0, 10) as u8;
+                (i * 10, STEP_SAID[usize::from(i)])
+            };
+            kit::text(f, r.x + 12, r.y + 42, cx.fonts.label, DIM, said);
+            slider(f, cx, t, at);
+            let row = Rect::new(MARGIN, r.y, WIDE, kit::ROW);
+            self.target(Hit::Tone(k), row, i32::from(r.y));
+        }
+    }
+
+    /// The headphones' sound made `p`, asked for if it is another.
+    fn phones(&mut self, p: Phones) -> Reply {
+        let mut v = self.sys.sounds;
+        if v.phones == p {
+            return Reply::Nothing;
+        }
+        v.phones = p;
+        self.queue(Change::Sounds(v));
+        Reply::Redraw
+    }
+
+    /// Slider `k` of the Headphones page under the pen at `x`.
+    fn tone_to(&mut self, k: u8, x: u16) -> Reply {
+        let t = slider_track(Rect::new(MARGIN, 0, WIDE, kit::ROW));
+        let along = u32::from(x.clamp(t.x, t.x + t.w) - t.x);
+        let (steps, first) = if k == 2 {
+            (u32::from(Phones::WIDE), 0)
+        } else {
+            (10, Phones::STEPS.0)
+        };
+        let v = ((along * steps + u32::from(t.w) / 2) / u32::from(t.w)) as i8 + first;
+        let p = self.sys.sounds.phones;
+        if tone_value(p.now(), k) == v {
+            return Reply::Nothing;
+        }
+        self.phones(p.set(k, v))
+    }
+
     /// Brightness & power (R783): the light (the same brightness as the
     /// Screen page's, one setting), when the clock face takes over, and
     /// the battery. Windows Mobile 5 kept these in two applets (Backlight,
@@ -1674,6 +1832,7 @@ impl Settings {
     /// time on battery and one on the dock are the whole choice, each a
     /// row a tap steps through (Left and Right by the D-pad).
     fn power_page(&mut self, f: &mut Frame, cx: &Ctx) {
+        did::shown(did::w(13));
         kit::large_title(
             f,
             cx,
@@ -1700,7 +1859,7 @@ impl Settings {
         head(f, self, &mut y, b"LIGHT");
         if let Some(r0) = self.card_at(f, cx, y, 1).and_then(|c| c.row(0)) {
             kit::text(f, r0.x + 12, r0.y + 32, cx.fonts.ui, TEXT, b"Brightness");
-            slider(f, cx, slider_track(r0), sys.light_level);
+            light_slider(f, cx, slider_track(r0), sys.light_level);
         }
         self.target(Hit::LightLevel, row, y + 4);
         y += i32::from(kit::ROW) + 8 + 10;
@@ -1835,6 +1994,30 @@ impl Settings {
             kit::text(f, MARGIN + 4, sy, cx.fonts.label, DIM, note);
         }
         y += 14;
+        // Its other alphabets (R1282): one switch each, both off at first.
+        let names = rp_app::system::ALPHABETS;
+        if let Some(c) = self.card_at(f, cx, y, names.len() as u16) {
+            for (k, name) in names.into_iter().enumerate() {
+                if let Some(r) = c.row(k as u16) {
+                    let on = self.sys.alphabets & (1 << k) != 0;
+                    let note: &[u8] = match (on, k) {
+                        (false, _) => b"Not on the keyboard",
+                        (true, 0) => "The ΕΛ key, beside space".as_bytes(),
+                        (true, _) => "The РУ key, beside space".as_bytes(),
+                    };
+                    kit::row_words(f, cx, r, 0, name, note, b"", DIM);
+                    switch(f, cx, switch_rect(r), on);
+                }
+            }
+        }
+        for k in 0..names.len() as u8 {
+            self.target(
+                Hit::Alphabet(k),
+                row,
+                y + 4 + i32::from(k) * i32::from(kit::ROW),
+            );
+        }
+        y += names.len() as i32 * i32::from(kit::ROW) + 8 + 10;
         // What Start lists (Windows Mobile's Settings > Menus): a row each
         // but Settings, a tap shows or leaves it out.
         if let Ok(sy) = u16::try_from(y)
@@ -2166,7 +2349,9 @@ impl Settings {
         if !matches!(h, Hit::AlarmOn) {
             a.on = true;
         }
-        rp_pim::alarm::keep(store, &a, today, now);
+        if rp_pim::alarm::keep(store, &a, today, now).is_some() {
+            did::stored(did::w(11));
+        }
     }
 
     /// Owner (R783; Windows Mobile 5's Owner Information): who the device
@@ -2281,6 +2466,7 @@ impl Settings {
     /// one figure. The card's free space is counted a piece a question
     /// when the card can't say it at once (the row says "Counting").
     fn memory_page(&mut self, f: &mut Frame, cx: &Ctx) {
+        did::shown(did::w(12));
         kit::large_title(
             f,
             cx,
@@ -2410,7 +2596,9 @@ impl Settings {
         let n = rp_app::system::LOCK_AFTER_MIN.len() as i8;
         let i = (self.lock_after_index(cx) as i8 + by).rem_euclid(n) as u8;
         self.lock_after = Some(i);
-        rp_app::menu::save(cx, rp_app::system::LOCK_AFTER_NAME, &[i]);
+        if rp_app::menu::save(cx, rp_app::system::LOCK_AFTER_NAME, &[i]) {
+            did::stored(did::w(4));
+        }
         Reply::Redraw
     }
 
@@ -2418,7 +2606,9 @@ impl Settings {
     fn keep_owner(&mut self, cx: &Ctx) {
         let mut b = [0u8; OWNER_BYTES];
         let n = owner_record(&self.owner, &mut b);
-        rp_app::menu::save(cx, b"Owner", &b[..n]);
+        if rp_app::menu::save(cx, b"Owner", &b[..n]) {
+            did::stored(did::w(6));
+        }
     }
 
     /// The clock face's time on battery or on the dock stepped (`by` +1 or
@@ -2777,14 +2967,14 @@ impl Settings {
     }
 
     /// The brightness under the pen at `x`, asked for (to the nearest
-    /// tenth, as the D-pad steps it; never under [`LIGHT_LEVEL_MIN`]).
+    /// stop, as the D-pad steps it: tenths, and closer below the first).
     fn level_to(&mut self, x: u16) -> Reply {
         let Some(r) = self.nav.find(Hit::LightLevel) else {
             return Reply::Nothing;
         };
         let t = slider_track(r);
         let v = (u32::from(x.clamp(t.x, t.x + t.w)) - u32::from(t.x)) * 100 / u32::from(t.w);
-        let v = (((v + 5) / 10 * 10) as u8).max(LIGHT_LEVEL_MIN);
+        let v = light_level_at(v as u8);
         if v == self.sys.light_level {
             return Reply::Nothing;
         }
@@ -2846,8 +3036,17 @@ impl Settings {
                 self.typing = true;
                 Reply::Redraw
             }
-            Hit::Tool(n) => Reply::Open(Place::Tool(n)),
-            Hit::Region => Reply::Open(Place::WeatherSettings),
+            Hit::Tool(n) => {
+                did::did(did::b(5));
+                if n == rp_app::system::TOOL_ALIGN {
+                    did::did(did::w(16));
+                }
+                Reply::Open(Place::Tool(n))
+            }
+            Hit::Region => {
+                did::did(did::w(14));
+                Reply::Open(Place::WeatherSettings)
+            }
             Hit::Applet(k) => {
                 let a = &APPLETS[usize::from(k)];
                 match (a.page, a.opens) {
@@ -2855,7 +3054,14 @@ impl Settings {
                         self.go(p);
                         Reply::Redraw
                     }
-                    (None, Some(place)) => Reply::Open(place),
+                    (None, Some(place)) => {
+                        match place {
+                            Place::Bluetooth => did::did(did::w(18)),
+                            Place::App(rp_app::system::WIRELESS) => did::did(did::w(19)),
+                            _ => {}
+                        }
+                        Reply::Open(place)
+                    }
                     (None, None) => Reply::Open(Place::NotYet(Name::of(a.name))),
                 }
             }
@@ -2866,12 +3072,8 @@ impl Settings {
                     Desktop::Modern
                 };
                 if d != self.sys.desktop {
+                    // (Motion stays as the user set it: finding 36)
                     self.queue(Change::Desktop(d));
-                    // Classic's default motion is calm (C6), Modern's full.
-                    let m = if k == 1 { Motion::Calm } else { Motion::Full };
-                    if self.sys.motion != m {
-                        self.queue(Change::Motion(m));
-                    }
                 }
                 Reply::Redraw
             }
@@ -2936,7 +3138,16 @@ impl Settings {
                 }
                 Reply::Redraw
             }
+            Hit::Headphones => {
+                self.go(Page::Headphones);
+                Reply::Redraw
+            }
+            Hit::PhoneSound(n) => {
+                self.phones(self.sys.sounds.phones.chosen(n));
+                Reply::Redraw
+            }
             Hit::Glass(_)
+            | Hit::Tone(_)
             | Hit::Hue
             | Hit::Lightness
             | Hit::LightLevel
@@ -2958,6 +3169,12 @@ impl Settings {
                 self.queue(Change::Sounds(v));
                 Reply::Redraw
             }
+            Hit::StartStop => {
+                let mut v = self.sys.sounds;
+                v.start_stop = !v.start_stop;
+                self.queue(Change::Sounds(v));
+                Reply::Redraw
+            }
             Hit::MusicSound => Reply::Open(Place::AppSettings(rp_app::system::MUSIC)),
             Hit::StandbyBattery => self.step_idle(false, 1),
             Hit::StandbyDock => self.step_idle(true, 1),
@@ -2965,9 +3182,18 @@ impl Settings {
                 self.owner_at = Some(k);
                 Reply::Redraw
             }
-            Hit::LockPin => Reply::Open(Place::Lock(rp_app::system::LOCK_SET)),
-            Hit::LockOff => Reply::Open(Place::Lock(rp_app::system::LOCK_OFF)),
-            Hit::LockNow => Reply::Open(Place::Lock(rp_app::system::LOCK_NOW)),
+            Hit::LockPin => {
+                did::did(did::w(4));
+                Reply::Open(Place::Lock(rp_app::system::LOCK_SET))
+            }
+            Hit::LockOff => {
+                did::did(did::w(4));
+                Reply::Open(Place::Lock(rp_app::system::LOCK_OFF))
+            }
+            Hit::LockNow => {
+                did::did(did::w(4));
+                Reply::Open(Place::Lock(rp_app::system::LOCK_NOW))
+            }
             Hit::LockAfter => self.step_lock_after(cx, 1),
             Hit::Button(k) => {
                 self.queue(Change::Buttons(self.sys.buttons.stepped(usize::from(k), 1)));
@@ -2975,6 +3201,10 @@ impl Settings {
             }
             Hit::KeySize(i) => {
                 self.queue(Change::Keys(KeySize::of(i)));
+                Reply::Redraw
+            }
+            Hit::Alphabet(k) => {
+                self.queue(Change::Alphabets(self.sys.alphabets ^ (1 << k)));
                 Reply::Redraw
             }
             Hit::StartEntry(k) => {
@@ -3085,6 +3315,10 @@ impl Settings {
             Page::Home => Reply::Close,
             Page::Own => {
                 self.go(Page::Wallpaper);
+                Reply::Redraw
+            }
+            Page::Headphones => {
+                self.go(Page::Sounds);
                 Reply::Redraw
             }
             _ => {
@@ -3272,6 +3506,19 @@ impl Settings {
                 self.step_idle(docked, if k == Key::Left { -1 } else { 1 })
             }
             Key::Left | Key::Right
+                if let Some(t) = (0..3u8).find(|&t| {
+                    self.focus.rect().is_some() && self.focus.rect() == self.nav.find(Hit::Tone(t))
+                }) =>
+            {
+                let p = self.sys.sounds.phones;
+                let v = tone_value(p.now(), t) + if k == Key::Left { -1 } else { 1 };
+                let next = p.set(t, v);
+                if next.now() != p.now() {
+                    self.phones(next);
+                }
+                Reply::Redraw
+            }
+            Key::Left | Key::Right
                 if self.focus.rect().is_some()
                     && self.focus.rect() == self.nav.find(Hit::Volume) =>
             {
@@ -3290,9 +3537,7 @@ impl Settings {
                 if self.focus.rect().is_some()
                     && self.focus.rect() == self.nav.find(Hit::LightLevel) =>
             {
-                let step: i16 = if k == Key::Left { -10 } else { 10 };
-                let v = (i16::from(self.sys.light_level) + step)
-                    .clamp(i16::from(LIGHT_LEVEL_MIN), 100) as u8;
+                let v = light_level_next(self.sys.light_level, k == Key::Right);
                 if v != self.sys.light_level {
                     self.queue(Change::LightLevel(v));
                 }
@@ -3438,6 +3683,21 @@ impl Settings {
             Event::PenUp { x, .. } if self.volume_sliding => {
                 self.volume_sliding = false;
                 return self.volume_to(x);
+            }
+            Event::PenDown { x, y }
+                if let Some(Hit::Tone(k)) = self.hits.at(x, y)
+                    && x + 12 >= slider_track(Rect::new(MARGIN, 0, WIDE, kit::ROW)).x =>
+            {
+                self.tone_sliding = Some(k);
+                self.focus.clear();
+                return self.tone_to(k, x);
+            }
+            Event::PenMove { x, .. } if let Some(k) = self.tone_sliding => {
+                return self.tone_to(k, x);
+            }
+            Event::PenUp { x, .. } if let Some(k) = self.tone_sliding => {
+                self.tone_sliding = None;
+                return self.tone_to(k, x);
             }
             Event::PenMove { x, .. } if self.level_sliding => return self.level_to(x),
             Event::PenUp { x, .. } if self.level_sliding => {
@@ -3953,8 +4213,133 @@ fn idle_words(p: Power, docked: bool) -> &'static [u8] {
     }
 }
 
+/// The brightness's slider: the levels darker than Windows Mobile's dimmest
+/// in amber, a line where they end.
+fn light_slider(f: &mut Frame, cx: &Ctx, t: Rect, level: u8) {
+    let night = light_level_place(LIGHT_LEVEL_WAKE);
+    kit::slider_from(f, cx, t, light_level_place(level), night);
+}
+
 fn slider_track(row: Rect) -> Rect {
     Rect::new(row.x + 190, row.y + row.h / 2 - 2, row.w - 190 - 24, 4)
+}
+
+/// Slider `k` of the Headphones page in `t`.
+const fn tone_value(t: Tone, k: u8) -> i8 {
+    match k {
+        0 => t.bass,
+        1 => t.treble,
+        _ => t.wide as i8,
+    }
+}
+
+/// What a bass or treble step says, from the lowest.
+const STEP_SAID: [&[u8]; 11] = [
+    b"-6 dB",
+    b"-4.5 dB",
+    b"-3 dB",
+    b"-1.5 dB",
+    b"As it is",
+    b"+1.5 dB",
+    b"+3 dB",
+    b"+4.5 dB",
+    b"+6 dB",
+    b"+7.5 dB",
+    b"+9 dB",
+];
+/// What the 3D sound's level says.
+const WIDE_SAID: [&[u8]; 9] = [
+    b"Off", b"1 of 8", b"2 of 8", b"3 of 8", b"4 of 8", b"5 of 8", b"6 of 8", b"7 of 8", b"8 of 8",
+];
+
+/// The curve's points: one an eighth of an octave or so, 30 Hz to 18 kHz.
+const POINTS: usize = 53;
+/// How much of a step's gain each filter gives at each point, in 64ths:
+/// bass (130 Hz), treble (8 kHz), treble from 4 kHz. Computed offline from
+/// the filters a Bluetooth headset hears (`rp_audio::tone`) at 6 dB; every
+/// other step is this one scaled, within 0.13 dB, a pixel.
+const SHAPES: [[u8; POINTS]; 3] = [
+    [
+        64, 64, 63, 63, 63, 62, 60, 58, 55, 51, 46, 39, 31, 24, 17, 12, 8, 5, 3, 2, 1, 1, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ],
+    [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 3, 5, 8, 13, 20, 28, 38, 47, 54, 59, 62, 63, 64,
+    ],
+    [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        1, 1, 1, 2, 3, 6, 9, 13, 19, 26, 34, 42, 48, 54, 58, 60, 62, 63, 63, 64, 64, 64, 64,
+    ],
+];
+
+/// The curve's columns, two pixels each.
+const COLUMNS: usize = 208;
+
+/// How far column `i` of the curve is above its middle line, 8 px a dB.
+fn curve_at(t: Tone, i: usize) -> i32 {
+    let (k, part) = (i / 4, (i % 4) as i32);
+    let of = |shape: &[u8; POINTS], step: i8| {
+        let v = i32::from(shape[k]) * (4 - part) + i32::from(shape[k + 1]) * part;
+        // a step is 12 px, a whole shape 64 x 4
+        v * i32::from(step) * 12
+    };
+    let sum = of(&SHAPES[0], t.bass) + of(&SHAPES[1 + usize::from(t.low)], t.treble);
+    (sum + 128) >> 8
+}
+
+/// `t` as a curve in a glass card at `c`: louder up, bass on the left. Flat
+/// runs, not a column each: the steepest one would fill the frame's list
+/// and lose the rest of the page.
+fn curve(f: &mut Frame, cx: &Ctx, c: Rect, t: Tone) {
+    kit::panel(f, cx, c);
+    let (x0, mid) = (c.x + 16, i32::from(c.y) + 92);
+    for (db, a) in [(-3i32, 0x20), (0, 0x60), (3, 0x20), (6, 0x20)] {
+        f.push(Cmd::Tint {
+            r: Rect::new(x0, (mid - db * 8) as u16, 2 * COLUMNS as u16, 1),
+            color: kit::alpha(TEXT, a),
+        });
+    }
+    let v: [i32; COLUMNS] = core::array::from_fn(|i| curve_at(t, i));
+    // the light under it, in steps the line hides
+    let mut a = 0;
+    while a < COLUMNS {
+        let n = v[a..].iter().take_while(|h| (v[a] - **h).abs() < 4).count();
+        let run = &v[a..a + n];
+        // the least of the run, so none of it shows past the line
+        let least = run.iter().copied().min_by_key(|h| h.abs()).unwrap_or(0);
+        if least != 0 {
+            f.push(Cmd::Tint {
+                r: Rect::new(
+                    x0 + 2 * a as u16,
+                    (mid - least.max(0)) as u16,
+                    2 * n as u16,
+                    least.unsigned_abs() as u16,
+                ),
+                color: kit::alpha(kit::FOCUS, 0x50),
+            });
+        }
+        a += n;
+    }
+    let mut a = 0;
+    while a < COLUMNS {
+        let n = v[a..].iter().take_while(|h| **h == v[a]).count();
+        let y = mid - v[a];
+        let next = v.get(a + n).map_or(y, |h| mid - h);
+        f.push(Cmd::Fill {
+            r: Rect::new(
+                x0 + 2 * a as u16,
+                y.min(next) as u16,
+                2 * n as u16,
+                y.abs_diff(next).max(1) as u16 + 2,
+            ),
+            color: kit::FOCUS,
+        });
+        a += n;
+    }
+    for (w, x) in [(&b"BASS"[..], 0u16), (b"VOICES", 172), (b"TREBLE", 356)] {
+        kit::text(f, x0 + x, c.y + 166, cx.fonts.label, DIM, w);
+    }
 }
 
 /// The glass's sliders' names (R560), as [`Hit::Glass`] numbers them.
@@ -4003,6 +4388,7 @@ impl Program for Settings {
             0 => {}
             rp_app::INTENT_WALLPAPER => self.go(Page::Wallpaper),
             rp_app::INTENT_SOUNDS => self.go(Page::Sounds),
+            rp_app::INTENT_CLOCK => self.go(Page::Clock),
             _ => return false,
         }
         true
@@ -4049,6 +4435,7 @@ impl Program for Settings {
             Page::About => rp_app::menu::about(f, cx, b"RetroPane OS", tint::WEATHER, &CREDITS),
             Page::Today => self.today_page(f, cx),
             Page::Sounds => self.sounds_page(f, cx),
+            Page::Headphones => self.phones_page(f, cx),
             Page::Power => self.power_page(f, cx),
             Page::Buttons => self.buttons_page(f, cx),
             Page::Owner => self.owner_page(f, cx),
@@ -4065,6 +4452,7 @@ impl Program for Settings {
     }
 
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
+        let _by = did::by(&e);
         let r = self.answer(e, cx);
         // A style tile still to make: another frame (one tile a frame).
         if self.page == Page::Background
@@ -4079,6 +4467,36 @@ impl Program for Settings {
     fn change(&mut self) -> Option<Change> {
         let c = self.changes[0].take()?;
         self.changes.rotate_left(1);
+        // Taken by the shell, which keeps it and says so (system: kept).
+        match c {
+            Change::Desktop(_) | Change::Motion(_) | Change::Light(_) | Change::SlideLists(_) => {
+                did::did(did::b(2));
+            }
+            Change::Wallpaper(_)
+            | Change::OwnWallpaper(_)
+            | Change::Glass(_)
+            | Change::DimAtNight(_)
+            | Change::Tint(_)
+            | Change::Streaks(_)
+            | Change::Contrast(_)
+            | Change::Original(_) => did::did(did::b(3)),
+            Change::BackdropStyle(_)
+            | Change::BackdropPerApp(_)
+            | Change::BackdropColor(_)
+            | Change::BackdropLightness(_)
+            | Change::LightLevel(_) => did::did(did::b(4)),
+            Change::Today(_) => {
+                did::did(did::b(6));
+                did::did(did::w(1));
+            }
+            Change::Volume(_) | Change::Mute(_) | Change::Sounds(_) => did::did(did::w(7)),
+            Change::Power(_) => did::did(did::w(9)),
+            Change::Buttons(_) => did::did(did::w(2)),
+            Change::StartHidden(_) => did::did(did::w(5)),
+            Change::ClockSet(_) => did::did(did::w(11)),
+            // (neither has a row of its own in the sheet)
+            Change::Ring(_) | Change::Keys(_) | Change::Alphabets(_) => {}
+        }
         Some(c)
     }
 

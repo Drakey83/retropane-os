@@ -14,6 +14,8 @@ rp-alac = { path = "../alac" }
 rp-vorbis = { path = "../vorbis" }
 rp-opus = { path = "../opus" }
 rp-mp3 = { path = "../mp3" }
+rp-ac3 = { path = "../ac3" }
+rp-wma = { path = "../wma" }
 # The in-place maker (`Decoders::make`): the work block made in its slot,
 # never on the stack.
 rp-hal-mem = { path = "../../hal/mem" }

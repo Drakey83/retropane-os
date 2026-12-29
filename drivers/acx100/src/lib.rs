@@ -197,6 +197,14 @@ pub mod scan {
     /// 16-descriptor ring in under a second and the firmware stopped
     /// (wifistart-28).
     pub const RX_FILTER: [u16; 2] = [0x2810, 0x0F58];
+    /// The second word once joined and quiet (R1151): only what the host
+    /// serves then, association `0x800`, authentication `0x400`, data
+    /// `0x40` and management `0x10`. Beacons `0x200`, contention-free
+    /// `0x100` and probe requests `0x8` are left out: Windows Mobile drops
+    /// beacons too once associated (`0xCD0`, `FUN_024f0994`), ours kept
+    /// them, every network's on the channel, about 100 a second read
+    /// through the card's window by the processor.
+    pub const RX_JOINED: u16 = 0x0C50;
     /// The action window (R660, wifistart-122..125): this MAC (2002)
     /// passes no action frame (subtype 13, PMF's SA Query among them)
     /// unless promiscuous (first word `0x0008`, acx-mac80211's name,

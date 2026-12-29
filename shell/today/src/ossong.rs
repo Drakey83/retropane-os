@@ -76,7 +76,7 @@ static F: Lent<Song> = Lent::new();
 static MISSED: rp_hal_pxa27x::rt::Global<([u32; 32], u8)> =
     rp_hal_pxa27x::rt::Global::new(([0; 32], 0));
 
-fn named(search: &[u8]) -> u32 {
+pub fn named(search: &[u8]) -> u32 {
     let h = search.iter().fold(0x811C_9DC5u32, |h, &b| {
         (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
     });
@@ -117,6 +117,8 @@ pub fn ask(words: &[u8], now: u64) -> bool {
         if f.links.is_some() {
             crate::osradio::side_done();
         }
+        // (the side connection and its room are the song's now: R1050)
+        crate::oslogo::forget();
         *f = IDLE;
         f.url[..n].copy_from_slice(&search[..n]);
         f.asked[..n].copy_from_slice(&search[..n]);
@@ -139,13 +141,7 @@ pub fn ask(words: &[u8], now: u64) -> bool {
 pub fn take(from: usize, out: &mut [u8]) -> Option<Result<usize, usize>> {
     let stage = F.with(idle, |f| f.stage)?;
     match stage {
-        Stage::Ready(n) => {
-            let from = from.min(n);
-            let k = (n - from).min(out.len().saturating_sub(4));
-            out.get_mut(..4)?.copy_from_slice(&(n as u32).to_le_bytes());
-            crate::osradio::with_side_body(|b| out[4..4 + k].copy_from_slice(&b[from..from + k]));
-            Some(Ok(4 + k))
-        }
+        Stage::Ready(n) => piece(n, from, out),
         Stage::Failed(why) => {
             let k = why.len().min(out.len());
             out[..k].copy_from_slice(&why[..k]);
@@ -159,6 +155,38 @@ pub fn take(from: usize, out: &mut [u8]) -> Option<Result<usize, usize>> {
         }
         Stage::Search | Stage::Picture => None,
     }
+}
+
+/// The `n`-byte picture in the side's room, from `from`, as [`take`] hands
+/// it over.
+pub fn piece(n: usize, from: usize, out: &mut [u8]) -> Option<Result<usize, usize>> {
+    let from = from.min(n);
+    let k = (n - from).min(out.len().saturating_sub(4));
+    out.get_mut(..4)?.copy_from_slice(&(n as u32).to_le_bytes());
+    crate::osradio::with_side_body(|b| out[4..4 + k].copy_from_slice(&b[from..from + k]));
+    Some(Ok(4 + k))
+}
+
+/// Whether a song's cover is on its way, or just in and not yet taken: a
+/// logo no one plays for waits (R1050).
+pub fn busy(now: u64) -> bool {
+    F.with(idle, |f| match f.stage {
+        Stage::Search | Stage::Picture => true,
+        Stage::Ready(_) => now.saturating_sub(f.since) < 5_000,
+        Stage::Idle | Stage::Failed(_) => false,
+    })
+    .unwrap_or(false)
+}
+
+/// The side's room is a logo's now (R1050): the cover in it, or on its way,
+/// is let go.
+pub fn forget() {
+    let _ = F.with(idle, |f| {
+        if f.links.is_some() {
+            crate::osradio::side_done();
+        }
+        *f = IDLE;
+    });
 }
 
 /// The finder's pass in the loop: the search, then the picture, read over

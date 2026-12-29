@@ -6,7 +6,7 @@
 //! inheritance lends the worker the loop's priority meanwhile). The worker
 //! runs storage's job in that idle time: the song read ahead into the
 //! player's cache, and (M3b) a program's file read on the press that will
-//! open it, into the program slot lent with the card. It starts a piece
+//! open it, into that program's own memory (R1189). It starts a piece
 //! only when its own measured time for one fits before the loop's wake
 //! (os-0030: one 32 KB song read took up to 41 ms on the X51v's card, the
 //! emulator's under 0.3), so the loop finds the card free on waking.
@@ -25,15 +25,13 @@ use rp_kernel_os::{ShellEvent, ShellMutex, ShellShared};
 /// The card and the first sector of its partition (the loop's `CARD`).
 pub type Slot = Option<(crate::image::Card, u32)>;
 
-/// A program's file read ahead on a press (M3b): the buffer it's read
-/// into, lent with the card for the sleep, and how far it has come.
+/// A program's file read ahead on a press (M3b), lent with the card for
+/// the sleep.
 pub struct Ahead {
-    /// The file buffer.
+    /// Where a piece comes in from the card.
     pub buf: &'static mut [u8],
-    /// The read.
-    pub read: rp_today::program::PackRead,
-    /// Which program's file it is.
-    pub program: usize,
+    /// The program, how far it is in its own memory (R1189).
+    pub coming: &'static mut rp_today::program::Coming,
 }
 
 /// Storage's job: one piece of work done with the card (a bounded read)
@@ -237,7 +235,15 @@ extern "C" fn worker(_: usize) -> ! {
         }
         // O5 P6: the last pieces done: the card's host closed
         rp_hal_pxa27x::hosts::close();
-        let woke = wake.wait(Some(rt::ticks().wrapping_add(200 * 3250)));
+        // (the voltage's check alone: never in a kit)
+        if let Some(ticks) = crate::image::holds_card() {
+            let _ = wake.wait(Some(rt::ticks().wrapping_add(ticks)));
+            rp_hal_pxa27x::hosts::close();
+            crate::image::card_let_go();
+        }
+        // (untimed while the OS is calm: every sleep of the loop's wakes this)
+        let look = (!crate::image::calm()).then(|| rt::ticks().wrapping_add(200 * 3250));
+        let woke = wake.wait(look);
         STATS.with(|s| s[5] = s[5].wrapping_add(u32::from(woke)));
         let Some(job) = STATE.with(|s| s.0) else {
             continue;

@@ -119,6 +119,15 @@ fn streamed_name(last: &[u8]) -> bool {
     ends(b".dem") || ends(b".rpin")
 }
 
+/// A game's save (R482).
+fn save_name(name: &[u16]) -> bool {
+    let dot = name.len().saturating_sub(4);
+    name[dot..]
+        .iter()
+        .map(|&c| u8::try_from(c).unwrap_or(0).to_ascii_lowercase())
+        .eq(*b".sav")
+}
+
 /// The streamed file (R570): its claim on the card, where it goes, how
 /// far it is written, and how much of it has gone to the card (from
 /// [`STREAM_HEAD`], a whole number of sectors).
@@ -189,6 +198,8 @@ pub struct Files<'a, D: BlockDevice, const N: usize> {
     stream: [Option<Stream>; STREAMS],
     /// What became of the files written ([`Files::report`]).
     report: Report,
+    /// The last save was put whole ([`Files::save_whole`]).
+    saved: bool,
 }
 
 /// What became of the files a program wrote, for the run's log (R570:
@@ -264,7 +275,19 @@ impl<'a, D: BlockDevice, const N: usize> Files<'a, D, N> {
             stream_buf: [None, None],
             stream: [None, None],
             report: Report::default(),
+            saved: false,
         }
+    }
+
+    /// Whether the last save (`.sav`) this program wrote was put whole into
+    /// the file system, and none is being written (R482). False before the
+    /// first. What the card still owes is its the to know.
+    #[must_use]
+    pub fn save_whole(&self) -> bool {
+        self.saved
+            && !self.slots.iter().any(
+                |s| matches!(s, Slot::Out { name, name_len, .. } if save_name(&name[..*name_len])),
+            )
     }
 
     /// What became of the files written so far ([`Report`]).
@@ -1030,6 +1053,9 @@ impl<'a, D: BlockDevice, const N: usize> Files<'a, D, N> {
                 ..
             } => {
                 let put = self.put_out(dir, &name[..name_len], start, len);
+                if save_name(&name[..name_len]) {
+                    self.saved = put.is_ok();
+                }
                 // Its room goes back to the files after it, put or not.
                 let end = self.out_end().max(start + len);
                 self.room.copy_within(start + len..end, start);

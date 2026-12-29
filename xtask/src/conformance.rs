@@ -38,6 +38,7 @@ fn ctx(light: bool) -> Ctx<'static, 'static> {
         panel: rp_shell::panel::art(glass, light),
         pressed: rp_shell::panel::pressed(glass, light),
         key: rp_shell::panel::art(glass, light),
+        blank: rp_shell::panel::art(glass, light),
         key_down: rp_shell::panel::art(glass, light),
         on: rp_shell::panel::art(glass, light),
     }));
@@ -58,12 +59,13 @@ fn ctx(light: bool) -> Ctx<'static, 'static> {
         pim: None,
         ms: 0,
         levels: None,
+        motion: rp_app::system::Motion::Full,
     }
 }
 
 /// The right softkey's words (design-language.md, R867): one main action
 /// a screen, or none. A new word joins the page's list first, then here.
-const RIGHT_WORDS: [&str; 14] = [
+const RIGHT_WORDS: [&str; 15] = [
     "",
     "New",
     "Edit",
@@ -78,10 +80,11 @@ const RIGHT_WORDS: [&str; 14] = [
     "Delete",
     "Refresh",
     "Full screen",
+    "Sync",
 ];
 
 /// The full-screen apps by their names in `rp_app::system::APPS`.
-const NAMES: [&str; 9] = [
+const NAMES: [&str; 10] = [
     "Calendar",
     "Contacts",
     "Tasks",
@@ -91,6 +94,7 @@ const NAMES: [&str; 9] = [
     "Wireless",
     "Music",
     "Videos",
+    "LegacySync",
 ];
 
 /// Settings' own screens: Settings and Wireless are where settings are
@@ -121,6 +125,7 @@ fn open(name: &str) -> &'static mut dyn Program {
             false,
             false,
         )),
+        "LegacySync" => kept(rp_app_legacysync::LegacySync::new()),
         "Videos" => rp_app_videos::make_in(slot(), System::DEFAULT),
         "Music" => rp_app_music::MusicApp::make_in(slot(), System::DEFAULT),
         _ => unreachable!("{name}"),
@@ -388,6 +393,16 @@ fn every_full_screen_app_keeps_the_frame_s_rules() {
     );
 }
 
+/// The light look is each app's own palette, not the dark one passed over:
+/// the same opening drawn in both looks is two pictures (R689).
+#[test]
+fn every_app_has_its_own_light_look() {
+    for name in NAMES {
+        let [dark, light] = [false, true].map(|l| state(open(name), &ctx(l)));
+        assert_ne!(dark, light, "{name}: the light look draws the dark one");
+    }
+}
+
 /// R779 M5b: a program kept warm and opened again for something (a page of
 /// the ring, a new note, a settings page) draws what a fresh opening for
 /// it draws, after a frame of its own first (so state a frame takes, such
@@ -493,4 +508,268 @@ fn a_warm_program_opened_for_something_draws_what_a_fresh_one_does() {
             assert!(!warm.reopen(15), "{name} refuses an intent it doesn't know");
         }
     }
+}
+
+/// Every word of Notes' menu stands inside its own key in the real letters,
+/// the keys side by side: MARKDOWN ran over both edges of its key, its last
+/// letter cut (kit 22's saved picture of the export row shows it; the app's
+/// own tests have a stand-in font and can't see it).
+#[test]
+fn every_word_of_notes_menu_fits_its_key() {
+    use rp_app_notes::{menu_key, menu_words};
+    for row in 0..3 {
+        for (on, paper) in [(false, 0), (true, 1), (true, 2)] {
+            let words = menu_words(row, on, paper, on);
+            let n = words.iter().filter(|w| !w.is_empty()).count() as u16;
+            for (k, w) in (0..n).zip(words) {
+                let (r, wide) = (menu_key(k, n), rp_today::fonts::LABEL.width(w));
+                assert!(
+                    wide + 5 <= r.w,
+                    "{} is {wide} px on a key of {}",
+                    w.escape_ascii(),
+                    r.w
+                );
+                assert!(k == 0 || menu_key(k - 1, n).right() < r.x);
+            }
+        }
+    }
+}
+
+/// The store the walk below draws from, and what was painted in it: each
+/// picture's size and pixels, how many times, and on which screens.
+mod made {
+    use rp_draw::pics::{Afar, Pic, Pics};
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::hash::{Hash, Hasher};
+    use std::string::String;
+    use std::vec::Vec;
+
+    type Painted = HashMap<(u16, u16, u64), Vec<String>>;
+    std::thread_local! {
+        static STORE: &'static Pics<'static> = {
+            let classes = &rp_app::kit::PIC_CLASSES;
+            std::boxed::Box::leak(std::boxed::Box::new(Pics::new(
+                std::vec![0; Pics::words(classes)].leak(),
+                classes,
+            )))
+        };
+        static PAINTED: RefCell<Painted> = RefCell::new(HashMap::new());
+        static WHERE: RefCell<String> = const { RefCell::new(String::new()) };
+    }
+
+    fn write(pic: Pic, f: &mut dyn FnMut(&mut [rp_draw::Argb])) -> bool {
+        let store = STORE.with(|s| *s);
+        store.write(pic, |px| {
+            let before = px.to_vec();
+            f(px);
+            // (one color, or nothing changed: no picture made)
+            if px[..] == before[..] || px.iter().all(|p| *p == px[0]) {
+                return;
+            }
+            let mut h = std::hash::DefaultHasher::new();
+            px.hash(&mut h);
+            let at = WHERE.with(|w| w.borrow().clone());
+            PAINTED.with(|p| {
+                p.borrow_mut()
+                    .entry((pic.w, pic.h, h.finish()))
+                    .or_default()
+                    .push(at);
+            });
+        })
+    }
+
+    /// A store whose every painted picture is written down.
+    pub fn store() -> &'static Pics<'static> {
+        fn store() -> &'static Pics<'static> {
+            STORE.with(|s| *s)
+        }
+        let asks = Pics::new(&mut [], &[]);
+        asks.ask(Afar {
+            alloc: |w, h, exact| {
+                if exact {
+                    store().alloc_exact(w, h)
+                } else {
+                    store().alloc(w, h)
+                }
+            },
+            free: |p| store().free(p),
+            alloc_lent: |w, h, warm| store().alloc_lent(w, h, warm),
+            lent: |p| store().lent(p),
+            renew: |p| store().renew(p),
+            rows: |p, a, b| store().rows(p, a, b),
+            recipe: |p, a, b| store().recipe(p, a, b, 0),
+            write,
+            read: |p, f| store().read(p, |px| f(px)).is_some(),
+        });
+        std::boxed::Box::leak(std::boxed::Box::new(asks))
+    }
+
+    pub fn at(screen: String) {
+        WHERE.with(|w| *w.borrow_mut() = screen);
+    }
+
+    /// Pictures painted since [`twice`].
+    pub fn painted() -> usize {
+        PAINTED.with(|p| p.borrow().len())
+    }
+
+    /// Forgets what was painted; what was painted more than once.
+    pub fn twice() -> Vec<String> {
+        let all = PAINTED.with(core::cell::RefCell::take);
+        let mut out: Vec<String> = all
+            .into_iter()
+            .filter(|(_, on)| on.len() > 1)
+            .map(|((w, h, _), on)| std::format!("{w} x {h}, {} times: {}", on.len(), on.join("; ")))
+            .collect();
+        out.sort();
+        out
+    }
+}
+
+/// Finding 37: nothing is painted twice. Every page of the ring and every
+/// full-screen app shown twice round, left between as the shell leaves a
+/// program kept warm: a picture painted again pixel for pixel fails, whoever
+/// painted it (the pixels are compared, so a new picture is held to it with
+/// no list to keep). Pictures that come from the card (all of Settings' and
+/// Music's) are counted by the shell instead, in the X51v's log.
+#[test]
+fn no_picture_is_painted_twice_in_two_rounds() {
+    use rp_app::INTENT_PAGE;
+    use rp_app::system::System;
+    // The check sees a picture painted again, in another slot too.
+    let store = made::store();
+    let paint = || {
+        let p = store.alloc(16, 16).unwrap();
+        assert!(store.write(p, |px| px.iter_mut().zip(1..).for_each(|(o, k)| *o = k)));
+        p
+    };
+    let (a, b) = (paint(), paint());
+    assert_eq!((made::painted(), made::twice().len()), (1, 1));
+    store.free(a);
+    store.free(b);
+
+    let mut problems = Vec::new();
+    let mut seen: Vec<(String, usize)> = Vec::new();
+    for light in [false, true] {
+        let mut cx = ctx(light);
+        cx.pics = Some(store);
+        let show = |p: &mut dyn Program, cx: &mut Ctx<'static, 'static>, on: String| {
+            made::at(on);
+            for _ in 0..90 {
+                frame(p, cx);
+                cx.ms += 20;
+                p.event(Event::Tick, cx);
+            }
+        };
+        let pages: &'static mut dyn Program = rp_app_home::Pages::opened_in(
+            Box::leak(Box::new_uninit()),
+            System::DEFAULT,
+            INTENT_PAGE,
+        );
+        for round in 1..=2 {
+            for page in 0..7 {
+                assert!(pages.reopen(INTENT_PAGE + page));
+                show(pages, &mut cx, format!("ring page {page}, round {round}"));
+            }
+        }
+        seen.push(("the ring".into(), made::painted()));
+        problems.extend(
+            made::twice()
+                .into_iter()
+                .map(|t| format!("light {light}: {t}")),
+        );
+        for name in NAMES {
+            let p = open(name);
+            for round in 1..=2 {
+                assert!(p.reopen(0), "{name}");
+                show(p, &mut cx, format!("{name}, round {round}"));
+            }
+            seen.push((name.into(), made::painted()));
+            problems.extend(
+                made::twice()
+                    .into_iter()
+                    .map(|t| format!("light {light}: {t}")),
+            );
+        }
+    }
+    println!("pictures painted: {seen:?}");
+    // (Calculator paints none; Settings' and Music's come from the card)
+    let some = seen.iter().filter(|s| s.1 > 0).count();
+    assert!(some >= 14, "the walk hardly saw a picture: {seen:?}");
+    assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+}
+
+/// Whether the band's three dots are in the frame ([`rp_app::menu::MORE`]).
+fn dots(p: &mut dyn Program, cx: &Ctx) -> bool {
+    let m = rp_app::menu::MORE;
+    let at = rp_draw::Rect::new(m.x + m.w / 2 - 12, m.y + m.h / 2 - 2, 5, 5);
+    let mut f = Box::new(Frame::new());
+    p.draw(&mut f, cx);
+    f.cmds()
+        .any(|c| matches!(*c, rp_draw::Cmd::Tint { r, .. } if r == at))
+}
+
+/// Finding 46: every page of every full-screen app has the three dots, the
+/// pages inside pages too. Each app walked by the stylus, a touch every
+/// 40 px, every page a touch opens and every page a touch opens from there;
+/// a page is known by its band's title and its first words.
+#[test]
+fn every_page_inside_every_app_has_the_three_dots() {
+    use std::collections::BTreeSet;
+    let cx = ctx(false);
+    let mut bare = BTreeSet::new();
+    let mut pages = 0;
+    for name in NAMES.iter().filter(|n| !SETTINGS_OWN.contains(n)) {
+        let replay = |taps: &[(u16, u16)]| {
+            let p = open(name);
+            state(p, &cx);
+            for &(x, y) in taps {
+                p.event(Event::PenDown { x, y }, &cx);
+                p.event(Event::PenUp { x, y }, &cx);
+                state(p, &cx);
+            }
+            p
+        };
+        // What a page is called: its first words, the clock's own left out.
+        let page = |p: &mut dyn Program| {
+            let (texts, _) = frame(p, &cx);
+            let words: Vec<_> = texts.iter().take(2).map(|t| t.0.clone()).collect();
+            words.join(" / ")
+        };
+        let first = page(replay(&[]));
+        let mut seen = BTreeSet::from([first.clone()]);
+        let mut next = vec![Vec::new()];
+        for _ in 0..2 {
+            for taps in core::mem::take(&mut next) {
+                for y in (60..600).step_by(40) {
+                    for x in (30..480).step_by(60) {
+                        let mut t: Vec<(u16, u16)> = taps.clone();
+                        t.push((x, y));
+                        let p = replay(&t);
+                        let at = page(p);
+                        if !seen.insert(at.clone()) {
+                            continue;
+                        }
+                        pages += 1;
+                        // (words being typed: the keyboard's page, its keys
+                        // the field's own)
+                        if !dots(p, &cx) && p.keyboard().is_none() {
+                            bare.insert(format!("{name}: {at} (by {t:?})"));
+                        }
+                        next.push(t);
+                    }
+                }
+            }
+        }
+    }
+    println!("pages walked: {pages}");
+    assert!(pages > 20, "the walk saw only {pages} pages");
+    let list: Vec<_> = bare.into_iter().collect();
+    assert!(
+        list.is_empty(),
+        "{} of {pages} pages have no three dots:\n{}",
+        list.len(),
+        list.join("\n")
+    );
 }

@@ -27,22 +27,24 @@
 //!   square (the reader shrinks as it decodes: no full-size picture is
 //!   ever held), and a picture chosen becomes the wallpaper in one tap.
 //! - **System**: WM5 kept brightness five screens deep in Settings; ours
-//!   puts what a PDA changes daily on one page, each switch the system's
-//!   own checked change ([`Program::change`]), and what has no driver yet
-//!   says so plainly rather than pretending.
+//!   puts what a PDA is asked daily on one page (the pick for R682, three
+//!   instruments): the battery, the memory and the card as dials at a
+//!   look, the radios and the volume under them, no scrolling.
 
 #![no_std]
 #![forbid(unsafe_code)]
+// (code that runs once a page is built for its bytes, not its speed)
+#![feature(optimize_attribute)]
 
-use rp_app::kit::{self, DIM, FOCUS, KeyState, TEXT};
+use rp_app::dial::GAUGE;
+use rp_app::dials::{self, Dials, Space};
+use rp_app::did;
+use rp_app::kit::{self, DIM, KeyState, TEXT};
 use rp_app::page::Surface;
 use rp_app::radio;
 use rp_app::scroll::Answer;
 use rp_app::system::{Change, Name, Place, System};
 use rp_app::{Argb, Cmd, Ctx, Event, Frame, Key, NetAsk, Program, Rect, Reply, Text, W, clock};
-
-/// A ready card's row: title, note, value, target.
-type ReadyRow<'a> = (&'a [u8], &'a [u8], &'a [u8], Option<Hit>);
 
 use rp_app_music::music_events::{SWIPE, Stroke};
 #[allow(clippy::wildcard_imports)]
@@ -53,6 +55,13 @@ pub use rp_app_music::shared::{
 };
 pub use rp_app_music::{MusicApp, Spot, Tab, Target};
 use rp_app_music::{media, music_app};
+
+mod films;
+mod games;
+pub use films::{
+    FLAT as FILM_FLAT, LARGE as FILM_LARGE, PIECES as FILM_PIECES, STRIP as FILM_STRIP,
+};
+pub use games::{FILE_BYTES as GAME_PICTURE_BYTES, Scene as GamesScene};
 
 /// The Music app's tabs in order (previews, the PC's compose tests).
 #[must_use]
@@ -102,7 +111,12 @@ pub const PROGRAMS: [(u8, &[u8], Go); 16] = [
     (I_BROWSER, b"Browser", not_yet(b"Browser")),
     (I_FILES, b"Files", not_yet(b"Files")),
     (I_RECORD, b"Record", not_yet(b"Record")),
-    (I_READER, b"Reader", not_yet(b"Reader")),
+    // (in Reader's place until Reader is built: the page is full, R1231)
+    (
+        I_LEGACYSYNC,
+        b"LegacySync",
+        Go::Place(Place::App(rp_app::system::LEGACYSYNC)),
+    ),
 ];
 /// The favourites (Applications' first row): [`PROGRAMS`]' first four.
 const FAVOURITES: usize = 4;
@@ -113,18 +127,26 @@ const CELL: u16 = (WIDE - 3 * 8) / 4;
 /// What a touch or the D-pad can act on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Hit {
-    /// Games: Play (Half-Life in Game Mode).
+    /// Games: the large picture and its Play (Game Mode).
     Play,
-    /// Games: game `n`'s tile.
+    /// Games: game `n`'s small picture.
     Game(u8),
+    /// Games: "All 10", every game shown.
+    AllGames,
     /// Games: "Add a game".
     AddGame,
+    /// Add a game: the card's key `k` (0 all of them).
+    GamesOn(u8),
+    /// Add a game: the `n`th program, to add.
+    Tile(u16),
     /// Applications: program `n` of [`PROGRAMS`].
     Program(u8),
     /// Pictures: the chosen picture made the playing song's album cover.
     MakeCover,
-    /// Music, Videos: file `n` of the page's list.
+    /// Music: file `n` of the page's list; Videos: film `n` of the card.
     File(u8),
+    /// Videos: all of them (the app).
+    Films,
     /// Pictures: picture `n`.
     Picture(u8),
     /// Pictures: the chosen picture made the wallpaper.
@@ -135,15 +157,15 @@ pub enum Hit {
     Event(u8),
     /// Agenda: a task due (Tasks opens).
     Task(u8),
-    /// System: a status key (Wi-Fi and Bluetooth open Wireless; the
-    /// others have no driver yet).
+    /// System: the battery's dial (0), Wi-Fi's key (1), Bluetooth's (2),
+    /// the memory's dial (3), the SD card's (4).
     Status(u8),
-    /// Games' ready card's row `n` (the controller, the sound): Bluetooth.
+    /// Games' key `n` (the controller, the sound, the memory): Bluetooth,
+    /// the memory's Settings.
     Ready(u8),
-    /// System: a SCREEN row (brightness, contrast, look): Settings opens.
+    /// System: a key of the screen's (brightness, contrast, look):
+    /// Settings opens.
     Screen(u8),
-    /// System: all of Settings.
-    Settings,
     /// Page dot `n` (0: Today).
     Dot(u8),
     /// The apps' menu key (the Music app as its own program, R763).
@@ -152,23 +174,38 @@ pub enum Hit {
     Music(music_app::Target),
 }
 
-/// System's status keys, and each one's state word: Wi-Fi and Bluetooth
-/// open Wireless (its own program, docs/design/wireless.md); Sound says
-/// the music's volume, its slider under the keys (R764); the battery its
-/// charge as the OS reads it (R707), "..." until the first reading.
-const STATUS: [(&[u8], &[u8]); 4] = [
-    (b"Battery", b"..."),
-    (b"Wi-Fi", b"WIRELESS"),
-    (b"Bluetooth", b"WIRELESS"),
-    (b"Sound", b"VOLUME"),
-];
+/// System's rows (content): the dials' glass, the two radios' keys, the
+/// volume's glass and the screen's keys.
+const INSTRUMENTS: u16 = 4;
+const RADIOS: u16 = INSTRUMENTS + 196;
+const VOLUME: u16 = RADIOS + 76;
+const SCREEN: u16 = VOLUME + 68;
+/// The volume's groove, across the glass (its row is the glass's).
+const GROOVE: Rect = Rect::new(MARGIN + 16, 0, WIDE - 32, 5);
+/// How old the memory's figure may be, minutes.
+const SPACE_MIN: u16 = 10;
 
-/// System's DEVICE rows: what the X51v is (facts, never settings).
-const DEVICE: [(&[u8], &[u8]); 3] = [
-    (b"Device", b"Dell Axim X51v"),
-    (b"Screen", b"480 x 640, 16-bit"),
-    (b"Memory", b"64 MB"),
-];
+/// The volume (0-100) with the pen at `x`.
+fn volume_at(x: u16) -> u8 {
+    let along = x.clamp(GROOVE.x, GROOVE.x + GROOVE.w) - GROOVE.x;
+    (u32::from(along) * 100 / u32::from(GROOVE.w)) as u8
+}
+
+/// `s` in capitals, as much as `out` holds.
+fn upper<'a>(s: &[u8], out: &'a mut [u8]) -> &'a [u8] {
+    let n = s.len().min(out.len());
+    for (o, c) in out.iter_mut().zip(s) {
+        *o = c.to_ascii_uppercase();
+    }
+    &out[..n]
+}
+
+/// "1 device", "2 devices".
+fn devices(n: u8, out: &mut [u8]) -> usize {
+    let mut d = [0u8; 4];
+    let word: &[u8] = if n == 1 { b" device" } else { b" devices" };
+    join(out, &[num(usize::from(n), &mut d), word])
+}
 
 /// Every field's start, made as a value or straight into a slot
 /// (`rp_hal_mem::in_place!`): one list for [`Pages::opened`] and
@@ -178,12 +215,23 @@ macro_rules! pages_start {
         rp_hal_mem::in_place!($($how)* Pages {
             sys: $sys,
             s: Surface::new(VIEW),
+            card: 0,
+            empty: None,
             stroke: None,
             chosen: None,
             change: None,
             said: $page,
             air: Air::NONE,
             ms: 0,
+            reel: films::Reel::NEW,
+            shelf: games::Shelf::NEW,
+            toggled: None,
+            game_menu: rp_app::menu::Menu::alone(),
+            dials: Dials::OWN,
+            space: None,
+            space_at: None,
+            space_ask: None,
+            spacing: false,
             lib: @with media::Media::make,
         })
     };
@@ -196,6 +244,11 @@ pub struct Pages {
     /// away), the page dots, the D-pad's focus, the target under the pen
     /// and the page's height (R787c: one part, rp_app::page).
     s: Surface<Hit, 72>,
+    /// The player's card as last drawn, how tall (Music's page; 0 on any
+    /// other): all of it opens the Music app ([`Self::hit_at`]).
+    card: u16,
+    /// The empty window of this app instead ([`rp_app::INTENT_EMPTY`]).
+    empty: Option<u8>,
     stroke: Option<Stroke>,
     /// Pictures' chosen picture.
     chosen: Option<u8>,
@@ -210,6 +263,22 @@ pub struct Pages {
     /// The card pipeline both programs share (R787c: files, pictures, the
     /// player, Music): its own part, `media`.
     lib: media::Media,
+    /// The Videos card.
+    reel: films::Reel,
+    /// The Games card.
+    shelf: games::Shelf,
+    /// A picker's tile tapped, till the records are at hand.
+    toggled: Option<games::Prog>,
+    /// A game's menu (the shared one).
+    game_menu: rp_app::menu::Menu,
+    /// System's instruments, and what the memory's and the card's show:
+    /// the last answer, when it was asked for, what to ask next, and
+    /// whether an answer is on its way.
+    dials: Dials,
+    space: Option<Space>,
+    space_at: Option<(i32, u16)>,
+    space_ask: Option<u8>,
+    spacing: bool,
 }
 
 impl Pages {
@@ -221,6 +290,7 @@ impl Pages {
         let mut p = pages_start!(page, sys; value);
         p.lib.here = page;
         p.lib.wanted = wanted;
+        p.empty = Self::empty_of(intent);
         p
     }
 
@@ -237,15 +307,58 @@ impl Pages {
         let p = pages_start!(page, sys; slot,);
         p.lib.here = page;
         p.lib.wanted = wanted;
+        p.empty = Self::empty_of(intent);
         p
     }
 
-    /// The page an opening names (Games when it names none).
+    /// The app whose empty window an opening names.
+    fn empty_of(intent: u8) -> Option<u8> {
+        intent
+            .checked_sub(rp_app::INTENT_EMPTY)
+            .filter(|&n| usize::from(n) < rp_app::system::APPS.len())
+    }
+
+    /// The page an opening names (Games when it names none; Applications,
+    /// which asks for the icons alone, for an empty window).
     fn first_page(intent: u8) -> u8 {
+        if Self::empty_of(intent).is_some() {
+            return APPLICATIONS;
+        }
         intent
             .checked_sub(rp_app::INTENT_PAGE)
             .filter(|&p| usize::from(p) < PAGES.len())
             .unwrap_or(GAMES)
+    }
+
+    /// The Games card with other games than this OS's own, and when each
+    /// was played (minutes since 1970): the previews' ten.
+    pub fn with_games(&mut self, names: &'static [&'static str], played: &[u32]) {
+        self.shelf.with(names, played);
+    }
+
+    /// "Add a game" open, as its key opens it (the previews).
+    pub fn with_picker(&mut self) {
+        self.games_add();
+    }
+
+    /// The large game's menu open (the previews).
+    pub fn with_menu(&mut self) {
+        self.game_menu.open();
+    }
+
+    /// Game `g` played a moment ago (the previews).
+    pub fn with_played(&mut self, g: u8) {
+        self.shelf.played_at(g, 1);
+    }
+
+    /// Every game shown (the previews).
+    pub fn with_all(&mut self) {
+        self.shelf.scene = games::Scene::All;
+    }
+
+    /// A program added by hand (the previews): its number, card and title.
+    pub fn with_added(&mut self, number: u32, card: u8, title: &[u8]) {
+        self.shelf.with_added(number, card, title);
     }
 
     /// The page up.
@@ -268,16 +381,40 @@ impl Pages {
         self.s.spot(h)
     }
 
+    /// The memory and the card asked about while System shows them: at
+    /// first, then every [`SPACE_MIN`] (the OS answers the memory from what
+    /// it knows; the card is counted once a day, or once it is put in).
+    fn space_due(&mut self, cx: &Ctx) {
+        if self.page() != SYSTEM || self.spacing || self.space_ask.is_some() {
+            return;
+        }
+        let now = (cx.now.day, cx.now.minute);
+        let known = self.space.is_some_and(|s| s.card.0 > 0 && s.whole);
+        self.space_ask = match self.space_at {
+            Some((d, m)) if d == now.0 && m.abs_diff(now.1) < SPACE_MIN => return,
+            Some((d, _)) if d == now.0 && known => Some(1),
+            _ => Some(0),
+        };
+        self.space_at = Some(now);
+    }
+
     // ---- turning ----
 
+    /// The card `by` places on, in the user's own order (R1146): 0 Today,
+    /// else a page plus one.
+    fn beside(&self, by: i8) -> u8 {
+        self.sys.ring.beside(self.page() + 1, by)
+    }
+
     fn turn(&mut self, by: i8) -> Reply {
-        let next = i16::from(self.page()) + i16::from(by);
-        if !(0..PAGES.len() as i16).contains(&next) {
-            // Past either end: Today, the ring closed.
-            return Reply::Close;
+        match self.beside(by) {
+            // Today, the ring closed.
+            0 => Reply::Close,
+            card => {
+                self.go(card - 1);
+                Reply::Redraw
+            }
         }
-        self.go(next as u8);
-        Reply::Redraw
     }
 
     /// A sideways swipe (R701; the D-pad turns straight, R730): the carousel
@@ -285,13 +422,7 @@ impl Pages {
     /// Today's way on every page; the softkeys, named for the pages
     /// beside, still turn straight to them.
     fn ring(&self, by: i8) -> Reply {
-        let next = i16::from(self.page()) + i16::from(by);
-        let card = if (0..PAGES.len() as i16).contains(&next) {
-            next as u8 + 1
-        } else {
-            0
-        };
-        Reply::Open(Place::Ring(card))
+        Reply::Open(Place::Ring(self.beside(by)))
     }
 
     fn go(&mut self, p: u8) {
@@ -301,6 +432,8 @@ impl Pages {
             self.s.fsel = None;
             self.chosen = None;
             self.s.spots.clear();
+            self.reel.come();
+            self.shelf.come();
             // the player may have moved on while another page showed
             self.lib.m.asked_player = false;
         }
@@ -312,6 +445,8 @@ impl Pages {
         match h {
             Hit::File(n) => {
                 self.lib.m.want = Some(Want::Song(n));
+                did::did(did::b(7));
+                did::did(did::w(13));
                 Reply::Redraw
             }
             Hit::Music(t) => self.view().play(t),
@@ -319,13 +454,25 @@ impl Pages {
         }
     }
 
+    #[optimize(size)]
     fn act(&mut self, h: Hit) -> Reply {
         let open = |p: Place| Reply::Open(p);
         match h {
-            Hit::Play | Hit::Game(_) => open(Place::Game(0)),
-            Hit::AddGame => open(Place::NotYet(Name::of(b"Add a game"))),
+            Hit::Play => self.games_pick(self.shelf.first()),
+            Hit::GamesOn(k) => self.games_tab(k),
+            Hit::Tile(k) => self.games_toggle(k),
+            Hit::Game(g) => self.games_pick(g),
+            Hit::AllGames => self.games_all(),
+            Hit::Ready(2) => open(Place::App(5)),
+            Hit::AddGame => self.games_add(),
             Hit::Program(n) => match PROGRAMS.get(usize::from(n)).map(|p| p.2) {
-                Some(Go::Place(p)) => open(p),
+                Some(Go::Place(p)) => {
+                    if !matches!(p, Place::NotYet(_)) {
+                        did::did(did::b(4));
+                        did::did(did::w(1));
+                    }
+                    open(p)
+                }
                 Some(Go::Page(p)) => {
                     self.go(p);
                     Reply::Redraw
@@ -339,9 +486,15 @@ impl Pages {
                 self.view().play_album(al);
                 Reply::Redraw
             }
-            // Videos (R1111): a film in the app at once, the card's keys
-            // the app on the film last seen
-            Hit::File(k) => open(Place::Film(k)),
+            // Videos (R1111): the card's keys the app on the film last seen
+            // (played on the card, finding 21; what can't be, in the app,
+            // which says why)
+            Hit::File(k) if self.reel.press(k) => Reply::Animate,
+            Hit::File(k) => self
+                .reel
+                .row(k)
+                .map_or(Reply::Nothing, |row| open(Place::Film(row))),
+            Hit::Films => open(Place::App(rp_app::system::VIDEOS)),
             Hit::Music(music_app::Target::Player(_)) => open(Place::App(rp_app::system::VIDEOS)),
             Hit::Picture(n) => {
                 self.chosen = Some(n);
@@ -359,23 +512,20 @@ impl Pages {
             Hit::MakeWallpaper => match self.chosen {
                 Some(n) => {
                     self.change = Some(Change::OwnWallpaper(u16::from(n)));
+                    did::did(did::b(5));
+                    did::did(did::w(7));
                     Reply::Redraw
                 }
                 None => Reply::Nothing,
             },
-            Hit::Clock => open(Place::NotYet(Name::of(b"Clock & Alarms"))),
+            Hit::Clock => open(Place::Clock),
             Hit::Event(_) => open(Place::App(0)),
             Hit::Task(_) => open(Place::App(2)),
             Hit::Status(1) => open(Place::App(rp_app::system::WIRELESS)),
             Hit::Status(2) | Hit::Ready(_) => open(Place::Bluetooth),
-            // Sound: its slider is the row under the keys (R764)
-            Hit::Status(3) => {
-                self.s.fsel = Some(Hit::Music(music_app::Target::Volume));
-                Reply::Redraw
-            }
-            // the battery: Settings, where its power choices are
+            // (the battery's power choices, the memory's and the card's
+            // page, the screen's: all in Settings)
             Hit::Status(_) | Hit::Screen(_) => open(Place::App(5)),
-            Hit::Settings => open(Place::App(5)),
             Hit::Dot(0) => Reply::Close,
             Hit::Dot(n) => {
                 self.go(n - 1);
@@ -389,11 +539,11 @@ impl Pages {
     /// The ring's page: its band (unless the Music app's opening draws
     /// its own), its scrolling content, the D-pad's ring, the dots.
     fn ring_page(&mut self, f: &mut Frame, cx: &Ctx) {
-        let mut sum = Text::<48>::EMPTY;
+        let mut sum = Text::<64>::EMPTY;
         self.summary(cx, &mut sum);
         // (Music's is the deck and the albums whole, the title bar naming
-        // it: K1, R813)
-        self.s.view = if self.page() == MUSIC {
+        // it: K1, R813; so is Videos' its films)
+        self.s.view = if matches!(self.page(), MUSIC | VIDEOS) {
             CARD_VIEW
         } else {
             kit::large_title(
@@ -404,17 +554,71 @@ impl Pages {
                 sum.get(),
                 TINTS[usize::from(self.page())],
             );
-            VIEW
+            if self.page() == GAMES {
+                self.games_view()
+            } else {
+                VIEW
+            }
         };
         let view = self.s.view;
         self.s.spots.clear();
+        self.card = 0;
         let outer = self.s.list.window(f, view);
         let top = i32::from(view.y) - self.s.list.offset();
         self.s.tall = self.draw_page(f, cx, top);
+        match self.page() {
+            GAMES => did::shown(did::w(3)),
+            AGENDA => {
+                did::shown(did::b(8));
+                did::shown(did::w(15));
+            }
+            SYSTEM => {
+                did::shown(did::b(9));
+                did::shown(did::w(17));
+            }
+            MUSIC | VIDEOS if self.lib.files[usize::from(self.page() == VIDEOS)].n > 0 => {
+                did::shown(did::b(6));
+                if self.page() == MUSIC && self.lib.m.playing.is_some() {
+                    did::shown(did::w(14));
+                    did::shown(did::w(12));
+                }
+            }
+            _ => {}
+        }
         self.s.list.fit(self.s.tall, view.h);
         self.s.list.close(f, cx, view, outer);
         self.s.focus_ring(f);
-        self.draw_dots(f, cx);
+        // (every game shown is a place of its own, not a card of the ring)
+        if self.games_deep() {
+            self.s.dots.clear();
+        } else {
+            self.draw_dots(f, cx);
+        }
+    }
+
+    /// App `n`'s window before its own picture is there: its icon and name,
+    /// and two panels of glass with nothing in them (finding 20).
+    fn empty_window(&self, f: &mut Frame, cx: &Ctx, n: u8) {
+        use rp_app::system as s;
+        let top = rp_app::CONTENT.y;
+        let icon = match n {
+            0 => I_CALENDAR,
+            1 => I_CONTACTS,
+            2 => I_TASKS,
+            3 => I_NOTES,
+            4 => I_CALCULATOR,
+            s::MUSIC => I_MEDIA,
+            s::VIDEOS => I_PICTURES,
+            s::LEGACYSYNC => I_LEGACYSYNC,
+            // (Settings, and Wireless, opened from it)
+            _ => I_SETTINGS,
+        };
+        let name = s::APPS[usize::from(n)].as_bytes();
+        kit::panel(f, cx, rp_app::CONTENT);
+        self.icon(f, cx, icon, name, 18, i32::from(top) + 15);
+        f.text(81, top + 49, cx.fonts.title, TEXT, name);
+        kit::panel(f, cx, Rect::new(21, top + 82, 438, 143));
+        kit::panel(f, cx, Rect::new(21, top + 240, 438, 195));
     }
 
     // ---- input ----
@@ -424,13 +628,31 @@ impl Pages {
             return Some(h);
         }
         let (x, cy) = self.s.content(x, y)?;
-        self.s.spots.at(x, cy)
+        self.s.spots.at(x, cy).or_else(|| {
+            // R1194 (2026-12-26, kit 21): only the sleeve and half the
+            // record took a tap; the song's words, the glass and the meters
+            // did nothing.
+            //
+            // Iterate: a card is made one key the usual way by laying a key
+            // over all of it and cutting its other keys out of that, and a
+            // tap a hair off Play then opens the app. Here the card is what
+            // lies under its keys: asked last, after the key within the
+            // slop ([`kit::TAP_SLOP`]). The D-pad's stop stays the sleeve.
+            let on = cy < self.card && (MARGIN..MARGIN + WIDE).contains(&x);
+            on.then(|| match self.s.spots.near(x, cy) {
+                // (the needle has its own wide room, and jumps on a touch)
+                None | Some(Hit::Music(music_app::Target::Seek)) => {
+                    Hit::Music(music_app::Target::Full)
+                }
+                Some(h) => h,
+            })
+        })
     }
 
     fn key(&mut self, k: Key) -> Reply {
         match k {
-            Key::SoftLeft => self.turn(-1),
-            Key::SoftRight => self.turn(1),
+            Key::SoftLeft => self.games_soft(false).unwrap_or_else(|| self.turn(-1)),
+            Key::SoftRight => self.games_soft(true).unwrap_or_else(|| self.turn(1)),
             Key::Enter => self.s.fsel.map_or(Reply::Nothing, |h| self.act(h)),
             // the needle stepped on the page's deck too
             Key::Left | Key::Right
@@ -447,12 +669,18 @@ impl Pages {
                 if self.s.step_focus(k) {
                     return Reply::Redraw;
                 }
+                if k == Key::Up && self.games_up() {
+                    return Reply::Redraw;
+                }
                 match k {
                     // Past the last thing on a side: straight to the card
                     // beside, Today past either end (R730, 2026-12-11;
                     // the stylus's swipe still lifts the carousel).
-                    Key::Left => self.turn(-1),
-                    Key::Right => self.turn(1),
+                    // (every game shown: its own place, left by Back)
+                    _ if self.games_deep() => Reply::Nothing,
+                    // (the two cards turned as the ring's faces, finding 42)
+                    Key::Left => Reply::Open(Place::Turn(self.beside(-1))),
+                    Key::Right => Reply::Open(Place::Turn(self.beside(1))),
                     _ => Reply::Nothing,
                 }
             }
@@ -484,6 +712,9 @@ impl Pages {
                     _ => {}
                 }
                 let _ = self.s.list.event(e, self.s.view, ms);
+                if self.games_hold() {
+                    return Reply::Animate;
+                }
                 let scrub = self.lib.m.playing.is_some()
                     && matches!(
                         self.s.down,
@@ -502,7 +733,7 @@ impl Pages {
                     return Reply::Redraw;
                 }
                 if self.lib.m.voluming {
-                    self.view().set_volume(music_app::volume_at(x));
+                    self.view().set_volume(volume_at(x));
                     return Reply::Redraw;
                 }
                 if self.s.down == Some(Hit::Music(music_app::Target::Volume))
@@ -511,7 +742,7 @@ impl Pages {
                     let (dx, dy) = (x.abs_diff(s.x), y.abs_diff(s.y));
                     if dx > rp_app::scroll::DRAG_PX && dx > dy {
                         self.lib.m.voluming = true;
-                        self.view().set_volume(music_app::volume_at(x));
+                        self.view().set_volume(volume_at(x));
                         return Reply::Redraw;
                     }
                 }
@@ -538,7 +769,7 @@ impl Pages {
                 if core::mem::take(&mut self.lib.m.voluming) {
                     self.stroke = None;
                     self.s.down = None;
-                    self.view().set_volume(music_app::volume_at(x));
+                    self.view().set_volume(volume_at(x));
                     return Reply::Redraw;
                 }
                 if core::mem::take(&mut self.lib.m.seeking) {
@@ -561,13 +792,13 @@ impl Pages {
                 // a tap on the slider (a page's: it waited for the pen)
                 if down == Some(Hit::Music(music_app::Target::Volume)) && a != Answer::Moved {
                     self.s.fsel = Some(Hit::Music(music_app::Target::Volume));
-                    self.view().set_volume(music_app::volume_at(x));
+                    self.view().set_volume(volume_at(x));
                     return Reply::Redraw;
                 }
                 if let Some(s) = s
                     && s.across
                 {
-                    if x.abs_diff(s.x) >= SWIPE {
+                    if x.abs_diff(s.x) >= SWIPE && !self.games_deep() {
                         // A swipe left: the carousel, the page on the
                         // right in the glow (R701).
                         return self.ring(if x < s.x { 1 } else { -1 });
@@ -637,22 +868,36 @@ impl Pages {
         }
     }
 
+    /// What System's dials are to show now.
+    fn dials_want(&mut self, cx: &Ctx) {
+        let (on, all) = (self.page() == SYSTEM, PAGES.len() as u8);
+        // (a page beside it on the ring: they are there before it is)
+        let away = (self.page() + all - SYSTEM) % all;
+        let near = away <= 1 || away + 1 == all;
+        let of = |memory| self.space.and_then(|s| s.share(memory)).unwrap_or(0);
+        let shares = [self.sys.charge.map_or(0, |c| c.0), of(true), of(false)];
+        let [b, m, s] = shares.map(|v| near.then_some(u16::from(v)));
+        self.dials
+            .want(cx, [None, b, m, s, None], [false, on, on, on, false]);
+    }
+
     fn draw_page(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
         match self.page() {
             GAMES => self.games(f, cx, top),
             APPLICATIONS => self.applications(f, cx, top),
-            MUSIC | VIDEOS => self.media(f, cx, top),
+            MUSIC => self.media(f, cx, top),
+            VIDEOS => self.films(f, cx, top),
             PICTURES => self.pictures(f, cx, top),
             AGENDA => self.agenda(f, cx, top),
-            _ => self.system_page(f, cx, top),
+            _ => self.system_page(f, cx),
         }
     }
 }
 
 impl Pages {
     /// The page's summary under its name.
-    fn summary(&self, cx: &Ctx, out: &mut Text<48>) {
-        let mut b = [0u8; 48];
+    fn summary(&self, cx: &Ctx, out: &mut Text<64>) {
+        let mut b = [0u8; 64];
         let mut n = 0;
         let mut put = |s: &[u8]| {
             for &c in s {
@@ -664,16 +909,15 @@ impl Pages {
         };
         let mut d = [0u8; 4];
         match self.page() {
-            // R663: a line that only restates the page goes in the plain look.
-            GAMES if kit::plain() => {}
-            GAMES => put(b"Half-Life, in Game Mode"),
+            GAMES => put(self.shelf.line(cx.now.day).get()),
             APPLICATIONS => {
                 put(num(PROGRAMS.len(), &mut d));
                 put(b" programs");
             }
-            MUSIC | VIDEOS | PICTURES => {
-                let k = usize::from(self.page() - MUSIC);
-                let f = &self.lib.files[k];
+            // (Videos', as Music's, is its card)
+            VIDEOS => {}
+            MUSIC | PICTURES => {
+                let f = &self.lib.files[usize::from(self.page() == PICTURES)];
                 match f.got {
                     Got::Yes => {
                         put(num(usize::from(f.n), &mut d));
@@ -691,8 +935,27 @@ impl Pages {
                 put(b" ");
                 put(num(usize::from(dt.day), &mut d));
             }
-            _ if kit::plain() => {}
-            _ => put(b"Status, and all of Settings"),
+            // how it is now: "82%, on Home, 2 devices connected"
+            _ => {
+                let mut first = true;
+                let mut part = |s: &[&[u8]]| {
+                    if !core::mem::take(&mut first) {
+                        put(b", ");
+                    }
+                    s.iter().for_each(|s| put(s));
+                };
+                if let Some((v, _)) = self.sys.charge {
+                    part(&[num(usize::from(v), &mut d), b"%"]);
+                }
+                if let Some((n, l)) = &self.air.net {
+                    part(&[b"on ", &n[..usize::from(*l)]]);
+                }
+                let mut c = [0u8; 16];
+                if self.air.count() > 0 {
+                    let k = devices(self.air.count(), &mut c);
+                    part(&[&c[..k], b" connected"]);
+                }
+            }
         }
         *out = Text::of(&b[..n]);
     }
@@ -702,117 +965,6 @@ impl Pages {
         if let Ok(sy) = u16::try_from(top + i32::from(y)) {
             kit::section_on_wall(f, cx, sy, s, DIM);
         }
-    }
-
-    /// G: the game to continue, then every game.
-    fn games(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
-        Self::section(f, cx, top, 0, b"CONTINUE");
-        let card = Rect::new(MARGIN, 24, WIDE, 168);
-        self.s.panel(f, cx, card);
-        self.icon(f, cx, I_HALF_LIFE, b"Half-Life", card.x + 20, top + 24 + 28);
-        text(
-            f,
-            top,
-            card.x + 88,
-            24 + 44,
-            cx.fonts.title,
-            TEXT,
-            b"Half-Life",
-        );
-        text(
-            f,
-            top,
-            card.x + 88,
-            24 + 72,
-            cx.fonts.ui,
-            DIM,
-            b"From Ports on the card, in Game Mode",
-        );
-        self.s.word_key(
-            f,
-            cx,
-            Rect::new(card.x + 88, 24 + 100, 168, 48),
-            b"Play",
-            Hit::Play,
-        );
-        // READY TO PLAY (R682, the fuller cards): what a game will play
-        // with, read live from the radios: the controller, where the sound
-        // goes, and Game Mode's memory. A row opens Bluetooth.
-        Self::section(f, cx, top, 204, b"READY TO PLAY");
-        let ready = Rect::new(MARGIN, 228, WIDE, 3 * kit::ROW + 8);
-        self.s.panel(f, cx, ready);
-        let air = self.air;
-        let pad = air.connected(radio::Kind::Controller);
-        let sound = air.connected(radio::Kind::Headset);
-        let rows: [ReadyRow; 3] = [
-            (
-                b"Controller",
-                pad.unwrap_or(b"None: the X51v's own keys and the screen"),
-                if pad.is_some() { b"CONNECTED" } else { b"PAIR" },
-                Some(Hit::Ready(0)),
-            ),
-            (
-                b"Sound",
-                sound.unwrap_or(b"The X51v's speaker"),
-                if sound.is_some() {
-                    b"HEADSET"
-                } else {
-                    b"SPEAKER"
-                },
-                Some(Hit::Ready(1)),
-            ),
-            (b"Memory", b"Game Mode: all 64 MB to the game", b"", None),
-        ];
-        for (k, (title, note, value, h)) in rows.into_iter().enumerate() {
-            let r = Rect::new(MARGIN, ready.y + 4 + k as u16 * kit::ROW, WIDE, kit::ROW);
-            if let Some(h) = h {
-                self.s.spot_at(r, h);
-            }
-            if let Some(sr) = self.s.screen(r).filter(|sr| sr.h == r.h) {
-                if h.is_some() && self.s.fsel == h {
-                    kit::key(f, cx, sr, KeyState::On);
-                }
-                kit::row_words(f, cx, sr, 12, title, note, value, DIM);
-            }
-        }
-        let gy = ready.bottom() + 12;
-        Self::section(f, cx, top, gy, b"GAMES");
-        let grid = Rect::new(MARGIN, gy + 24, WIDE, 184);
-        self.s.panel(f, cx, grid);
-        for (k, (name, h)) in [
-            (&b"Half-Life"[..], Hit::Game(0)),
-            (b"Add a game", Hit::AddGame),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let t = Rect::new(grid.x + 12 + k as u16 * 148, grid.y + 12, 136, 136);
-            self.s.spot_at(t, h);
-            if let Some(s) = self.s.screen(t) {
-                kit::key(f, cx, s, self.s.state(h));
-            }
-            let i = if k == 0 { I_HALF_LIFE } else { I_FILES };
-            self.icon(f, cx, i, name, t.x + 44, top + i32::from(t.y) + 24);
-            text(
-                f,
-                top,
-                t.x + (t.w - cx.fonts.ui.width(name)) / 2,
-                t.y + 110,
-                cx.fonts.ui,
-                TEXT,
-                name,
-            );
-        }
-        text(
-            f,
-            top,
-            grid.x + 16,
-            grid.y + 174,
-            cx.fonts.label,
-            DIM,
-            b"A GAME'S PORT ON THE CARD SHOWS UP HERE",
-        );
-        grid.bottom() + 8
     }
 
     /// A: the favourites, then every program, four across.
@@ -880,139 +1032,64 @@ impl Pages {
     }
 
     fn media(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
-        let video = self.page() == VIDEOS;
-        let playing = self.lib.m.playing.filter(|_| !video);
+        let playing = self.lib.m.playing;
         let said = playing.and_then(|p| Some(self.lib.m.song).filter(|s| s.n == Some(p.n)));
-        // The black-glass deck you picked (R708) once its baked pieces are
-        // read; until then (or with an old card) the plain card.
-        let glass = !video && !self.view().deck_failed();
-        // R1014 (2026-12-23 photo: a station playing, the card said the
-        // card's first song, "Ready: tap Play"): a station is on the deck
-        // as Music's Now page shows it
-        let station = self.lib.m.station.filter(|_| glass && playing.is_none());
-        let shift = if let Some(s) = station {
+        // The black-glass deck the user picked (R708), whatever pictures
+        // there are: R1014 (2026-12-23 photo: a station playing, the card
+        // said the card's first song, "Ready: tap Play"): a station is on the
+        // deck as Music's Now page shows it
+        if let Some(s) = self.lib.m.station.filter(|_| playing.is_none()) {
             self.view().station_on_deck(f, cx, top, s);
-            DECK - 128
-        } else if glass {
-            self.view().deck(f, cx, top, playing, said);
-            DECK - 128
         } else {
-            self.view().plain_card(f, cx, top, playing, said, video);
-            0
-        };
-        // PLAYS TO (R682, the fuller cards): where the sound goes, read
-        // live from the radios (a connected headset, its name, else the
-        // speaker); the row opens Bluetooth. On the deck it is the deck's
-        // own corner (R755), so the row is the plain card's only.
-        let mut below = if glass { DECK } else { 0 };
-        if !glass {
-            Self::section(f, cx, top, 140 + shift, b"PLAYS TO");
-            let to = Rect::new(MARGIN, 164 + shift, WIDE, kit::ROW + 8);
-            self.s.panel(f, cx, to);
-            let air = self.air;
-            let headset = air.connected(radio::Kind::Headset);
-            let row = Rect::new(MARGIN, to.y + 4, WIDE, kit::ROW);
-            let h = Hit::Ready(1);
-            self.s.spot_at(row, h);
-            if let Some(sr) = self.s.screen(row).filter(|sr| sr.h == row.h) {
-                if self.s.fsel == Some(h) {
-                    kit::key(f, cx, sr, KeyState::On);
-                }
-                kit::row_words(
-                    f,
-                    cx,
-                    sr,
-                    12,
-                    b"Sound",
-                    headset.unwrap_or(b"The X51v's speaker"),
-                    if headset.is_some() {
-                        b"HEADSET"
-                    } else {
-                        b"SPEAKER"
-                    },
-                    DIM,
-                );
-            }
-            below = to.bottom();
+            self.view().deck(f, cx, top, playing, said);
         }
-        if !video {
-            return self.view().lately_card(f, cx, below + CARD_GAP);
-        }
-        let k = usize::from(self.page() - MUSIC);
-        // Its count and state, not the list (R761: as `deck`'s).
-        let (got, files_n) = (self.lib.files[k].got, self.lib.files[k].n);
-        let mut d = [0u8; 4];
-        let mut head = [0u8; 24];
-        let n = join(
-            &mut head,
-            &[b"ON THE CARD  ", num(usize::from(files_n), &mut d)],
-        );
-        let hy = below + 12;
-        Self::section(f, cx, top, hy, &head[..n]);
-        let y0 = hy + 24;
-        match got {
-            Got::Yes if files_n > 0 => {
-                let rows = u16::from(files_n);
-                let g = Rect::new(MARGIN, y0, WIDE, rows * kit::ROW + 8);
-                self.s.panel(f, cx, g);
-                for i in 0..files_n {
-                    let r = Rect::new(g.x, g.y + 4 + u16::from(i) * kit::ROW, g.w, kit::ROW);
-                    let h = Hit::File(i);
-                    self.s.spot_at(r, h);
-                    if self.s.fsel == Some(h)
-                        && let Some(s) = self.s.screen(r)
-                    {
-                        kit::key(f, cx, s, KeyState::On);
-                    }
-                    if i > 0
-                        && let Some(s) = self.s.screen(Rect::new(g.x + 16, r.y, g.w - 32, 1))
-                    {
-                        f.push(Cmd::Tint {
-                            r: s,
-                            color: kit::alpha(TEXT, 0x28),
-                        });
-                    }
-                    fitted(
-                        f,
-                        top,
-                        g.x + 16,
-                        r.y + 33,
-                        cx.fonts.ui,
-                        TEXT,
-                        self.lib.files[k]
-                            .names
-                            .get(usize::from(i))
-                            .copied()
-                            .unwrap_or(FileName::EMPTY)
-                            .get(),
-                        g.w - 32,
-                    );
-                }
-                g.bottom() + 8
+        // (all of the card opens Music, R1194)
+        self.card = DECK;
+        self.view().lately_card(f, cx, DECK + CARD_GAP)
+    }
+
+    /// PLAYS TO (R682, the fuller cards) under a card ending at `y`: where
+    /// the sound goes, read live from the radios (a connected headset, its
+    /// name, else the speaker); the row opens Bluetooth. Where its glass
+    /// ends.
+    #[inline(never)]
+    #[optimize(size)]
+    fn plays_to(&mut self, f: &mut Frame, cx: &Ctx, top: i32, y: u16) -> u16 {
+        Self::section(f, cx, top, y + 12, b"PLAYS TO");
+        let to = Rect::new(MARGIN, y + 36, WIDE, kit::ROW + 8);
+        self.s.panel(f, cx, to);
+        let air = self.air;
+        let headset = air.connected(radio::Kind::Headset);
+        let row = Rect::new(MARGIN, to.y + 4, WIDE, kit::ROW);
+        let h = Hit::Ready(1);
+        self.s.spot_at(row, h);
+        if let Some(sr) = self.s.screen(row).filter(|sr| sr.h == row.h) {
+            if self.s.fsel == Some(h) {
+                kit::key(f, cx, sr, KeyState::On);
             }
-            got => {
-                let r = Rect::new(MARGIN, y0, WIDE, 76);
-                self.s.panel(f, cx, r);
-                let (a, b): (&[u8], &[u8]) = match got {
-                    Got::Yes => (
-                        b"No videos on the card",
-                        b"Put them in its root or RetroPane folder",
-                    ),
-                    Got::Failed => (b"The card can't be read", b"Is a card in?"),
-                    _ => (b"Reading the card...", b""),
-                };
-                text(f, top, r.x + 16, r.y + 32, cx.fonts.ui, TEXT, a);
-                text(f, top, r.x + 16, r.y + 58, cx.fonts.label, DIM, b);
-                r.bottom() + 8
-            }
+            kit::row_words(
+                f,
+                cx,
+                sr,
+                12,
+                b"Sound",
+                headset.unwrap_or(b"The X51v's speaker"),
+                if headset.is_some() {
+                    b"HEADSET"
+                } else {
+                    b"SPEAKER"
+                },
+                DIM,
+            );
         }
+        to.bottom()
     }
 
     /// P: the card's pictures four across; one chosen becomes the
     /// wallpaper.
     fn pictures(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
         // Its count and state, not the list (R761: as `deck`'s).
-        let (got, files_n) = (self.lib.files[2].got, self.lib.files[2].n);
+        let (got, files_n) = (self.lib.files[1].got, self.lib.files[1].n);
         let can = self.chosen.is_some();
         let key = Rect::new(MARGIN, 0, WIDE, 44);
         self.s.spot_at(key, Hit::MakeWallpaper);
@@ -1120,7 +1197,7 @@ impl Pages {
                         r.y + CELL / 2 + 6,
                         cx.fonts.label,
                         DIM,
-                        self.lib.files[2]
+                        self.lib.files[1]
                             .names
                             .get(usize::from(i))
                             .copied()
@@ -1319,166 +1396,182 @@ impl Pages {
         g.bottom() + 8
     }
 
-    /// S: the status keys and the key into Settings (One Settings, R586).
-    fn system_page(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
-        Self::section(f, cx, top, 0, b"STATUS");
-        let w = (WIDE - 3 * 8) / 4;
-        let mut b = [0u8; 16];
-        let air = self.air;
-        for (k, (name, state)) in STATUS.iter().enumerate() {
-            // Wi-Fi and Bluetooth as they are now (R682), the battery's
-            // charge (R707): its level off the dock, on it CHARGING until
-            // full (Windows Mobile's Power page, as one word).
-            let state: &[u8] = match k {
-                0 => match self.sys.charge {
-                    Some((100.., true)) => b"FULL",
-                    Some((_, true)) => b"CHARGING",
-                    Some((lv, false)) => {
-                        let mut d = [0u8; 4];
-                        let k = join(&mut b, &[num(usize::from(lv), &mut d), b"%"]);
-                        &b[..k]
-                    }
-                    None => b"...",
-                },
-                1 if !air.wifi => b"OFF",
-                1 => match &air.net {
-                    Some((n, l)) => &n[..usize::from(*l)],
-                    None => b"ON",
-                },
-                // the music's volume (R764), its slider below
-                3 => match self.lib.m.volume {
-                    Some(0) => b"MUTED",
-                    Some(v) => {
-                        let mut d = [0u8; 4];
-                        let k = join(&mut b, &[num(usize::from(v), &mut d), b"%"]);
-                        &b[..k]
-                    }
-                    None => b"...",
-                },
-                2 if !air.bt => b"OFF",
-                2 => match air.count() {
-                    0 => b"ON",
-                    1 => b"1 DEVICE",
-                    c => {
-                        b[0] = b'0' + c.min(9);
-                        b[1..9].copy_from_slice(b" DEVICES");
-                        &b[..9]
-                    }
-                },
-                _ => state,
-            };
-            let r = Rect::new(MARGIN + k as u16 * (w + 8), 24, w, 88);
-            let h = Hit::Status(k as u8);
-            self.s.spot_at(r, h);
-            if let Some(s) = self.s.screen(r) {
-                kit::key(f, cx, s, self.s.state(h));
-            }
-            let nw = cx.fonts.ui.width(name).min(w);
-            text(
-                f,
-                top,
-                r.x + (w - nw) / 2,
-                r.y + 38,
-                cx.fonts.ui,
-                TEXT,
-                name,
-            );
-            let dw = cx.fonts.label.width(state).min(w - 8);
-            fitted(
-                f,
-                top,
-                r.x + (w - dw) / 2,
-                r.y + 66,
-                cx.fonts.label,
-                if matches!(state, b"OFF" | b"NOT YET" | b"MUTED" | b"...") {
-                    DIM
-                } else {
-                    kit::painted(cx, FOCUS)
-                },
-                state,
-                w - 8,
-            );
-        }
-        // SCREEN: the picture as it is now, read out (the fuller cards,
-        // 2026-12-08); a row opens Settings, where it changes (One
-        // Settings, the pick A for R586: nothing is set here). SOUND
-        // (R764): the one volume, the speaker's and a headset's, set here
-        // as on Now Playing; the system's place for it, as Windows Mobile's
-        // title-bar speaker was (one drag here, not a tap and a popup).
-        let mut y = 24 + 88 + 16;
-        Self::section(f, cx, top, y, b"SOUND");
-        y = self.view().volume_row(f, cx, top, y + 16);
-        Self::section(f, cx, top, y, b"SCREEN");
-        y += 24;
-        let mut level = [0u8; 4];
-        let lv = self.sys.light_level.min(100);
-        let n = if lv == 100 {
-            level[..3].copy_from_slice(b"100");
-            3
-        } else if lv >= 10 {
-            level[0] = b'0' + lv / 10;
-            level[1] = b'0' + lv % 10;
-            2
-        } else {
-            level[0] = b'0' + lv;
-            1
+    /// S: the pick for R682 (System A, three instruments): the battery,
+    /// the memory and the SD card as dials, Wi-Fi and Bluetooth as they
+    /// are now, the volume, and what the screen is set to. Nothing but the
+    /// volume is set here: a key opens where it changes (One Settings,
+    /// R586).
+    fn system_page(&mut self, f: &mut Frame, cx: &Ctx) -> u16 {
+        let (ui, label) = (cx.fonts.ui, cx.fonts.label);
+        let card = Rect::new(MARGIN, INSTRUMENTS, WIDE, 186);
+        self.s.panel(f, cx, card);
+        let charge = self.sys.charge;
+        let battery: &[u8] = match charge {
+            None => b"Not read",
+            Some((100.., true)) => b"Full",
+            Some((_, true)) => b"Charging",
+            Some((_, false)) => b"On battery",
         };
-        level[n] = b'%';
+        let space = self.space;
+        for (k, name) in [&b""[..], b"MEMORY", b"SD CARD"].into_iter().enumerate() {
+            let n = k as u16;
+            let r = Rect::new(card.x + 2 + n * 148, card.y, 148, card.h);
+            self.s.spot_at(r, Hit::Status([0, 3, 4][k]));
+            let Some(s) = self.s.screen(r).filter(|s| s.h == r.h) else {
+                continue;
+            };
+            let (share, foot) = if k == 0 {
+                (charge.map(|c| c.0), Text::<20>::of(battery))
+            } else {
+                let memory = k == 1;
+                (
+                    space.and_then(|s| s.share(memory)),
+                    Space::foot(space.as_ref(), memory),
+                )
+            };
+            // (the figure in one place whether the dial is up yet or not:
+            // it comes up behind it, and nothing jumps)
+            self.dials.draw(f, cx, k + 1, s, 10);
+            let mid = s.y + 10 + GAUGE / 2;
+            let mut b = [0u8; 4];
+            let mut d = [0u8; 4];
+            let figure: &[u8] = match share {
+                Some(v) => {
+                    let n = join(&mut b, &[num(usize::from(v.min(100)), &mut d), b"%"]);
+                    &b[..n]
+                }
+                None => b"-",
+            };
+            kit::centred(f, s, mid + 11, cx.fonts.title, TEXT, figure);
+            kit::centred(f, s, mid + 46, label, TEXT, name);
+            kit::centred(f, s, s.y + 172, ui, TEXT, foot.get());
+        }
+        let air = self.air;
+        let mut b = [0u8; 32];
+        let wifi: &[u8] = match &air.net {
+            _ if !air.wifi => b"OFF",
+            Some((n, l)) => upper(&n[..usize::from(*l)], &mut b),
+            None => b"ON",
+        };
+        let (mut c, mut e) = ([0u8; 16], [0u8; 16]);
+        let bt: &[u8] = match air.count() {
+            _ if !air.bt => b"OFF",
+            0 => b"ON",
+            n => {
+                let k = devices(n, &mut c);
+                upper(&c[..k], &mut e)
+            }
+        };
+        self.s_key(
+            f,
+            cx,
+            Rect::new(MARGIN, RADIOS, 220, 66),
+            Hit::Status(1),
+            b"Wi-Fi",
+            wifi,
+            wifi != b"OFF",
+        );
+        self.s_key(
+            f,
+            cx,
+            Rect::new(MARGIN + 228, RADIOS, 220, 66),
+            Hit::Status(2),
+            b"Bluetooth",
+            bt,
+            bt != b"OFF",
+        );
+        self.volume(f, cx);
+        let mut d = [0u8; 4];
+        let level = num(usize::from(self.sys.light_level.min(100)), &mut d);
+        let mut l = [0u8; 5];
+        let n = join(&mut l, &[level, b"%"]);
         let mut contrast = *b"1.75";
         let st = 100 + 25 * u16::from(self.sys.contrast.min(rp_app::system::CONTRAST_MAX));
         contrast[0] = b'0' + (st / 100) as u8;
         contrast[2] = b'0' + (st / 10 % 10) as u8;
         contrast[3] = b'0' + (st % 10) as u8;
         let look: &[u8] = match self.sys.light {
-            rp_app::system::Light::Auto => b"Auto",
-            rp_app::system::Light::Light => b"Light",
-            rp_app::system::Light::Dark => b"Dark",
+            rp_app::system::Light::Auto => b"AUTO",
+            rp_app::system::Light::Light => b"LIGHT",
+            rp_app::system::Light::Dark => b"DARK",
         };
         let cv: &[u8] = if self.sys.original {
-            b"Original"
+            b"ORIGINAL"
         } else {
             &contrast
         };
-        let rows: [(&[u8], &[u8]); 3] = [
-            (b"Brightness", &level[..=n]),
-            (b"Contrast", cv),
-            (b"Look", look),
-        ];
-        let card = Rect::new(MARGIN, y, WIDE, 3 * kit::ROW + 8);
-        self.s.panel(f, cx, card);
-        for (k, (title, value)) in rows.iter().enumerate() {
-            let r = Rect::new(MARGIN, y + 4 + k as u16 * kit::ROW, WIDE, kit::ROW);
-            let h = Hit::Screen(k as u8);
-            self.s.spot_at(r, h);
-            if let Some(sr) = self.s.screen(r).filter(|sr| sr.h == r.h) {
-                if self.s.fsel == Some(h) {
-                    kit::key(f, cx, sr, KeyState::On);
-                }
-                kit::row_words(f, cx, sr, 12, title, b"", value, DIM);
-            }
+        let screen: [(&[u8], &[u8]); 3] =
+            [(b"Brightness", &l[..n]), (b"Contrast", cv), (b"Look", look)];
+        for (k, (name, value)) in (0u8..).zip(screen) {
+            let r = Rect::new(MARGIN + u16::from(k) * 152, SCREEN, 144, 64);
+            self.s_key(f, cx, r, Hit::Screen(k), name, value, false);
         }
-        y += card.h + 16;
-        // DEVICE: what this is, plainly (facts, no targets).
-        Self::section(f, cx, top, y, b"DEVICE");
-        y += 24;
-        let card = Rect::new(MARGIN, y, WIDE, 3 * kit::ROW + 8);
-        self.s.panel(f, cx, card);
-        for (k, (title, value)) in DEVICE.iter().enumerate() {
-            let r = Rect::new(MARGIN, y + 4 + k as u16 * kit::ROW, WIDE, kit::ROW);
-            if let Some(sr) = self.s.screen(r).filter(|sr| sr.h == r.h) {
-                kit::row_words(f, cx, sr, 12, title, b"", value, DIM);
-            }
-        }
-        y += card.h + 16;
-        Self::section(f, cx, top, y, b"SETTINGS");
-        self.s.word_key(
+        SCREEN + 64
+    }
+
+    /// One of System's glass keys: its name, and under it how it is now, in
+    /// the color of what is on (`lit`) or plain.
+    #[allow(clippy::too_many_arguments)]
+    fn s_key(
+        &mut self,
+        f: &mut Frame,
+        cx: &Ctx,
+        r: Rect,
+        h: Hit,
+        name: &[u8],
+        state: &[u8],
+        lit: bool,
+    ) {
+        self.s.spot_at(r, h);
+        let Some(s) = self.s.screen(r).filter(|s| s.h == r.h) else {
+            return;
+        };
+        kit::key(f, cx, s, self.s.state(h));
+        kit::centred(f, s, s.y + 30, cx.fonts.ui, TEXT, name);
+        let c = match lit {
+            false => DIM,
+            // (the light look's own blue for a small word, dark enough to
+            // read on its glass over any picture: a bright one didn't)
+            true if cx.look.light => kit::FOCUS,
+            true => kit::keep(0xFF78_C7EF),
+        };
+        let w = cx.fonts.label.width(state).min(s.w - 16);
+        kit::fitted(
             f,
-            cx,
-            Rect::new(MARGIN, y + 24, WIDE, 48),
-            b"All settings",
-            Hit::Settings,
+            s.x + (s.w - w) / 2,
+            s.y + 51,
+            cx.fonts.label,
+            c,
+            state,
+            s.w - 16,
         );
-        y + 24 + 56
+    }
+
+    /// The one volume (R764, the speaker's and a headset's), its glass one
+    /// target: a tap sets it where the pen is, a drag across follows it.
+    fn volume(&mut self, f: &mut Frame, cx: &Ctx) {
+        let r = Rect::new(MARGIN, VOLUME, WIDE, 58);
+        self.s.panel(f, cx, r);
+        self.s.spot_at(r, Hit::Music(music_app::Target::Volume));
+        let Some(s) = self.s.screen(r).filter(|s| s.h == r.h) else {
+            return;
+        };
+        kit::text(f, s.x + 16, s.y + 28, cx.fonts.ui, TEXT, b"Volume");
+        let mut b = [0u8; 4];
+        let mut d = [0u8; 4];
+        let said: &[u8] = match self.lib.m.volume {
+            None => b"Reading",
+            Some(0) => b"Muted",
+            Some(v) => {
+                let n = join(&mut b, &[num(usize::from(v.min(100)), &mut d), b"%"]);
+                &b[..n]
+            }
+        };
+        kit::right(f, GROOVE.x + GROOVE.w, s.y + 28, cx.fonts.ui, DIM, said);
+        if let Some(v) = self.lib.m.volume {
+            let t = Rect::new(GROOVE.x, s.y + 42, GROOVE.w, GROOVE.h);
+            kit::slider(f, cx, t, v);
+        }
     }
 
     /// The page dots: Today first, this page lit.
@@ -1487,10 +1580,10 @@ impl Pages {
         let n = PAGES.len() as u16 + 1;
         let each = 40;
         let x0 = (W - n * each) / 2;
-        for k in 0..n {
+        for (k, card) in (0..n).zip(self.sys.ring.cards()) {
             let r = Rect::new(x0 + k * each, DOTS.y, each, DOTS.h);
-            self.s.dots.add(r, Hit::Dot(k as u8));
-            let on = k == u16::from(self.page()) + 1;
+            self.s.dots.add(r, Hit::Dot(card));
+            let on = card == self.page() + 1;
             let side = if on { 12 } else { 8 };
             let d = Rect::new(r.x + (each - side) / 2, r.y + (r.h - side) / 2, side, side);
             f.push(Cmd::Tint {
@@ -1544,10 +1637,14 @@ impl Program for Pages {
     /// carousel's opening, the busiest of all); a plain opening carries on
     /// where it was.
     fn reopen(&mut self, intent: u8) -> bool {
+        // (a film may have been watched meanwhile, a game played)
+        self.reel.come();
+        self.shelf.come();
+        self.empty = Self::empty_of(intent);
         match intent {
             0 => {}
             i if i >= rp_app::INTENT_PAGE => {
-                if usize::from(i - rp_app::INTENT_PAGE) >= PAGES.len() {
+                if usize::from(i - rp_app::INTENT_PAGE) >= PAGES.len() && self.empty.is_none() {
                     return false;
                 }
                 self.go(Self::first_page(i));
@@ -1569,11 +1666,19 @@ impl Program for Pages {
     }
 
     fn softkeys(&self) -> (&'static str, &'static str) {
-        let p = usize::from(self.page());
-        (
-            if p == 0 { "Today" } else { PAGES[p - 1] },
-            PAGES.get(p + 1).copied().unwrap_or("Today"),
-        )
+        if self.page() == GAMES && self.shelf.says() {
+            return ("Back", "OK");
+        }
+        if self.games_deep() {
+            let menu =
+                matches!(self.s.fsel, Some(Hit::Game(_))) && self.shelf.scene == games::Scene::All;
+            return ("Back", if menu { "Menu" } else { "Find" });
+        }
+        let name = |card: u8| match card {
+            0 => "Today",
+            c => PAGES[usize::from(c) - 1],
+        };
+        (name(self.beside(-1)), name(self.beside(1)))
     }
 
     fn accent(&self) -> Option<Argb> {
@@ -1585,41 +1690,104 @@ impl Program for Pages {
     /// R2/R3 drew them over the wallpaper). The Music app is its own
     /// program ([`MusicApp`]).
     fn over_wallpaper(&self) -> bool {
-        true
+        // (an app has its own window)
+        self.empty.is_none()
     }
 
     fn draw(&mut self, f: &mut Frame, cx: &Ctx) {
         self.ms = cx.ms;
+        if let Some(n) = self.empty {
+            self.empty_window(f, cx, n);
+            return;
+        }
         let mut v = self.view();
         v.keep_resume(cx);
         v.keep_lately(cx);
+        self.space_due(cx);
+        self.dials_want(cx);
         self.ring_page(f, cx);
+        self.games_kept(cx);
+        self.games_menu_draw(f, cx);
+        self.games_motion(f, cx.ms);
+    }
+
+    fn keyboard(&self) -> Option<rp_app::Field> {
+        self.games_field()
+    }
+
+    fn film_at(&self) -> Option<u16> {
+        self.film_lies(self.ms)
     }
 
     fn quick(&self) -> bool {
-        self.lib.quick()
+        self.s.list.moving()
+            || self.lib.quick()
+            || self.page() == VIDEOS && self.reel.moves()
+            || self.dials.due()
+            || self.shelf.quick()
     }
 
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
+        let _by = did::by(&e);
         self.view().keep_stations(cx);
         self.ms = cx.ms;
+        self.reel.stands(self.s.list.offset(), cx.ms);
+        if let Some(r) = self.games_says(e) {
+            return r;
+        }
+        if let Some(r) = self.games_menu(e, cx) {
+            return r;
+        }
         match e {
             Event::Key(k) => self.key(k),
+            Event::Char(_) | Event::Delete | Event::Done => self.games_typed(e),
+            // a picture growing into its place goes on by the clock; a
+            // touch meanwhile is for where it lands
+            Event::Tick if self.shelf.moves() => {
+                self.shelf.tick(cx.ms);
+                Reply::Animate
+            }
             Event::PenDown { .. } | Event::PenMove { .. } | Event::PenUp { .. } | Event::Tick => {
                 if matches!(e, Event::Tick) {
                     // a song may have ended since: asked again, once a
                     // second
                     self.lib.ticked(cx.ms);
                     self.lib.heal(cx);
+                    self.reel.heal(cx);
+                    self.shelf.heal(cx);
                 }
+                let (glows, busy) = if matches!(e, Event::Tick) && self.page() == VIDEOS {
+                    self.reel.tick(cx.ms, cx.moves(rp_app::system::Cause::Hand))
+                } else {
+                    (false, false)
+                };
                 let r = self.pen(e, cx);
+                // (a dial's piece only with nothing held or moving: a
+                // swipe loses no frame to one)
+                let dial =
+                    if matches!(e, Event::Tick) && self.stroke.is_none() && !self.s.list.moving() {
+                        self.space_due(cx);
+                        // (a step may come before the redraw)
+                        self.dials_want(cx);
+                        let still = !self.sys.motion.moves(rp_app::system::Cause::Hand);
+                        self.dials.step(cx, still)
+                    } else {
+                        dials::Step::Rest
+                    };
                 // (what plays on the card's deck keeps it asking, as the
                 // Music app: R1059)
                 let sounding =
                     self.page() == MUSIC && self.lib.m.deck_playing().is_some_and(|p| !p.held);
-                let waits = self.lib.waits() || sounding;
+                let waits = self.lib.waits()
+                    || sounding
+                    || busy
+                    || self.spacing
+                    || self.dials.due()
+                    || self.shelf.waits()
+                    || self.shelf.quick();
                 // R883: waiting with nothing moving draws nothing (as Music)
-                let moves = self.lib.deck_moves(cx.ms, cx.levels);
+                let moves =
+                    self.lib.deck_moves(cx.ms, cx.levels) || glows || dial == dials::Step::Changed;
                 Reply::moving(matches!(e, Event::Tick), r, moves, waits)
             }
             _ => Reply::Nothing,
@@ -1635,13 +1803,19 @@ impl Program for Pages {
         // the kit read it).
         let page = self.page();
         if core::mem::replace(&mut self.said, page) == page {
-            return 0;
+            // (System's gauges with no room to stand in)
+            let Some(n) = self.dials.refusals() else {
+                return 0;
+            };
+            let mut d = [0u8; 4];
+            let n = num(usize::from(n.min(999)), &mut d);
+            return join(out, &[b"no picture slot for a gauge, ", n, b" times"]);
         }
         join(out, &[b"on ", PAGES[usize::from(self.page())].as_bytes()])
     }
 
     fn radio(&mut self, n: radio::Note, _cx: &Ctx) -> Reply {
-        if self.air.note(n) && matches!(self.page(), GAMES | SYSTEM) {
+        if self.air.note(n) && rp_app::RADIO_PAGES & 1 << self.page() != 0 {
             Reply::Redraw
         } else {
             Reply::Nothing
@@ -1649,11 +1823,52 @@ impl Program for Pages {
     }
 
     fn system(&mut self, s: &System) -> Reply {
-        self.sys = *s;
-        Reply::Redraw
+        // (a card that left or came back is told so)
+        self.shelf.cards_moved();
+        let was = core::mem::replace(&mut self.sys, *s).charge;
+        // (System's dial repaints its arc in the steps that follow: with a
+        // redraw alone nothing asked for them, and at a new charge the arc
+        // was missing or stood where it had been until a touch)
+        if self.page() == SYSTEM && was != s.charge {
+            Reply::Animate
+        } else {
+            Reply::Redraw
+        }
     }
 
+    #[optimize(size)]
     fn card_ask(&mut self) -> Option<NetAsk> {
+        if self.reel.waits() {
+            return None;
+        }
+        if self.page() == VIDEOS
+            && self.lib.asking.is_none()
+            && let Some(a) = self.reel.ask(self.ms)
+        {
+            return Some(a);
+        }
+        if self.spacing || self.shelf.waits() {
+            return None;
+        }
+        if self.page() == GAMES
+            && self.lib.asking.is_none()
+            && let Some(a) = {
+                let down = self.s.list.offset();
+                self.shelf.ask_cards(down).or_else(|| self.shelf.ask())
+            }
+        {
+            return Some(a);
+        }
+        if self.page() == SYSTEM
+            && self.lib.asking.is_none()
+            && let Some(n) = self.space_ask.take()
+        {
+            self.spacing = true;
+            return Some(NetAsk {
+                what: b"CARDSPACE",
+                arg: Text::of(&[b'0' + n]),
+            });
+        }
         self.lib.card_ask()
     }
 
@@ -1665,11 +1880,49 @@ impl Program for Pages {
         self.lib.player_ask()
     }
 
+    #[optimize(size)]
     fn net_answer(&mut self, ok: bool, body: &[u8], cx: &Ctx) -> Reply {
-        self.lib.net_answer(ok, body, cx)
+        // (the player's answer comes before the one it overtook)
+        if self.reel.waits() && !self.lib.worded {
+            let news = self.reel.answer(ok, body, cx);
+            if let Some(row) = self.reel.failed.take() {
+                return Reply::Open(Place::Film(row));
+            }
+            return if news { Reply::Animate } else { Reply::Nothing };
+        }
+        if self.shelf.waits() && !self.lib.worded {
+            return if self.shelf.answer(ok, body, cx) {
+                Reply::Redraw
+            } else {
+                Reply::Nothing
+            };
+        }
+        if self.spacing && !self.lib.worded {
+            self.spacing = false;
+            let was = self.space;
+            self.space = Space::of(if ok { body } else { &[] }).or(was);
+            // (the card is counted a piece a question: on until it is whole)
+            if ok && self.space.is_some_and(|s| s.card.0 > 0 && !s.whole) {
+                self.space_ask = Some(1);
+            }
+            return if self.space == was {
+                Reply::Nothing
+            } else {
+                // (and its dials' steps, as a new charge's)
+                Reply::Animate
+            };
+        }
+        match self.lib.net_answer(ok, body, cx) {
+            // (its ticks write an album's small cover, played or not)
+            Reply::Redraw if self.lib.writes() => Reply::Animate,
+            r => r,
+        }
     }
 
     fn net_ask(&mut self) -> Option<NetAsk> {
+        if self.reel.waits() {
+            return None;
+        }
         self.lib.net_ask()
     }
 

@@ -221,7 +221,11 @@ fn shots() -> Vec<Shot> {
 /// screen and writes `target/ui-preview/` (PNGs and `index.html`).
 pub fn run(root: &Path) -> Result<(), String> {
     let release = crate::arm_release(root);
-    let wall = crate::emu::today_wallpaper(&release)?;
+    // `RP_PREVIEW_WALL=<file>.yuv`: over that wallpaper, not the build's.
+    let wall = match std::env::var("RP_PREVIEW_WALL") {
+        Ok(file) => std::fs::read(&file).map_err(|e| format!("{file}: {e}"))?,
+        Err(_) => crate::emu::today_wallpaper(&release)?,
+    };
     let map = crate::emu::today_map(&release);
     // `RP_PREVIEW_ONLY=<text>`: only the app mock-ups whose name holds it
     // (seconds, not minutes: a design pass looks at a few screens at a time).
@@ -270,11 +274,13 @@ pub fn run(root: &Path) -> Result<(), String> {
                 eprintln!("    through a panel in {}: {c}", m.name);
             }
         }
-        if "film-app-full".contains(&only) {
-            let rgb = crate::music_mockups::film::full_app();
-            std::fs::write(out.join("film-app-full.png"), png_rgb(640, 480, &rgb))
-                .map_err(|e| format!("film-app-full: {e}"))?;
-            n += 1;
+        for (name, volume) in [("film-app-full", false), ("film-app-full-volume", true)] {
+            if name.contains(&only) {
+                let rgb = crate::music_mockups::film::full_app(volume);
+                std::fs::write(out.join(format!("{name}.png")), png_rgb(640, 480, &rgb))
+                    .map_err(|e| format!("{name}: {e}"))?;
+                n += 1;
+            }
         }
         // R1111: the player's whole screen is turned, 640 x 480, which the
         // shell's upright screens can't hold.

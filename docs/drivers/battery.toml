@@ -1,0 +1,166 @@
+# Battery gauge: Dell's figures and ours. Format: docs/drivers/README.md
+title = "Battery gauge"
+dell = ["battdrvr.dll"]
+code = [
+    "drivers/battmeter/",
+]
+
+[[measure]]
+id = "idle-current"
+what = "The whole device idle, screen on, radios off"
+unit = "mA"
+better = "lower"
+noise = 5
+test = "rp-wmstates and rp-power: 30 s a state on battery, the last 15 readings (the battery session's run, R659)"
+not_same_test = "ours is the bare test program resting at 624 MHz, theirs all of Windows Mobile. The light is now the same: 196 mA at 137 of 216 counts against our 306 (153 mA was at 103)"
+note = "ours as logged, on a scale 2.13 times too low: really 592 mA. Newer, by the right scale: 306 mA (rp-power, 2026-12-25), the light at 137 of 216 where Windows Mobile's 153 was at 103. Not a way out: ours with its light off, 165 mA, is already over 153, and still-dark is behind. Missing: the whole OS, still, at its 80% and 70% (276 and 212 of 432 counts)"
+
+[[measure.dell]]
+value = 158
+date = "2026-12-09"
+run = "docs/reports/runs/2026-12-09-wm-states.md"
+log = "local/runs/os-0014/wm/rp-wm-states.txt"
+quote = "STATE idle-again: mean 158 mA, low 158, high 158 (last 15 readings)"
+
+[[measure.dell]]
+value = 153
+date = "2026-12-26"
+run = "docs/reports/runs/2026-12-26-wmrest-2.md"
+log = "local/rp-wm-states-20261226.txt"
+quote = "STATE idle: mean 153 mA, low 153, high 153 (last 15 readings)"
+
+[[measure.dell]]
+value = 196
+date = "2026-12-26"
+run = "docs/reports/runs/2026-12-26-wmwake.md"
+log = "local/rp-wm-wake-20261226.txt"
+quote = "BENCH full_light 196 mA still, low 196, high 198, the light at 137 of 216 counts"
+
+[[measure.ours]]
+value = 278
+date = "2026-12-09"
+run = "docs/reports/runs/2026-12-09-power-1.md"
+log = "local/runs/os-0014/power-1.txt"
+quote = "idle, asleep, backlight 80%: (278, 278, 280, 36)"
+
+[[measure]]
+id = "still-dark"
+what = "The whole device still, the light's driver and both radios off"
+unit = "mA"
+better = "lower"
+noise = 5
+test = "on battery, nothing running, the meter read for 15 to 30 s: rp-wmstates' backlight-off; rp-power's state with Wi-Fi, Bluetooth and the light's driver off"
+note = "ours is the bare test program, the whole OS can only draw more and has not been read in this state. Windows Mobile rests at 104 MHz and a lower voltage, ours at 624; the least rp-power has reached is 119 mA, at 208 MHz and Dell's voltage for it"
+
+[[measure.dell]]
+value = 47
+date = "2026-12-26"
+run = "docs/reports/runs/2026-12-26-wmrest-2.md"
+log = "local/rp-wm-states-20261226.txt"
+quote = "STATE backlight-off: mean 47 mA, low 47, high 47 (last 15 readings)"
+
+[[measure.ours]]
+value = 165
+date = "2026-12-25"
+run = "docs/reports/runs/2026-12-26-wmrest-2.md"
+log = "local/rp-power-volts-20261225.txt"
+quote = "state 6: Bluetooth off (4081 mV) 165 mA (164 to 166)"
+
+[[measure]]
+id = "gauge-error"
+what = "How far the percentage is from the charge really left"
+unit = "points"
+better = "lower"
+noise = 5
+test = "one full drain each, the percentage against the current added up"
+
+[[job]]
+id = "2.1"
+what = "Read voltage, current, temperature, battery type"
+read = "read"
+source = "docs/hw/battery.md"
+state = "proven"
+code = ["drivers/battmeter"]
+note = "`drivers/battmeter`"
+
+[[job]]
+id = "2.2"
+what = "The percentage"
+read = "read"
+source = "docs/hw/battery.md"
+state = "emulator"
+code = ["shell/today/src/osbatt.rs"]
+note = "`shell/today/src/osbatt.rs`: our own model; the drain run to fit it is R659"
+
+[[job]]
+id = "2.3"
+what = "Charge rate by temperature and time"
+read = "read"
+source = "docs/hw/battery.md"
+state = "emulator"
+code = ["shell/today/src/osbatt.rs"]
+note = "`shell/today/src/osbatt.rs`: the hot cut-back at 45 °C. No time limit to match: Dell's 2.5 h timer is the backup cell's (2.5)"
+
+[[job]]
+id = "2.4"
+what = "Keep charging safely while asleep"
+read = "read"
+source = "`nk.exe` `0x8c257dc0`; docs/hw/battery.md"
+state = "missing"
+code = []
+note = "with 1.5"
+reminder = "R740"
+
+[[job]]
+id = "2.5"
+what = "The backup cell's charger"
+read = "read"
+source = "docs/hw/battery.md"
+state = "part"
+code = []
+note = "left charging as Windows Mobile leaves it (CPLD `0x1A` bit 1); never cleared by us: doing so once hung the X51v, so the timer waits for a run (R741)"
+
+[[job]]
+id = "2.6"
+what = "Low, very low and critical notices"
+read = "read"
+source = "docs/hw/battery.md"
+state = "emulator"
+code = ["shell/core/src/lib.rs"]
+note = "`shell/core/src/lib.rs`: low, very low, then the empty face; host tests only"
+
+[[job]]
+id = "2.7"
+what = "Empty: ten seconds' warning, then sleep before the charge is gone"
+read = "read"
+source = "`OemNotify.dll`"
+state = "part"
+code = ["shell/core/src/standby.rs"]
+note = "`shell/core/src/standby.rs`: the light goes off; no sleep"
+
+[[job]]
+id = "2.8"
+what = "Too hot: warn, stop charging, rest the device"
+read = "read"
+source = "docs/hw/battery.md"
+state = "emulator"
+code = ["shell/today/src/osbatt.rs"]
+note = "`shell/today/src/osbatt.rs`"
+
+[[job]]
+id = "2.9"
+what = "The battery latch opened: sleep at once, tell the user after"
+read = "read"
+source = "docs/hw/keypad.md (CPLD `0x04` bit 8)"
+state = "part"
+code = ["drivers/switches", "shell/today/src/image/switches.rs"]
+note = "`drivers/switches`, `shell/today/src/image/switches.rs`: the card's log written at once and the user told; the sleep itself is 1.5"
+
+[[job]]
+id = "2.10"
+what = "Wi-Fi off at low battery"
+read = "read"
+source = "`OemNotify.dll`"
+state = "emulator"
+code = ["shell/today/src/oswifi.rs"]
+note = "`shell/today/src/oswifi.rs`: off, and back on by itself"

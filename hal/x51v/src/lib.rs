@@ -16,12 +16,19 @@ pub mod cardlog;
 pub mod cardsink;
 pub mod cardwrite;
 pub mod carve;
+pub mod cfsocket;
 #[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
 pub mod devices;
 #[cfg(all(target_arch = "arm", target_os = "none", feature = "user"))]
 #[path = "udevices.rs"]
 pub mod devices;
+pub mod flashguard;
 pub mod kept;
+#[cfg(any(
+    test,
+    all(target_arch = "arm", target_os = "none", not(feature = "user"))
+))]
+pub mod lowvolt;
 pub mod vcore;
 
 /// The device's model, as it names itself to a PC (MTP's model, ADR-0037
@@ -73,6 +80,13 @@ const AXDROID: &str = "AxDroid board file (aximx50.c), facts only";
 
 /// The X51v physical memory map, as currently understood.
 pub const MEMORY_MAP: &[Region] = &[
+    Region {
+        name: "cs0_flash",
+        base: 0x0000_0000,
+        size: 0x0400_0000,
+        confidence: Confidence::Likely,
+        source: "docs/hw/flash.md: Dell's TrueFFS.dll and bootloader",
+    },
     Region {
         name: "cs3_2700g",
         base: 0x0C00_0000,
@@ -204,6 +218,12 @@ mod tests {
             let name = &rest[..rest.find('"').unwrap()];
             seen += 1;
             let r = region(name).unwrap();
+            if name == "cs0_flash" {
+                // Dell's bootloader lives there: the running OS and its
+                // apps have no way to it at all, only a test image has.
+                assert!(translate(KERNEL_WINDOWS, r.base + 0x1000).is_none());
+                continue;
+            }
             assert!(
                 translate(KERNEL_WINDOWS, r.base).is_some(),
                 "{name} at {:#x} is handed out but not in the kernel map",

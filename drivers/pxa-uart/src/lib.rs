@@ -15,6 +15,8 @@ use rp_hal_api::{Field, RegisterBus};
 
 pub mod dmarx;
 pub mod dmatx;
+pub mod dock;
+pub mod sir;
 
 /// Register offsets (4-byte stride).
 pub mod reg {

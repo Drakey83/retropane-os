@@ -4,6 +4,36 @@
 side (looks, zooms, labels) is already decided (design/radar-maps.md,
 M1-M6, adopted 2026-11-04); this is the rain layered over it.
 
+## The pick, 2026-12-25: B
+
+Asked with the Radar page's picture: B, the weather service.
+
+## Brought up to date, 2026-12-25: still B, and more pressing
+
+Read again on the providers' own pages:
+
+- **RainViewer (what we use now) has shrunk.** Free use is personal or
+  educational only; it stops at zoom 7 (so zooms 8 to 10 are that picture
+  enlarged); one color scheme; 100 requests a minute from one address; its
+  credit with a link is required. Its transition page says the forecast
+  frames ended 2026-01-01 (another of its pages still lists them). **An OS
+  given to other people is hard to call personal use**: that alone is a
+  reason to move.
+- **NOAA MRMS** is on Amazon's open data (`noaa-mrms-pds`): a new picture
+  every 2 minutes, no account, free for any use. NOAA asks for credit, no
+  hint that it endorses us, and that changed data isn't called NOAA's
+  original (so the corner says).
+
+**Recommended: B now, C after it.** For the screen: a new picture every 2
+minutes, not 10. **Not promised: a sharper picture.** This sheet said so
+on 2026-11-30, and the arithmetic says otherwise: a zoom 7 tile's pixel is
+0.83 km at Seattle and 0.97 km at 37.7 degrees north, and MRMS's grid is 1
+km, so both are about as fine and both are enlarged at zooms 8 to 10.
+Which looks better there is for a side-by-side on the same storm to show,
+once a download is agreed. One honest limit: outside countries with an
+open source, the rain stays RainViewer's, under its personal-use terms,
+until each country's own is added.
+
 ## How the radar reaches the X51v today
 
 The dock relay on the PC (`tools/maps/RpRain.cs`) fetches RainViewer's
@@ -38,7 +68,7 @@ so it is not repeated in the table.
   provider that has already cut its free API once (2026-01-01).
 - **B. The best open national source where there is one, RainViewer
   everywhere else** (recommended to discuss). In the US the PC reads
-  **MRMS** itself (public domain, sharp at 8-9, every 2 minutes, nothing
+  **MRMS** itself (public domain, 1 km a point, every 2 minutes, nothing
   to ask permission for, no tile service to depend on); Canada GeoMet,
   Germany DWD, and more countries added as their terms are checked;
   RainViewer fills the rest of the world (the international rule). The
@@ -57,13 +87,32 @@ so it is not repeated in the table.
   (RainViewer, Tomorrow.io, others) and show its picture as it comes.
 - **Ours (B):** the PC turns the best public data for each country into
   our own frames, at the X51v's own pixels and in our own colours, so the
-  US gets the sharpest radar there is (the National Weather Service's
-  own merged product) for nothing and with no terms to break, and no
+  US gets the National Weather Service's own merged product (no sharper
+  than RainViewer's at zoom 7, five times as fresh) for nothing and with no terms to break, and no
   single company's API change can take the radar away. The device's
   work doesn't grow.
 - **Cost of B:** a GRIB2 reader in the PC relay (C#, the PC's side: not
   on the device) and one reader per further country; the attribution
   line per source; checking each country's terms.
+
+## Built, 2026-12-25 (in the PC's relay; not on the X51v yet)
+
+`tools/maps/RpMrms.cs`: the national file read as a stream, only the
+points under the view kept, drawn once in the page's own scale colors.
+Checked on one real file (2026-12-25 00:00 UTC, 1,708,663 bytes,
+approval):
+
+- All 207,504 points under a view the same as a separate Python reading
+  (difference 0.0); the rain 0 to 150.5 mm/h over the country, -3 = no radar.
+- 93 to 108 ms to read a view on the PC, 147 ms with the drawing.
+- The frame sent to the X51v: 248 KB with 64 color steps under the
+  nor'easter off New Jersey, **111 KB with the 12 kept**; Seattle 27 KB, a
+  dry St. Louis 2 KB.
+- One file took 4.0 s to fetch here, so the first loop (13 files, about
+  22 MB) fills in over tens of seconds, the newest first: to be measured.
+
+The X51v now sends its view with FRAMES; the relay answers MRMS when nine
+tenths of the view is under its radars, else RainViewer as before.
 
 ## What the decision is
 

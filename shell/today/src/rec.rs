@@ -35,6 +35,12 @@ pub const TAP: usize = 32 * 1024;
 /// The card's sector.
 const SECTOR: usize = 512;
 
+/// What goes to the link at once (one frame of its seal).
+const PIECE: usize = 512;
+/// A stream's ring this full (R827): the screen's frames wait for the link,
+/// the room left is for what can't be made again (its events, the layers).
+pub const FULL_ENOUGH: usize = RING / 4 * 3;
+
 /// The words of the RAM pool the recorder takes: its working room
 /// (`rp_capture::Room`, ~33 KB) and the ring.
 pub const WORDS: usize = (rp_capture::ROOM_BUF + rp_capture::ROOM_OUT + RING + TAP) / 4
@@ -145,6 +151,82 @@ pub fn demo_name(name: &[u8; 64]) -> Option<([u8; 24], usize)> {
     out[13..19].copy_from_slice(&digits[8..]);
     Some((out, 19))
 }
+
+/// An old program's tape (R1351) beside the recording it was made in: its
+/// path from [`demo_name`]'s word.
+#[must_use]
+#[optimize(size)]
+pub fn tape_path(word: &[u8]) -> Option<([u8; 40], usize)> {
+    let mut out = [0; 40];
+    let mut n = 0;
+    for part in [FOLDER.as_bytes(), b"/", word, b".rpop"] {
+        out.get_mut(n..n + part.len())?.copy_from_slice(part);
+        n += part.len();
+    }
+    Some((out, n))
+}
+
+/// The tape a game's hand-over ([`GAME_DEMO_FILE`]) asks for, claimed on the
+/// card: its first block and how many. The hand-over is taken away: a port
+/// started next would record by it.
+#[inline(never)]
+#[optimize(size)]
+pub fn tape_claimed<D: BlockDevice>(
+    card: &mut D,
+    start: u32,
+    scratch: &mut [u8],
+) -> Option<(u32, u32)> {
+    let (mut said, mut n) = ([0u8; 40], 0);
+    let mut vol = AnyVolume::mount(&mut *card, start).ok()?;
+    vol.read_range(GAME_DEMO_FILE, 0, 40, scratch, &mut |b| {
+        if let Some(to) = said.get_mut(n..n + b.len()) {
+            to.copy_from_slice(b);
+            n += b.len();
+        }
+    })
+    .ok()?;
+    vol.remove(GAME_DEMO_FILE).ok()?;
+    let word = said[..n].strip_prefix(b"-rpdemo ")?.trim_ascii();
+    let (path, len) = tape_path(word)?;
+    let path = core::str::from_utf8(&path[..len]).ok()?;
+    let st = claim(&mut *card, start, path, None, scratch).ok()?;
+    // (an old first block there is no recording of ours)
+    piece(&mut *card, start, &st, 0, &[0; 512]).then_some((st.lba, st.sectors))
+}
+
+/// That tape cut to what the program wrote, after it: its bytes. One with
+/// nothing on it is taken away.
+#[inline(never)]
+#[optimize(size)]
+pub fn tape_cut<D: BlockDevice>(
+    card: &mut D,
+    start: u32,
+    word: &[u8],
+    scratch: &mut [u8],
+) -> Option<u32> {
+    let (path, len) = tape_path(word)?;
+    let path = core::str::from_utf8(&path[..len]).ok()?;
+    let (mut head, mut n) = ([0u8; 8], 0);
+    let mut vol = AnyVolume::mount(&mut *card, start).ok()?;
+    vol.read_range(path, 0, 8, scratch, &mut |b| {
+        if let Some(to) = head.get_mut(n..n + b.len()) {
+            to.copy_from_slice(b);
+            n += b.len();
+        }
+    })
+    .ok()?;
+    let len = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);
+    if head[..4] != TAPE_HEAD || len == 0 {
+        let _ = vol.remove(path);
+        return Some(0);
+    }
+    let all = len.checked_add(512)?;
+    vol.truncate_in(path, all, scratch).ok()?;
+    Some(all)
+}
+
+/// What an old program's tape starts with (`rp_ce_load::sys::tape::reel`).
+const TAPE_HEAD: [u8; 4] = *b"RPOT";
 
 /// [`name`]'s bytes as the path (its zeros left off).
 #[must_use]
@@ -416,6 +498,50 @@ impl<'a> Ring<'a> {
         self.head == 0
     }
 
+    /// Emptied for a stream over the link (R827): no end but the link's.
+    pub fn stream(&mut self) {
+        self.reset(usize::MAX);
+    }
+
+    /// The stream goes on from its byte `at` (the other end has those
+    /// before it): `false` when that byte was never made, never sent, or is
+    /// written over.
+    #[optimize(size)]
+    pub fn back_to(&mut self, at: u64) -> bool {
+        let there = !self.failed && at <= self.done && self.head - at <= self.buf.len() as u64;
+        if there {
+            self.done = at;
+        }
+        there
+    }
+
+    /// Up to `most` bytes given to the link in pieces it takes whole or not
+    /// at all: how many it took.
+    #[optimize(size)]
+    pub fn give(&mut self, tell: &mut dyn FnMut(&[u8]) -> bool, most: usize) -> usize {
+        let r = self.buf.len() as u64;
+        let mut went = 0;
+        while went < most && self.done < self.head {
+            let at = (self.done % r) as usize;
+            let n = (self.head - self.done)
+                .min(r - at as u64)
+                .min(PIECE as u64)
+                .min((most - went) as u64) as usize;
+            if !tell(&self.buf[at..at + n]) {
+                break;
+            }
+            self.done += n as u64;
+            went += n;
+        }
+        went
+    }
+
+    /// Bytes given out so far.
+    #[must_use]
+    pub const fn sent(&self) -> u64 {
+        self.done
+    }
+
     /// Bytes not yet on the card.
     #[must_use]
     pub const fn pending(&self) -> u64 {
@@ -605,6 +731,56 @@ mod tests {
         assert!(writes <= 412 / 32 + 4, "{writes} commands");
     }
 
+    /// R827: a stream cut and taken up again holds every byte once, from
+    /// wherever the other end says it is; a byte written over since, or one
+    /// never sent, begins it anew.
+    #[test]
+    fn a_stream_goes_on_from_the_byte_the_other_end_has() {
+        let mut buf = vec![0u8; 4096];
+        let mut ring = Ring::new(&mut buf, 0);
+        ring.stream();
+        let put = |ring: &mut Ring<'_>, b: &[u8]| {
+            ToCard {
+                ring,
+                write: &mut |_, _| false,
+            }
+            .put(b);
+        };
+        let all: Vec<u8> = (0..9000u32).map(|i| (i % 253) as u8).collect();
+        let mut got: Vec<u8> = Vec::new();
+        put(&mut ring, &all[..3000]);
+        // (a link that takes two pieces, then no more)
+        let mut left = 2;
+        let mut some = |b: &[u8]| {
+            let ok = left > 0;
+            if ok {
+                left -= 1;
+                got.extend_from_slice(b);
+            }
+            ok
+        };
+        assert_eq!(ring.give(&mut some, 10_000), 1024);
+        // cut: the last piece never came
+        got.truncate(700);
+        assert!(!ring.back_to(1025), "never sent");
+        assert!(ring.back_to(700));
+        put(&mut ring, &all[3000..4700]);
+        let mut rest = |b: &[u8]| {
+            got.extend_from_slice(b);
+            true
+        };
+        assert_eq!(ring.give(&mut rest, usize::MAX), 4000);
+        assert!(!ring.back_to(603), "written over");
+        put(&mut ring, &all[4700..8000]);
+        assert_eq!(ring.give(&mut rest, usize::MAX), 3300);
+        assert_eq!(got, all[..8000]);
+        // more than it holds and nobody takes it: it is over, never wrong
+        put(&mut ring, &[1; 5000]);
+        assert!(ring.failed() && !ring.back_to(8000));
+        ring.stream();
+        assert!(!ring.failed() && ring.is_empty());
+    }
+
     #[test]
     fn a_recording_s_demo_is_named_by_its_time_in_one_word() {
         let n = name(2026, 12, 7, 1, 5, 9);
@@ -761,6 +937,37 @@ mod tests {
             })
             .unwrap();
         back
+    }
+
+    /// R1351: an old program's tape asked for by the hand-over, claimed,
+    /// written by the program's own blocks, and cut to what its head says;
+    /// one with nothing on it goes, and no hand-over is no tape.
+    #[test]
+    fn an_old_programs_tape_is_claimed_and_cut() {
+        let (mut c, start) = fresh_card();
+        let mut scratch = std::vec![0u8; 32 * 1024];
+        assert!(tape_claimed(&mut c, start, &mut scratch).is_none());
+        let word = b"rec-20261228-150000";
+        let tape = "Recordings/rec-20261228-150000.rpop";
+        for wrote in [true, false] {
+            let mut vol = AnyVolume::mount(&mut c, start).unwrap();
+            let said = b"-rpdemo rec-20261228-150000\n";
+            vol.put(GAME_DEMO_FILE, said, &mut scratch).unwrap();
+            let (lba, blocks) = tape_claimed(&mut c, start, &mut scratch).unwrap();
+            assert!(blocks >= 2048);
+            assert!(taken(&mut c, start, tape));
+            assert!(!taken(&mut c, start, GAME_DEMO_FILE), "the next port's");
+            if wrote {
+                let mut b = std::vec![5u8; 1536];
+                b[..8].copy_from_slice(b"RPOT\x58\x02\0\0");
+                c.write_blocks(lba, &b).unwrap();
+                assert_eq!(tape_cut(&mut c, start, word, &mut scratch), Some(1112));
+                assert_eq!(read(&mut c, start, tape), b[..1112]);
+            } else {
+                assert_eq!(tape_cut(&mut c, start, word, &mut scratch), Some(0));
+                assert!(!taken(&mut c, start, tape));
+            }
+        }
     }
 
     /// R573 + R578 on a fresh card (no Recordings folder yet): the run

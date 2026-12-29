@@ -50,6 +50,9 @@ pub enum Place {
     /// the pages, Games first): a page's sideways swipe or the D-pad past
     /// its side, Today's way on every page (R701: kit os-0018).
     Ring(u8),
+    /// Ring card `n` (0 Today) from the one beside it by the D-pad: the two
+    /// turned past each other as faces of the ring (finding 42).
+    Turn(u8),
     /// The Music app on its library (the Music card's LIBRARY, R813).
     MusicLibrary,
     /// The Music app on Radio's dial (the Music card's STATIONS while a
@@ -61,6 +64,8 @@ pub enum Place {
     /// Settings on its Sounds & notifications page (the title bar's volume
     /// sheet's SETTINGS, R781).
     Sounds,
+    /// Settings on its Clock & alarms page (the Agenda page's clock).
+    Clock,
     /// Wireless on its Bluetooth page (Settings' Bluetooth row; Wi-Fi's
     /// row is [`Place::App`]`(`[`WIRELESS`]`)`, docs/design/wireless.md).
     Bluetooth,
@@ -75,6 +80,8 @@ pub enum Place {
     /// turned off (asked first), [`LOCK_NOW`] the device locked at once.
     /// The shell keeps the PIN; a program never sees it.
     Lock(u8),
+    /// Weather on its Radar page (the desktop's Radar widget, R1146).
+    WeatherRadar,
 }
 
 /// [`Place::Lock`]: a new PIN chosen (or the PIN changed).
@@ -185,7 +192,7 @@ pub const fn start_from_kept(kept: u16) -> u16 {
 /// The app programs a [`Place::App`] names, in the Start menu's order:
 /// the shell's table of card files keeps this order
 /// (`rp_today::program::PROGRAMS`, checked by a test there).
-pub const APPS: [&str; 10] = [
+pub const APPS: [&str; 11] = [
     "Calendar",
     "Contacts",
     "Tasks",
@@ -203,6 +210,9 @@ pub const APPS: [&str; 10] = [
     "Music",
     // The films on the cards (R1111).
     "Videos",
+    // The PC and what syncs with it (R940): opened from Settings'
+    // CONNECTIONS.
+    "LegacySync",
 ];
 
 /// [`APPS`]' index of the ring's pages program.
@@ -213,6 +223,8 @@ pub const WIRELESS: u8 = 7;
 pub const MUSIC: u8 = 8;
 /// [`APPS`]' index of Videos.
 pub const VIDEOS: u8 = 9;
+/// [`APPS`]' index of LegacySync's app.
+pub const LEGACYSYNC: u8 = 10;
 
 /// The ring's pages after Today, in its order (the pages program's titles;
 /// `Place::Page(n)` opens `RING_PAGES[n]`, the carousel's card `n + 1`).
@@ -226,6 +238,8 @@ pub const RING_PAGES: [&str; 7] = [
     "System",
 ];
 
+/// [`RING_PAGES`]' index of the Games page.
+pub const PAGE_GAMES: u8 = 0;
 /// [`RING_PAGES`]' index of the Music page (`Place::Page(PAGE_MUSIC)`; a
 /// named page, never a bare number: R1008's Classic music line asked for
 /// `Place::Ring(2)`, which R701 had made the carousel).
@@ -234,6 +248,97 @@ const _: () = assert!(matches!(
     RING_PAGES[PAGE_MUSIC as usize].as_bytes(),
     b"Music"
 ));
+/// [`RING_PAGES`]' index of the Videos page, whose card plays a film.
+pub const PAGE_VIDEOS: u8 = 3;
+const _: () = assert!(matches!(
+    RING_PAGES[PAGE_VIDEOS as usize].as_bytes(),
+    b"Videos"
+));
+/// The large film on that card: its left edge, how wide and how high.
+pub const FILM_CARD: (u16, u16, u16) = (28, 424, 238);
+/// [`RING_PAGES`]' index of the Pictures page (Classic's slide show opens
+/// it).
+pub const PAGE_PICTURES: u8 = 4;
+const _: () = assert!(matches!(
+    RING_PAGES[PAGE_PICTURES as usize].as_bytes(),
+    b"Pictures"
+));
+/// [`RING_PAGES`]' index of the System page, whose gauges its card shows.
+pub const PAGE_SYSTEM: u8 = 6;
+const _: () = assert!(matches!(
+    RING_PAGES[PAGE_SYSTEM as usize].as_bytes(),
+    b"System"
+));
+
+/// The ring's cards in the user's own order (R1146): the pages after Today
+/// as [`RING_PAGES`]' indexes. Today leads always (a ring has no first
+/// place), so seven say it all.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct RingOrder([u8; 7]);
+
+impl RingOrder {
+    /// As it ships.
+    pub const DEFAULT: Self = Self([0, 1, 2, 3, 4, 5, 6]);
+
+    /// From the carousel's cards by place, Today (0) first; `None` unless
+    /// each is there once.
+    #[must_use]
+    pub fn of_cards(cards: &[u8; 8]) -> Option<Self> {
+        let mut o = [0; 7];
+        let mut seen = 0u8;
+        for (p, &c) in o.iter_mut().zip(&cards[1..]) {
+            *p = c.checked_sub(1).filter(|&n| n < 7)?;
+            seen |= 1 << *p;
+        }
+        (cards[0] == 0 && seen == 0x7F).then_some(Self(o))
+    }
+
+    /// The carousel's cards by place: Today, then each page plus one.
+    #[must_use]
+    pub fn cards(&self) -> [u8; 8] {
+        let mut c = [0; 8];
+        for (c, p) in c[1..].iter_mut().zip(self.0) {
+            *c = p + 1;
+        }
+        c
+    }
+
+    /// Card `card`'s place, 0 (Today) to 7.
+    #[must_use]
+    pub fn place(&self, card: u8) -> u8 {
+        self.cards().iter().position(|&c| c == card).unwrap_or(0) as u8
+    }
+
+    /// The card `by` places on from `card` (0 Today).
+    #[must_use]
+    pub fn beside(&self, card: u8, by: i8) -> u8 {
+        let p = (i16::from(self.place(card)) + i16::from(by)).rem_euclid(8);
+        self.cards()[p as usize]
+    }
+
+    /// As kept beside the settings: a mark, then the pages, three bits
+    /// each.
+    #[must_use]
+    pub fn record(&self) -> [u8; 4] {
+        let v = (0..7).fold(0u32, |v, k| v | u32::from(self.0[k]) << (3 * k));
+        let [a, b, c, _] = v.to_le_bytes();
+        [0xD8, a, b, c]
+    }
+
+    /// A [`Self::record`] read back; `None` unless whole, each page once.
+    #[must_use]
+    pub fn of(b: &[u8]) -> Option<Self> {
+        let &[0xD8, x, y, z] = b.get(..4)? else {
+            return None;
+        };
+        let v = u32::from_le_bytes([x, y, z, 0]);
+        let mut cards = [0u8; 8];
+        for (k, c) in cards[1..].iter_mut().enumerate() {
+            *c = (v >> (3 * k) & 7) as u8 + 1;
+        }
+        Self::of_cards(&cards).filter(|_| v >> 21 == 0)
+    }
+}
 
 /// [`APPS`]' index of `name`, if it is an app program.
 #[must_use]
@@ -245,6 +350,14 @@ pub fn app(name: &[u8]) -> Option<u8> {
 
 /// The game ports a [`Place::Game`] names (docs/design/porting-guide.md).
 pub const GAMES: [&str; 1] = ["Half-Life"];
+/// Each one's folder in `Ports` on the card, the files: a game is on the
+/// Games card while its folder is there (R682).
+pub const GAME_FOLDERS: [&str; 1] = ["valve"];
+
+/// The record of when each of [`GAMES`] was started last, in their order:
+/// minutes since 1970, four bytes each, 0 never (the Games card's order,
+/// R682; the OS writes it as a game starts, whoever asked).
+pub const GAMES_PLAYED: &[u8] = b"Games played";
 
 /// The desktop icon packs' slot (Classic's `ICONS`) each of [`GAMES`]
 /// shows: the shell fills it with the game's own icon from the game's
@@ -252,6 +365,11 @@ pub const GAMES: [&str; 1] = ["Half-Life"];
 /// needs a slot of its own, past the set's own icons: Games (slot 8) stays
 /// the generic games icon (run, 2026-12-05).
 pub const GAME_ICONS: [u8; 1] = [27];
+/// The desktop widgets' own pictures, 64 px a side: the weather's, the
+/// Games icon, then each game's own (the shell puts it in, as in the packs).
+pub const WIDGET_PACK: [u8; 5] = *b"DKIWX";
+/// Where the games' own start in it.
+pub const WIDGET_GAMES: usize = 2;
 
 /// The desktops (docs/design/classic-desktop.md C1): which one is home.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -263,16 +381,42 @@ pub enum Desktop {
     Classic,
 }
 
-/// How much moves (classic-desktop.md C6, the S0 page's chips).
+/// Who started a movement (docs/design/motion.md): that decides whether it
+/// may move, never how large it is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Cause {
+    /// The movement is what was asked for: a film, a game, a song's
+    /// progress, the radar played, anything dragged.
+    Job,
+    /// The answer to a touch or a button: an app opening, a card turning.
+    Hand,
+    /// Nobody asked just now: the live weather, glints.
+    Itself,
+}
+
+/// How much moves (docs/design/motion.md, finding 43): the user's alone to
+/// change, whatever the look.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Motion {
-    /// Everything: the sky, Reveal, Cascade.
+    /// Everything; what moves by itself rests when left alone.
     #[default]
     Full,
-    /// Menus slide and windows open; never the sky (Classic's default).
+    /// What was asked for and what answers a hand; nothing by itself.
     Calm,
-    /// Everything appears at once.
+    /// Only what was asked for; the rest is there at once.
     None,
+}
+
+impl Motion {
+    /// Whether what `who` started may move: the one place that decides.
+    #[must_use]
+    pub const fn moves(self, who: Cause) -> bool {
+        match who {
+            Cause::Job => true,
+            Cause::Hand => !matches!(self, Self::None),
+            Cause::Itself => matches!(self, Self::Full),
+        }
+    }
 }
 
 /// The look's light (`rp_weather::settings::Appearance`, as the Weather
@@ -330,6 +474,11 @@ pub struct System {
     /// (R235, R542's light-look-only dimming), so a card's kept level
     /// reads back unchanged.
     pub light_level: u8,
+    /// The brightness for the other power source, battery or the dock's
+    /// (0: none chosen, the same), and whether [`Self::light_level`] is the
+    /// dock's. Whatever the slider sets is the power's it is on; the two
+    /// change places as the dock comes and goes ([`Self::on_power`]).
+    pub light_other: (u8, bool),
     /// The glass's shade in each look (dark, light), 0 (darkest) to 100
     /// (lightest), 50 the approved art, each mapped into its look's band
     /// where its words keep 7:1 ([`TINT_BANDS`]). Each look keeps its own
@@ -352,6 +501,8 @@ pub struct System {
     /// The cards Today's slot pages through, in order, each on or off
     /// (R665, Settings > Today's cards).
     pub today: TodayCards,
+    /// The ring's cards in the user's own order (R1146).
+    pub ring: RingOrder,
     /// Which sounds the OS makes (Settings > Sounds & notifications, R781).
     pub sounds: Sounds,
     /// The sound's level, 0-100, and whether it is muted: the image's
@@ -368,6 +519,9 @@ pub struct System {
     /// and whether the dock's power is in: the image's, stamped by the
     /// shell on every copy it hands out as [`Self::volume`] is, never kept.
     pub charge: Option<(u8, bool)>,
+    /// The radios as the OS sees them, stamped as [`Self::charge`] is
+    /// (Classic's Wireless widget, R1146), never kept.
+    pub radios: crate::radio::Now,
     /// The program each of the Axim's program buttons opens (Settings >
     /// Buttons & input, R783).
     pub buttons: Buttons,
@@ -381,7 +535,13 @@ pub struct System {
     pub start_hidden: u16,
     /// The on-screen keyboard's size (Settings > Buttons & input, R1128).
     pub keys: KeySize,
+    /// The alphabets the on-screen keyboard has beside the plain letters
+    /// (R1282; bit `i` for [`ALPHABETS`]`[i]`), none until one is asked for.
+    pub alphabets: u8,
 }
+
+/// The on-screen keyboard's other alphabets, as Settings names them.
+pub const ALPHABETS: [&[u8]; 2] = [b"Greek", b"Cyrillic"];
 
 /// The on-screen keyboard's size (R1128; 2026-12-25). Windows Mobile had
 /// two, "large keys" or not, behind its keyboard's own options; ours is
@@ -544,6 +704,92 @@ pub struct Sounds {
     /// silent; Windows Mobile's Off silenced it too, and a missed alarm is
     /// worse than a sound when muted).
     pub alarms_through_mute: bool,
+    /// The OS's own sound as it starts and as it stops (R860).
+    pub start_stop: bool,
+    /// How headphones sound, wired or Bluetooth.
+    pub phones: Phones,
+}
+
+/// Bass, treble and 3D sound.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Tone {
+    /// Bass, 1.5 dB steps from -4 to 6 (0: as it is).
+    pub bass: i8,
+    /// Treble, the same steps.
+    pub treble: i8,
+    /// Treble from 4 kHz up, where voices are clear, not from 8.
+    pub low: bool,
+    /// 3D sound, 0 (off) to 8.
+    pub wide: u8,
+}
+
+/// How headphones sound (Settings > Sounds & notifications > Headphones,
+/// R740; the pick B, 2026-12-26). Windows Mobile's three sliders reached
+/// the wired jack alone; ours are heard on a Bluetooth headset too, with
+/// three sounds ready made beside the user's own.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Phones {
+    /// Which of [`Phones::NAMES`]: 0 is off, the last the user's own.
+    pub kind: u8,
+    /// The user's own, kept while another is chosen.
+    pub own: Tone,
+}
+
+impl Phones {
+    /// The choices, in their order.
+    pub const NAMES: [&[u8]; 5] = [b"Off", b"Bass", b"Voices", b"Bright", b"My own"];
+    /// The user's own in [`Self::NAMES`].
+    pub const OWN: u8 = 4;
+    /// The lowest and the highest step of bass and treble.
+    pub const STEPS: (i8, i8) = (-4, 6);
+    /// The strongest 3D sound.
+    pub const WIDE: u8 = 8;
+
+    /// The sound chosen.
+    #[must_use]
+    pub const fn now(&self) -> Tone {
+        let (bass, treble, low) = match self.kind {
+            1 => (4, 0, false),
+            2 => (-2, 2, true),
+            3 => (0, 4, false),
+            Self::OWN => return self.own,
+            _ => (0, 0, false),
+        };
+        Tone {
+            bass,
+            treble,
+            low,
+            wide: 0,
+        }
+    }
+
+    /// Choice `kind` taken. The user's own, never set yet, starts as what
+    /// is heard now.
+    #[must_use]
+    pub fn chosen(mut self, kind: u8) -> Self {
+        if kind == Self::OWN && self.own == Tone::default() {
+            self.own = self.now();
+        }
+        self.kind = kind.min(Self::OWN);
+        self
+    }
+
+    /// Slider `k` (bass, treble, 3D sound) at `v`, held in its range: the
+    /// user's own from here on, the rest as heard now.
+    #[must_use]
+    pub fn set(self, k: u8, v: i8) -> Self {
+        let mut own = self.now();
+        let tone = v.clamp(Self::STEPS.0, Self::STEPS.1);
+        match k {
+            0 => own.bass = tone,
+            1 => own.treble = tone,
+            _ => own.wide = v.clamp(0, Self::WIDE as i8) as u8,
+        }
+        Self {
+            kind: Self::OWN,
+            own,
+        }
+    }
 }
 
 impl Sounds {
@@ -551,18 +797,34 @@ impl Sounds {
     pub const DEFAULT: Self = Self {
         reminders: true,
         alarms_through_mute: true,
+        start_stop: true,
+        phones: Phones {
+            kind: 0,
+            own: Tone {
+                bass: 0,
+                treble: 0,
+                low: false,
+                wide: 0,
+            },
+        },
     };
 
-    /// As kept beside the settings: a mark, then a bit each, the rest zero
-    /// (room for the screen taps' and buttons' sounds, R779's sound
-    /// thread).
+    /// As kept beside the settings: a mark; a bit each, then the
+    /// headphones' choice (3 bits) and their treble's corner; their bass
+    /// and treble, a signed half each; their 3D sound. A record from before
+    /// the headphones has zeros for them: off. The startup and shutdown
+    /// sounds' bit is set when they are *off*, for the same reason.
     #[must_use]
     pub const fn record(&self) -> [u8; 4] {
         [
             0x5D,
-            self.reminders as u8 | (self.alarms_through_mute as u8) << 1,
-            0,
-            0,
+            self.reminders as u8
+                | (self.alarms_through_mute as u8) << 1
+                | self.phones.kind << 2
+                | (self.phones.own.low as u8) << 5
+                | (!self.start_stop as u8) << 6,
+            self.phones.own.bass as u8 & 15 | (self.phones.own.treble as u8) << 4,
+            self.phones.own.wide,
         ]
     }
 
@@ -570,12 +832,32 @@ impl Sounds {
     #[must_use]
     pub fn of(b: &[u8]) -> Option<Self> {
         let b = b.get(..4)?;
-        if b[0] != 0x5D || b[1] > 3 || b[2] != 0 || b[3] != 0 {
+        // (the halves' signs)
+        let (bass, treble) = ((b[2] << 4) as i8 >> 4, b[2] as i8 >> 4);
+        let (low, high) = Phones::STEPS;
+        let kind = b[1] >> 2 & 7;
+        if b[0] != 0x5D
+            || b[1] >> 7 != 0
+            || kind > Phones::OWN
+            || bass.min(treble) < low
+            || bass.max(treble) > high
+            || b[3] > Phones::WIDE
+        {
             return None;
         }
         Some(Self {
             reminders: b[1] & 1 != 0,
             alarms_through_mute: b[1] & 2 != 0,
+            start_stop: b[1] & 64 == 0,
+            phones: Phones {
+                kind,
+                own: Tone {
+                    bass,
+                    treble,
+                    low: b[1] & 32 != 0,
+                    wide: b[3],
+                },
+            },
         })
     }
 }
@@ -757,25 +1039,87 @@ pub fn glass_of(b: &[u8]) -> Option<([u8; 2], u8)> {
     }
 }
 
-/// The dimmest the brightness goes (percent, perceptual): 1% of full
-/// duty, 4 of the PWM's 432 counts, twice Windows Mobile's dimmest step
-/// (1 of 216), so the slider's whole travel is visible light, never off.
-pub const LIGHT_LEVEL_MIN: u8 = 10;
+/// The dimmest the brightness goes (percent, perceptual): the light at its
+/// own dimmest, Windows Mobile's, and the picture at an eighth ("very dark"
+/// but readable, 2026-10-16; docs/hw/backlight.md).
+pub const LIGHT_LEVEL_MIN: u8 = 2;
 
-/// The light look's level as kept beside the settings (its own four
-/// bytes: a mark, the level, two spare); `None` for anything else (a
-/// record from before the setting: 100 stands).
+/// The light's own dimmest, Windows Mobile's: a button that wakes the screen
+/// never brings it back darker (2026-10-16).
+pub const LIGHT_LEVEL_WAKE: u8 = 5;
+
+/// The levels the brightness slider stops at: [`LIGHT_LEVEL_WAKE`] is Windows Mobile's
+/// dimmest light, and below it the picture darkens instead (the choice A, 2026-10-16).
+pub const LIGHT_LEVELS: [u8; 15] = [2, 3, 4, 5, 7, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
+
+/// Where `level` stands on the slider's track, 0-100: the stops evenly
+/// apart, so the pen reaches the night ones as easily as the rest (at their
+/// own percent they would be 2 px from one another).
 #[must_use]
-pub const fn light_level_record(level: u8) -> [u8; 4] {
-    [0xD1, level, 0, 0]
+pub fn light_level_place(level: u8) -> u8 {
+    let k = LIGHT_LEVELS.iter().filter(|&&l| l < level).count();
+    (k * 100 / (LIGHT_LEVELS.len() - 1)) as u8
 }
 
-/// The level [`light_level_record`] kept, if whole and in range.
+/// The stop nearest `place` on the track ([`light_level_place`]).
 #[must_use]
-pub fn light_level_of(b: &[u8]) -> Option<u8> {
+pub fn light_level_at(place: u8) -> u8 {
+    LIGHT_LEVELS
+        .into_iter()
+        .min_by_key(|&l| light_level_place(l).abs_diff(place))
+        .unwrap_or(100)
+}
+
+/// The next stop from `v`, brighter or darker; the last one stays.
+#[must_use]
+pub fn light_level_next(v: u8, brighter: bool) -> u8 {
+    if brighter {
+        LIGHT_LEVELS.into_iter().find(|&l| l > v).unwrap_or(100)
+    } else {
+        LIGHT_LEVELS
+            .into_iter()
+            .rfind(|&l| l < v)
+            .unwrap_or(LIGHT_LEVEL_MIN)
+    }
+}
+
+/// The brightness as kept beside the settings: its own four bytes, a mark,
+/// the level in use, the other power source's (0: the same) and whether the
+/// level in use is the dock's. The last two were zeros before they were
+/// kept, so an older record reads back unchanged.
+#[must_use]
+pub const fn light_level_record(level: u8, other: (u8, bool)) -> [u8; 4] {
+    [0xD1, level, other.0, other.1 as u8]
+}
+
+/// What [`light_level_record`] kept, if whole and in range; `None` for
+/// anything else (a record from before the setting: 100 stands).
+#[must_use]
+pub fn light_level_of(b: &[u8]) -> Option<(u8, (u8, bool))> {
+    let good = |l: u8| (LIGHT_LEVEL_MIN..=100).contains(&l);
     match *b.get(..4)? {
-        [0xD1, l, 0, 0] if (LIGHT_LEVEL_MIN..=100).contains(&l) => Some(l),
+        [0xD1, l, o, d @ 0..=1] if good(l) && (o == 0 || good(o)) => Some((l, (o, d == 1))),
         _ => None,
+    }
+}
+
+impl System {
+    /// The settings on the dock's power or on battery: the brightness that
+    /// source had last.
+    ///
+    /// Rule 0: Windows Mobile keeps the two apart behind two pages of
+    /// sliders; ours has the one slider, which means the power you are on.
+    #[must_use]
+    pub const fn on_power(mut self, docked: bool) -> Self {
+        let (other, is_docks) = self.light_other;
+        if is_docks != docked {
+            let now = self.light_level;
+            if other != 0 {
+                self.light_level = other;
+            }
+            self.light_other = (now, docked);
+        }
+        self
     }
 }
 
@@ -978,21 +1322,25 @@ impl System {
         backdrop: AppBackground::DEFAULT,
         wall_hue: NO_HUE,
         light_level: 100,
+        light_other: (0, false),
         tints: [50, 50],
         lit: false,
         streaks: 50,
         contrast: CONTRAST_DEFAULT,
         original: false,
         today: TodayCards::DEFAULT,
+        ring: RingOrder::DEFAULT,
         sounds: Sounds::DEFAULT,
         volume: 50,
         muted: false,
         power: Power::DEFAULT,
         charge: None,
+        radios: crate::radio::Now::OFF,
         buttons: Buttons::DEFAULT,
         slide_lists: false,
         start_hidden: 0,
         keys: KeySize::Small,
+        alphabets: 0,
     };
 
     /// The glass's shade in the look shown now ([`Self::lit`]).
@@ -1049,6 +1397,7 @@ impl System {
             Change::Original(v) => s.original = v,
             Change::Today(t) if !t.on.contains(&true) => return None,
             Change::Today(t) => s.today = t,
+            Change::Ring(o) => s.ring = o,
             Change::Volume(v) if v > 100 => return None,
             // (a level set unmutes, as the title bar's slider does)
             Change::Volume(v) => (s.volume, s.muted) = (v, false),
@@ -1061,6 +1410,7 @@ impl System {
             Change::SlideLists(v) => s.slide_lists = v,
             Change::StartHidden(v) => s.start_hidden = v & START_HIDEABLE,
             Change::Keys(v) => s.keys = v,
+            Change::Alphabets(v) => s.alphabets = v & ((1 << ALPHABETS.len()) - 1),
             // An act, not a setting: nothing kept here (the image sets
             // its clock).
             Change::ClockSet(_) => {}
@@ -1127,19 +1477,23 @@ impl System {
             backdrop: AppBackground::DEFAULT,
             wall_hue: NO_HUE,
             light_level: 100,
+            light_other: (0, false),
             tints: [50, 50],
             lit: false,
             streaks: 50,
             contrast: CONTRAST_DEFAULT,
             original: false,
             today: TodayCards::DEFAULT,
+            ring: RingOrder::DEFAULT,
             sounds: Sounds::DEFAULT,
             volume: 50,
             muted: false,
             power: Power::DEFAULT,
             charge: None,
+            radios: crate::radio::Now::OFF,
             buttons: Buttons::DEFAULT,
             keys: KeySize::Small,
+            alphabets: 0,
             slide_lists: false,
             start_hidden: 0,
         })
@@ -1191,6 +1545,9 @@ pub enum Change {
     Original(bool),
     /// Today's cards, their order and which are on (R665).
     Today(TodayCards),
+    /// The ring's cards put in another order (R1146, by the shell's own
+    /// carousel).
+    Ring(RingOrder),
     /// The sound's level, 0-100 (R781: the image's, asked through the
     /// shell as the title bar's slider asks).
     Volume(u8),
@@ -1209,6 +1566,8 @@ pub enum Change {
     StartHidden(u16),
     /// The on-screen keyboard's size (R1128).
     Keys(KeySize),
+    /// The on-screen keyboard's other alphabets ([`System::alphabets`]).
+    Alphabets(u8),
     /// The clock set by hand (Settings > Clock & alarms): the local
     /// minute since 1970 it is now. The image takes it as it takes the
     /// PC's time over the dock (anchored to the real-time clock and the
@@ -1219,7 +1578,65 @@ pub enum Change {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
     use super::*;
+
+    #[test]
+    fn who_started_it_decides_what_moves() {
+        for (m, own) in [
+            (Motion::Full, [true, true, true]),
+            (Motion::Calm, [true, true, false]),
+            (Motion::None, [true, false, false]),
+        ] {
+            assert_eq!(
+                [Cause::Job, Cause::Hand, Cause::Itself].map(|c| m.moves(c)),
+                own
+            );
+        }
+    }
+
+    /// Nothing asks the setting itself (docs/design/motion.md): only
+    /// `Motion::moves` decides, and Settings' own page shows it.
+    #[test]
+    fn no_source_compares_the_motion_setting() {
+        fn walk(d: &std::path::Path, bad: &mut std::vec::Vec<std::string::String>) {
+            for e in std::fs::read_dir(d).unwrap().flatten() {
+                let p = e.path();
+                let name = e.file_name().into_string().unwrap();
+                if p.is_dir() {
+                    if name != "target" && name != "tests" {
+                        walk(&p, bad);
+                    }
+                } else if name.ends_with(".rs") && !name.contains("tests") {
+                    let settings = p.ends_with("settings/src/lib.rs");
+                    for (n, l) in std::fs::read_to_string(&p).unwrap().lines().enumerate() {
+                        let asks = [
+                            "sys.motion",
+                            "system.motion",
+                            "system().motion",
+                            "cx.motion",
+                        ]
+                        .iter()
+                        .any(|m| {
+                            l.split(m).skip(1).any(|r| {
+                                let r = r.trim_start();
+                                ["==", "!=", "{", " as"].iter().any(|o| r.starts_with(o))
+                            })
+                        });
+                        if asks && !settings {
+                            bad.push(std::format!("{}:{}: {}", p.display(), n + 1, l.trim()));
+                        }
+                    }
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut bad = std::vec::Vec::new();
+        for d in ["apps", "shell", "services"] {
+            walk(&root.join(d), &mut bad);
+        }
+        assert!(bad.is_empty(), "ask Motion::moves: {bad:#?}");
+    }
 
     /// os-0030's crash: a name handed over by a program built with
     /// another layout has a length past its buffer; it reads as the whole
@@ -1271,21 +1688,65 @@ mod tests {
             Sounds::DEFAULT,
             Sounds {
                 reminders: false,
-                alarms_through_mute: true,
+                start_stop: false,
+                ..Sounds::DEFAULT
             },
             Sounds {
-                reminders: true,
                 alarms_through_mute: false,
+                ..Sounds::DEFAULT
             },
         ] {
             assert_eq!(Sounds::of(&v.record()), Some(v));
         }
+        // (a record kept before the startup sound's bit: on, R860)
+        assert_eq!(Sounds::of(&[0x5D, 3, 0, 0]), Some(Sounds::DEFAULT));
+        assert!(!Sounds::of(&[0x5D, 0x43, 0, 0]).unwrap().start_stop);
         assert_eq!(
             Sounds::of(&[0; 4]),
             None,
             "a record from before: the default"
         );
-        assert_eq!(Sounds::of(&[0x5D, 4, 0, 0]), None);
+        // The headphones' beside them (R740): a record from before them is
+        // off, every step kept, one past its range refused
+        let was = Sounds::of(&[0x5D, 3, 0, 0]);
+        assert_eq!(was, Some(Sounds::DEFAULT));
+        assert_eq!(Sounds::DEFAULT.phones.now(), Tone::default());
+        for bass in -4..=6 {
+            for (treble, wide) in [(-4, 0), (0, 3), (6, 8)] {
+                let own = Tone {
+                    bass,
+                    treble,
+                    low: wide == 3,
+                    wide,
+                };
+                for kind in 0..=Phones::OWN {
+                    let v = Sounds {
+                        phones: Phones { kind, own },
+                        start_stop: bass & 1 == 0,
+                        ..Sounds::DEFAULT
+                    };
+                    assert_eq!(Sounds::of(&v.record()), Some(v));
+                }
+            }
+        }
+        for bad in [
+            [0x5D, 5 << 2, 0, 0],
+            [0x5D, 0x80, 0, 0],
+            [0x5D, 0, 7, 0],
+            [0x5D, 0, 0xB0, 0],
+            [0x5D, 0, 0, 9],
+        ] {
+            assert_eq!(Sounds::of(&bad), None, "{bad:02X?}");
+        }
+        // A slider moved makes the sound the user's own, from what was
+        // heard; the ready-made ones leave the user's as it is.
+        let mine = Phones::default().chosen(1).set(1, 9);
+        assert_eq!((mine.kind, mine.own.bass, mine.own.treble), (4, 4, 6));
+        assert_eq!(mine.set(2, -1).own.wide, 0);
+        assert_eq!(mine.chosen(3).own, mine.own);
+        assert_eq!(mine.chosen(3).chosen(4), mine);
+        let first = Phones::default().chosen(2).chosen(4);
+        assert_eq!(first.own, Phones::default().chosen(2).now());
         // When the screen goes to standby (R783)
         let p = Power {
             battery: 4,
@@ -1328,6 +1789,39 @@ mod tests {
         assert_eq!(s.with(Change::Today(t)).map(|s| s.today), Some(t));
     }
 
+    /// R1146: the ring's order goes through the carousel's cards and its
+    /// record whole, knows who is beside whom, and a damaged one is refused.
+    #[test]
+    fn the_ring_s_order_is_kept_and_says_who_is_beside_whom() {
+        assert_eq!(RingOrder::DEFAULT.cards(), [0, 1, 2, 3, 4, 5, 6, 7]);
+        let o = RingOrder::of_cards(&[0, 3, 1, 2, 7, 5, 6, 4]).unwrap();
+        assert_eq!(o.cards(), [0, 3, 1, 2, 7, 5, 6, 4]);
+        assert_eq!(RingOrder::of(&o.record()), Some(o));
+        assert_eq!(
+            RingOrder::of(&RingOrder::DEFAULT.record()),
+            Some(RingOrder::DEFAULT)
+        );
+        assert_eq!((o.beside(0, 1), o.beside(0, -1)), (3, 4));
+        assert_eq!((o.beside(3, -1), o.beside(4, 1)), (0, 0));
+        assert_eq!((o.place(7), o.place(0)), (4, 0));
+        for bad in [
+            [1, 0, 2, 3, 4, 5, 6, 7],
+            [0, 1, 1, 3, 4, 5, 6, 7],
+            [0, 1, 2, 3, 4, 5, 6, 8],
+        ] {
+            assert_eq!(RingOrder::of_cards(&bad), None, "{bad:?}");
+        }
+        assert_eq!(RingOrder::of(&[0; 4]), None, "a record from before");
+        assert_eq!(RingOrder::of(&[0xD8, 0, 0, 0]), None, "Games seven times");
+        let mut b = o.record();
+        b[3] |= 0x80;
+        assert_eq!(RingOrder::of(&b), None);
+        assert_eq!(
+            System::DEFAULT.with(Change::Ring(o)).map(|s| s.ring),
+            Some(o)
+        );
+    }
+
     #[test]
     fn the_picture_is_checked_and_kept_in_its_own_record() {
         let s = System::DEFAULT;
@@ -1351,6 +1845,29 @@ mod tests {
     }
 
     #[test]
+    fn the_brightness_stops_go_down_past_windows_mobiles_dimmest_and_back() {
+        let mut v = 100;
+        for want in LIGHT_LEVELS.into_iter().rev() {
+            assert_eq!(v, want);
+            assert_eq!(light_level_at(light_level_place(v)), v);
+            v = light_level_next(v, false);
+        }
+        assert_eq!(v, LIGHT_LEVEL_MIN, "the last one stays");
+        for want in LIGHT_LEVELS {
+            assert_eq!(v, want);
+            v = light_level_next(v, true);
+        }
+        assert_eq!(v, 100);
+        assert_eq!(
+            (light_level_at(0), light_level_at(100)),
+            (LIGHT_LEVEL_MIN, 100)
+        );
+        assert_eq!((light_level_place(2), light_level_place(100)), (0, 100));
+        // a level kept by an older OS, or none of ours
+        assert_eq!(light_level_next(55, false), 50);
+    }
+
+    #[test]
     fn the_light_level_is_checked_and_kept_in_its_own_record() {
         let s = System::DEFAULT;
         assert_eq!(s.light_level, 100);
@@ -1362,13 +1879,17 @@ mod tests {
             Some(LIGHT_LEVEL_MIN)
         );
         for l in LIGHT_LEVEL_MIN..=100 {
-            assert_eq!(light_level_of(&light_level_record(l)), Some(l));
+            assert_eq!(
+                light_level_of(&light_level_record(l, (0, false))),
+                Some((l, (0, false)))
+            );
         }
         // A record from before the setting (zeros), damage, a short one.
         assert_eq!(light_level_of(&[0; 4]), None);
         assert_eq!(light_level_of(&[0xD1, LIGHT_LEVEL_MIN - 1, 0, 0]), None);
         assert_eq!(light_level_of(&[0xD1, 101, 0, 0]), None);
         assert_eq!(light_level_of(&[0xD1, 80, 1, 0]), None);
+        assert_eq!(light_level_of(&[0xD1, 80, 40, 2]), None);
         assert_eq!(light_level_of(&[0xD1, 80]), None);
     }
 

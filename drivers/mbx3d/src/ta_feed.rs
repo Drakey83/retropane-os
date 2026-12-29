@@ -185,22 +185,37 @@ impl<'r, B: RegisterBus> Feed<'r, B> {
     /// changes when the surface has a depth buffer). No driver sets any.
     pub fn start_grid(
         regs: &'r mut B,
-        _ready: &super::ta_setup::Ready,
+        ready: &super::ta_setup::Ready,
         l: &Layout,
         clock: Clock,
         limit_us: u32,
         set: u32,
         clear: u32,
     ) -> Self {
+        Self::start_word(regs, ready, l, clock, limit_us, GRID, |v| {
+            (v | set) & !clear
+        })
+    }
+
+    /// [`Self::start`] with the table's word at register `off` put through
+    /// `change` for this scene: how `rp-tabench` asks the chip which of
+    /// Dell's words it needs (R1151, docs/drivers/3d.toml `3d.ta-table`).
+    pub fn start_word(
+        regs: &'r mut B,
+        _ready: &super::ta_setup::Ready,
+        l: &Layout,
+        clock: Clock,
+        limit_us: u32,
+        off: usize,
+        change: impl FnOnce(u32) -> u32,
+    ) -> Self {
         let en = regs.read32(MBX + reg::ENABLE);
         regs.write32(MBX + reg::CLEAR, DONE);
         regs.write32(MBX + reg::ENABLE, en | DONE);
         let t0 = (clock.now)();
         let mut table = l.start_table();
-        for p in &mut table {
-            if p.0 == GRID {
-                p.1 = (p.1 | set) & !clear;
-            }
+        if let Some(p) = table.iter_mut().find(|p| p.0 == off) {
+            p.1 = change(p.1);
         }
         for &(off, v) in &table {
             regs.write32(MBX + off, v);

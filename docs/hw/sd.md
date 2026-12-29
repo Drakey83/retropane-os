@@ -26,7 +26,14 @@
 - **Ours:** both lines watched while the OS runs (200 ms for the contacts). With
   the tab locked, or once a card has left, every write is refused in the driver
   before a command goes out: the tab is only a switch in the slot, and the card
-  that comes back may be another. Not run yet.
+  that comes back may be another. Emulator only. The card log waits for the tab (one
+  refused write used to end it for the run), Game Mode's swap file isn't made on a
+  locked card, and a game's own driver reads the tab as it starts: a tab can't move
+  while its card is in, and a card that moves in a game is looked at afterwards.
+  The log's wait is shown in the emulator (`emu-today-switches`, 2026-12-26: not one
+  byte of the locked card changed); the swap file and the game are built, not run. The
+  slot's power goes off once a card is seen to leave and on as one comes; not off at the
+  start, when a worn contact may call a working card's slot empty.
 - **The slot's edge:** GPIO12's and GPIO13's edges are kept by the interrupt layer
   (`rt::watch_gpio`), a game included. The GPIO block's own latch can't be: once any
   pin of its shared interrupt is claimed, that layer clears and disarms every edge of
@@ -40,6 +47,13 @@
   card is out waits for it. The card's own number (CID) is not asked: an exact
   copy of a card differs in nothing else, and its files are the same files. Built,
   tested on the PC, not run.
+
+- **Another card (R1168, 2026-12-26):** a visitor. The user's files on it are read
+  and written; the system's settings, records, log and keys wait for its own card,
+  and its caches and swap files are never made there. Every sector number of a
+  visitor carries the visit (1 to 3) in its top two bits, so a place remembered from
+  any other card is refused, whoever remembered it. A visitor over 512 GB doesn't
+  fit that and is not used. Built, tested on the PC, not run.
 
 ## Controller registers (M)
 
@@ -133,6 +147,24 @@ device reset (the scan fed the watchdog only at its start; fixed). That
 range is still to check. A damaged FAT sector on a card is a sign of wear:
 keep a backup, and consider replacing it.
 
+## How Dell's driver knows a write failed (read 2026-12-28)
+
+`pxa27x_sdhc.dll` (A08), the handler its interrupt thread calls when the
+data ends (`0x0204b508`), reads `MMC_STAT` once and tests, in this order:
+
+| Bit | What | What Dell reports |
+|---|---|---|
+| 9 (`0x200`) | the flash error | `0xC000000C`, tested before anything else |
+| 0 | no data in time | `0xC0000015` |
+| 3 | a block read failed its CRC | `0xC000000D` |
+| 2 | a block written was refused for its CRC | `0xC000000D` |
+| 12 (`0x1000`) | a write's programming done | not set: goes on waiting for it, for runs and single blocks alike |
+
+Ours looked at bits 0 and 3 only until 2026-12-28, so a refused write was
+called written (R1344): our own gap, not one shared with Dell. What raises
+bit 9 on the X51v's card, and which bit the two lost commands of that day
+raised, if any, is not known: no run has logged them.
+
 ### File system
 
 `cargo xtask card check` runs a read-only check of the card's file system
@@ -191,6 +223,14 @@ DMA channels stay its own). Each sector is built **from the run log itself** (se
 past the run log's 64 KiB): the card can't say anything the run log doesn't. About 4.3
 KiB of each image.
 
+- **"Programming done" is said once** (R1219, 2026-12-26): `STAT[12]` speaks of
+  the last single block and goes with the next command, so whoever waits for
+  it a second time waits the driver's whole limit (60 million turns: 420 ms in
+  the emulator; on the X51v not measured). A kept app picture's header, one
+  sector, met it: written the waiting way, then waited for again by the next
+  read, which was the next app's file (`emu-buttons`: 28 of 36 taps lost, "the
+  card lost a write"). `rp-drv-sdcard` now asks the controller only while a
+  block of its own is out, and the card itself (CMD13) otherwise.
 - **A line costs the sector's transfer, not the card's programming**
   (quality audit C59, 2026-10-22: the touch loop slowed from a sample
   every 7 ms to 11 ms with every sample logged, the slowest write 61.5 ms,
@@ -254,6 +294,46 @@ beyond 32 deleted), rp-sdtime (moved to CF, the halves joined), rp-crash
 watchdog reset, closed at the next start): each card log equals the run
 log the PC received, word for word, and nothing outside `rplog/` changed
 on either card. `emu-gpubench` checks every gpubench run's.
+
+### A write's DMA starts after the card's answer (read 2026-12-28)
+
+Dell's `pxa27x_sdhc.dll` (A08) starts the transmit channel in its
+command-done handler (`0x0204C238`, by `0x0204BF08` or `0x0204BDA8`): the
+response read and found good first. Linux's `pxamci.c` starts a read's DMA
+before the command and, on the PXA27x only, a write's after the response,
+naming it a workaround for the chip's erratum 91. Intel's own text of that
+erratum was looked for and not found.
+
+Ours let the channel run before the command until 2026-12-28, so the FIFO
+filled while the controller was still being set up. Whether that lost the
+two commands of that day's run is **likely, not shown** (R1344): it fits
+that whole commands went from their first block on, and it does not say why
+only 2 of 60. Ours now makes the channel ready before the command (the cache
+cleaned, the chain written, while the card has nothing to do) and starts it
+on the answer.
+
+The loader wrote by DMA too, from 2026-10-16 to 2026-12-28. That day 800
+files (200 MB) copied through its drive onto a new 4 GB card left blocks
+151936 to 151967 failing every multi-block read. Read one at a time through
+the drive (X51v, before anything was written there again), all 32 answered
+without an error, each after 733 to 738 ms, and all 32 were wrong:
+
+- the 32 blocks are one flash-sized piece and one of the drive's write
+  commands (16 KiB) at once, so the size alone names neither;
+- against the file they belong to, **24.9% of the bits are flipped**, 16,458
+  from 0 to 1 and 16,187 from 1 to 0; none of the blocks is found anywhere
+  else in what was copied. Data never sent, sent late or sent to the wrong
+  place would show about half the bits different. **So the right data reached
+  the card, and was stored badly there (likely)**: the look of a flash page
+  the card can't correct, handed over without an error;
+- why it was stored badly is **not known**: a weak page, or the card's
+  supply or clock disturbed while it programmed, which would be ours. The
+  write order (erratum 91) would not leave this, so it is no longer the
+  first suspect for this spot.
+
+The controller took the blocks as good after 735 ms, so that time is the
+card's, not the controller's longest wait. The loader writes by the FIFO
+from now on, as the OS does.
 
 ### DMA (M; emulator-verified; reads confirmed on the device 2026-10-15)
 
@@ -423,3 +503,63 @@ the `autorun.inf` icon), wrote a photo to it, and `chkdsk` found no
 problems on it; its delete of `haret.exe` was refused on the card (the
 file byte-identical after), while Explorer showed it gone (reminder R51:
 the ruling A).
+
+## A card out and in again (R740, 2026-12-25)
+
+A card that leaves the slot loses its address and answers no command until it is
+started afresh, so nothing can reach it by accident. What can go wrong is after:
+the system writes its log, settings, organizer, faces and swap by their place on
+the card, and a PC may have moved files meanwhile, or the card may be another.
+Ours starts it, compares the volume's serial, start and size, and looks each of
+those files up; writes stay refused until all agree. A save half done is dropped
+(its space was still marked free). Changes to the card that leave our files alone
+are accepted; what is kept in memory of the files (the song list) is as it was
+until next read. GPIO12's edge latch catches a card swapped between two looks or
+during a game. In the code and tested on the PC; not on the X51v.
+
+## How Dell's driver writes, and what it does with an idle card (read with REA 2026-12-27)
+
+From `sdmemory.dll` (A08, all 89 functions decompiled) and `pxa27x_sdhc.dll`. Facts only.
+
+| Fact | Where |
+|---|---|
+| **A write is cut into commands of 64 blocks (32 KiB)**, whatever the caller gives: `BlockTransferSize` = 0x40 in the ROM's registry, 8 if missing | `DSK_Init` 0x023F4510, `default.hv` |
+| Each piece is copied into a buffer of the driver's own, sent as CMD25 and stopped by CMD12; one block goes as CMD24 | 0x023F5584, 0x023F6034, 0x023F5BF4 |
+| **The card is never told how much is coming** (no ACMD23), nor asked whether it is ready (no CMD13 but after a failure). A command is tried 10 times | 0x023F5BF4 |
+| Its data goes by DMA. The programming is waited for by the controller's interrupt (`STAT` bit 12), then the bus clock is stopped | `pxa27x_sdhc.dll` 0x0204B508, 0x0204C238 |
+| **A card left alone for 2 s is deselected** (CMD7 with address 0, then its state read until it says standby, 3 tries), and selected again before the next request: `IdleTimeout` 2,000 ms by default | 0x023F58B8, 0x023F57F8, 0x023F5ACC |
+
+**What ours does otherwise:** 64 KiB a command by DMA, from the caller's own memory
+(no copy), CMD13 until ready. Ours does not deselect an idle card.
+
+**The OS did not do that until this day: its writes went by the CPU** (`set_dma(true, false)` in
+`shell/today/src/main.rs`, from when only reads were proven), where Dell's and our own loader's go by
+DMA. On the same card the same 64 KiB commands gave 1,905 KiB/s by the CPU and 2,900 by DMA
+(docs/research/storage-speed.md, B4). On from then until 2026-12-28, when two write commands of 64 KiB by
+DMA were lost without a word (R1344); off again until a run on the X51v has every byte right.
+
+**Where the rest of the time is.** Of a 64 KiB command by DMA (B4) 20.3 ms are the data, the card holding
+the bus busy between blocks, and 1.5 ms the wait after the stop. So the stops are about 7%, less than
+first written here, and one long command (R1340) may gain little by itself: the card's own pauses
+(up to 108 ms, visit 1) are most of it.
+
+**Why ours swings from 1,034 to 4,765 KB/s (read from both logs of 2026-12-28, 16 writes of 4 MB by DMA).**
+The times are of two kinds, with little between: three writes ran at 4,468 to 4,765 KB/s, and thirteen took 1.0 to
+3.1 s longer. Each of the three came right after a slow one. The place in the card (its 4 MB block, or half
+a block off) doesn't tell them apart. So the driver reaches 2.4 times Dell's 1,911 KB/s, and what is lost is the
+card's own pauses, 17 to 471 ms at the longest. Likely, not shown: it clears old data away as it needs room, and a write that
+finds room made is a fast one. Two of those writes were lost (R1344), so none of these counts as a win.
+- **Dell's 1,911 is one write.** It may be one of the slow kind too: only several on each side can be compared.
+- **192 KiB a command gave 3,077 KB/s and 64 KiB 1,900,** one turn each before that run was stopped (R1340): too few
+  to tell the length from the card's mood. The turns are swapped and doubled in the test since.
+- Erasing a file's place before writing it (CMD32, 33, 38) would tell the card its old data is not wanted. Neither
+  driver does. A wrong address there erases someone's file, so it is tried on a spare card only.
+
+**How Dell's bus driver starts a card** (`sdbus.dll`, all 244 functions, 2026-12-27; facts only):
+- The card is woken at **100 kHz**, asked every **50 ms** whether it is ready, for 2 s at most
+  (`PowerUpPollingTime`, `PowerUpPollingInterval` can change both). Then 25 MHz is asked for, which this
+  chip gives as 19.5. Ours wakes it at 304 kHz and asks again at once, 2.5 s at most: a card is found ready
+  up to 50 ms sooner, and a slow one is given longer.
+- After a sleep the whole start is done again, from the reset command on, and the card's old place is kept.
+- SDHC cards are handled (the high-capacity bit is asked for), so 32 GB is no limit of Dell's driver.
+- A request that fails is tried again as `RequestRetryCount` says.

@@ -62,7 +62,7 @@ pub const MIRRORS: [&str; 4] = [
 /// The fields kept: their key, where they lie in [`Reader`]'s room and
 /// how much of each is kept (a longer value is cut, and a URL cut is
 /// refused by [`line`]).
-const KEYS: [(&[u8], u16, u16); 14] = [
+const KEYS: [(&[u8], u16, u16); 15] = [
     (b"url_resolved", 0, 200),
     (b"url", 200, 200),
     (b"name", 400, 96),
@@ -77,8 +77,9 @@ const KEYS: [(&[u8], u16, u16); 14] = [
     (b"stationcount", 808, 12),
     (b"id", 820, 40),
     (b"score", 860, 4),
+    (b"lastchangetime", 864, 19),
 ];
-const ROOM: usize = 864;
+const ROOM: usize = 884;
 /// The fields, by their place in [`KEYS`]: the stream's address after
 /// its playlist is followed.
 pub const URL_RESOLVED: usize = 0;
@@ -106,6 +107,8 @@ pub const ISO: usize = 10;
 pub const ID: usize = 12;
 /// How sure MusicBrainz is of a match (0-100).
 pub const SCORE: usize = 13;
+/// When its entry last changed (R1055: `2026-12-25 15:23:45`).
+pub const CHANGED: usize = 14;
 /// A key longer than any kept is no key of ours.
 const KEY_MAX: usize = 16;
 
@@ -952,6 +955,12 @@ impl Writer {
         self.head.total
     }
 
+    /// Bytes of lines so far.
+    #[must_use]
+    pub const fn bytes(&self) -> usize {
+        self.at as usize
+    }
+
     /// Line `line` (its group `group`) written on: `false` once the index
     /// is full, or `put` failed.
     #[cfg_attr(target_os = "none", optimize(size))]
@@ -1074,7 +1083,52 @@ pub fn page(
     read: &mut dyn FnMut(u32, &mut [u8]) -> usize,
     out: &mut [u8],
 ) -> Result<usize, &'static [u8]> {
-    let total = h.total as usize;
+    let mut lines = |from: usize, mut left: usize, put: &mut dyn FnMut(&[u8])| {
+        // from the indexed one at or before `from`
+        let mut skip = from % PAGE;
+        let mut off = HEAD as u32 + h.offs[from / PAGE];
+        let mut chunk = [0u8; 2048];
+        while left > 0 {
+            let got = read(off, &mut chunk);
+            let Some(end) = chunk[..got].iter().rposition(|&c| c == b'\n') else {
+                return false;
+            };
+            for l in chunk[..=end].split_inclusive(|&c| c == b'\n') {
+                if left == 0 {
+                    break;
+                }
+                if skip > 0 {
+                    skip -= 1;
+                } else {
+                    if l.first() != Some(&b'Z') {
+                        return false;
+                    }
+                    put(l);
+                    left -= 1;
+                }
+            }
+            off += end as u32 + 1;
+        }
+        true
+    };
+    let mut groups = |each: &mut dyn FnMut(u32, &[u8])| h.groups().for_each(|(a, g)| each(a, g));
+    page_with(h.total as usize, &mut groups, query, &mut lines, out)
+}
+
+/// The lines from one on, so many, each handed on: whether all came.
+pub(crate) type Lines<'a> = dyn FnMut(usize, usize, &mut dyn FnMut(&[u8])) -> bool + 'a;
+/// Each group's first line and name, in order.
+pub(crate) type Groups<'a> = dyn FnMut(&mut dyn FnMut(u32, &[u8])) + 'a;
+
+/// [`page`] of a list of `total` lines, wherever it is kept.
+#[cfg_attr(target_os = "none", optimize(size))]
+pub(crate) fn page_with(
+    total: usize,
+    groups: &mut Groups<'_>,
+    query: &[u8],
+    lines: &mut Lines<'_>,
+    out: &mut [u8],
+) -> Result<usize, &'static [u8]> {
     if total == 0 {
         return Err(b"No stations found");
     }
@@ -1082,13 +1136,13 @@ pub fn page(
     let at = match arg(query, b"at") {
         Some(g) => {
             let n = unescape(g, &mut want);
-            let g = &want[..n];
-            Some(
-                h.groups()
-                    .find(|(_, name)| name.eq_ignore_ascii_case(g))
-                    .ok_or(&b"no such genre or place"[..])?
-                    .0 as usize,
-            )
+            let mut first = None;
+            groups(&mut |a, name| {
+                if name.eq_ignore_ascii_case(&want[..n]) {
+                    first.get_or_insert(a as usize);
+                }
+            });
+            Some(first.ok_or(&b"no such genre or place"[..])?)
         }
         None => None,
     };
@@ -1123,53 +1177,31 @@ pub fn page(
     o.put(b"\t");
     o.put(digits(anchor as u32, &mut d));
     o.put(b"\n");
-    // the lines: from the indexed one at or before `from`
-    let mut skip = from % PAGE;
-    let mut off = HEAD as u32 + h.offs[from / PAGE];
-    let mut left = to - from;
-    let mut chunk = [0u8; 2048];
-    while left > 0 {
-        let got = read(off, &mut chunk);
-        let Some(end) = chunk[..got].iter().rposition(|&c| c == b'\n') else {
-            return Err(b"the station list is damaged");
-        };
-        for l in chunk[..=end].split_inclusive(|&c| c == b'\n') {
-            if left == 0 {
-                break;
-            }
-            if skip > 0 {
-                skip -= 1;
-            } else {
-                if l.first() != Some(&b'Z') {
-                    return Err(b"the station list is damaged");
-                }
-                o.put(l);
-                left -= 1;
-            }
-        }
-        off += end as u32 + 1;
+    if !lines(from, to - from, &mut |l| o.put(l)) {
+        return Err(b"the station list is damaged");
     }
-    // R1033's marks: where each group begins near the page
-    if h.n_groups > 0 {
-        let lo = from.saturating_sub(MARK_REACH) as u32;
-        let hi = (from + PAGE + MARK_REACH).min(total) as u32;
-        let first = h.groups().filter(|(a, _)| *a <= lo).last();
-        let mut n = 0;
-        for (a, name) in first
-            .into_iter()
-            .chain(h.groups().filter(|(a, _)| *a > lo && *a < hi))
-        {
-            if n == MARKS || name.is_empty() {
-                continue;
-            }
-            o.put(b"G\t");
-            o.put(digits(a, &mut d));
-            o.put(b"\t");
-            o.put(name);
-            o.put(b"\n");
-            n += 1;
+    // R1033's marks: where each group begins near the page, the one it
+    // begins in first
+    let lo = from.saturating_sub(MARK_REACH) as u32;
+    let hi = (from + PAGE + MARK_REACH).min(total) as u32;
+    let mut first = None;
+    groups(&mut |a, _| {
+        if a <= lo {
+            first = Some(a);
         }
-    }
+    });
+    let mut n = 0;
+    groups(&mut |a, name| {
+        if !(Some(a) == first || a > lo && a < hi) || n == MARKS || name.is_empty() {
+            return;
+        }
+        o.put(b"G\t");
+        o.put(digits(a, &mut d));
+        o.put(b"\t");
+        o.put(name);
+        o.put(b"\n");
+        n += 1;
+    });
     if o.over {
         Err(b"too long a page")
     } else {
@@ -1197,9 +1229,26 @@ pub fn found_page(
     places: Option<&Head>,
     out: &mut [u8],
 ) -> usize {
+    let places = &mut |each: &mut dyn FnMut(u32, &[u8])| {
+        if let Some(p) = places {
+            p.groups().for_each(|(a, g)| each(a, g));
+        }
+    };
     let Ok(n) = page(h, query, read, out) else {
         return 0;
     };
+    found_after(words, h.total as usize, n, places, out)
+}
+
+/// A search's page of `n` bytes in `out`, of `total` stations, its jumps
+/// after it ([`found`]).
+pub(crate) fn found_after(
+    words: &[u8],
+    total: usize,
+    n: usize,
+    places: &mut Groups<'_>,
+    out: &mut [u8],
+) -> usize {
     let Some(t) = out[..n].iter().position(|&c| c == b'\n').map(|t| t + 1) else {
         return 0;
     };
@@ -1209,7 +1258,7 @@ pub fn found_page(
         .nth(2)
         .and_then(|f| core::str::from_utf8(f).ok()?.parse().ok())
         .unwrap_or(0);
-    found(words, h.total as usize, from, t, n - t, places, out)
+    found(words, total, from, t, n - t, places, out)
 }
 
 /// A search's answer laid out in `out`: of its `n` stations those from
@@ -1218,13 +1267,13 @@ pub fn found_page(
 /// jumps on the dial, and the count line put first: the answer's length.
 #[must_use]
 #[cfg_attr(target_os = "none", optimize(size))]
-pub fn found(
+pub(crate) fn found(
     words: &[u8],
     n: usize,
     from: usize,
     at: usize,
     len: usize,
-    places: Option<&Head>,
+    places: &mut Groups<'_>,
     out: &mut [u8],
 ) -> usize {
     let w = words.trim_ascii();
@@ -1259,13 +1308,11 @@ pub fn found(
             jump(&mut j, b"genres", g.as_bytes(), b"Genre");
         }
     }
-    if let Some(p) = places {
-        for (_, name) in p.groups() {
-            if has(name) {
-                jump(&mut j, b"places", name, b"Place");
-            }
+    places(&mut |_, name| {
+        if has(name) {
+            jump(&mut j, b"places", name, b"Place");
         }
-    }
+    });
     let jn = j.n;
     let mut head = [0u8; 32];
     let mut t = Out {
@@ -1476,9 +1523,14 @@ pub struct Catalog {
     pub index_at: u32,
     /// Its index's entries.
     pub index_n: u32,
-    /// The directory's last change it holds (`stations/changed`'s
-    /// `lastchangeuuid`): the next update asks from there.
-    pub change: [u8; 36],
+    /// The moment of the newest change it holds: what is asked for next
+    /// stops there ([`crate::radionew`]).
+    pub seen: [u8; 19],
+    /// Where its stations' marks begin ([`crate::radionew::mark`], sorted,
+    /// four bytes each).
+    pub marks_at: u32,
+    /// Its marks (0: a catalog made before it had them).
+    pub marks_n: u32,
 }
 
 impl Catalog {
@@ -1500,21 +1552,24 @@ impl Catalog {
         {
             b[8 + k * 4..12 + k * 4].copy_from_slice(&v.to_le_bytes());
         }
-        b[32..68].copy_from_slice(&self.change);
+        b[32..51].copy_from_slice(&self.seen);
+        // (68: past where the first catalogs kept another word)
+        b[68..72].copy_from_slice(&self.marks_at.to_le_bytes());
+        b[72..76].copy_from_slice(&self.marks_n.to_le_bytes());
         b
     }
 
     /// A header read back, if it is one.
     #[must_use]
     pub fn read(b: &[u8]) -> Option<Self> {
-        if b.len() < 68 || &b[..8] != CAT_MAGIC {
+        if b.len() < 76 || &b[..8] != CAT_MAGIC {
             return None;
         }
         let w = |k: usize| {
             u32::from_le_bytes([b[8 + k * 4], b[9 + k * 4], b[10 + k * 4], b[11 + k * 4]])
         };
-        let mut change = [0u8; 36];
-        change.copy_from_slice(&b[32..68]);
+        let mut seen = [0u8; 19];
+        seen.copy_from_slice(&b[32..51]);
         Some(Self {
             day: w(0),
             total: w(1),
@@ -1522,7 +1577,9 @@ impl Catalog {
             lines_len: w(3),
             index_at: w(4),
             index_n: w(5),
-            change,
+            seen,
+            marks_at: w(15),
+            marks_n: w(16),
         })
     }
 }
@@ -1572,6 +1629,17 @@ fn line_has(line: &[u8], word: &[u8]) -> bool {
         t.split(|&c| !wordy(c))
             .any(|w| w.len() >= word.len() && w.iter().zip(word).all(|(&a, &b)| fold(a) == b))
     })
+}
+
+/// Whether `line` is one `query` finds: every word of it on the line.
+#[must_use]
+pub fn matches(line: &[u8], query: &[u8]) -> bool {
+    let (mut any, mut all) = (false, true);
+    words_of(query, &mut |w| {
+        any = true;
+        all &= line_has(line, w);
+    });
+    any && all
 }
 
 /// R1055: `query`'s stations in the catalog `c`, the most voted first,
@@ -1779,7 +1847,9 @@ mod tests {
             lines_len: off,
             index_at,
             index_n: entries.len() as u32,
-            change: [b'0'; 36],
+            seen: *b"2026-12-24 05:00:58",
+            marks_at: 0,
+            marks_n: 0,
         };
         file[..512].copy_from_slice(&c.write());
         assert_eq!(Catalog::read(&file), Some(c));
@@ -1999,7 +2069,7 @@ mod tests {
         let mut out = [0u8; 512];
         let rows = b"Z\thttp://a/\tA\t\t\t0\tradio:a\n";
         out[100..100 + rows.len()].copy_from_slice(rows);
-        let n = found(b"hop", 1, 0, 100, rows.len(), None, &mut out);
+        let n = found(b"hop", 1, 0, 100, rows.len(), &mut |_| {}, &mut out);
         let s = core::str::from_utf8(&out[..n]).unwrap();
         assert_eq!(
             s,

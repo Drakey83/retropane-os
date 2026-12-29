@@ -54,18 +54,23 @@ impl Held {
 #[must_use]
 pub fn held_faces(parts: &[(u16, u32, Vec<u8>)]) -> BTreeMap<u16, Held> {
     let mut out: BTreeMap<u16, Held> = BTreeMap::new();
-    for (id, at, raw) in parts {
-        let h = out.entry(*id).or_insert_with(|| Held {
-            bytes: vec![0; FACE_BYTES],
-            got: 0,
-        });
-        let at = *at as usize;
-        if let Some(d) = h.bytes.get_mut(at..at + raw.len()) {
-            d.copy_from_slice(raw);
-            h.got += raw.len();
-        }
+    for part in parts {
+        put_part(&mut out, part);
     }
     out
+}
+
+/// One part put in.
+pub fn put_part(out: &mut BTreeMap<u16, Held>, (id, at, raw): &(u16, u32, Vec<u8>)) {
+    let h = out.entry(*id).or_insert_with(|| Held {
+        bytes: vec![0; FACE_BYTES],
+        got: 0,
+    });
+    let at = *at as usize;
+    if let Some(d) = h.bytes.get_mut(at..at + raw.len()) {
+        d.copy_from_slice(raw);
+        h.got += raw.len();
+    }
 }
 
 /// A [`event::FACE_PART`]'s bytes read: its id, first byte and pixels.
@@ -84,6 +89,7 @@ struct Made {
     light: bool,
     glow: Texture,
     halo: Texture,
+    shadow: Texture,
     wash: Texture,
     plain: [Texture; rp_ring::PAGES],
 }
@@ -118,6 +124,12 @@ pub struct Ring3d {
     scene: Option<(Renderer, [u16; 4], Picture)>,
     /// The last ring rendered, RGB, the area's size.
     rgb: Option<Vec<u8>>,
+    /// Where the cards stand ([`event::PLACES`]).
+    places: rp_ring::Places,
+    /// The ring drawn in painter's order with no depth, as it was until
+    /// R571's 2026-12-25 work: the picture the ring by depth has to make.
+    #[cfg(test)]
+    painter: bool,
 }
 
 impl Ring3d {
@@ -150,6 +162,9 @@ impl Ring3d {
             band,
             scene: None,
             rgb: None,
+            places: rp_ring::Places::REST,
+            #[cfg(test)]
+            painter: false,
         }
     }
 
@@ -171,6 +186,14 @@ impl Ring3d {
         let halo =
             rp_mbx3d_render::upload_from(pool, mem, rp_ring::HALO_CODE, format::ARGB4444, &halo)
                 .expect("the focus glow");
+        let shadow = rp_mbx3d_render::upload_from(
+            pool,
+            mem,
+            rp_ring::SHADOW_CODE,
+            format::ARGB4444,
+            &rp_ring::shadow_texel,
+        )
+        .expect("a lifted card's shadow");
         let plain = core::array::from_fn(|i| {
             rp_mbx3d_render::upload(
                 pool,
@@ -189,6 +212,7 @@ impl Ring3d {
             light,
             glow,
             halo,
+            shadow,
             wash,
             plain,
         };
@@ -338,6 +362,13 @@ impl Ring3d {
         self.scene = Some((r, [x, y, w, h], pic));
     }
 
+    /// The cards' places from here on ([`event::PLACES`]'s bytes).
+    pub fn stand(&mut self, d: &[u8]) {
+        if let Some(p) = rp_ring::Places::of(d) {
+            self.places = p;
+        }
+    }
+
     /// The ring as set ([`event::RING`]'s bytes): its quads made as the
     /// image makes them and rendered.
     pub fn frame(&mut self, d: &[u8]) {
@@ -349,7 +380,8 @@ impl Ring3d {
             pull: f(1),
             swoop: (!swoop.is_nan()).then_some(swoop),
             spin: f(9),
-            focus: usize::from(d[13]),
+            focus: usize::from(d[13]).min(rp_ring::PAGES - 1),
+            places: self.places,
         };
         let halo_on = d[14] == 1;
         let m = self.made(light);
@@ -367,6 +399,7 @@ impl Ring3d {
             core::array::from_fn(|k| tag((rp_ring::PAGES + k) as u32));
         let glow_tag = tag(2 * rp_ring::PAGES as u32);
         let wash_tag = tag(2 * rp_ring::PAGES as u32 + 1);
+        let shadow_tag = tag(2 * rp_ring::PAGES as u32 + 2);
         let (faces, has) = (self.faces, self.has);
         let real = |at: u32| -> Texture {
             let k = at as usize;
@@ -374,6 +407,8 @@ impl Ring3d {
                 m.glow
             } else if k == 2 * rp_ring::PAGES + 1 {
                 m.wash
+            } else if k == 2 * rp_ring::PAGES + 2 {
+                m.shadow
             } else {
                 let card = k % rp_ring::PAGES;
                 if has[card] {
@@ -409,9 +444,10 @@ impl Ring3d {
             look,
             &cam,
             v.spin,
+            &v.places,
             &full,
             Some(&half),
-            (glow_tag, wash_tag),
+            (glow_tag, wash_tag, shadow_tag),
             &mut |slot, d| {
                 let q = d.and_then(|d| {
                     let Paint::Projected { tex, .. } = d.paint else {
@@ -419,11 +455,18 @@ impl Ring3d {
                     };
                     lift(d, real(tex.at))
                 });
+                #[cfg(test)]
+                let (slot, q) = if self.painter {
+                    let q = q.map(|d| Draw { depth: None, ..d });
+                    (painter_s(slot), q)
+                } else {
+                    (slot, q)
+                };
                 let _ = r.set(mem, slot, q.as_ref());
             },
         );
         let halo = (v.swoop.is_none() && v.pull > 0.5 && halo_on)
-            .then(|| rp_ring::halo(&cam, v.spin, v.focus, glow_tag))
+            .then(|| rp_ring::halo(&cam, v.spin, &v.places, v.focus, glow_tag))
             .flatten()
             .and_then(|d| lift(d, m.halo.with_linear(true)));
         let _ = r.set(mem, rp_ring::LOOK_SLOTS, halo.as_ref());
@@ -527,6 +570,21 @@ impl Ring3d {
             .iter()
             .enumerate()
             .fold(0, |m, (k, h)| m | u8::from(*h) << k)
+    }
+}
+
+/// Where the ring's `slot` was in painter's order: the reflections, then
+/// each page followed by its wash, a lifted card's shadow before the last.
+#[cfg(test)]
+fn painter_s(slot: usize) -> usize {
+    use rp_ring::{PAGE_AT, PAGES, REFLECTION_AT, SHADOW_AT, WASH_AT};
+    let nearest = |k: usize| usize::from(k == PAGES - 1);
+    match slot {
+        SHADOW_AT.. => PAGES + 2 * PAGES,
+        WASH_AT.. => 3 + PAGES + 2 * (slot - WASH_AT) + nearest(slot - WASH_AT),
+        REFLECTION_AT.. => 2 + (slot - REFLECTION_AT),
+        PAGE_AT.. => 2 + PAGES + 2 * (slot - PAGE_AT) + nearest(slot - PAGE_AT),
+        _ => slot,
     }
 }
 
@@ -676,6 +734,50 @@ mod tests {
         assert_eq!(at(&r, 60, 60), stage);
         r.cards(&frame(&[quad(Some(200), 40, 40), quad(None, 0, 0)]));
         r.cards(&[]);
+    }
+
+    /// R571: the ring drawn by depth (what is solid first, a reflection or
+    /// a wash only where its floor or page is seen) is, pixel for pixel, the
+    /// ring in painter's order: both looks, the overview, the pull between,
+    /// the swoop in, the turns between two cards and a card lifted.
+    #[test]
+    fn the_ring_by_depth_is_the_ring_in_painter_s_order() {
+        let draw = |light: bool, (pull, swoop, spin, up): (f32, f32, f32, _), painter: bool| {
+            let mut r = Ring3d::new(&rp_mbx3d_render::model::memory());
+            r.painter = painter;
+            r.places.up = up;
+            let mut d = [0u8; 15];
+            d[0] = u8::from(light);
+            d[1..5].copy_from_slice(&pull.to_le_bytes());
+            d[5..9].copy_from_slice(&swoop.to_le_bytes());
+            d[9..13].copy_from_slice(&spin.to_le_bytes());
+            d[14] = 1;
+            r.area(Some([0, 36, 480, 560]));
+            r.frame(&d);
+            r.rgb().expect("drawn").to_vec()
+        };
+        for light in [false, true] {
+            for view in [
+                (1.0, f32::NAN, 0.0, None),
+                (1.0, f32::NAN, 0.31, None),
+                (1.0, f32::NAN, 3.5, None),
+                (0.4, f32::NAN, 0.77, None),
+                (0.0, f32::NAN, 0.5, None),
+                (1.0, 0.5, 2.0, None),
+                // (a card lifted, part way and whole, over its shadow)
+                (1.0, f32::NAN, 0.0, Some((0, 0.4))),
+                (1.0, f32::NAN, 0.31, Some((1, 1.0))),
+            ] {
+                let new = draw(light, view, false);
+                let old = draw(light, view, true);
+                let differ = new
+                    .chunks(3)
+                    .zip(old.chunks(3))
+                    .filter(|(a, b)| a != b)
+                    .count();
+                assert_eq!(differ, 0, "light {light}, {view:?}");
+            }
+        }
     }
 
     /// R576: the ring drawn on the 3D core's model from its 15 bytes: the

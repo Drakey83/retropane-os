@@ -343,6 +343,26 @@ Settings > Buttons & input > ON-SCREEN KEYBOARD (`mockups/keyboard-sizes.png`,
 - **D-pad:** Down past an app's last field comes to the keyboard, Up past its
   top goes back; Enter types, Enter held brings the accents up, Left and Right
   choose, Enter takes one, Up or Down puts them away.
+- **Switching the size while typing** (the user on kit 21, then "C" of
+  `mockups/keyboard-size-switch.png`; `shell/core/src/keysize.rs`): hold the
+  keyboard button in the bottom bar 0.45 s and Small, Medium and Large come up
+  over it, the one in use lit. Slide to one and lift, or let go and tap one. A
+  tap outside, or Esc, only puts them away; a short tap on the button hides and
+  brings back the keyboard as before. D-pad: Down past the keys comes to the
+  button; Enter let go is the tap, Enter held brings the sizes up, Left and
+  Right choose. The keys glide to their new places in 0.22 s (one that only one
+  size has opens beside its neighbor or folds into the panel's top edge); the
+  words typed and the page stay, and the size is kept as Settings keeps it.
+  Each glide is a line in the run log: its frames, its time and its longest
+  wait. Weather's Add a place and station key have the button too, and
+  Classic's Start find line (2026-12-26 of
+  `mockups/keyboard-size-classic.png`): there it takes the place of the home's
+  page dots while the line is typed in, and they come back after; held, it is a
+  darker blue on the light look's blue bar.
+- **Classic's bottom keys pressed** (2026-12-26 of
+  `mockups/classic-bottom-keys-pressed.png`): in the light look the bar's own
+  blue, darker, as the keyboard button's press; they came out gray. The dark
+  look's press stays.
 
 ## The keyboard knows the field (version 2)
 

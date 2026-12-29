@@ -369,7 +369,7 @@ the pages already keep.
 
 Sources: [three.js OrbitControls](https://threejs.org/docs/pages/OrbitControls.html); [PhoneArena, Sense on the Flyer](https://www.phonearena.com/news/HTC-Sense-UI-for-tablets-Walkthrough_id19559); [PhoneArena, Sense 4.0
 hands-on](https://www.phonearena.com/news/HTC-Sense-4.0-hands-on_id27408); [Chrome, two-dimensional panning](https://developer.chrome.com/docs/modern-web-guidance/guides/ui-behaviors/2d-panning); [SwiftUI
-scrollGestureAxisLock](https://developer.apple.com/documentation/swiftui/view/scrollgestureaxislock(_:).md); [use-gesture's axis threshold](https://redirect.github.com/pmndrs/use-gesture/commit/670e6e2db). Mock-ups: `tools/mockups/carousel_drag.py`
+scrollGestureAxisLock](https://developer.apple.com/documentation/swiftui/view/scrollgestureaxislock(_).md); [use-gesture's axis threshold](https://redirect.github.com/pmndrs/use-gesture/commit/670e6e2db). Mock-ups: `tools/mockups/carousel_drag.py`
 (drag-a/b, dark and light, drag-sheet.jpg). **The ruling (2026-12-07): A, the ring rests where it is let go** (any nearness between the level view and the overview; the spin still lands on a page).
 
 **As built (2026-12-07):** the plan's "hold the touched point at the
@@ -693,19 +693,19 @@ ms): R495 holds the two leads.
     (`rp_app::aurora`), made once an app opens. **Taken back 2026-12-05** (the user
     on the kit, R201 in ADR-0023): the apps' windows are the calm gradient again,
     opaque; their glass panels keep the frost, streaks and rims, and read the
-    window's floor, never the wallpaper. The wallpaper backdrop was
-    a misreading of the decision. **Corrected 2026-12-05** (the
-    user, on frames of Tasks). The line above was wrong about the streaks: they are
-    lit into the frost (SPB-7c), and since the take-back glass in an app reads the
-    window's backdrop, which had none, so every app's glass lost them (not Tasks
-    alone, and not the opening's doing). Fixed the same day: the backdrop picture is
-    two screens, the second the first lit by the same streaks at the same place on
-    the screen (`rp_draw::frost::light`, painted with it as an app opens: 10 ms
-    more, 35 against 25 in the emulator's count); Aero glass inside a window reads
-    the second (`Mbx2dRenderer::set_floor_frost`), the bare backdrop the first. Both
-    looks, all ten backgrounds: `mockups/app-backdrop/app-background-built-dark.jpg`
-    and `-light.jpg`, by the X51v renderer's model. Open: a list while it moves on
-    the 3D core (R536). **A moving list too (R536, 2026-12-05):** a list the 3D core
+    window's floor, never the wallpaper. The wallpaper backdrop was a misreading
+    of the decision. **Corrected 2026-12-05** (the user, on frames of Tasks). The
+    line above was wrong about the streaks: they are lit into the frost (SPB-7c),
+    and since the take-back glass in an app reads the window's backdrop, which had
+    none, so every app's glass lost them (not Tasks alone, and not the opening's
+    doing). Fixed the same day: the backdrop picture is two screens, the second the
+    first lit by the same streaks at the same place on the screen
+    (`rp_draw::frost::light`, painted with it as an app opens: 10 ms more, 35
+    against 25 in the emulator's count); Aero glass inside a window reads the second
+    (`Mbx2dRenderer::set_floor_frost`), the bare backdrop the first. Both looks, all
+    ten backgrounds: `mockups/app-backdrop/app-background-built-dark.jpg` and
+    `-light.jpg`, by the X51v renderer's model. Open: a list while it moves on the
+    3D core (R536). **A moving list too (R536, 2026-12-05):** a list the 3D core
     composes had no streaks in its glass (`emu-apps`: Calendar's calendars, 40,785
     pixels); the lit copy is now a second backdrop texture drawn under each Aero
     panel of the list (`docs/design/list-3d-compose.md`, "The glass streaks"). Built

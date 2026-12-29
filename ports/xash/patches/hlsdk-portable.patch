@@ -831,7 +831,7 @@ index 6d59164..1eb5bef 100644
 +	Vector m_rpGoal; // the goal of a search to an entity that stopped: the same goal when it goes on
 +	float m_rpGoalTime;
 +	int m_rpGoalOn;
-+	struct { Vector a, b; edict_t *t; int r; float d; float time; } m_rpClm[6]; // the stopped search's finished trial walks
++	struct { Vector a, b; edict_t *t; int r; float d; float time; } m_rpClm[32]; // the stopped search's finished trial walks (R432 K13: 6 lost c0a0e Barney's first walk)
 +	int m_rpClmN;
 +	Vector m_rpWalkA, m_rpWalkB, m_rpWalkAt; // the trial walk it stopped in, and where
 +	float m_rpWalkStep, m_rpWalkTime;
@@ -1302,11 +1302,11 @@ index dbd0ba1..eaf2113 100644
 +	if( rp_on )
 +	{
 +		// kept for this search, should it stop later in this think and go on
-+		if( m_rpClmN >= 6 )
++		if( m_rpClmN >= (int)ARRAYSIZE( m_rpClm ))
 +		{
-+			for( int k = 0; k < 5; k++ )
++			for( int k = 0; k < (int)ARRAYSIZE( m_rpClm ) - 1; k++ )
 +				m_rpClm[k] = m_rpClm[k + 1];
-+			m_rpClmN = 5;
++			m_rpClmN = (int)ARRAYSIZE( m_rpClm ) - 1;
 +		}
 +		const int j = m_rpClmN++;
 +

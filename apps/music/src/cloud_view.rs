@@ -39,29 +39,6 @@ impl<H: Host> View<'_, H> {
         (r.h == row.h).then_some(r)
     }
 
-    /// Lists' Spotify group at the page's top, `x` and `w` as its other
-    /// groups; where the next begins.
-    pub fn cloud_lists(&mut self, f: &mut Frame, cx: &Ctx, x: u16, w: u16) -> u16 {
-        if !self.clouded() {
-            return 0;
-        }
-        let g = Rect::new(x, 0, w, (LISTS.len() as u16 + 1) * kit::ROW + 8);
-        self.s.panel(f, cx, g);
-        let row = Rect::new(g.x, g.y + 4, g.w, kit::ROW);
-        if let Some(r) = self.cloud_row(f, cx, row, H::of(Target::CloudFind), false) {
-            let what = b"Songs, albums, playlists, artists";
-            kit::row_words(f, cx, r, 0, b"Search Spotify", what, b"", DIM);
-        }
-        for (k, (_, name)) in LISTS.iter().enumerate() {
-            let row = Rect::new(g.x, g.y + 4 + (k as u16 + 1) * kit::ROW, g.w, kit::ROW);
-            let h = H::of(Target::CloudList(k as u8));
-            if let Some(r) = self.cloud_row(f, cx, row, h, false) {
-                kit::row_words(f, cx, r, 0, name, b"Spotify", b"", DIM);
-            }
-        }
-        g.bottom() + 8
-    }
-
     /// Under a search of the card (`g`): the same words looked for on
     /// Spotify; the page's end.
     pub fn cloud_find(&mut self, f: &mut Frame, cx: &Ctx, g: Rect) -> u16 {
@@ -250,8 +227,8 @@ impl<H: Host> View<'_, H> {
         g.bottom() + 8
     }
 
-    /// Now Playing's card of what Spotify plays next: its first two songs
-    /// (the rows under the card's heading, `at` the first); `false`: not
+    /// Now Playing's card of what Spotify plays next: its first song
+    /// (`at`, the line under the heading); `false`: not
     /// read.
     pub fn cloud_next(&mut self, f: &mut Frame, cx: &Ctx, at: Rect) -> bool {
         let Some(c) = self.cloud.take() else {
@@ -262,14 +239,14 @@ impl<H: Host> View<'_, H> {
             // (the song playing heads it until it is read again)
             let first = c.page.row(0);
             let first = first.is_some_and(|e| e.uri.as_bytes() == self.m.hub_song.get());
-            for (k, i) in (usize::from(first)..c.page.len()).take(2).enumerate() {
-                let row = Rect::new(at.x, at.y + k as u16 * at.h, at.w, at.h);
+            let i = usize::from(first);
+            if i < c.page.len() {
                 let h = H::of(Target::Cloud(i as u8));
-                if let (Some(r), Some(e)) = (self.cloud_row(f, cx, row, h, false), c.page.row(i)) {
+                if let (Some(r), Some(e)) = (self.cloud_row(f, cx, at, h, false), c.page.row(i)) {
                     let mut v = [0u8; 12];
                     let n = row_value(&e, &mut v);
                     let (t, by) = (e.name.as_bytes(), e.by.as_bytes());
-                    crate::music_app::next_row(f, cx, r, t, by, &v[..n]);
+                    crate::music_app::next_line(f, cx, r, t, by, &v[..n]);
                 }
             }
         }
@@ -306,7 +283,11 @@ impl<H: Host> View<'_, H> {
         let c = self.cloud.as_deref_mut()?;
         let moved = match t {
             Target::CloudList(k) => {
-                c.show(LISTS[usize::from(k) % LISTS.len()].0);
+                let list = LISTS[usize::from(k) % LISTS.len()].0;
+                // (Recently Played is on the page it is opened from)
+                if list != List::Recent || c.list != list || !c.shown() {
+                    c.show(list);
+                }
                 self.m.detail = Some(Detail::Cloud);
                 true
             }

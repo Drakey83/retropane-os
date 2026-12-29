@@ -40,9 +40,10 @@ use rp_hal_api::{
 /// Bytes per sector.
 pub const SECTOR: usize = 512;
 
-/// Task-file registers, memory mode (byte offsets in common memory).
+pub mod kept;
 pub mod timing;
 
+/// Task-file registers, memory mode (byte offsets in common memory).
 mod reg {
     pub const DATA: usize = 0x0;
     pub const ERROR_FEATURES: usize = 0x1;
@@ -264,6 +265,8 @@ pub struct CfCard<A, C, D = NoDma> {
     rated_ns: Option<u32>,
     /// Writes at another timing than reads ([`CfCard::write_at`]).
     write_timing: Option<WriteTiming>,
+    /// [`CfCard::quick_commands`].
+    quick: bool,
     /// IDENTIFY words 83 and 86: the command sets supported and enabled
     /// (bit 2: the CFA feature set, [`CfCard::cfa`]).
     command_sets: (u16, u16),
@@ -475,6 +478,7 @@ impl<A: RegisterBus8, C: RegisterBus8 + RegisterBus16 + RegisterBus> CfCard<A, C
             dead: false,
             rated_ns: None,
             write_timing: None,
+            quick: false,
             command_sets: (0, 0),
             multiple: 0,
             multiple_on: true,
@@ -519,6 +523,7 @@ impl<A: RegisterBus8, C: RegisterBus8 + RegisterBus16 + RegisterBus> CfCard<A, C
             dead: self.dead,
             rated_ns: self.rated_ns,
             write_timing: self.write_timing,
+            quick: self.quick,
             command_sets: self.command_sets,
             multiple: self.multiple,
             multiple_on: self.multiple_on,
@@ -568,6 +573,7 @@ impl<A: RegisterBus8, C: RegisterBus8 + RegisterBus16 + RegisterBus, D: WindowDm
             dead: false,
             rated_ns: cis.rated_ns,
             write_timing: None,
+            quick: false,
             command_sets: (0, 0),
             multiple: 0,
             multiple_on: true,
@@ -585,7 +591,7 @@ impl<A: RegisterBus8, C: RegisterBus8 + RegisterBus16 + RegisterBus, D: WindowDm
 
     /// Moves reads to the engine if it reads IDENTIFY as the 16-bit port
     /// does; a card that fails the check keeps the path it has.
-    fn try_dma(&mut self) {
+    pub fn try_dma(&mut self) {
         if !self.dead && self.path == ReadPath::Window32 {
             match self.identify_matches(ReadPath::Dma) {
                 Ok(true) => {
@@ -643,15 +649,11 @@ impl<A: RegisterBus8, C: RegisterBus8 + RegisterBus16 + RegisterBus, D: WindowDm
         }
         self.sectors = sectors;
         self.command_sets = (id[83], id[86]);
-        // FNV-1a over the serial, model and size words.
-        self.identity = id[10..20]
-            .iter()
-            .chain(&id[27..47])
-            .chain(&id[60..62])
-            .flat_map(|w| w.to_le_bytes())
-            .fold(0x811C_9DC5u32, |h, b| {
-                (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
-            });
+        let mut bytes = [0u8; SECTOR];
+        for (b, w) in bytes.as_chunks_mut::<2>().0.iter_mut().zip(id) {
+            *b = w.to_le_bytes();
+        }
+        self.identity = identity_of(&bytes);
         // Words 27-46: the model, two characters per word, first in the high byte.
         for (i, w) in id[27..47].iter().enumerate() {
             for (k, b) in w.to_be_bytes().into_iter().enumerate() {
@@ -697,28 +699,44 @@ impl<A: RegisterBus8, C: RegisterBus8 + RegisterBus16 + RegisterBus, D: WindowDm
     /// (its IDENTIFY asked again: an adopted card's was never read): its
     /// sectors a data request from now on (0: one, it offers none or
     /// refused). Plain commands stay valid (another driver of the card,
-    /// the loader's card log, needs nothing changed).
+    /// the loader's card log, needs nothing changed). The same IDENTIFY
+    /// gives the card's identity.
     pub fn take_multiple(&mut self) -> u8 {
         if self.dead || self.multiple > 0 {
             return self.multiple;
         }
-        let word47 = (|| -> Result<u16, CfError> {
+        let mut id = Sector([0; SECTOR]);
+        let read = (|| -> Result<(), CfError> {
             self.command(CMD_IDENTIFY, 0, 0)?;
             self.wait_drq()?;
-            let mut w47 = 0;
-            for i in 0..256 {
-                let w = self.common.read16(reg::DATA);
-                if i == 47 {
-                    w47 = w;
+            self.read_sector(&mut id.0, ReadPath::Port16)?;
+            self.finish(SPIN_LIMIT)
+        })();
+        if read.is_err() {
+            return self.multiple;
+        }
+        self.identity = identity_of(&id.0);
+        self.set_multiple(u16::from_le_bytes([id.0[94], id.0[95]]));
+        self.multiple
+    }
+
+    /// An adopted card's 32-bit window proven against the port, as an attach
+    /// does, so [`CfCard::with_dma`] can prove the engine too (R1151: it was
+    /// read by 16-bit loads for good, 2.2 MB/s on the X51v where the loader
+    /// read 11.9). Left alone, the card is read by 16-bit loads.
+    pub fn prove_window(&mut self) {
+        if !self.dead && self.path == ReadPath::Port16 {
+            match self.identify_matches(ReadPath::Window32) {
+                Ok(true) => {
+                    self.path = ReadPath::Window32;
+                    self.proven = ReadPath::Window32;
+                }
+                Ok(false) | Err(CfError::Device(_)) => self.path_mismatches += 1,
+                Err(e) => {
+                    let _ = self.failed(e);
                 }
             }
-            self.finish(SPIN_LIMIT)?;
-            Ok(w47)
-        })();
-        if let Ok(w) = word47 {
-            self.set_multiple(w);
         }
-        self.multiple
     }
 
     /// R788: the sectors a data request transfers move by (1: MULTIPLE
@@ -984,6 +1002,30 @@ impl<A: RegisterBus8, C: RegisterBus8 + RegisterBus16 + RegisterBus, D: WindowDm
         });
     }
 
+    /// Sends a write's command at the read timing too, once the write
+    /// timing is set: the address is read back before the command byte
+    /// goes, and if one bit of it differs, that command and every one
+    /// after it goes at the slower command timing. So a card or a socket
+    /// that takes a register wrong at this timing never writes to another
+    /// sector. (Reads have sent theirs at it since they were tuned.)
+    pub fn quick_commands(&mut self) {
+        self.quick = self.write_timing.is_some();
+    }
+
+    /// Whether they still go at it (`false`: never asked, or a register
+    /// came back wrong).
+    #[must_use]
+    pub fn commands_are_quick(&self) -> bool {
+        self.quick
+    }
+
+    /// The timings in use ([`CfCard::write_data_at`]): reads', and the data
+    /// phase of writes. `None`: the socket's one timing for both.
+    #[must_use]
+    pub fn timings(&self) -> Option<(u32, u32)> {
+        self.write_timing.map(|t| (t.read, t.data))
+    }
+
     /// A 64-bit FNV-1a hash of IDENTIFY (through the 16-bit port) and the
     /// first, middle and last sectors (through the read path), for
     /// [`CfCard::tune`]'s comparisons without holding the sectors.
@@ -1101,6 +1143,34 @@ impl<A: RegisterBus8, C: RegisterBus8 + RegisterBus16 + RegisterBus, D: WindowDm
     /// a card that stopped answering says about itself).
     pub fn registers(&mut self) -> (u8, u8) {
         (self.status(), self.common.read8(reg::ERROR_FEATURES))
+    }
+
+    /// A command's own registers (the count and the address) written and read
+    /// back `rounds` times with no command given: how many bytes came back
+    /// wrong at the socket's timing now. A test's (`rp-storfast`,
+    /// `cf.mcmem1`); no byte used is a command's code, should one land in the
+    /// command register.
+    pub fn register_errors(&mut self, rounds: u32) -> Result<u32, CfError> {
+        const REGS: [usize; 4] = [reg::COUNT, reg::LBA0, reg::LBA1, reg::LBA2];
+        self.wait_idle(SPIN_LIMIT)?;
+        let mut wrong = 0;
+        for round in 0..rounds {
+            // Neighbours differ in every bit, and each differs a round later.
+            let byte = |k: usize| {
+                if (k as u32 + round) & 1 == 0 {
+                    0x55
+                } else {
+                    0xAA
+                }
+            };
+            for (k, r) in REGS.into_iter().enumerate() {
+                self.common.write8(r, byte(k));
+            }
+            for (k, r) in REGS.into_iter().enumerate() {
+                wrong += u32::from(self.common.read8(r) != byte(k));
+            }
+        }
+        Ok(wrong)
     }
 
     /// Gives the windows back.
@@ -1226,14 +1296,48 @@ impl<A: RegisterBus8, C: RegisterBus8 + RegisterBus16 + RegisterBus, D: WindowDm
     /// Waits for the card to take a command, then issues it.
     fn command(&mut self, cmd: u8, lba: u32, count: u8) -> Result<(), CfError> {
         self.wait_idle(SPIN_LIMIT)?;
-        self.common.write8(reg::COUNT, count);
-        self.common.write8(reg::LBA0, lba as u8);
-        self.common.write8(reg::LBA1, (lba >> 8) as u8);
-        self.common.write8(reg::LBA2, (lba >> 16) as u8);
-        self.common
-            .write8(reg::HEAD, HEAD_LBA | ((lba >> 24) as u8 & 0x0F));
+        self.address(lba, count);
         self.common.write8(reg::STATUS_COMMAND, cmd);
         Ok(())
+    }
+
+    /// The registers a command names its sectors by.
+    const ADDRESS: [usize; 5] = [reg::COUNT, reg::LBA0, reg::LBA1, reg::LBA2, reg::HEAD];
+
+    fn address_bytes(lba: u32, count: u8) -> [u8; 5] {
+        let [b0, b1, b2, b3] = lba.to_le_bytes();
+        [count, b0, b1, b2, HEAD_LBA | (b3 & 0x0F)]
+    }
+
+    fn address(&mut self, lba: u32, count: u8) {
+        for (r, b) in Self::ADDRESS
+            .into_iter()
+            .zip(Self::address_bytes(lba, count))
+        {
+            self.common.write8(r, b);
+        }
+    }
+
+    /// A write's command, by [`CfCard::quick_commands`]' rule. The socket is
+    /// left at the timing the command went at.
+    fn write_command(&mut self, cmd: u8, lba: u32, count: u8) -> Result<(), CfError> {
+        if let (true, Some(t)) = (self.quick, self.write_timing) {
+            (t.set)(t.read);
+            self.wait_idle(SPIN_LIMIT)?;
+            self.address(lba, count);
+            let want = Self::address_bytes(lba, count);
+            let right = Self::ADDRESS
+                .into_iter()
+                .zip(want)
+                .all(|(r, b)| self.common.read8(r) == b);
+            if right {
+                self.common.write8(reg::STATUS_COMMAND, cmd);
+                return Ok(());
+            }
+            self.quick = false;
+            (t.set)(t.command);
+        }
+        self.command(cmd, lba, count)
     }
 
     fn wait_idle(&mut self, limit: u32) -> Result<u8, CfError> {
@@ -1297,6 +1401,18 @@ impl<A: RegisterBus8, C: RegisterBus8 + RegisterBus16 + RegisterBus, D: WindowDm
             _ => Err(BlockError::OutOfRange),
         }
     }
+}
+
+/// [`CfCard::identity`] from IDENTIFY's bytes: FNV-1a over the serial,
+/// model and size words (10-19, 27-46, 60-61).
+fn identity_of(id: &[u8; SECTOR]) -> u32 {
+    id[20..40]
+        .iter()
+        .chain(&id[54..94])
+        .chain(&id[120..124])
+        .fold(0x811C_9DC5u32, |h, b| {
+            (h ^ u32::from(*b)).wrapping_mul(0x0100_0193)
+        })
 }
 
 /// A sector in whole cache lines (a DMA target).
@@ -1399,13 +1515,13 @@ impl<A: RegisterBus8, C: RegisterBus8 + RegisterBus16 + RegisterBus, D: WindowDm
         for (i, run) in buf.chunks(256 * SECTOR).enumerate() {
             let at = lba + (i * 256) as u32;
             let count = (run.len() / SECTOR) as u8;
-            self.command(cmd, at, count).map_err(|e| self.failed(e))?;
+            self.write_command(cmd, at, count)
+                .map_err(|e| self.failed(e))?;
             mark(WritePhase::Command);
-            // The data phase at the data timing, switched once a command:
-            // `MCMEM` takes ~1 ms to change on the X51v (2026-10-24: a switch
-            // around every sector cut writes from 4,637 to 240 KiB/s). The
-            // DRQ polls between sectors are reads at the data timing, so a
-            // data timing must be no shorter than the card's proven reads.
+            // The data phase at the data timing, switched once a command
+            // (1-2 us a switch on the X51v, C10 2026-10-25). The DRQ polls
+            // between sectors are reads at the data timing, so a data timing
+            // must be no shorter than the card's proven reads.
             let t = self.write_timing;
             if let Some(t) = t {
                 (t.set)(t.data);
@@ -1421,7 +1537,7 @@ impl<A: RegisterBus8, C: RegisterBus8 + RegisterBus16 + RegisterBus, D: WindowDm
                 }
                 if let Err(e) = self.wait_drq() {
                     if let Some(t) = t {
-                        (t.set)(t.command);
+                        (t.set)(if self.quick { t.read } else { t.command });
                     }
                     return Err(self.failed(e));
                 }
@@ -1432,7 +1548,7 @@ impl<A: RegisterBus8, C: RegisterBus8 + RegisterBus16 + RegisterBus, D: WindowDm
                 mark(WritePhase::Data);
             }
             if let Some(t) = t {
-                (t.set)(t.command);
+                (t.set)(if self.quick { t.read } else { t.command });
             }
             mark(WritePhase::CommandTiming);
             // Done when the card has programmed the last sector.

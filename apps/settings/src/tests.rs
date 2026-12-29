@@ -4,6 +4,7 @@
 extern crate std;
 
 use super::*;
+use rp_app::system::LIGHT_LEVEL_MIN;
 use rp_app::{Fonts, Look, Now, PanelArt, Shapes};
 use rp_draw::{Font, Image};
 use std::boxed::Box;
@@ -48,6 +49,7 @@ static LOOK: Look = Look {
     key: &ART,
     key_down: &ART,
     on: &ART,
+    blank: &ART,
 };
 
 fn ctx() -> Ctx<'static, 'static> {
@@ -68,6 +70,7 @@ fn ctx() -> Ctx<'static, 'static> {
         pim: None,
         ms: 0,
         levels: None,
+        motion: rp_app::system::Motion::Full,
     }
 }
 
@@ -173,19 +176,13 @@ fn no_applet_is_left_not_yet() {
 }
 
 #[test]
-fn the_desktop_switch_asks_at_once_with_its_motion() {
+fn the_desktop_switch_asks_at_once_and_once() {
     // One Settings (the pick A, 2026-12-07): the heroes are on the home
     // page itself, no Themes page between.
     let mut s = app();
     assert_eq!(s.page(), Page::Home);
     tap_hit(&mut s, Hit::Desktop(1));
-    assert_eq!(
-        changes(&mut s),
-        [
-            Change::Desktop(Desktop::Classic),
-            Change::Motion(Motion::Calm)
-        ]
-    );
+    assert_eq!(changes(&mut s), [Change::Desktop(Desktop::Classic)]);
     // The shell's answer is what the page shows.
     s.system(&System {
         desktop: Desktop::Classic,
@@ -219,6 +216,9 @@ fn a_tile_changes_the_wallpaper_at_once_and_cancel_puts_it_back() {
     // The run, 2026-12-05: every choice seen on the wallpaper as it is
     // made (the picker is over the wallpaper).
     assert!(s.over_wallpaper());
+    let mut f = Box::new(Frame::new());
+    s.draw(&mut f, &ctx());
+    assert_eq!(kit::bare_text(&f), None, "every word on glass (R901)");
     tap_hit(&mut s, Hit::Dim);
     assert_eq!(
         changes(&mut s),
@@ -1164,11 +1164,141 @@ fn sounds_and_notifications_sets_the_volume_and_which_sounds_play() {
         matches!(got[..], [Change::Sounds(v)] if !v.reminders && !v.alarms_through_mute),
         "{got:?}"
     );
+    // the OS's own as it starts and stops (R860)
+    tap_hit(s, Hit::StartStop);
+    let got = settle(s);
+    assert!(
+        matches!(got[..], [Change::Sounds(v)] if !v.start_stop && !v.reminders),
+        "{got:?}"
+    );
     // Music's own sound settings, a row here
     assert_eq!(
         tap_hit(s, Hit::MusicSound),
         Reply::Open(Place::AppSettings(rp_app::system::MUSIC))
     );
+}
+
+/// Settings on its Headphones page, reached as a user does.
+fn phones_page() -> Box<Settings> {
+    let mut s = Box::new(Settings::at(19_723, sys(), Page::Sounds));
+    assert!(shown_words(&mut s).contains(&b"Off >".to_vec()));
+    assert_eq!(tap_hit(&mut s, Hit::Headphones), Reply::Redraw);
+    assert_eq!(s.page, Page::Headphones);
+    s
+}
+
+#[test]
+fn headphones_are_set_by_the_ready_made_sounds_and_the_pen() {
+    // R740 (the pick B, 2026-12-26)
+    let mut s = phones_page();
+    assert_eq!(s.sys.sounds.phones.now(), Tone::default(), "off as new");
+    // a ready-made sound, at once
+    tap_hit(&mut s, Hit::PhoneSound(1));
+    let got = settle(&mut s);
+    assert!(
+        matches!(got[..], [Change::Sounds(v)] if v.phones.now().bass == 4 && v.reminders),
+        "{got:?}"
+    );
+    assert!(shown_words(&mut s).contains(&b"+6 dB".to_vec()));
+    // a slider dragged from there: the user's own, the bass as it was
+    let slide = |s: &mut Settings, k: u8, part: u16| {
+        draw(s);
+        let r = s.hits.find(Hit::Tone(k)).expect("drawn");
+        let t = slider_track(r);
+        let y = r.y + r.h / 2;
+        s.event(Event::PenDown { x: t.x, y }, &ctx());
+        settle(s);
+        let x = t.x + t.w * part / 100;
+        s.event(Event::PenMove { x, y }, &ctx());
+        settle(s);
+        s.event(Event::PenUp { x, y }, &ctx());
+        settle(s);
+        s.sys.sounds.phones
+    };
+    let p = slide(&mut s, 1, 60);
+    assert_eq!((p.kind, p.own.bass, p.own.treble), (Phones::OWN, 4, 2));
+    let p = slide(&mut s, 2, 50);
+    assert_eq!((p.own.bass, p.own.treble, p.own.wide), (4, 2, 4));
+    assert!(shown_words(&mut s).contains(&b"4 of 8".to_vec()));
+    // a touch on a slider's name moves nothing
+    draw(&mut s);
+    let r = s.hits.find(Hit::Tone(0)).expect("drawn");
+    let (x, y) = (r.x + 20, r.y + 20);
+    s.event(Event::PenDown { x, y }, &ctx());
+    s.event(Event::PenUp { x, y }, &ctx());
+    assert!(changes(&mut s).is_empty());
+    // off keeps the user's own for later
+    tap_hit(&mut s, Hit::PhoneSound(0));
+    settle(&mut s);
+    assert_eq!(s.sys.sounds.phones.now(), Tone::default());
+    tap_hit(&mut s, Hit::PhoneSound(Phones::OWN));
+    settle(&mut s);
+    assert_eq!(s.sys.sounds.phones, p);
+    // back to where it was opened from, which says what is chosen
+    s.event(Event::Key(Key::SoftLeft), &ctx());
+    assert_eq!(s.page, Page::Sounds);
+    assert!(shown_words(&mut s).contains(&b"My own >".to_vec()));
+}
+
+#[test]
+fn headphones_are_set_by_the_d_pad() {
+    let mut s = phones_page();
+    // Down reaches the chips, then each slider
+    let mut seen = Vec::new();
+    for _ in 0..6 {
+        s.event(Event::Key(Key::Down), &ctx());
+        draw(&mut s);
+        seen.extend(s.nav.held(&s.focus));
+    }
+    for k in 0..3 {
+        assert!(seen.contains(&Hit::Tone(k)), "{seen:?}");
+    }
+    assert!(
+        seen.iter().any(|h| matches!(h, Hit::PhoneSound(_))),
+        "{seen:?}"
+    );
+    for (k, top) in [(0, 6i8), (1, 6), (2, 8)] {
+        s.focus.set(s.nav.find(Hit::Tone(k)).unwrap());
+        s.event(Event::Key(Key::Right), &ctx());
+        settle(&mut s);
+        assert_eq!(tone_value(s.sys.sounds.phones.now(), k), 1, "a step");
+        for _ in 0..12 {
+            draw(&mut s);
+            s.event(Event::Key(Key::Right), &ctx());
+            settle(&mut s);
+        }
+        assert_eq!(tone_value(s.sys.sounds.phones.now(), k), top);
+        s.event(Event::Key(Key::Left), &ctx());
+        settle(&mut s);
+        assert_eq!(tone_value(s.sys.sounds.phones.now(), k), top - 1);
+    }
+}
+
+#[test]
+fn the_headphones_curve_fits_its_card_and_the_frame_at_every_setting() {
+    let mut s = phones_page();
+    for bass in -4..=6 {
+        for treble in -4..=6 {
+            for low in [false, true] {
+                let own = Tone {
+                    bass,
+                    treble,
+                    low,
+                    wide: 8,
+                };
+                s.sys.sounds.phones = Phones {
+                    kind: Phones::OWN,
+                    own,
+                };
+                // above the labels, under the card's top
+                assert!((0..COLUMNS).all(|i| (-50..=80).contains(&curve_at(own, i))));
+                assert_eq!(curve_at(own, 0), i32::from(bass) * 12);
+                let mut f = Box::new(Frame::new());
+                rp_app::guard::draw_through(&mut *s, &mut f, &ctx());
+                assert!(!f.overflowed(), "{own:?}: {} commands", f.len());
+            }
+        }
+    }
 }
 
 #[test]
@@ -1579,6 +1709,44 @@ fn buttons_and_input_sizes_the_keyboard() {
     assert_eq!(settle(s), [Change::Keys(KeySize::Large)]);
 }
 
+/// R1282: a switch for each other alphabet of the keyboard, both off from
+/// the start, by the stylus and by the D-pad.
+#[test]
+fn buttons_and_input_switches_each_alphabet() {
+    let mut home = app();
+    let at = APPLETS
+        .iter()
+        .position(|a| a.name == b"Buttons & input")
+        .unwrap() as u8;
+    tap_hit(&mut home, Hit::Applet(at));
+    let s = &mut home;
+    draw(s);
+    assert_eq!(s.sys.alphabets, 0);
+    for (k, want) in [(0, 1), (1, 3), (0, 2), (1, 0)] {
+        let mut steps = 0;
+        while s
+            .focus
+            .rect()
+            .is_none_or(|r| s.nav.find(Hit::Alphabet(k)) != Some(r))
+        {
+            steps += 1;
+            assert!(steps < 30, "the D-pad reaches switch {k}");
+            let key = if k == 0 && want == 2 {
+                Key::Up
+            } else {
+                Key::Down
+            };
+            s.event(Event::Key(key), &ctx());
+            draw(s);
+        }
+        s.event(Event::Key(Key::Enter), &ctx());
+        assert_eq!(settle(s), [Change::Alphabets(want)]);
+        draw(s);
+    }
+    tap_hit(s, Hit::Alphabet(1));
+    assert_eq!(settle(s), [Change::Alphabets(2)]);
+}
+
 /// A context holding a store of its own (the alarms', the zone's).
 fn ctx_with_store() -> Ctx<'static, 'static> {
     let mut store = rp_pim::store::Store::new(std::vec![0u8; rp_pim::store::MEMORY].leak());
@@ -1797,4 +1965,42 @@ fn a_game_on_the_card_is_asked_about_then_taken_away_a_piece_at_a_time() {
             .iter()
             .any(|w| w == b"No games on the card")
     );
+}
+
+/// The pick (2026-12-26): the levels darker than Windows Mobile's dimmest
+/// stay amber with a line at their end, wherever the knob stands.
+#[test]
+fn the_brightness_slider_marks_its_night_part() {
+    let t = Rect::new(100, 50, 200, 4);
+    for level in [LIGHT_LEVEL_MIN, 40] {
+        let mut f = std::boxed::Box::new(Frame::new());
+        light_slider(&mut f, &ctx(), t, level);
+        let drawn: std::vec::Vec<_> = f
+            .cmds()
+            .filter_map(|c| match c {
+                Cmd::Fill { r, color } => Some((true, *r, *color)),
+                Cmd::Tint { r, color } if r.w == 2 => Some((false, *r, *color)),
+                _ => None,
+            })
+            .collect();
+        let end = t.x + t.w * u16::from(light_level_place(LIGHT_LEVEL_WAKE)) / 100;
+        let night = Rect::new(t.x, t.y, end - t.x, t.h);
+        assert_eq!(drawn[0], (true, night, kit::AMBER));
+        // the line laid over, so no look shows the wallpaper through it
+        let line = Rect::new(end, t.y - 5, 2, t.h + 10);
+        assert_eq!(drawn[drawn.len() - 1], (false, line, TEXT));
+        assert_eq!(drawn.len(), if level < LIGHT_LEVEL_WAKE { 2 } else { 3 });
+    }
+}
+
+/// The Agenda page's clock opens Clock & alarms (it said long after the
+/// page was made: R689), fresh and already open.
+#[test]
+fn the_agenda_s_clock_opens_clock_and_alarms() {
+    let mut slot = core::mem::MaybeUninit::uninit();
+    let s = Settings::new_in(&mut slot, 19_723, sys(), rp_app::INTENT_CLOCK);
+    assert_eq!(s.page, Page::Clock);
+    s.go(Page::Home);
+    assert!(s.reopen(rp_app::INTENT_CLOCK));
+    assert_eq!(s.page, Page::Clock);
 }

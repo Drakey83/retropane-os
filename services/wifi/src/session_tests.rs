@@ -966,6 +966,25 @@ fn a_silent_access_point_is_asked_then_given_up() {
     assert!(QUIET_MS + u64::from(ASKS) * ASK_MS < 4000, "known in 4 s");
 }
 
+/// R1151: a beacon is let through before the access point would be asked,
+/// at every beacon and at every fifth, and not again until it is due.
+#[test]
+fn a_beacon_is_looked_for_before_the_access_point_is_asked() {
+    let b = bss(Protection::Open);
+    let mut out = [0u8; 1600];
+    let mut s = join(&b, Secret::Open, &mut out);
+    address_and_arp(&mut s, None, None, &mut out);
+    // the last frame heard at 5000 ms
+    assert!(!s.beacon_due(5000 + LOOK_MS - 1));
+    assert!(s.beacon_due(5000 + LOOK_MS));
+    // the loop's 50 ms and five beacons on, still not asked
+    let t = 5000 + LOOK_MS + 50 + 5 * 103;
+    assert!(t < 5000 + QUIET_MS);
+    s.on_frame(&mut mgmt(0x80, &[0; 12]), t, &mut out);
+    assert!(!s.beacon_due(t), "one is enough");
+    assert_eq!(s.on_tick(t + QUIET_MS - 1, &mut out), Act::Wait);
+}
+
 /// The OS away for ten seconds is not the network's silence: it is asked
 /// afresh, never given up on the first look back.
 #[test]

@@ -16,7 +16,7 @@ use super::*;
 use rp_kernel_os::{
     free_frames, room_at, room_close, room_frames, room_len, room_open, room_page, room_settle,
 };
-use rp_today::program::{PROGRAMS, Placed, Refused};
+use rp_today::program::{Coming, PROGRAMS, Placed, Refused, Room};
 
 const PAGE: usize = 4096;
 
@@ -25,7 +25,7 @@ const LEFT_FREE: usize = 256;
 
 /// Pages left free ([`LEFT_FREE`]). The paging test leaves all but 1.2 MB
 /// of what was free at its first opening, so a few apps fill the memory.
-fn left_free() -> usize {
+pub(super) fn left_free() -> usize {
     static FEW: rt::Global<usize> = rt::Global::new(0);
     if !PAGING_TEST {
         return LEFT_FREE;
@@ -36,6 +36,11 @@ fn left_free() -> usize {
         }
         *f
     })
+}
+
+/// The most pages one program can ask for.
+pub(super) fn largest() -> usize {
+    room_frames(rp_kernel_os::ROOM)
 }
 
 /// When each program was last opened, for which goes first.
@@ -56,11 +61,68 @@ fn shut(n: usize) {
     room_close(n);
 }
 
-/// The memory of every program the shell holds no more given back.
+/// The program a press is reading into its memory ([`Pressed`]): it isn't
+/// the shell's yet, so nothing else knows whose the pages are.
+static PRESSED: rt::Global<Option<usize>> = rt::Global::new(None);
+
+/// Whether a press's read holds program `n`'s memory.
+pub(super) fn pressed(n: usize) -> bool {
+    PRESSED.with(|p| *p == Some(n))
+}
+
+/// What a press read ahead given back: it was only a guess (it slid off,
+/// another program was pressed, a game starts, the card was out, or
+/// something that is no guess wants the memory).
+pub(super) fn press_gone() {
+    if let Some(n) = PRESSED.with(Option::take) {
+        shut(n);
+    }
+}
+
+/// A press's memory (R1189): only what is free over what is always left
+/// free, no kept program or picture moved for it, and mapped for the
+/// shell alone. Its first piece asks in the storage worker's time.
+pub(super) struct Pressed(pub(super) usize);
+
+impl Room for Pressed {
+    fn open(&mut self, bytes: usize) -> bool {
+        // (the loop gives back what was there before a press is read)
+        let free = room_len(self.0) == 0
+            && free_frames().0 >= room_frames(bytes) + left_free()
+            && room_open(self.0, bytes).is_ok();
+        if free {
+            PRESSED.with(|p| *p = Some(self.0));
+        }
+        free
+    }
+    fn page(&mut self, p: usize, fill: &mut dyn FnMut(&mut [u8; PAGE])) -> bool {
+        // (given back meanwhile: nothing of it is anyone's to write)
+        pressed(self.0) && room_page(self.0, p, |b| fill(b))
+    }
+}
+
+/// An opening's: way made for it, as it always was.
+struct Opened<'a> {
+    shell: &'a mut Shell,
+    n: usize,
+    bounce: &'a mut [u8],
+}
+
+impl Room for Opened<'_> {
+    fn open(&mut self, bytes: usize) -> bool {
+        make_way(self.shell, self.n, bytes, self.bounce) && room_open(self.n, bytes).is_ok()
+    }
+    fn page(&mut self, p: usize, fill: &mut dyn FnMut(&mut [u8; PAGE])) -> bool {
+        room_page(self.n, p, |b| fill(b))
+    }
+}
+
+/// The memory of every program the shell holds no more given back (but
+/// what a press is reading, [`press_gone`]).
 #[cfg_attr(target_os = "none", optimize(size))]
 pub(super) fn sweep(shell: &Shell) {
     for n in 0..PROGRAMS.len() {
-        if room_len(n) > 0 && !shell.holds_program(n as u8) {
+        if room_len(n) > 0 && !shell.holds_program(n as u8) && !pressed(n) {
             shut(n);
         }
     }
@@ -71,6 +133,10 @@ pub(super) fn sweep(shell: &Shell) {
 #[cfg_attr(target_os = "none", optimize(size))]
 fn make_way(shell: &mut Shell, n: usize, bytes: usize, bounce: &mut [u8]) -> bool {
     sweep(shell);
+    // (a guess goes before anything kept does)
+    if free_frames().0 < room_frames(bytes) + left_free() && !pressed(n) {
+        press_gone();
+    }
     while free_frames().0 < room_frames(bytes) + left_free() {
         let oldest = OPENED.with(|(at, _)| {
             (0..PROGRAMS.len())
@@ -178,6 +244,7 @@ pub(super) fn bring(shell: &mut Shell, n: usize, bounce: &mut [u8]) -> bool {
 /// (`Shell::drop_all_warm`), the one open and the desktop put away. Which
 /// those are, for [`after_game`].
 pub(super) fn before_game(shell: &Shell, bounce: &mut [u8]) -> u32 {
+    press_gone();
     sweep(shell);
     (0..=walled::DESKTOP)
         .filter(|&n| room_len(n) > 0 && put_away(shell, n, n, bounce))
@@ -226,29 +293,77 @@ pub(super) fn place_in(
     placed
 }
 
-/// `file` laid out in program `n`'s own memory, as much as it asks for,
-/// whatever it had before gone.
+/// How an opening went, for its line in the run log.
+pub(super) struct Came {
+    /// The program laid out, or why not (`None`: no file on the card).
+    pub(super) placed: Option<Result<Placed, Refused>>,
+    /// Its file's bytes, those of them a press had read, and the time the
+    /// rest took (us).
+    pub(super) bytes: usize,
+    pub(super) ahead: usize,
+    pub(super) read_us: u32,
+}
+
+impl Came {
+    /// Nothing came.
+    pub(super) const fn none() -> Self {
+        Self {
+            placed: None,
+            bytes: 0,
+            ahead: 0,
+            read_us: 0,
+        }
+    }
+}
+
+/// Program `n`'s file from the card laid out in its own memory, as much as
+/// it asks for: what a press read ahead gone on with, or whatever it had
+/// before gone. `buf` takes the pieces, `scratch` the relocation table.
 #[cfg_attr(target_os = "none", optimize(size))]
 pub(super) fn place(
     shell: &mut Shell,
-    n: usize,
-    file: &[u8],
-    scratch: &mut [u8],
-) -> Result<Placed, Refused> {
-    shell.drop_warm(n as u8);
-    shut(n);
-    opened(n);
-    let placed = rp_today::program::load(
-        file,
-        room_at(n) as u32,
-        scratch,
-        &mut |bytes, bounce| make_way(shell, n, bytes, bounce) && room_open(n, bytes).is_ok(),
-        &mut |page, fill| room_page(n, page, |p| fill(p)),
-    );
-    match &placed {
-        // (its code was just written there)
-        Ok(_) => room_settle(n),
-        Err(_) => shut(n),
+    (n, file): (usize, rp_today::program::PackRead),
+    coming: &mut Coming,
+    card: &mut Option<(Card, u32)>,
+    (buf, scratch): (&mut [u8], &mut [u8]),
+) -> Came {
+    let mut came = Came::none();
+    let Some((c, start)) = card.as_mut() else {
+        *coming = Coming::none();
+        press_gone();
+        return came;
+    };
+    if coming.program() == Some(n) && coming.laid() && pressed(n) {
+        came.ahead = coming.file().read();
+        // (the program's from here on)
+        PRESSED.with(|p| *p = None);
+    } else {
+        press_gone();
+        *coming = Coming::new(n, file);
+        shell.drop_warm(n as u8);
+        shut(n);
     }
-    placed
+    opened(n);
+    let t0 = rt::ticks();
+    rp_hal_x51v::cardsink::settle_sd();
+    // (the way made before the first piece is laid is in the read's time,
+    // as the file's own was)
+    while coming.wants() {
+        let mut room = Opened {
+            shell: &mut *shell,
+            n,
+            bounce: &mut *scratch,
+        };
+        coming.step((&mut *c, *start), buf, room_at(n) as u32, &mut room);
+    }
+    came.read_us = rt::ticks().wrapping_sub(t0) / 13 * 4;
+    came.bytes = coming.file().read();
+    came.placed = coming.done(scratch, &mut |p, fill| room_page(n, p, |b| fill(b)));
+    *coming = Coming::none();
+    match &came.placed {
+        // (its code was just written there)
+        Some(Ok(_)) => room_settle(n),
+        _ => shut(n),
+    }
+    came
 }

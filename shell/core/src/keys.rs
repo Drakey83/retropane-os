@@ -50,10 +50,43 @@ impl Shell {
                 pressed: cap(self.pressed),
                 focus: cap(self.focus),
                 hold: self.kb_hold.as_ref(),
+                moving: self.moving(),
                 done: if next { b"NEXT" } else { b"DONE" },
                 words: &words,
             },
         );
+    }
+
+    /// The keyboard told which other alphabets its field takes: those
+    /// switched on, but where only plain letters are any good (an e-mail
+    /// address, a link, a password, a key). It is in the one typed last.
+    pub(crate) fn kb_alphabets(&mut self) {
+        use rp_app::Field;
+        let plain = match self.prog_field {
+            Some(f) => !matches!(
+                f,
+                Field::Name | Field::Address | Field::Sentence | Field::Line
+            ),
+            None => self.screen == super::Screen::KeyEntry,
+        };
+        let has = if plain { 0 } else { self.system.alphabets };
+        self.kb.alphabets = has;
+        self.kb.letters = match self.kb_letters {
+            n if n > 0 && has >> (n - 1) & 1 != 0 => n,
+            _ => 0,
+        };
+    }
+
+    /// The alphabet's key pressed: kept for the next field, and the D-pad
+    /// still on it (the rows over it have another number of keys now).
+    pub(crate) fn kb_turned(&mut self) {
+        self.kb_letters = self.kb.letters;
+        if matches!(self.focus, Some(Target::Cap(_)))
+            && let Some(i) = self.kb.alphabet_key()
+        {
+            self.focus = Some(Target::Cap(i));
+        }
+        self.dirty(keyboard::PANEL);
     }
 
     /// The keyboard told which words the program suggests now.
@@ -76,6 +109,7 @@ impl Shell {
     /// The keyboard changes under whatever was held on it: let go.
     pub(crate) fn keys_let_go(&mut self) {
         self.set_hold(None);
+        self.sizes_let_go();
         self.kb_enter = None;
         self.kb_since = None;
         if matches!(self.focus, Some(Target::Cap(_))) && !self.has_keyboard() {
@@ -263,6 +297,9 @@ impl Shell {
             self.set_focus(Some(Target::Cap(self.kb.home())));
         } else if let Some(j) = self.kb.beside(i, key) {
             self.set_focus(Some(Target::Cap(j)));
+        } else if key == Key::Down && self.keys_shown() {
+            // past the bottom: the keyboard's own button, in the bar
+            self.set_focus(Some(Target::Keys));
         } else if key == Key::Up {
             // past the top: the arrows are the program's again
             self.set_focus(None);
@@ -339,6 +376,14 @@ impl Shell {
                 }
                 Some(rp_app::Event::Char(char::from(c)))
             }
+            Cap::Letter(c) => {
+                self.prog_last = 0;
+                Some(rp_app::Event::Char(c))
+            }
+            Cap::Alphabet => {
+                self.kb_turned();
+                None
+            }
             Cap::Com => {
                 for c in ".co".chars() {
                     self.kb_event(rp_app::Event::Char(c));
@@ -401,8 +446,62 @@ impl Shell {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     extern crate std;
+
+    /// R1282: Greek typed by the stylus and by the D-pad; the alphabet kept
+    /// for the next field, but a password's keyboard is plain; switched off
+    /// in Settings, it is gone at once.
+    #[test]
+    fn another_alphabet_is_typed_by_its_own_key() {
+        use rp_app::Field;
+        for size in KeySize::ALL {
+            let mut s = typing(size, Field::Line);
+            let has = |s: &Shell| s.kb.alphabet_key();
+            assert_eq!(has(&s), None, "off until asked for");
+            let set = |s: &mut Shell, v| {
+                let sys = s.system().with(Change::Alphabets(v)).unwrap();
+                s.set_system(sys);
+            };
+            set(&mut s, 1);
+            // by the D-pad: on the key still after each press
+            s.set_focus(Some(Target::Cap(has(&s).unwrap())));
+            for want in [1, 0, 1] {
+                s.input(Input::Key(Key::Enter));
+                assert_eq!(s.kb.letters, want);
+                assert_eq!(s.focus, has(&s).map(Target::Cap));
+            }
+            let key = |s: &Shell, c: char| {
+                (0..super::keyboard::CAPS)
+                    .find_map(|i| s.kb.cap(i).filter(|k| k.0 == Cap::Letter(c)))
+                    .unwrap()
+                    .1
+            };
+            let r = key(&s, 'λ');
+            let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+            s.input(Input::PenDown { x, y });
+            s.input(Input::PenUp { x, y });
+            assert!(seen().contains(&rp_app::Event::Char('λ')), "{size:?}");
+            // its capital
+            s.kb.shift = true;
+            key(&s, 'Λ');
+            for (field, letters) in [
+                (Field::Password, 0),
+                (Field::Email, 0),
+                (Field::Link, 0),
+                (Field::Name, 1),
+            ] {
+                s.prog_field = Some(field);
+                s.kb_alphabets();
+                assert_eq!(s.kb.letters, letters, "{field:?}");
+                assert_eq!(has(&s).is_some(), letters == 1);
+            }
+            set(&mut s, 2);
+            assert_eq!(s.kb.letters, 0, "Greek is off");
+            set(&mut s, 0);
+            assert_eq!(has(&s), None);
+        }
+    }
 
     use super::keyboard::Cap;
     use crate::tests::{drawn, shell, tap};
@@ -450,14 +549,14 @@ mod tests {
         }
     }
 
-    fn seen() -> Vec<Event> {
+    pub(crate) fn seen() -> Vec<Event> {
         SEEN.with(|s| core::mem::take(&mut *s.borrow_mut()))
             .into_iter()
             .filter(|e| *e != Event::Tick)
             .collect()
     }
 
-    fn typing(size: KeySize, field: rp_app::Field) -> Shell {
+    pub(crate) fn typing(size: KeySize, field: rp_app::Field) -> Shell {
         WORDS.set([b""; 3]);
         let mut s = shell(true);
         s.use_programs(true);

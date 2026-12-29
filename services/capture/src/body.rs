@@ -244,6 +244,15 @@ pub fn put_font(f: &Font, o: &mut dyn Out) {
         }
         o.var(m.cover.len() as u32);
         o.put(m.cover);
+    } else if f.glows {
+        // None of them, said, so that the glow's byte has its place.
+        o.var(0);
+        o.var(0);
+    }
+    // Its words glow (`Font::glows`): one byte last, which a LegacySync from
+    // before it doesn't read. (The glow itself is made from the letters.)
+    if f.glows {
+        o.u8(1);
     }
 }
 

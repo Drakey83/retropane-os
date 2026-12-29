@@ -1,0 +1,20 @@
+title = "The radios' button"
+dell = ["WirelessButton.exe", "WirelessOnOff.exe", "WirelessIcon.exe"]
+code = ["shell/today/src/osradio.rs"]
+
+[[measure]]
+id = "off"
+what = "From the second press to both radios off"
+unit = "ms"
+better = "lower"
+test = "both radios on, the second press to the CPLD showing both without power, ten times, the median"
+note = "Never timed on either. `WirelessOnOff.exe` sleeps a fixed 2,000 ms in two of its switching paths (read with its calls named, 2026-12-27); which of them the second press takes is not read"
+
+[[job]]
+id = "21.1"
+what = "Press twice within five seconds: all radios off, or back as they were"
+read = "read"
+source = "`WirelessButton.exe`, `WirelessOnOff.exe`"
+state = "proven"
+code = ["shell/core/src/lib.rs"]
+note = "`shell/core/src/lib.rs`: its own cycle, one press a step, lights with it (R696; kit os-0024, seen to work)"

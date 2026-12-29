@@ -23,6 +23,27 @@ pub struct Step {
     pub sample: Option<Sample>,
 }
 
+/// The parity walk's own time, in minutes since 1970: noon on Monday,
+/// January 1, 2024. Its taps are places on the screen, and Calendar and
+/// Tasks lay out by the day, so the image and the PC's walk share a clock.
+pub const WALK_MINUTE: i64 = 19_723 * 1440 + 12 * 60;
+
+/// A key's step in a recording (R689's parity walk): `x` and `z1` as no
+/// touch reads them together (the panel's far edge, no pressure to speak
+/// of), `y` Windows Mobile's virtual key.
+pub const KEY_MARK: (u16, u16) = (4095, 1);
+
+impl Step {
+    /// The key this step presses, if it is no touch.
+    #[must_use]
+    pub const fn key(&self) -> Option<u8> {
+        match self.sample {
+            Some(s) if s.x == KEY_MARK.0 && s.z1 == KEY_MARK.1 => Some(s.y as u8),
+            _ => None,
+        }
+    }
+}
+
 /// The packed recording.
 pub static DATA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/replay.bin"));
 
@@ -106,6 +127,26 @@ mod tests {
             });
         }
         out
+    }
+
+    #[test]
+    fn the_walks_minute_is_noon_on_monday_january_1_2024() {
+        let t = crate::clock::time_at(WALK_MINUTE);
+        assert_eq!(
+            (t.hour, t.minute, t.weekday, t.day, t.month),
+            (12, 0, 0, 1, 1)
+        );
+        let mut s = Step {
+            wait_ms: 0,
+            sample: None,
+        };
+        assert_eq!(s.key(), None);
+        s.sample = Some(Sample {
+            x: KEY_MARK.0,
+            y: 0x26,
+            z1: KEY_MARK.1,
+        });
+        assert_eq!(s.key(), Some(0x26));
     }
 
     #[test]

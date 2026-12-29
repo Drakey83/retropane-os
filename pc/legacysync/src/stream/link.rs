@@ -24,12 +24,19 @@ pub trait Hub: Sync {
     /// What plays (`rp_hublink::State`'s line) and a count that moves as it
     /// changes.
     fn state(&self) -> (String, u32);
+    /// A line for LegacySync's log.
+    fn said(&self, line: &str) {
+        crate::spotify::service::log(line);
+    }
     /// An X51v's connection opened, or ended.
     fn here(&self, _on: bool) {}
     /// What is to be told unasked (the organizer's changes).
     fn more(&self) -> Option<(Kind, Vec<u8>)> {
         None
     }
+    /// The X51v opened a connection for its screen (R827), `rest` what came
+    /// with its request.
+    fn screen(&self, _conn: TcpStream, _rest: &[u8]) {}
     /// The sound's kbit/s, if it is chosen here.
     fn kbps(&self) -> Option<u32> {
         None
@@ -61,6 +68,9 @@ impl Hub for crate::spotify::service::Service {
     }
     fn more(&self) -> Option<(Kind, Vec<u8>)> {
         self.live().more()
+    }
+    fn screen(&self, conn: TcpStream, rest: &[u8]) {
+        self.live().screen_came(conn, rest);
     }
     fn turn(&self) -> u32 {
         Self::sound_turn(self)
@@ -293,6 +303,20 @@ impl Out {
     }
 }
 
+/// The PC's name as a header may carry it: plain letters, at most what the
+/// X51v keeps.
+fn pc_name(name: &str) -> String {
+    let plain = |c: &char| c.is_ascii_graphic();
+    name.chars().filter(plain).take(24).collect()
+}
+
+#[test]
+fn a_pc_s_name_is_one_plain_header() {
+    assert_eq!(pc_name("DESKTOP-PC"), "DESKTOP-PC");
+    assert_eq!(pc_name("A\r\nX: \u{e9}b"), "AX:b");
+    assert_eq!(pc_name(&"n".repeat(60)).len(), 24);
+}
+
 /// `conn` (its request read and allowed, `rest` what came after it) served
 /// until either end goes. `turn` counts the sound's takers: the newest has
 /// it, so an X51v back from a lost network never waits for its own dead
@@ -309,8 +333,14 @@ pub fn run<S: Source>(
     open: impl Fn() -> Result<S, String>,
 ) -> Result<(), String> {
     let e = |e: std::io::Error| e.to_string();
-    conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")
-        .map_err(e)?;
+    // (its name for LegacySync's app on the X51v, R940; an OS that doesn't
+    // know the line passes over it)
+    let name = pc_name(&std::env::var("COMPUTERNAME").unwrap_or_default());
+    conn.write_all(
+        format!("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nCache-Control: no-store\r\nX-PC: {name}\r\nConnection: close\r\n\r\n")
+            .as_bytes(),
+    )
+    .map_err(e)?;
     let _ = conn.set_nodelay(true);
     conn.set_read_timeout(Some(Duration::from_millis(500)))
         .map_err(e)?;

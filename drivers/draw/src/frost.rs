@@ -233,6 +233,16 @@ pub fn blur(small: &mut [u32; WORDS]) {
     }
 }
 
+/// The darkest and the lightest of `cells`, as greys (Rec. 709's weights
+/// over 256: what a word's contrast goes by).
+#[must_use]
+pub fn shades(cells: &[u32]) -> (u8, u8) {
+    cells.iter().fold((255, 0), |(lo, hi), &c| {
+        let g = ((ch(c, 16) * 54 + ch(c, 8) * 183 + ch(c, 0) * 19) >> 8) as u8;
+        (lo.min(g), hi.max(g))
+    })
+}
+
 /// One box pass along every line of `n` cells `step` apart; `lines`
 /// lines, each starting `next` after the last. The ends are held (the
 /// edge cell repeated), so the frame's edges keep their colour.
@@ -434,6 +444,37 @@ pub fn light_packed(y: usize, words: &mut [u32], s: Streaks) {
     }
 }
 
+/// The words of [`light_flat`]'s line.
+pub const FLAT_LINE: usize = (H * 11 / 20 + W) / 2 + 1;
+
+/// Where a row of a picture of one color lies in its kind's line
+/// ([`light_flat`]): the kind (0-15) and its first word; [`W`]` / 2` words
+/// from there are the row.
+#[must_use]
+pub const fn flat_row(y: usize) -> (usize, usize) {
+    let base = y * 11 / 20;
+    ((base & 3) << 2 | y & 3, base / 2)
+}
+
+/// [`light_packed`] for a picture of one color (`four`: its rows' dither,
+/// `[y & 3][x & 3]`), every row of `kind` at once ([`flat_row`]).
+///
+/// The streaks lean: a row down is the row above moved along the same table.
+/// So all rows with the same dither and the same place in it are pieces of
+/// one line, and 16 lines (13,000 pixels) are the whole 307,200.
+pub fn light_flat(kind: usize, four: &[[u16; 4]; 4], s: Streaks, line: &mut [u32; FLAT_LINE]) {
+    let (y, base) = (kind & 3, kind >> 2 & 3);
+    let (p, b) = (&four[y], BAYER[y]);
+    let at = |i: usize| {
+        let x = i.wrapping_sub(base) & 3;
+        u32::from(lit_at(s.share(i), b[x], p[x]))
+    };
+    for (i, w) in line.iter_mut().enumerate() {
+        let i = 2 * i + (base & 1);
+        *w = at(i) | at(i + 1) << 16;
+    }
+}
+
 /// A pixel under a streak of share `k` (0-255), `t` its dither threshold
 /// (0..= 15): each channel toward its full value by the streak's share. In
 /// the channel's own bits (three multiplies a pixel, no divide: the X51v
@@ -458,6 +499,37 @@ fn lit_at(k: u8, t: u32, p: u16) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every row of a picture of one color is the piece of its kind's line
+    /// said to be it, for both looks' streaks, a strength of its own and
+    /// colors from black to white, each pixel as [`light_packed`] lights it.
+    #[test]
+    fn a_flat_picture_s_lit_rows_are_pieces_of_sixteen_lines() {
+        for s in [Streaks::DARK, Streaks::LIGHT, Streaks::DARK.at_strength(83)] {
+            for c in [0u16, 0x1234, 0x7BEF, 0xFFFF] {
+                let four: [[u16; 4]; 4] = core::array::from_fn(|y| {
+                    core::array::from_fn(|x| c ^ u16::from(BAYER[y][x] > 7))
+                });
+                let mut seen = 0;
+                for kind in 0..16 {
+                    let mut line = [0; FLAT_LINE];
+                    light_flat(kind, &four, s, &mut line);
+                    for y in (0..H).filter(|y| flat_row(*y).0 == kind) {
+                        let p = four[y & 3].map(u32::from);
+                        let mut want = [0; W / 2];
+                        for (i, w) in want.iter_mut().enumerate() {
+                            *w = p[(2 * i) & 3] | p[(2 * i + 1) & 3] << 16;
+                        }
+                        light_packed(y, &mut want, s);
+                        let at = flat_row(y).1;
+                        assert!(line[at..at + W / 2] == want, "row {y}, {c:#x}");
+                        seen += 1;
+                    }
+                }
+                assert_eq!(seen, H);
+            }
+        }
+    }
 
     /// The frost's row as it was before R616, pixel by pixel (four cells
     /// read and blended across then down at each pixel): the reference

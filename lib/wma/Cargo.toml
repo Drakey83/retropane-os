@@ -1,0 +1,16 @@
+[package]
+name = "rp-wma"
+description = "Windows Media Audio 1 and 2 (ADR-0042 amendment B1): fixed point for the XScale, no allocation, its large buffers lent"
+version.workspace = true
+edition.workspace = true
+# Its tables are FFmpeg's and it follows FFmpeg's decoder (src/lib.rs has the
+# notice), so the crate is under FFmpeg's terms, not the workspace's.
+license = "LGPL-2.1-or-later"
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rp-mdct = { path = "../mdct" }
+
+[lints]
+workspace = true

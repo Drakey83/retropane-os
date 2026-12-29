@@ -22,6 +22,9 @@
 pub const CPLD14_BITS: u16 = 0x0002;
 /// The SD slot's card line (low: a card is in; docs/hw/sd.md).
 pub const SD_DETECT: u8 = 12;
+/// The SD card's lock tab (high: locked). A switch in the slot: the card
+/// never knows, so whoever drives it must look (docs/hw/sd.md).
+pub const SD_LOCK: u8 = 27;
 /// The CF slot's card line (low: a card is in; it stays high after a
 /// removal until the slot is reset: docs/hw/cf.md).
 pub const CF_DETECT: u8 = 13;

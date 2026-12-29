@@ -46,6 +46,7 @@ static LOOK: Look = Look {
     key: &ART,
     key_down: &ART,
     on: &ART,
+    blank: &ART,
 };
 
 fn ctx() -> Ctx<'static, 'static> {
@@ -66,6 +67,7 @@ fn ctx() -> Ctx<'static, 'static> {
         pim: None,
         ms: 0,
         levels: None,
+        motion: rp_app::system::Motion::Full,
     }
 }
 
@@ -570,4 +572,135 @@ fn settings_your_apps_opens_the_calculator_on_its_settings_page() {
     rp_app::guard::draw_through(&mut c, &mut f, &cx);
     c.event(Event::Key(Key::SoftLeft), &cx);
     assert_eq!(c.page, None);
+}
+
+/// WM's calculator took the input panel's numbers; ours a keyboard's: the
+/// sheet said so with nothing in the code that took one (R689).
+#[test]
+fn a_keyboard_types_a_sum_and_return_works_it_out() {
+    let cx = ctx();
+    let mut c = Calculator::new(Mode::Basic, 19_723);
+    for k in b"12*(3+4)z" {
+        c.event(Event::Char(char::from(*k)), &cx);
+    }
+    c.event(Event::Key(Key::Enter), &cx);
+    assert_eq!(&c.expr[..c.n], b"84");
+    c.event(Event::Delete, &cx);
+    assert_eq!(&c.expr[..c.n], b"8");
+    c.mode = Mode::Tip;
+    let was = c.entry_n;
+    c.event(Event::Char('5'), &cx);
+    assert_eq!((c.entry_n, c.entry[was]), (was + 1, b'5'));
+}
+
+/// Every text the page draws, the display's included.
+fn words(c: &mut Calculator, cx: &Ctx) -> std::vec::Vec<std::string::String> {
+    let mut f = Box::new(Frame::new());
+    rp_app::guard::draw_through(&mut *c, &mut f, cx);
+    f.cmds()
+        .filter_map(|k| match *k {
+            rp_app::Cmd::Text { text, .. } => {
+                Some(std::string::String::from_utf8_lossy(f.text_of(text)).into_owned())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// WM's reciprocal, percent, root and sign, each worked by its own key
+/// (R689: marked built with no test).
+#[test]
+fn reciprocal_percent_root_and_sign_give_their_answers() {
+    for (mode, keys, want) in [
+        (Mode::Scientific, &[&b"4"[..], b"^~1"][..], "0.25"),
+        (
+            Mode::Basic,
+            &[b"2", b"0", b"0", b"x", b"1", b"0", b"%"],
+            "20",
+        ),
+        (Mode::Scientific, &[b"q(", b"8", b"1", b")"], "9"),
+        (Mode::Basic, &[b"7", b"NEG", b"+", b"2"], "-5"),
+    ] {
+        let mut c = Calculator::new(mode, 19_723);
+        for k in keys {
+            c.press(k);
+        }
+        c.press(b"=");
+        let sum = std::string::String::from_utf8_lossy(&c.expr[..c.n]).into_owned();
+        assert_eq!(c.n_tape, 1, "{want}: \"{sum}\" not worked out");
+        let v = c.tape[0].1;
+        assert_eq!(std::str::from_utf8(v.get()).unwrap(), want);
+    }
+}
+
+/// The answer copied by the right softkey, pasted by a tap on the display,
+/// by the stylus and by the D-pad's centre.
+#[test]
+fn the_answer_is_copied_and_a_number_pasted_into_the_sum() {
+    let cx = ctx();
+    let mut c = Calculator::new(Mode::Basic, 19_723);
+    for k in [&b"6"[..], b"x", b"7", b"="] {
+        c.press(k);
+    }
+    c.event(Event::Key(Key::SoftRight), &cx);
+    assert_eq!(cx.clip.borrow().get(), b"42");
+    for by_key in [false, true] {
+        c.press(b"C");
+        for k in [&b"1"[..], b"+"] {
+            c.press(k);
+        }
+        let d = c.display_rect();
+        if by_key {
+            c.focus.set(d);
+            c.event(Event::Key(Key::Enter), &cx);
+        } else {
+            let (x, y) = (d.x + d.w / 2, d.y + d.h / 2);
+            c.event(Event::PenDown { x, y }, &cx);
+            c.event(Event::PenUp { x, y }, &cx);
+        }
+        assert_eq!(&c.expr[..c.n], b"1+42", "by the D-pad: {by_key}");
+    }
+}
+
+/// Tip and split, a unit conversion and the days between two dates, worked
+/// on their pads by the stylus and read off the page.
+#[test]
+fn tip_units_and_dates_show_their_answers() {
+    let cx = ctx();
+    let at = |c: &mut Calculator, x: u16, y: u16| {
+        c.event(Event::PenDown { x, y }, &cx);
+        c.event(Event::PenUp { x, y }, &cx);
+    };
+    let pad = |c: &mut Calculator, w: &[u8]| {
+        for ch in w {
+            let (r, k) = (0..4)
+                .flat_map(|r| (0..Calculator::PAD[r].len()).map(move |k| (r, k)))
+                .find(|&(r, k)| Calculator::PAD[r][k] == [*ch])
+                .unwrap();
+            let p = Calculator::pad_rect(r, k);
+            at(c, p.x + p.w / 2, p.y + p.h / 2);
+        }
+    };
+    let mut c = Calculator::new(Mode::Tip, 19_723);
+    pad(&mut c, b"60");
+    // 20%, one person more: three
+    at(&mut c, MARGIN + WIDE * 5 / 8, TOP + 80);
+    at(&mut c, W - 60, TOP + 130);
+    let w = words(&mut c, &cx).join(" | ");
+    assert!(
+        w.contains("72.00") && w.contains("24.00"),
+        "60 and 20% between three: {w}"
+    );
+    let mut c = Calculator::new(Mode::Units, 19_723);
+    let one = words(&mut c, &cx);
+    pad(&mut c, b"10");
+    assert_ne!(words(&mut c, &cx), one, "ten of a unit shown converted");
+    let mut c = Calculator::new(Mode::Dates, 19_723);
+    c.d1 = c.d0;
+    for _ in 0..3 {
+        at(&mut c, W - 30, TOP + 90);
+    }
+    let w = words(&mut c, &cx).join(" | ");
+    assert!(w.contains('3'), "three days on: {w}");
+    assert_eq!(c.d1 - c.d0, 3);
 }

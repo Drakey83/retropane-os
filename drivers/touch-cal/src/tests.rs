@@ -226,3 +226,54 @@ fn one_empty_sample_mid_stroke_does_not_end_the_touch() {
     assert_eq!(f.sample(at(2194, 3147, 1505), 43), Pen::Nothing);
     assert!(matches!(f.sample(at(2171, 3109, 1486), 50), Pen::Move(..)));
 }
+
+#[test]
+fn a_kept_alignment_comes_back_and_a_spoiled_one_never() {
+    // the owner's four alignments and the default, all kept as they are
+    for c in [
+        Calibration::X51V_DEFAULT,
+        Calibration {
+            a: -227,
+            b: -9282,
+            c: 34_457_048,
+            d: 13_762,
+            e: 94,
+            f: -2_799_521,
+        },
+        Calibration {
+            a: -52,
+            b: -9409,
+            c: 34_670_057,
+            d: 13_812,
+            e: -104,
+            f: -2_604_370,
+        },
+    ] {
+        let k = c.to_kept();
+        assert_eq!(Calibration::from_kept(&k), Some(c));
+        assert_eq!(Calibration::from_kept(&k[..KEPT - 1]), None, "cut short");
+        for i in 0..KEPT {
+            let mut bad = k;
+            bad[i] ^= 0x10;
+            assert_eq!(Calibration::from_kept(&bad), None, "byte {i} changed");
+        }
+    }
+    // whole, but it would put the screen out of the stylus's reach
+    let mut far = Calibration::X51V_DEFAULT;
+    far.c += 100 * ONE;
+    assert_eq!(Calibration::from_kept(&far.to_kept()), None);
+    let mut mirrored = Calibration::X51V_DEFAULT;
+    mirrored.b = -mirrored.b;
+    assert_eq!(Calibration::from_kept(&mirrored.to_kept()), None);
+    assert_eq!(Calibration::from_kept(&[]), None);
+}
+
+#[test]
+fn a_miss_is_the_whole_distance() {
+    let p = points(&FIVE);
+    let cal = Calibration::fit(&p).unwrap();
+    assert!(p.iter().all(|q| cal.miss(q) <= 1));
+    let mut off = cal;
+    (off.c, off.f) = (off.c + 3 * ONE, off.f + 4 * ONE);
+    assert!(p.iter().all(|q| (4..=6).contains(&off.miss(q))));
+}

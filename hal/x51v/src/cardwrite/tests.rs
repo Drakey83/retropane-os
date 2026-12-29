@@ -178,6 +178,26 @@ fn sd_refusals_and_timeouts_are_false_never_a_hang() {
     assert!(!writes(&bus.trace()).iter().any(|w| w.0 == mmc::TXFIFO));
 }
 
+/// The data ends, the programming ends and the card's own status is clean:
+/// only these bits say the block was not taken (R1344).
+#[test]
+fn a_block_the_card_refuses_is_not_called_written() {
+    let card = Sd {
+        rca: 0x1234,
+        high_capacity: true,
+        wide: true,
+        blocks: 100,
+    };
+    for bit in [1 << 2, 1 << 9] {
+        let mut bus = Bus::new();
+        assert!(sd_send(&mut bus, card, 1, &sector()));
+        assert!(sd_settle(&mut bus, card));
+        bus.stat |= bit;
+        assert!(!sd_send(&mut bus, card, 1, &sector()), "{bit:#x}");
+        assert!(!sd_settle(&mut bus, card), "{bit:#x}");
+    }
+}
+
 #[test]
 fn cf_refusals_and_the_end_of_the_card_are_false() {
     let mut bus = Bus::new();

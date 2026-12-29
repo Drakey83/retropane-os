@@ -42,6 +42,8 @@ pub(crate) enum Stage {
     Card,
     /// Not kept: the relay's, asked or to be asked.
     Dock,
+    /// Street tiles' (R477): closer than the relay draws, or it drew none.
+    Streets,
     /// None can be had (said to the program).
     Failed,
 }
@@ -56,10 +58,21 @@ pub(crate) struct ProgMap {
     pic: Option<rp_draw::pics::Pic>,
 }
 
+/// The closest zoom the relay draws; closer is street tiles' (R477).
+pub const RELAY_CLOSEST: u8 = 10;
+
 /// A program's ask as the radar's map key (thousandths of a degree,
-/// rounded to the nearest).
+/// rounded to the nearest). A street map's is the place whole: a
+/// thousandth of a degree is 100 m, the next street.
 #[must_use]
 pub fn key_of(a: rp_app::MapAsk) -> Key {
+    if a.zoom > RELAY_CLOSEST {
+        return Key {
+            lat: a.lat,
+            lon: a.lon,
+            zoom: a.zoom,
+        };
+    }
     let k = |v: i32| (v + if v < 0 { -500 } else { 500 }) / 1000;
     Key {
         lat: k(a.lat),
@@ -142,7 +155,7 @@ impl Shell {
                 .try_borrow()
                 .ok()
                 .and_then(|p| p.as_ref().and_then(|p| p.map_ask()))
-                .filter(|a| (3..=10).contains(&a.zoom))
+                .filter(|a| (3..=rp_weather::streetmap::CLOSEST).contains(&a.zoom))
         } else {
             None
         };
@@ -175,9 +188,29 @@ impl Shell {
     /// [`Self::prog_map_card`]). Called every pass of the device's loop.
     pub fn prog_map_wanted(&mut self) -> Option<Key> {
         self.prog_map_sync();
+        if self.pmap.stage == Stage::Look && self.pmap.ask.is_some_and(|a| a.zoom > RELAY_CLOSEST) {
+            self.pmap.stage = Stage::Streets;
+        }
         (self.pmap.stage == Stage::Look)
             .then(|| self.prog_map_key())
             .flatten()
+    }
+
+    /// The program's map to be drawn from street tiles (R477), until
+    /// [`Self::prog_map_layers`] or [`Self::prog_map_failed`]. After
+    /// [`Self::prog_map_wanted`], every pass.
+    #[must_use]
+    pub fn prog_streets(&self) -> Option<rp_app::MapAsk> {
+        self.pmap.ask.filter(|_| self.pmap.stage == Stage::Streets)
+    }
+
+    /// No relay is there to draw the program's map: street tiles' instead
+    /// (Wi-Fi alone has them; the page waited for the dock without end).
+    pub(crate) fn prog_map_no_relay(&mut self) {
+        if self.pmap.stage == Stage::Dock && self.asking != Some(Ask::ProgMap) {
+            self.wants &= !super::weather_net::bit(Ask::ProgMap);
+            self.pmap.stage = Stage::Streets;
+        }
     }
 
     /// The device's answer for [`Self::prog_map_wanted`]: kept on its card
@@ -252,12 +285,15 @@ impl Shell {
             let written = pics.write(pic, |px| map_picture(layers, look, px));
             // R898: a recording sends the map as its place, zoom and look:
             // LegacySync colors it from the card's own map file
-            pics.recipe(
-                pic,
-                map_recipe(key.zoom, light),
-                key.lat.cast_unsigned(),
-                key.lon.cast_unsigned(),
-            );
+            // (a street map's has no such file: it is sent as it is)
+            if self.pmap.stage != Stage::Streets {
+                pics.recipe(
+                    pic,
+                    map_recipe(key.zoom, light),
+                    key.lat.cast_unsigned(),
+                    key.lon.cast_unsigned(),
+                );
+            }
             if written {
                 Some(pic)
             } else {
@@ -275,12 +311,15 @@ impl Shell {
         self.prog_map_answer(ask, pic);
     }
 
-    /// The program's map can't be had (not kept, and the relay refused or
-    /// there is no connection; or the card's file was damaged and the
-    /// relay is gone).
+    /// The program's map can't be had there: the relay refused (street
+    /// tiles are looked for then), or there are no street tiles either.
     pub fn prog_map_failed(&mut self) {
+        if self.pmap.stage == Stage::Dock {
+            self.pmap.stage = Stage::Streets;
+            return;
+        }
         if let Some(ask) = self.pmap.ask
-            && matches!(self.pmap.stage, Stage::Look | Stage::Card | Stage::Dock)
+            && matches!(self.pmap.stage, Stage::Look | Stage::Card | Stage::Streets)
         {
             self.pmap.stage = Stage::Failed;
             self.prog_map_answer(ask, None);
@@ -333,6 +372,7 @@ impl Shell {
             pim: Some(&self.lent.store),
             ms: self.now,
             levels: self.levels,
+            motion: self.system.motion,
         }
     }
 

@@ -29,11 +29,12 @@ use rp_hal_pxa27x::{cpu, hosts::Host};
 use rp_hal_x51v::devices::MbxCopies;
 use rp_kernel_os::{ShellEvent, ShellMutex, ShellShared};
 use rp_player::{
-    film::{Film, Lay, Show, lay},
+    film::{Film, Lay, Show, lay, lay_filling},
     filmfile::FilmFile,
     films::{Films, ROOM},
     filmwords::{self, BAR, Word},
     reel::{self, Reel, Sees},
+    slide::{Slide, TAKES},
 };
 use rp_video::{
     call::{self, Desk, Engine, Op, Reply, WINDOW, Why, mail},
@@ -70,14 +71,19 @@ static ENGINE: Held = Held::new(
     (call::opening(), mail::LEN),
 );
 
-/// A frame's bytes, on whole pages: 320 x 240 either way up, and for the
-/// film that needs it ([`Reel::each`]) 720 x 480 either way up. Six of the
-/// first are 1.1 MB, of the second 3.2 MB: kit 20 took those for every film,
-/// and with a few apps open there was room for none.
-const STEPS: [usize; 2] = [0x2_D000, 0x8_7000];
+/// A frame's bytes ([`reel::SIZES`]): six are 1.1 MB for 320 x 240 and 4.8
+/// for PAL; kit 20 took 3.2 for every film, and with a few apps open there
+/// was room for none. (The twin's memory is the emulator's alone, and has no
+/// room for the last.)
+const STEPS: &[usize] = if TWIN {
+    reel::SIZES.split_at(reel::SIZES.len() - 1).0
+} else {
+    &reel::SIZES
+};
 /// The largest.
 const EACH: usize = STEPS[STEPS.len() - 1];
-const _: () = assert!(STEPS[0] >= 512 * 240 * 3 / 2 && EACH >= 768 * 480 * 3 / 2);
+const _: () = assert!(STEPS[0] >= 512 * 240 * 3 / 2 && reel::SIZES[4] >= 768 * 480 * 3 / 2);
+const _: () = assert!(TWIN || EACH >= 768 * 720 * 3 / 2);
 /// Frames asked for; fewer where the memory is short.
 const FRAMES: usize = 6;
 /// The full screen's bar as a plane of its own: the panel, and at its left
@@ -91,10 +97,14 @@ const BAR_AT: rp_vram_map::Region = rp_vram_map::FILM[0];
 const FRAME_AT: rp_vram_map::Region = rp_vram_map::FILM[1];
 const LISTS_AT: rp_vram_map::Region = rp_vram_map::FILM[2];
 const _: () = assert!(BAR_AT.size as usize == BAR_BYTES && FRAME_AT.size as usize == STEPS[0]);
-/// The bar moves this much a refresh: the plane's address goes in 16 bytes.
+/// The bar moves by whole ones of this: the plane's address goes in 16 bytes.
 const STEP: usize = 8;
 /// OS timer ticks in a refresh of the panel.
 const REFRESH: u32 = 54_000;
+/// A line of it (us, a little less), and what is left of a refresh when the
+/// thread waits for the bar's lines and begins no picture.
+const LINE: u32 = 25;
+const NEAR: u32 = 2_500;
 
 /// Less urgent than the sound (80), more than the loop (90): a picture is
 /// on time whatever the loop is at.
@@ -153,6 +163,19 @@ impl Port for Chip {
     fn ticks(&mut self) -> u32 {
         rt::ticks()
     }
+    fn store(&mut self, at: usize, bytes: &[u8]) -> bool {
+        if TWIN && let Some(t) = &mut self.twin {
+            return t.store(at, bytes);
+        }
+        if let Some(words) = rp_hal_mem::bytes_as_words(bytes) {
+            self.vram.write_all(at, words);
+            return true;
+        }
+        for (k, w) in bytes.as_chunks::<4>().0.iter().enumerate() {
+            self.vram.write(at + 4 * k, u32::from_le_bytes(*w));
+        }
+        true
+    }
 }
 
 impl Sees for Chip {
@@ -170,8 +193,116 @@ impl Sees for Chip {
 /// The engine behind the wall, called on whichever thread holds the film.
 struct Behind;
 
+/// A search for a place in a film without an index is given this long (us):
+/// the film stands meanwhile, and goes on from where it was after.
+const SEARCH: u32 = 1_000_000;
+
+/// What the way to a picture asked for cost, from the seek (or the opening
+/// before it) on: the log's second line of it. Times in OS timer ticks.
+#[derive(Clone, Copy)]
+struct Way {
+    /// When it began (us, the wall's); an opening's is not begun afresh by
+    /// the seek that follows it; whether it was told.
+    since: i64,
+    opened: bool,
+    told: bool,
+    /// The opening and the seek itself, and the key picture's time (us).
+    find: u32,
+    key: i64,
+    /// The card: reads, bytes, time, the longest.
+    reads: u32,
+    bytes: u32,
+    card: u32,
+    longest: u32,
+    /// The decoder's turns, their time, its pictures before and by now.
+    turns: u32,
+    drawing: u32,
+    drawn: (u32, u32),
+    /// A search without an index: when it began, whether it was cut short.
+    search: Option<(u32, bool)>,
+    /// The film's first search was told of.
+    searched: bool,
+}
+
+const NO_WAY: Way = Way {
+    since: 0,
+    opened: false,
+    told: true,
+    find: 0,
+    key: 0,
+    reads: 0,
+    bytes: 0,
+    card: 0,
+    longest: 0,
+    turns: 0,
+    drawing: 0,
+    drawn: (0, 0),
+    search: None,
+    searched: false,
+};
+
+/// A search without an index told of each time (20 ms, in ticks).
+const SEARCH_SLOW: u32 = 65_000;
+
+static WAY: rt::Global<Way> = rt::Global::new(NO_WAY);
+
+/// A read of the film's file, timed; a search's refused once it is too long.
+fn timed_read(file: &mut call::Reading<'_>, at: u64, out: &mut [u8]) -> bool {
+    let t = rt::ticks();
+    if out.is_empty() {
+        WAY.with(|w| w.search = Some((t, false)));
+        return true;
+    }
+    let late = WAY.with(|w| match &mut w.search {
+        Some((since, cut)) if t.wrapping_sub(*since) > SEARCH / 4 * 13 => {
+            *cut = true;
+            true
+        }
+        _ => false,
+    });
+    if late {
+        return false;
+    }
+    let is = file(at, out);
+    let took = rt::ticks().wrapping_sub(t);
+    WAY.with(|w| {
+        w.reads += 1;
+        w.bytes = w.bytes.saturating_add(out.len() as u32);
+        w.card = w.card.wrapping_add(took);
+        w.longest = w.longest.max(took);
+    });
+    is
+}
+
 impl Engine<Chip> for Behind {
     fn call(&mut self, op: Op, desk: &mut Desk<'_, Chip>) -> Option<Reply> {
+        let began = rt::ticks();
+        let (opens, seeks) = (matches!(op, Op::Open { .. }), matches!(op, Op::Seek { .. }));
+        if opens || seeks {
+            let since = wall();
+            WAY.with(|w| {
+                if opens || !w.opened || w.told {
+                    *w = Way {
+                        since,
+                        opened: opens,
+                        told: false,
+                        drawn: (w.drawn.1, w.drawn.1),
+                        ..NO_WAY
+                    };
+                }
+            });
+        }
+        let mut file = desk
+            .file
+            .take()
+            .map(|f| move |at: u64, out: &mut [u8]| timed_read(f, at, out));
+        let desk = &mut Desk {
+            guard: &mut *desk.guard,
+            unit: desk.unit.as_deref_mut(),
+            file: file.as_mut().map(|f| f as &mut call::Reading<'_>),
+            buffer: &mut *desk.buffer,
+            vram: desk.vram,
+        };
         let mut reply = None;
         ENGINE.call(|o| {
             let frames = desk.guard.frames;
@@ -182,6 +313,44 @@ impl Engine<Chip> for Behind {
             });
             reply.is_some()
         });
+        let took = rt::ticks().wrapping_sub(began);
+        let searched = WAY.with(|w| {
+            if opens || seeks {
+                w.find = w.find.wrapping_add(took);
+            }
+            match &reply {
+                Some(Reply::Sought(Some(key))) => w.key = *key,
+                Some(Reply::Turned(t)) => {
+                    w.turns += 1;
+                    w.drawing = w.drawing.wrapping_add(took);
+                    w.drawn.1 = t.counts.drawn;
+                }
+                // (a film's own count begins at 0)
+                Some(Reply::Opened(_)) => (w.drawn, w.searched) = ((0, 0), false),
+                _ => {}
+            }
+            let (since, cut) = w.search.take()?;
+            let took = rt::ticks().wrapping_sub(since);
+            let found = matches!(&reply, Some(Reply::Sought(Some(_))));
+            // The film's first, then those that were slow or found nothing:
+            // a drag along the bar makes hundreds (they filled the run's
+            // log, and its end was lost).
+            let tell = !w.searched || cut || !found || took > SEARCH_SLOW;
+            w.searched = true;
+            tell.then_some((took, cut))
+        });
+        if let Some((took, cut)) = searched {
+            let _ = rp_logln!(
+                RunLog,
+                "films: no index: a place looked for in the film itself in {} us, {}",
+                took / 13 * 4,
+                match &reply {
+                    _ if cut => "given up",
+                    Some(Reply::Sought(Some(_))) => "found",
+                    _ => "not found",
+                }
+            );
+        }
         reply
     }
     fn read(&mut self, at: usize, out: &mut [u8]) -> bool {
@@ -239,6 +408,23 @@ impl Laid {
         };
         Some((plane, scale, layer))
     }
+}
+
+/// The bar's plane, its pixels from `at` on, `out` px of it out.
+const fn bar_plane(at: u32, out: usize) -> (Plane, Layer) {
+    (
+        Plane {
+            format: PixelFormat::Argb4444,
+            width: 480,
+            height: 640,
+            offset: at as usize + out * 2,
+            stride: BAR_STRIDE,
+        },
+        Layer {
+            slot: Slot::Middle,
+            blend: Blend::PixelAlpha,
+        },
+    )
 }
 
 /// Waits for the lines on which a plane may change and no refresh show it by
@@ -409,6 +595,11 @@ struct Shared {
     lost: Option<Why>,
     /// The thread's turns since [`Side::cost`]'s time (ticks).
     spent: u32,
+    /// The full screen's bar: its plane while that is up, and its way; one
+    /// ended, and how long it took (us), for the log.
+    bar: Option<u32>,
+    slide: Slide,
+    slid: Option<(Slide, i64)>,
 }
 
 /// The film once there has been one, else the machine it will be made over.
@@ -422,6 +613,18 @@ static SHARED: ShellShared<&'static mut Kept> = ShellShared::new();
 /// `f` with the film, once there has been one.
 fn live<R>(f: impl FnOnce(&mut Shared) -> R) -> Option<R> {
     SHARED.with(|s| s.live.as_mut().map(f)).flatten()
+}
+/// The film's turns a fault ended (R847), and the last one's kind and pc.
+static FAULTED: rt::Global<(u32, Option<(rt::Fault, u32)>)> = rt::Global::new((0, None));
+
+/// [`FAULTED`], for the run log.
+pub(super) fn faulted() -> (u32, Option<(rt::Fault, u32)>) {
+    FAULTED.with(|f| *f)
+}
+
+/// Whether a film plays now (R1165's test).
+pub(crate) fn playing() -> bool {
+    live(|f| f.film.playing()).unwrap_or(false)
 }
 /// The film's thread: its wake, its resume after a park.
 static EVENTS: rt::Global<Option<(ShellEvent, ShellEvent)>> = rt::Global::new(None);
@@ -443,6 +646,11 @@ fn wall() -> i64 {
 
 /// The thread's next look with nothing to do (us).
 const IDLE: u32 = 200_000;
+/// No film is open: no look of its own, the loop wakes it with one ([`RESTS`]).
+const REST: u32 = u32::MAX;
+/// The thread waits with no timer. Its looks every 200 ms with no film cut
+/// each of a still screen's 250 ms sleeps short (`emu-wakes`, 2026-12-28).
+static RESTS: rt::Global<bool> = rt::Global::new(false);
 /// It runs this long at a stretch, then leaves the loop a moment (ticks).
 const STRETCH: u32 = 10 * TICKS_MS;
 
@@ -450,16 +658,53 @@ impl Shared {
     /// One turn of the film's thread: how long it may sleep (us).
     fn step(&mut self) -> u32 {
         if !self.film.is_open() {
-            return IDLE;
+            return REST;
         }
         let began = rt::ticks();
-        let us = self.turn();
+        let next = self.move_bar();
+        if next.is_some_and(|us| us < NEAR) {
+            // (its lines are near: a picture begun now would miss them)
+            return next.unwrap_or(0).max(100);
+        }
+        let us = self.turn().min(next.unwrap_or(u32::MAX));
         let ran = rt::ticks().wrapping_sub(began);
         self.spent = self.spent.wrapping_add(ran);
         // (a count of its own, no lock to wait for: this film's own ends
         // with it, inside the closing that count is for)
         draw::worked(0, ran);
         us
+    }
+
+    /// The bar put where it belongs by now, on the lines it may move on:
+    /// how soon they come again (us); None: it stands.
+    fn move_bar(&mut self) -> Option<u32> {
+        let at = self.bar.filter(|_| self.slide.moves())?;
+        let regs = &mut self.film.port().regs;
+        let line = disp::scan_line(regs);
+        if !disp::flip_start(line) {
+            // (some ten lines, a quarter of a millisecond: the last bit of
+            // the wait is spent looking)
+            let left = disp::FLIP_FROM.saturating_sub(line) * LINE;
+            if left > 500 {
+                return Some(left - 300);
+            }
+            between(regs);
+        }
+        let now = wall();
+        if let Some(out) = self.slide.go(now, SLIDE, STEP) {
+            let (plane, layer) = bar_plane(at, out);
+            for (off, v) in plane.registers() {
+                if off == disp::reg::GSCADR {
+                    regs.write32(off, layer.scadr(v));
+                }
+            }
+        }
+        if !self.slide.moves() {
+            self.slid = Some((self.slide, self.slide.took(now)));
+            return None;
+        }
+        // (off these lines before they are looked for again)
+        Some(REFRESH / 13 * 4 - 1_000)
     }
 
     fn turn(&mut self) -> u32 {
@@ -502,6 +747,8 @@ extern "C" fn thread(_: usize) -> ! {
     let Some((wake, resume)) = EVENTS.with(|e| *e) else {
         crash(format_args!("the film's thread without its events"))
     };
+    // the wall check's one touch outside this thread's grants (R847)
+    let mut stray = super::WALL_TEST;
     loop {
         if PARK.with(|p| p.0) {
             PARK.with(|p| p.1 = true);
@@ -511,14 +758,21 @@ extern "C" fn thread(_: usize) -> ! {
         }
         let began = rt::ticks();
         let sleep = loop {
-            let us = match SHARED.with_guarded(|s| s.live.as_mut().map_or(IDLE, Shared::step)) {
+            let us = match SHARED.with_guarded(|s| {
+                if core::mem::take(&mut stray) {
+                    rp_hal_pxa27x::hosts::touch(0x4110_0004);
+                }
+                s.live.as_mut().map_or(REST, Shared::step)
+            }) {
                 Some(Some(us)) => us,
                 // (a fault ends the film, not the OS)
                 Some(None) => {
+                    let at = rt::guarded_fault();
+                    FAULTED.with(|f| *f = (f.0.wrapping_add(1), Some(at)));
                     let _ = live(|s| s.lost = Some(Why::Unit));
                     IDLE
                 }
-                None => IDLE,
+                None => REST,
             };
             if us > 0 {
                 break us;
@@ -528,6 +782,12 @@ extern "C" fn thread(_: usize) -> ! {
             }
         };
         rp_hal_pxa27x::hosts::close();
+        if sleep == REST {
+            RESTS.with(|r| *r = true);
+            let _ = wake.wait(None);
+            RESTS.with(|r| *r = false);
+            continue;
+        }
         let _ = wake.wait(Some(rt::ticks().wrapping_add(sleep / 4 * 13)));
     }
 }
@@ -580,6 +840,10 @@ fn wake() {
 
 /// What the loop alone has.
 struct Side {
+    /// Motion None: the full screen's bar is there at its first step.
+    still: bool,
+    /// The ring's Videos page was up at the last pass.
+    on_card: bool,
     reel: Reel,
     films: &'static mut Films,
     file: &'static mut FilmFile,
@@ -590,6 +854,8 @@ struct Side {
     /// Bytes of each.
     each: usize,
     bar: Option<u32>,
+    /// The block the film's last picture lies in till it is kept, its bytes.
+    held: Option<(u32, u32)>,
     /// The full screen asked for and answered; since when it waits for
     /// the 2700G (the wall's time).
     wide: bool,
@@ -598,17 +864,17 @@ struct Side {
     clock: Option<u32>,
     /// The full screen up: the display's registers before it.
     full: Option<disp::layers::Snapshot>,
-    /// How far the bar is out (px), its last step, the slide's worst gap.
-    out: usize,
-    stepped: u32,
-    gap: u32,
     /// The film's sound had the player.
     sounds: Option<u32>,
     /// How long it was heard, last told.
     heard: (u32, i64),
     /// The film as last seen: playing, seeking; since when it seeks.
     was: (bool, bool),
+    /// A drag on its bar: since when (ms), and the pictures shown in it.
+    drag: Option<(u32, u32)>,
     asked: u32,
+    /// Its steadiness was last told then.
+    watched: u32,
     /// Refused for room, said once an opening.
     short: bool,
     /// How soon the loop is wanted back (ms).
@@ -661,7 +927,9 @@ pub(super) fn put(words: &'static mut [u32]) -> bool {
         twin = Some(at.write(Twin::new(bytes)));
     }
     let side = at.write(Side {
-        reel: Reel::new(&STEPS),
+        still: false,
+        on_card: false,
+        reel: Reel::new(STEPS),
         films: Films::make(films),
         file: FilmFile::make(file),
         client: None,
@@ -669,17 +937,17 @@ pub(super) fn put(words: &'static mut [u32]) -> bool {
         n: 0,
         each: 0,
         bar: None,
+        held: None,
         wide: false,
         waits: None,
         clock: None,
         full: None,
-        out: 0,
-        stepped: 0,
-        gap: 0,
         sounds: None,
         heard: (0, 0),
         was: (false, false),
+        drag: None,
         asked: 0,
+        watched: 0,
         short: false,
         soon: u32::MAX,
         told: (0, 0),
@@ -722,14 +990,24 @@ fn lend(
                 }
             }
         }
+        // A page part way made, in no list yet: it is made again when Today
+        // is back (with it kept, a film got 5 frames for 6 and a ring's face
+        // gave way in its place).
+        if super::draw::part_made_lent(gfx, pc, ls) {
+            lent += 1;
+        }
     }
     lent
 }
 
 /// The emulator's check: the pool filled to the last 64 KB for the first
 /// film, so that its frames come out of what gives way; then given back.
-fn fill(gfx: &mut Gfx, c: rp_graphics::ClientId, on: bool) {
+/// `lent`: no page of Today's holds a picture it could give (a list had its
+/// room, or it isn't made yet). That room is free on the X51v, so it is left
+/// free here: filled as well, a film had 5 frames by the moment it opened.
+fn fill(gfx: &mut Gfx, c: rp_graphics::ClientId, on: bool, lent: bool) {
     const PIECE: u32 = 0x1_0000;
+    const PAGE_BYTES: u32 = 480 * 640 * 2;
     static HELD: rt::Global<(bool, [u32; if TWIN { 128 } else { 0 }])> =
         rt::Global::new((false, [0; if TWIN { 128 } else { 0 }]));
     if !TWIN {
@@ -737,8 +1015,16 @@ fn fill(gfx: &mut Gfx, c: rp_graphics::ClientId, on: bool) {
     }
     HELD.with(|(did, held)| {
         if on && !core::mem::replace(did, true) {
+            let page = if lent {
+                gfx.block(c, PAGE_BYTES).ok()
+            } else {
+                None
+            };
             for h in held {
                 *h = gfx.block(c, PIECE).unwrap_or(0);
+            }
+            if let Some(h) = page {
+                gfx.block_back(c, h, PAGE_BYTES);
             }
             let (free, largest) = gfx.pool_room();
             let _ = rp_logln!(
@@ -789,7 +1075,11 @@ impl Side {
         let Some(c) = self.client else {
             return false;
         };
-        fill(gfx, c, true);
+        let holds = !TWIN
+            || ls.page_job.is_some()
+            || (pages.iter().enumerate())
+                .any(|(i, p)| p.is_some() && ls.shown_tab != Some(i as u8));
+        fill(gfx, c, true, !holds);
         if self.n == 0 && each == STEPS[0] {
             (self.blocks[0], self.n) = (FRAME_AT.at, 1);
         }
@@ -811,7 +1101,10 @@ impl Side {
             let gave = match (step, &mut ls.ring3d) {
                 (0, _) => lend(gfx, pc, pages, ls),
                 (1, Some(r)) => r.card_lend(gfx, shell),
-                (_, Some(r)) => r.face_lend(gfx),
+                (_, Some(r)) => match r.face_lend(gfx) {
+                    0 => r.empty_lend(gfx),
+                    n => n,
+                },
                 _ => 0,
             };
             lent[step] += gave;
@@ -823,6 +1116,13 @@ impl Side {
         let (free, largest) = gfx.pool_room();
         if self.n < reel::FEWEST {
             self.give_back(gfx);
+            if ls.ring3d.as_mut().is_some_and(|r| r.film_waits()) {
+                self.soon = 1;
+                return false;
+            }
+            if let Some(r) = ls.ring3d.as_mut() {
+                r.apps.waited();
+            }
             if self.reel.no_larger() {
                 // (the smaller again on the next pass)
                 let _ = rp_logln!(
@@ -841,6 +1141,9 @@ impl Side {
             return false;
         }
         self.short = false;
+        if let Some(r) = ls.ring3d.as_mut() {
+            r.apps.waited();
+        }
         gfx.two_d().post_flips(None);
         let mut blocks = [0; reel::MOST];
         for (to, b) in blocks.iter_mut().zip(self.blocks) {
@@ -883,6 +1186,9 @@ impl Side {
                     aside: false,
                     lost: None,
                     spent: 0,
+                    bar: None,
+                    slide: Slide::at(0),
+                    slid: None,
                 });
             }
             if let Some(f) = &mut s.live {
@@ -908,11 +1214,17 @@ impl Side {
     #[inline(never)]
     #[optimize(size)]
     fn give_back(&mut self, gfx: &mut Gfx) {
+        self.let_held(gfx);
+        self.hold();
+        let held = self.held.map(|h| h.0);
         if let Some(c) = self.client {
-            for &b in self.blocks[..self.n].iter().filter(|b| **b != FRAME_AT.at) {
+            for &b in self.blocks[..self.n]
+                .iter()
+                .filter(|b| **b != FRAME_AT.at && held != Some(**b))
+            {
                 gfx.block_back(c, b, self.each as u32);
             }
-            fill(gfx, c, false);
+            fill(gfx, c, false, false);
         }
         // (the 3D core may write over its bar from here on: made anew)
         (self.n, self.bar, self.wide) = (0, None, false);
@@ -923,6 +1235,82 @@ impl Side {
                 .post_flips(Some(rp_vram_map::FLIP_LIST.at as usize));
         }
         let _ = gfx.lend_plane(false);
+    }
+
+    /// The block with the picture to be kept stays (decision 19), all the
+    /// others go back. The film's own small frame is the 3D core's to write
+    /// over from here on: a picture in it moves to a block that stays.
+    #[inline(never)]
+    #[optimize(size)]
+    fn hold(&mut self) {
+        let Some(at) = self.reel.kept_at() else {
+            return;
+        };
+        let blocks = &self.blocks[..self.n];
+        let block = if TWIN {
+            // (the twin's memory is no 2700G's: nothing writes over it)
+            None
+        } else if at == FRAME_AT.at as usize {
+            blocks.iter().copied().find(|&b| b != FRAME_AT.at)
+        } else {
+            blocks.iter().copied().find(|&b| b as usize == at)
+        };
+        self.held = block.map(|b| (b, self.each as u32));
+        match block {
+            Some(b) if b as usize != at => {
+                let _ = live(|f| {
+                    let vram = &mut f.film.port().vram;
+                    let mut row = [0; 256];
+                    for k in (0..self.each & !255).step_by(256) {
+                        vram.read(at + k, &mut row);
+                        for (n, w) in row.as_chunks::<4>().0.iter().enumerate() {
+                            vram.write(b as usize + k + 4 * n, u32::from_le_bytes(*w));
+                        }
+                    }
+                });
+                self.reel.kept_moved(b as usize);
+            }
+            None if !TWIN => self.reel.unkeep(self.films),
+            _ => {}
+        }
+    }
+
+    /// The held block given back.
+    fn let_held(&mut self, gfx: &mut Gfx) {
+        if let (Some((at, bytes)), Some(c)) = (self.held.take(), self.client) {
+            gfx.block_back(c, at, bytes);
+        }
+    }
+
+    /// The next strip of the picture to be kept, while nothing moves.
+    #[inline(never)]
+    #[optimize(size)]
+    fn keep_on(
+        &mut self,
+        ls: &mut Loop<'static>,
+        gfx: &mut Gfx,
+        card: &mut Option<(Card, u32)>,
+        now: u32,
+    ) {
+        rp_hal_x51v::cardsink::settle_sd();
+        let more = live(|f| {
+            self.reel.keep_on(
+                self.films,
+                &*f.film.port(),
+                card.as_mut().map(|(c, s)| (c, *s)),
+                &mut ls.map_scratch[..ROOM],
+            )
+        });
+        if more == Some(true) {
+            self.soon = 1;
+            return;
+        }
+        let _ = rp_logln!(
+            RunLog,
+            "films: the last picture kept large: {} at {now} ms",
+            self.films.large.whole
+        );
+        self.let_held(gfx);
     }
 
     /// The full screen asked for: the bar's plane made clear (its place is
@@ -955,28 +1343,12 @@ impl Side {
         wake();
     }
 
-    /// The bar's plane as it stands, `out` px of it out.
-    fn bar_plane(&self) -> Option<(Plane, Layer)> {
-        Some((
-            Plane {
-                format: PixelFormat::Argb4444,
-                width: 480,
-                height: 640,
-                offset: self.bar? as usize + self.out * 2,
-                stride: BAR_STRIDE,
-            },
-            Layer {
-                slot: Slot::Middle,
-                blend: Blend::PixelAlpha,
-            },
-        ))
-    }
-
     /// The page put back under the film: at once, whatever the film is at.
     fn full_off(&mut self, s: &mut Shared) {
         if let Some(found) = self.full.take() {
             s.screen.stop_list(&mut s.film.port().regs);
             s.screen.on = None;
+            s.bar = None;
             let regs = &mut s.film.port().regs;
             between(regs);
             disp::video_hide(regs);
@@ -1030,7 +1402,7 @@ impl Side {
                     slot: Slot::Bottom,
                 };
                 if self.full.is_none()
-                    && let Some((plane, layer)) = self.bar_plane()
+                    && let Some((plane, layer)) = self.bar.map(|at| bar_plane(at, s.slide.out()))
                 {
                     // The page's planes kept, the bar's in place of the
                     // page's, black behind; the film under it next.
@@ -1059,9 +1431,17 @@ impl Side {
         let on = picture
             .filter(|(show, _)| show.turn == Turn::Upright && shell.film_clear() && !shell.whole())
             .and_then(|(show, size)| {
-                let foot = PAGE.1 + PAGE.3;
-                let free = foot - self.reel.wants.room.min(PAGE.3)..foot;
-                let lay = lay(size.0, size.1, Turn::Upright, PAGE)?.cut(free)?;
+                // (on the ring's card, or on the app's page)
+                let w = &self.reel.wants;
+                let (page, room, under) =
+                    shell
+                        .film_at()
+                        .map_or((PAGE, w.room.min(PAGE.3), w.foot.min(PAGE.3)), |y| {
+                            let (x, w, h) = rp_app::system::FILM_CARD;
+                            ((x, y, w, h), h, 0)
+                        });
+                let foot = page.1 + page.3;
+                let lay = lay_filling(size.0, size.1, page)?.cut(foot - room..foot - under)?;
                 Some((
                     show,
                     Laid {
@@ -1082,54 +1462,27 @@ impl Side {
         }
     }
 
-    /// The bar a step in or out, on the lines it may move on. Whether it
-    /// still moves.
-    fn slide(&mut self, s: &mut Shared) -> bool {
+    /// The bar sent in or out: the film's thread takes it there.
+    fn slide(&mut self, s: &mut Shared) {
         let to = if self.reel.wants.bar { SLIDE } else { 0 };
         if self.full.is_none() {
-            self.out = to;
-            return false;
+            (s.bar, s.slide) = (None, Slide::at(to));
+            return;
         }
-        if self.out == to {
-            if self.gap > 0 {
-                let _ = rp_logln!(
-                    RunLog,
-                    "films: the bar slid {} in {} steps, {} us apart at most",
-                    if to > 0 { "in" } else { "out" },
-                    SLIDE / STEP,
-                    self.gap / 13 * 4
-                );
-                self.gap = 0;
-            }
-            return false;
+        s.bar = self.bar;
+        if s.slide.to(to, wall() - if self.still { TAKES } else { 0 }) {
+            wake();
         }
-        let regs = &mut s.film.port().regs;
-        let line = disp::scan_line(regs);
-        let since = rt::ticks().wrapping_sub(self.stepped);
-        // (once a refresh; a wait of a millisecond and a half at most)
-        if since < REFRESH / 2 || (3..585).contains(&line) {
-            return true;
+        if let Some((way, took)) = s.slid.take() {
+            let _ = rp_logln!(
+                RunLog,
+                "films: the bar slid {} in {} ms, {} steps, {} us apart at most",
+                if way.goal() > 0 { "in" } else { "out" },
+                took / 1000,
+                way.steps,
+                way.gap
+            );
         }
-        between(regs);
-        if since < 8 * REFRESH {
-            self.gap = self.gap.max(since);
-        } else {
-            self.gap = self.gap.max(1);
-        }
-        self.stepped = rt::ticks();
-        self.out = if to > 0 {
-            self.out + STEP
-        } else {
-            self.out - STEP
-        };
-        if let Some((plane, layer)) = self.bar_plane() {
-            for (off, v) in plane.registers() {
-                if off == disp::reg::GSCADR {
-                    regs.write32(off, layer.scadr(v));
-                }
-            }
-        }
-        true
     }
 }
 
@@ -1165,7 +1518,14 @@ pub(super) fn pass(
     let _ = side(|s| {
         s.soon = u32::MAX;
         let now = now_ms as u32;
-        let open = shell.film_open();
+        // Its two places: the app, and the ring's card (finding 12), which
+        // is one only with a film up, wanted or heard.
+        let on_card = shell.film_card();
+        let up = s.n > 0 || s.reel.hidden() || s.reel.wants.film().is_some();
+        // From one straight into the other: heard on the way, as minimized,
+        // so the window that opens has the plane and the memory.
+        let moved = core::mem::replace(&mut s.on_card, on_card) != on_card && s.n > 0;
+        let open = (shell.film_open() || on_card && up) && !moved;
         // (closed by its X or from the list of open apps: its film ends;
         // minimized, what plays is heard on)
         let ended = shell.take_stop_film() && !open;
@@ -1183,6 +1543,9 @@ pub(super) fn pass(
             }
         } else if !open && !s.reel.hidden() {
             s.reel.wants.leave();
+        }
+        if calm && s.reel.kept_at().is_some() {
+            s.keep_on(ls, gfx, card, now);
         }
         if s.told.0 != s.films.version {
             s.told.1 += u32::from(shell.film_news());
@@ -1218,8 +1581,10 @@ pub(super) fn pass(
             }
             return;
         }
-        // (with no film the cards are walked once the start is over)
-        if !ready && !(calm && (open || now_ms > 20_000)) {
+        // (with no film the cards are walked once the start is over, or as
+        // soon as the ring's Videos card is looked at)
+        let looked_at = open || on_card;
+        if !ready && !(calm && (looked_at || now_ms > 20_000)) {
             return;
         }
         if !s.reel.walked() {
@@ -1239,7 +1604,10 @@ pub(super) fn pass(
             // No film yet: the finding alone.
             rp_hal_x51v::cardsink::settle_sd();
             let more = s.reel.find(s.films, &mut cards(card, ls.cf));
-            if more && open {
+            // (to its end without a sleep between two folders: with one a
+            // wake the two cards' 857 folders took minutes, and the card in
+            // use held the voltage up all that time; the X51v, 2026-12-28)
+            if more {
                 s.soon = 1;
             }
             return;
@@ -1260,6 +1628,10 @@ pub(super) fn pass(
             if more != Some(true) || !cut || rt::ticks().wrapping_sub(began) >= most {
                 break;
             }
+        }
+        // Held up or over on the card: put away, its picture kept.
+        if on_card && live(|f| s.reel.rests(&f.film)) == Some(true) {
+            s.leave(ls, gfx, card, now);
         }
     });
 }
@@ -1304,18 +1676,35 @@ impl Side {
         let more = self.reel.pass(&mut p, ready, calm, time);
         f.aside = self.reel.looking();
         self.display(f, shell, gfx);
-        let slides = self.slide(f);
+        self.still = !shell.motion_allowed();
+        self.slide(f);
         self.cost.1 = self.cost.1.wrapping_add(rt::ticks().wrapping_sub(began));
         self.cost.2 += 1;
         let is = (f.film.playing(), f.film.seeking());
         let was = core::mem::replace(&mut self.was, is);
-        if was != is || is.1 {
+        // (a film opened by any way, paused too, finds the thread at rest)
+        if was != is || is.1 || (f.film.is_open() && RESTS.with(|r| *r)) {
             wake();
+        }
+        // A drag on its bar: one line for all of it, then the wait for the
+        // place it was let go at.
+        let drag = f.film.dragged();
+        if let Some(n) = drag {
+            let since = self.drag.map_or(now, |d| d.0);
+            self.drag = Some((since, n));
+        } else if let Some((since, n)) = self.drag.take() {
+            self.asked = now;
+            let _ = rp_logln!(
+                RunLog,
+                "films: dragged along the bar for {} ms: {n} pictures shown",
+                now.wrapping_sub(since)
+            );
         }
         if is.1 && !was.1 {
             self.asked = now;
         } else if was.1
             && !is.1
+            && drag.is_none()
             && !f.aside
             && let Some((((w, h), _), s)) = f.film.size().zip(f.film.shown())
         {
@@ -1326,8 +1715,34 @@ impl Side {
                 if s.turn == Turn::Left { ", turned" } else { "" },
                 now.wrapping_sub(self.asked)
             );
+            let w = WAY.with(|w| {
+                w.told = true;
+                *w
+            });
+            let us = |t: u32| t / 13 * 4;
+            let _ = rp_logln!(
+                RunLog,
+                "films: the way there: {} ms since it began, {}{} us; the key picture {} ms before; card {} reads, {} bytes, {} us, one {} at most; {} pictures drawn in {} turns, {} us; the file {} KB",
+                (wall() - w.since) / 1000,
+                if w.opened { "opened and " } else { "" },
+                format_args!("found in {}", us(w.find)),
+                (s.time - w.key) / 1000,
+                w.reads,
+                w.bytes,
+                us(w.card),
+                us(w.longest),
+                w.drawn.1.wrapping_sub(w.drawn.0),
+                w.turns,
+                us(w.drawing),
+                self.file.size / 1024
+            );
         }
-        self.soon = if more || slides {
+        if !is.0 {
+            self.watched = now;
+        } else if now.wrapping_sub(self.watched) >= 10_000 {
+            self.steady(f, now);
+        }
+        self.soon = if more {
             1
         } else if is.0 {
             4
@@ -1358,6 +1773,22 @@ macro_rules! parts {
 }
 
 impl Side {
+    /// How steadily the film played since the last such line: every break in
+    /// its sound, every picture up too long.
+    #[inline(never)]
+    #[optimize(size)]
+    fn steady(&mut self, f: &mut Shared, now: u32) {
+        let since = core::mem::replace(&mut self.watched, now);
+        let s = f.film.steady();
+        let _ = rp_logln!(
+            RunLog,
+            "films: in {} ms: breaks in its sound: {}; pictures up too long: {}",
+            now.wrapping_sub(since),
+            s.sound,
+            s.pictures
+        );
+    }
+
     /// What the film took since the last such line, and from here on.
     #[optimize(size)]
     fn cost(&mut self, f: &mut Shared, what: &str, now: u32) {
@@ -1369,6 +1800,33 @@ impl Side {
             now.wrapping_sub(since),
             thread / 13 * 4,
             loop_ / 13 * 4
+        );
+        // The line films are held against each other (and Dell's player) by:
+        // kind, size, rate, the CPU's share, what came late or not at all.
+        let ms = u64::from(now.wrapping_sub(since)).max(1);
+        let share = (u64::from(thread) + u64::from(loop_)) * 4 / 13 / ms;
+        let [kind, sound] = f.film.kinds();
+        fn name(k: &[u8; 4]) -> &str {
+            core::str::from_utf8(k).unwrap_or("?").trim_end()
+        }
+        let ((w, h), _) = f.film.size().unwrap_or_default();
+        let each = f.film.length().1.max(1);
+        let c = f.film.counts().0;
+        self.steady(f, now);
+        let _ = rp_logln!(
+            RunLog,
+            "films: FILM {} {w} x {h} at {}.{:02} a second, sound {}: {what}, CPU {}.{} % of {ms} ms; since it opened {} drawn, {} shown, {} late, {} dropped, {} lost",
+            name(&kind),
+            1_000_000 / each,
+            100_000_000 / each % 100,
+            name(&sound),
+            share / 10,
+            share % 10,
+            c.drawn,
+            c.shown,
+            c.unseen,
+            c.passed + c.jumped,
+            c.faults
         );
     }
 
@@ -1469,7 +1927,8 @@ impl Side {
             f.screen.hide(&mut f.film.port().regs);
             let _ = rp_logln!(
                 RunLog,
-                "films: shut at {now} ms: {c:?}, {refused} requests refused; {taken} pictures by the chip's list, {} us at most{}",
+                "films: shut at {now} ms, its sound heard to {} ms: {c:?}, {refused} requests refused; {taken} pictures by the chip's list, {} us at most{}",
+                self.heard.1 / 1000,
                 slowest / 13 * 4,
                 if direct {
                     ", then written straight"
@@ -1499,6 +1958,8 @@ pub(super) fn let_go(
         if s.n > 0 || s.reel.hidden() {
             s.leave(ls, gfx, card, now);
         }
+        s.reel.unkeep(s.films);
+        s.let_held(gfx);
     });
     ENGINE.let_go("the 2700G is wanted whole");
 }
@@ -1525,17 +1986,26 @@ pub(super) fn asked(
                     was.1
                 );
             }
-            if let Some(n) = live(|f| {
+            let look = matches!(w, Word::State | Word::Card);
+            let n = if let Some(n) = live(|f| {
                 s.reel.word(w, &mut f.film, wall());
                 s.reel.say(&f.film, version, out)
             }) {
-                if w != Word::State {
+                if !look {
                     wake();
                 }
-                return Ok(n);
+                n
+            } else {
+                // (no film yet: its wants alone)
+                s.reel.first_word(w, version, out)
+            };
+            if w == Word::Card
+                && s.reel.hidden()
+                && let Some(p) = out.first_mut().filter(|p| **p == b'p')
+            {
+                *p = b'o';
             }
-            // (no film yet: its wants alone)
-            Ok(s.reel.first_word(w, version, out))
+            Ok(n)
         }
         b"CARDFILMS" => {
             let from = core::str::from_utf8(words)
@@ -1546,12 +2016,18 @@ pub(super) fn asked(
             Ok(filmwords::list(s.films, from, looking, out))
         }
         b"CARDFILMPIC" => {
-            let n = core::str::from_utf8(words)
-                .ok()
-                .and_then(|w| w.parse().ok())
-                .ok_or("which film?")?;
+            // (`film strip`: of the one kept large)
+            let mut w = core::str::from_utf8(words).unwrap_or("").split(' ');
+            let n = w.next().and_then(|w| w.parse().ok()).ok_or("which film?")?;
             let (c, start) = card.as_mut().ok_or("no card")?;
             rp_hal_x51v::cardsink::settle_sd();
+            if let Some(strip) = w.next().and_then(|w| w.parse().ok()) {
+                let large = s.films.large;
+                if large.key != s.films.key(n) {
+                    return Err("not the film kept large");
+                }
+                return rp_player::largepic::read(c, *start, large, strip, out);
+            }
             s.films.picture(c, *start, n, out)
         }
         b"CARDFILMBAR" => {
@@ -1561,47 +2037,118 @@ pub(super) fn asked(
                 *out.first_mut().ok_or("no room")? = b'-';
                 return Ok(1);
             };
-            let at = at as usize;
-            live(|f| bar_in(&mut f.film.port().vram, at, part, body)).ok_or("no film")?;
+            bar_in(at as usize, part, out, body)?;
             Ok(0)
         }
-        _ => Ok(filmwords::ring_list(s.films, out)),
+        _ => {
+            // (a film up, or being put away: its place is news soon)
+            let busy = s.films.walks().is_some()
+                || s.films.forgetful()
+                || !s.reel.walked()
+                || s.reel.kept_at().is_some()
+                || s.n > 0 && !s.reel.hidden();
+            Ok(filmwords::ring_list(s.films, busy, out))
+        }
     })
     .unwrap_or(Err("no films in this image"))
 }
 
-/// Columns `a` to `b` of the bar into its plane, a panel row at a time.
+/// Columns `a` to `b` of the bar into its plane, a panel row at a time; the
+/// film held only while rows are written ([`filmwords::bar_pieces`]).
 fn bar_in(
-    vram: &mut MbxCopies,
     at: usize,
     (a, b): (u16, u16),
+    room: &mut [u8],
     body: &mut dyn FnMut(usize, &mut [u8]) -> usize,
-) {
+) -> Result<(), &'static str> {
     const LEFT: usize = SLIDE + BAR.0 as usize;
     let (a, b) = (usize::from(a), usize::from(b));
     // Whole words: a pixel at either end read back.
     let (from, to) = ((LEFT + a) & !1, (LEFT + b).next_multiple_of(2));
     let (head, wide) = (2 * (LEFT + a - from), 2 * (b - a));
     let mut row = [0; 2 * (BAR.2 as usize + 2)];
-    let mut got = 0;
-    for y in 0..usize::from(BAR.3) {
-        let line = at + (usize::from(BAR.1) + y) * BAR_STRIDE + 2 * from;
-        let row = &mut row[..2 * (to - from)];
-        let last = row.len() - 4;
-        vram.read(line, &mut row[..4]);
-        vram.read(line + last, &mut row[last..]);
-        let mut k = 0;
-        while k < wide {
-            let n = body(got, &mut row[head + k..head + wide]);
-            if n == 0 {
-                return;
+    filmwords::bar_pieces(wide, room, body, &mut |first, part| {
+        live(|f| {
+            let vram = &mut f.film.port().vram;
+            for (y, px) in part.chunks_exact(wide).enumerate() {
+                let line = at + (usize::from(BAR.1) + first + y) * BAR_STRIDE + 2 * from;
+                let row = &mut row[..2 * (to - from)];
+                let last = row.len() - 4;
+                vram.read(line, &mut row[..4]);
+                vram.read(line + last, &mut row[last..]);
+                row[head..head + wide].copy_from_slice(px);
+                for (k, w) in row.as_chunks::<4>().0.iter().enumerate() {
+                    vram.write(line + 4 * k, u32::from_le_bytes(*w));
+                }
             }
-            (k, got) = (k + n, got + n);
-        }
-        for (k, w) in row.as_chunks::<4>().0.iter().enumerate() {
-            vram.write(line + 4 * k, u32::from_le_bytes(*w));
-        }
+        })
+        .is_some()
+    })
+}
+
+// ---- In a recording ----
+
+/// What the recording under way was told of the film.
+static TOLD: rt::Global<rp_capture::film::Told> = rt::Global::new(rp_capture::film::Told::NONE);
+
+/// R1243: the film's changes into the recording
+/// ([`rp_capture::event::FILM`]), by the loop, from what it and the film's
+/// thread know already; nothing looked at while none is made.
+#[inline(never)]
+#[optimize(size)]
+pub(super) fn event(
+    recording: &mut Recording,
+    card: &mut Option<(crate::image::Card, u32)>,
+    now_ms: u64,
+) {
+    // (a stream to LegacySync's page doesn't play the film's file)
+    if !recording.to_card() {
+        TOLD.with(|t| *t = rp_capture::film::Told::NONE);
+        return;
     }
+    let _ = side(|s| {
+        let is = live(|f| {
+            let (n, at, runs) = s.reel.glass(&f.film, wall())?;
+            let (turn, room) = match s.full {
+                Some(_) => (Turn::Left, (0, 0, 480, 640)),
+                None => (Turn::Upright, PAGE),
+            };
+            let place = s
+                .reel
+                .picture(&f.film)
+                .filter(|_| !s.reel.hidden())
+                .and_then(|(_, size)| {
+                    if s.on_card {
+                        // (on the ring's card: where it lies, if it does)
+                        return f.screen.on.map(|l| l.lay);
+                    }
+                    lay(size.0, size.1, turn, room)
+                })
+                .map_or([0; 4], |l| [l.at.0, l.at.1, l.out.0, l.out.1]);
+            Some((n, at, runs, place, f.slide.goal() > 0))
+        })
+        .flatten();
+        let film = is.and_then(|(n, at, runs, place, bar)| {
+            let (on, path, size) = s.films.place(n)?;
+            Some(rp_capture::film::Film {
+                runs,
+                full: s.full.is_some(),
+                bar,
+                cf: on == 1,
+                at: place,
+                ms: (at / 1000) as u32,
+                size: size as u32,
+                path,
+            })
+        });
+        let Some(head) = TOLD.with(|t| t.news(now_ms, film.as_ref())) else {
+            return;
+        };
+        let path = film.map_or(&[][..], |f| f.path);
+        super::recorder::rec_with_dyn(recording, card, &mut |rec, sink| {
+            rec.event_with(now_ms, rp_capture::event::FILM, &head, path, sink);
+        });
+    });
 }
 
 // ---- Its sound ----

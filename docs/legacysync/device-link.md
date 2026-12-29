@@ -5,9 +5,9 @@ then KK), K3 kept across resets (in the built-in flash at the end state, on the 
 as the SD-stage stand-in), K4 as described, with the review points worked in (named
 Noise patterns, the RNG dependency, a signed partnership list, the email scope,
 transport-agnostic framing). **Built 2026-12-25, host-tested, used by nothing yet:**
-the frames and the Noise `XX` and `KK` handshakes with the sealed session
-(`lib/devlink`, order of work steps 1 and 2 but the list's signature). Nothing is
-sent to the Axim until the decision is go.
+the frames, the Noise `XX` and `KK` handshakes with the sealed session, the pairing
+code and the sealed list of allowed PCs (`lib/devlink`, order of work steps 1 and
+2). Nothing is sent to the Axim until the decision is go.
 
 ## In plain words
 
@@ -98,21 +98,30 @@ stealing a long-term key doesn't reveal past sessions (forward secrecy);
 the Noise prologue carries `RPS1` and the protocol version, so a
 downgrade or a frame from another protocol fails the handshake.
 
-**Open for the user (found 2026-12-25, before any code was built):** the code
-as written below doesn't hold. A man in the middle sends the last `XX` message
-to one side after learning the other side's finished hash, so it can try new
-keys or payloads offline until 20 bits match (about a million tries: seconds on
-a PC). The usual cure (Bluetooth's numeric comparison) keeps the screens the
-same: after the handshake, sealed, the device commits to a random number by its
-hash, the PC sends its own, the device shows what it committed to, and the code
-comes from the handshake hash and both numbers, so each attempt is one guess in
-a million again. Also 20 bits can exceed six digits: take 64 bits modulo
-1,000,000.
+**The code (the pick A, 2026-12-25; `lib/devlink/src/pairing.rs`).** As
+first written here (20 bits of the handshake hash) it didn't hold: a man in
+the middle could try keys offline until both codes matched, about a million
+tries, seconds on a PC. Now, inside the open `XX` session and with the same
+screens:
 
-The 6-digit code is the first 20 bits of an HMAC-SHA256, keyed with the
-handshake hash, over the label "LegacySync pairing", shown as 6 decimal
-digits. Revoking a partnership (Settings) removes the PC's key, so its
-next `KK` fails and it must pair again through `XX`.
+1. The device sends a promise: SHA-256 over a label, the handshake hash
+   and its fresh 32-byte random number.
+2. The PC sends its own random number.
+3. The device sends its number; the PC checks it against the promise and
+   ends the session, showing nothing, if it differs.
+
+The code is SHA-256 over another label, the handshake hash and both
+numbers, its first 64 bits modulo 1,000,000, shown as `418 207`. Whoever
+is in the middle is bound before learning the number that decides the
+code, so each attempt is one guess in a million. The construction is
+Bluetooth's numeric comparison (analyzed by Lindell, CT-RSA 2009) after
+Vaudenay's short authenticated strings (CRYPTO 2005), bound to the Noise
+handshake hash. A pairing counts against the three tries as it begins, so
+one broken off early costs a try too. Host-tested: a changed number, a
+promise from another session, and two sessions with somebody between them.
+
+Revoking a partnership (Settings) removes the PC's key, so its next `KK`
+fails and it must pair again through `XX`.
 
 ### K2's dependency: the device's random number source (schedule risk)
 
@@ -156,11 +165,12 @@ RAM only (ADR-0017's loader model: tap Allow every boot) was considered
 and set aside: ActiveSync's partnerships survived resets, and the flash
 store makes keeping them safe.
 
-**Signing the partnership list** (the review): the device signs the list
-(Ed25519, or an HMAC-SHA256 tag) whenever it writes it, and checks it at
-boot; a list that fails is treated as empty (every PC pairs again) and
-the user is told. How much that protects depends on **where the signing
-key lives**:
+**Sealing the partnership list** (the review; the pick A, 2026-12-25; `lib/devlink/src/partners.rs`): the device seals the
+list with an HMAC-SHA256 tag whenever it writes it (it is the only reader, so a signature others could check would add
+nothing), and checks it at boot. The sealing key is made from the device's own secret and its Wi-Fi address, so a card moved
+to another Axim opens nothing even with the secret on it. An older copy of the file put back whole is genuine to the seal:
+only the store (the drive's write guard, the OS's own flash) stops that; a list that fails is treated as empty (every PC
+pairs again) and the user is told. How much that protects depends on **where the signing key lives**:
 
 | Where the key lives | What signing stops |
 |---|---|
@@ -324,7 +334,7 @@ way; Dell's Diagnostic CAB halves.
 0. **The device RNG** (its own design and ROADMAP item; K2's dependency
    above). Gates every step that makes a key on the device.
 1. `rp-crypto`: X25519, ChaCha20-Poly1305 (vectors, constant time), and
-   Ed25519 or HMAC signing for the partnership list.
+   HMAC for the partnership list.
 2. The frame codec (bytes in, frames out; the split/merge/packet guard
    test from K1) and the Noise `XX`/`KK` handshakes as a shared `no_std`
    crate, host tested with hostile frames (as `rp-loadproto` is).

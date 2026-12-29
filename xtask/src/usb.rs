@@ -17,6 +17,9 @@ use std::process::Command;
 
 /// Must match `rp_drv_pxa_udc::usb::{VENDOR_ID, PRODUCT_ID}`.
 const VID_PID: &str = "VID_1209&PID_0001";
+/// The running OS with both cards beside its port (ADR-0037): never the
+/// loader, which keeps [`VID_PID`].
+const VID_PID_CARDS: &str = "VID_1209&PID_0002";
 /// Must match `rp_usb::BANNER` (without the line ending).
 const BANNER: &str = "RetroPane 26 USB console OK";
 /// The line sent for the echo check.
@@ -757,6 +760,14 @@ pub(crate) fn join_whole(sd: Option<&[u8]>, cf: Option<&[u8]>) -> Vec<u8> {
     out
 }
 
+/// A run's log from its two slot files, copied off the cards while the PC
+/// holds them as drives.
+pub fn cardlog_files(root: &Path, name: &str, sd: &Path, cf: &Path) -> Result<(), String> {
+    let read = |p: &Path| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
+    let (sd, cf) = (read(sd)?, read(cf)?);
+    show_card_log(root, name, Some(&sd), Some(&cf), false)
+}
+
 /// Joins a run's two halves, saves it under `local/cardlog/` as `name`
 /// and prints it.
 fn show_card_log(
@@ -1311,6 +1322,13 @@ fn image_sent_flag(root: &Path) -> std::path::PathBuf {
     root.join("target").join("load").join("image-sent")
 }
 
+/// Whether the image puts the watchdog off for a run watched
+/// (`rt::owner_present`'s first line in it).
+fn needs_owner(payload: &[u8]) -> bool {
+    let mark = b"OWNER PRESENT: the safety reset";
+    payload.windows(mark.len()).any(|w| w == mark)
+}
+
 pub fn load(root: &Path, what: &str, force: bool) -> Result<(), String> {
     // An image that never returns would run into the watchdog on the
     // device (found 2026-10-12: rp-bench reset the Axim into Dell's
@@ -1333,6 +1351,20 @@ pub fn load(root: &Path, what: &str, force: bool) -> Result<(), String> {
         card_matches_kit(root, what)?;
     }
     let (payload, frame, frames) = image_frame(root, what)?;
+    if needs_owner(&payload) && std::env::var_os("RP_OWNER_PRESENT").is_none() {
+        return Err(format!(
+            "`{what}` is built for a run the owner watches (its safety reset is put off 20 min): \
+             set RP_OWNER_PRESENT=1 for this load, once he has said \"ready\" to it by name"
+        ));
+    }
+    // R1216: the shell in a kit's or a test's file by another name gets the
+    // PC's time too, and only that: kit 20's second run started 6 h 15 min
+    // slow, on the time its card was staged
+    if !today && wants_relay(&payload) {
+        let dir = root.join("target/load");
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        put_parts(root, &dir, vec![pc_time()])?;
+    }
     // rp-today asks the dock's relay for its forecast, places, Tempest and
     // the default icon pack: the relay runs alongside the load, in this
     // process, which holds the Axim's lock (a separate `cargo xtask net`
@@ -1776,18 +1808,22 @@ fn icon_packs(root: &Path) -> Result<(), String> {
     let dir = root.join("target/load");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut files = card_files(root)?;
-    // The PC's time now (R182): the image's clock starts from it, not from
-    // the minute its build.rs last ran (a day stale in the run of
-    // 2026-11-02). Sent every load: it differs each time.
+    files.push(pc_time());
+    put_parts(root, &dir, files)
+}
+
+/// The PC's time now (R182): the image's clock starts from it, not from the
+/// minute its build.rs last ran (a day stale in the run of 2026-11-02).
+/// Sent every load: it differs each time.
+fn pc_time() -> CardFile {
     let utc_min = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| (d.as_secs() / 60) as i64);
-    files.push((
+    (
         rp_today::clock::card_time(utc_min, local_offset_minutes()).to_vec(),
         "RPTIM".to_string(),
         "the PC's time",
-    ));
-    put_parts(root, &dir, files)
+    )
 }
 
 /// A card file: its bytes, its card stem and what it is.
@@ -1827,6 +1863,7 @@ pub fn card_files(root: &Path) -> Result<Vec<CardFile>, String> {
         "rp-app-wireless",
         "rp-app-music",
         "rp-app-videos",
+        "rp-app-legacysync",
     ]
     .iter()
     .zip(rp_today::program::PROGRAMS)
@@ -1887,6 +1924,66 @@ pub fn parts(stem: &str, pack: &[u8]) -> Vec<(String, Vec<u8>)> {
             )
         })
         .collect()
+}
+
+/// Run 2's touch and button test (`images/drivertest`, R1151): its bytes and
+/// Calculator's card stem, the place it takes.
+pub fn driver_test(root: &Path) -> Result<(Vec<u8>, String), String> {
+    let pe = crate::arm_release(root).join("rp-drivertest.pe");
+    let bytes = std::fs::read(&pe).map_err(|e| format!("{}: {e}", pe.display()))?;
+    let (_, stem) = rp_today::program::PROGRAMS
+        .iter()
+        .find(|(name, _)| *name == "Calculator")
+        .ok_or("no Calculator among the programs")?;
+    Ok((bytes, String::from_utf8_lossy(stem).into_owned()))
+}
+
+/// The files the test's image runs with: this build's own, the test in
+/// Calculator's place.
+fn driver_test_files(root: &Path) -> Result<Vec<CardFile>, String> {
+    let (test, stem) = driver_test(root)?;
+    let mut files = card_files(root)?;
+    let calculator = files
+        .iter_mut()
+        .find(|f| f.1 == stem)
+        .ok_or("no Calculator among the card's files")?;
+    calculator.0 = test;
+    calculator.2 = "the drivers' test, in Calculator's place";
+    Ok(files)
+}
+
+/// The test's files put on the X51v's card, those it doesn't hold yet, or
+/// (`on` false) Calculator back. The image is then loaded by a file of
+/// another name than `rp-today`: that name's load sends every app again,
+/// Calculator over the test (found 2026-12-28, before a run).
+pub fn put_driver_test(root: &Path, on: bool) -> Result<(), String> {
+    let files = if on {
+        driver_test_files(root)?
+    } else {
+        let (_, stem) = driver_test(root)?;
+        let pe = crate::arm_release(root).join("rp-app-calculator.pe");
+        let bytes = std::fs::read(&pe).map_err(|e| format!("{}: {e}", pe.display()))?;
+        vec![(bytes, stem, "Calculator")]
+    };
+    let dir = root.join("target/load");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    put_parts(root, &dir, files)
+}
+
+/// Every file `drivertest on` would have on the card: its SHA-256, size and
+/// name, a line each, as built now. Nothing is sent: to be set against the
+/// kit's before a run (a load itself writes the PC's time too, `RPTIM`).
+pub fn list_driver_test(root: &Path) -> Result<(), String> {
+    for (pack, stem, _) in driver_test_files(root)? {
+        for (name, part) in parts(&stem, &pack) {
+            println!(
+                "{} {} {name}",
+                String::from_utf8_lossy(&rp_crypto::hex(&rp_crypto::Sha256::digest(&part))),
+                part.len()
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Sends each file's parts the card doesn't hold yet.
@@ -2350,6 +2447,14 @@ fn stderr_note(stderr: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_run_the_owner_watches_is_known_by_its_first_line() {
+        // the line as the hal has it, so the two can't part
+        let rt = include_bytes!("../../hal/pxa27x/src/rt.rs");
+        assert!(super::needs_owner(rt));
+        assert!(!super::needs_owner(b"RetroPane battery states"));
+    }
+
+    #[test]
     fn a_missing_piece_is_said_and_the_log_goes_on() {
         let s = rp_hal_x51v::cardlog::SECTOR;
         let mut sd = vec![0u8; 8 * s];
@@ -2600,6 +2705,157 @@ mod tests {
         let cs = include_str!("../../tools/maps/RpRain.cs");
         assert!(cs.contains("public static uint Crc32(byte[] b)"));
     }
+
+    /// What a script says, run by Windows PowerShell with no device in reach:
+    /// `devlock.rs` holds this to scripts that name no port.
+    #[cfg(windows)]
+    fn portless_powershell(script: &str, env: &[(&str, &std::path::Path)]) -> String {
+        // Parts of the relay run by themselves, never the relay: no port.
+        assert!(!script.contains("Ports") && !script.contains("SerialPort"));
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .envs(env.iter().copied())
+            .output()
+            .expect("Windows PowerShell");
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
+    }
+
+    /// R159: the weather service's rain file (made up by
+    /// `tools/maps/mrms_sample.py`, not by the reader) read as Windows
+    /// PowerShell runs it: the right points under the view, no radar told
+    /// from no rain, two hours picked from the list, a cut file refused, and
+    /// the frame the X51v's own parser takes.
+    #[cfg(windows)]
+    #[test]
+    fn the_relay_draws_the_weather_service_s_rain_the_x51v_reads() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let out = std::env::temp_dir().join(format!("rp-mrms-{}.rprn", std::process::id()));
+        let said = portless_powershell(MRMS_CHECK, &[("RP_ROOT", &root), ("RP_OUT", &out)]);
+        let lines: Vec<&str> = said.lines().map(str::trim).collect();
+        assert_eq!(
+            lines,
+            [
+                "1 1 30",
+                "0",
+                "13 1798158000 1798164600 1798165080",
+                "refused"
+            ],
+            "{said}"
+        );
+        let f = std::fs::read(&out).expect("the frame");
+        let _ = std::fs::remove_file(&out);
+        let mut px = vec![0u32; rp_weather::tiles::VIEW_W * rp_weather::tiles::VIEW_H];
+        assert_eq!(rp_weather::rprn::decode(&f, &mut px), Ok(()));
+        // Light green rain on its west, the scale's orange on its east.
+        let row = rp_weather::tiles::VIEW_H / 2 * rp_weather::tiles::VIEW_W;
+        let (w, e) = (px[row + 20], px[row + 460]);
+        let part = |c: u32, sh: u32| c >> sh & 0xFF;
+        assert!(part(w, 8) > part(w, 16) && part(w, 24) < 200, "{w:08X}");
+        assert!(
+            part(e, 16) > part(e, 8) && part(e, 24) > part(w, 24),
+            "{e:08X}"
+        );
+    }
+
+    /// No request the dock's relay makes names the user: not the account,
+    /// no link; the services that demand a contact get the one the user
+    /// wrote down, or aren't asked.
+    #[test]
+    fn no_request_of_the_relay_s_names_the_owner() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let at = |p: &str| std::fs::read_to_string(root.join(p)).expect(p);
+        // (a path of this checkout may hold the name: none here does)
+        let p = std::path::Path::new("x");
+        let script = relay_script(p, false, p, p, p);
+        let all = [
+            ("the relay's script", script.clone()),
+            ("RpRain.cs", at("tools/maps/RpRain.cs")),
+            ("RpMrms.cs", at("tools/maps/RpMrms.cs")),
+            ("RpTrim.cs", at("tools/relay/RpTrim.cs")),
+            ("radar_layers.py", at("tools/maps/radar_layers.py")),
+        ];
+        for (what, text) in &all {
+            let text = text.to_lowercase();
+            for name in ["drakey", "github", "retropaneos-dev"] {
+                assert!(!text.contains(name), "{what} holds {name}");
+            }
+        }
+        assert!(script.contains("$ua = 'dock-relay/1.0'"));
+        // (nor does a failed fetch pass for an empty answer)
+        assert!(
+            !script.contains(").Result"),
+            "a task's Result in PowerShell"
+        );
+        // Every request names itself by `$ua` or `Name-For`, nothing else.
+        for l in script.lines().filter(|l| l.contains("UserAgent")) {
+            assert!(
+                l.contains("UserAgent $ua") || l.contains("Name-For $url"),
+                "{l}"
+            );
+        }
+        for l in script
+            .lines()
+            .filter(|l| l.contains("Invoke-WebRequest") || l.contains("Invoke-RestMethod"))
+        {
+            assert!(l.contains("-UserAgent"), "{l}");
+        }
+    }
+
+    /// The names themselves, as Windows PowerShell makes them.
+    #[cfg(windows)]
+    #[test]
+    fn a_contact_goes_only_where_the_service_demands_one() {
+        let dir = std::env::temp_dir().join(format!("rp-contact-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("local")).expect("a folder");
+        let p = std::path::Path::new("x");
+        let script = relay_script(&dir, false, p, p, p);
+        let from = script.find("$ua = 'dock-relay").expect("the name");
+        let end = from + script[from..].find("\"RELAY on").expect("its end");
+        let ask = format!(
+            "$ErrorActionPreference = 'Stop'\n$root = '{}'\n{}\nforeach ($u in 'https://api.met.no/a', 'https://musicbrainz.org/b', 'https://coverartarchive.org/c', 'https://api.rainviewer.com/d', 'https://nominatim.openstreetmap.org/e', 'https://met.no.example.com/f') {{ try {{ Name-For $u }} catch {{ 'not asked' }} }}",
+            dir.display(),
+            &script[from..end]
+        );
+        let names = || {
+            portless_powershell(&ask, &[])
+                .lines()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let plain = "dock-relay/1.0";
+        assert_eq!(
+            names(),
+            ["not asked", "not asked", plain, plain, plain, plain]
+        );
+        let file = dir.join("local").join("relay-contact.txt");
+        std::fs::write(&file, "relay@example.com\n").expect("the file");
+        let told = "dock-relay/1.0 (relay@example.com)";
+        assert_eq!(names(), [told, told, plain, plain, plain, plain]);
+        // A line that would break out of the header isn't one.
+        std::fs::write(&file, "a) b\n").expect("the file");
+        assert_eq!(names()[0], "not asked");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    const MRMS_CHECK: &str = r"
+$ErrorActionPreference = 'Stop'
+$m = Join-Path $env:RP_ROOT 'tools\maps'
+Add-Type -Path (Join-Path $m 'RpRain.cs'),(Join-Path $m 'RpMrms.cs') -ReferencedAssemblies System.Drawing, System.Net.Http
+$g = [IO.File]::ReadAllBytes((Join-Path $env:RP_ROOT 'shell\weather\tests\data\mrms-made-up.grib2.gz'))
+# Seattle's view at zoom 7: 1 mm/h on its west, 30 on its east
+$w = [RpMrms]::Cut($g, 7, 19, 43, 145, 206)
+$r = [int]($w.Nj / 2) * $w.Ni
+'{0} {1} {2}' -f $w.Covered(), $w.V[$r + 2], $w.V[$r + $w.Ni - 3]
+# Mexico's: on the grid, past the radars
+[RpMrms]::Cut($g, 7, 27, 55, 0, 100).Covered()
+$l = New-Object 'Collections.Generic.List[long]'
+for ($k = 0; $k -lt 70; $k++) { $l.Add(1798156800 + $k * 120) }
+$p = [RpMrms]::Pick($l)
+'{0} {1} {2} {3}' -f $p.Count, $p[0], $p[-2], $p[-1]
+try { [void][RpMrms]::Cut([byte[]]$g[0..250], 7, 19, 43, 145, 206); 'taken' } catch { 'refused' }
+[IO.File]::WriteAllBytes($env:RP_OUT, [RpMrms]::Encode($g, 7, 19, 43, 145, 206))
+";
 
     /// Tempest's forecast is cut to exactly what the image reads (C103):
     /// the parser's own counts, so the relay never cuts an hour it shows.
@@ -3071,6 +3327,22 @@ mod format_tests {
         assert!(!super::wants_relay(b"rp-light: no network here"));
         assert!(!super::wants_relay(b""));
     }
+
+    /// R1216: the PC's time a load sends is this minute, in a file the
+    /// shell's clock reads, whatever name the shell was loaded by.
+    #[test]
+    fn a_load_s_time_is_the_pc_s_now() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+            / 60;
+        let (file, stem, _) = super::pc_time();
+        assert_eq!(stem, "RPTIM");
+        let local = rp_today::clock::from_card(&file).expect("read by the clock");
+        let utc = local - i64::from(super::local_offset_minutes());
+        assert!((now..=now + 1).contains(&utc), "{utc} is not {now}");
+    }
 }
 
 /// `cargo xtask net`: the dock's **dev-only** relay (R132, quality audit C95; the
@@ -3100,8 +3372,18 @@ pub fn net(root: &std::path::Path, canned: bool) -> Result<(), String> {
 /// a reset, the loader), for as long as it runs. One on the PC
 /// ([`crate::devlock::relay_lock`]); a load beside it leaves the image to
 /// it. The Tempest key and settings are read again at each port.
-pub fn net_always(root: &std::path::Path) -> Result<(), String> {
-    let Some(_lock) = crate::devlock::relay_lock(&crate::devlock::dir())? else {
+///
+/// `mine`: in LegacySync's place (`net --mine`), which serves the X51v
+/// from Windows' start (R1141) and takes over again when this ends.
+pub fn net_always(root: &std::path::Path, mine: bool) -> Result<(), String> {
+    let dir = crate::devlock::dir();
+    note_checkout(root, &dir);
+    let lock = if mine {
+        crate::devlock::relay_mine(&dir)?.map(Vec::from)
+    } else {
+        crate::devlock::relay_lock(&dir)?.map(|l| vec![l])
+    };
+    let Some(_lock) = lock else {
         eprintln!("    net: a relay already runs on this PC; it serves the image's port");
         return Ok(());
     };
@@ -3122,6 +3404,20 @@ pub fn net_always(root: &std::path::Path) -> Result<(), String> {
     }
 }
 
+/// The checkout LegacySync's dock answers from where it has no file of its
+/// own (R1141): the main one, never a worktree that is removed.
+fn note_checkout(root: &std::path::Path, dir: &std::path::Path) {
+    let main = std::fs::read_to_string(root.join(".git"))
+        .ok()
+        .and_then(|g| crate::localart::main_checkout(&g))
+        .unwrap_or_else(|| root.to_path_buf());
+    let _ = std::fs::create_dir_all(dir);
+    let _ = std::fs::write(
+        dir.join(rp_legacysync::dock::CHECKOUT),
+        main.display().to_string(),
+    );
+}
+
 /// `cargo xtask relay-start`: [`net_always`] started on its own, hidden
 /// (no window over the owner's work), outliving the command and the
 /// session that ran it. It runs from a copy of this xtask
@@ -3129,6 +3425,7 @@ pub fn net_always(root: &std::path::Path) -> Result<(), String> {
 /// blocked by the running relay. Nothing is started if one runs.
 pub fn relay_start(root: &std::path::Path) -> Result<(), String> {
     let dir = crate::devlock::dir();
+    note_checkout(root, &dir);
     if crate::devlock::relay_lock(&dir)?.is_none() {
         eprintln!("    the dock's relay already runs");
         return Ok(());
@@ -3219,11 +3516,13 @@ pub fn net_session(root: &std::path::Path, secs: u64) -> Result<(), String> {
 pub fn home(root: &std::path::Path) -> Result<(), String> {
     let req = root.join("target").join("load").join("home-request");
     std::fs::create_dir_all(req.parent().unwrap_or(root)).map_err(|e| e.to_string())?;
+    // (LegacySync's, whichever checkout asks: R1141)
+    let shared = crate::devlock::dir().join(rp_legacysync::dock::HOME);
     let loader_up = format!(
         "if (Get-CimInstance Win32_PnPEntity | Where-Object {{ $_.Status -eq 'OK' -and $_.PNPDeviceID -like 'USB\\{VID_PID}*' -and $_.PNPDeviceID -like '*MI_*' -and $_.Name -match '\\(COM\\d+\\)' }}) {{ 'LOADER' }}"
     );
     let direct = format!(
-        r#"$d = Get-CimInstance Win32_PnPEntity | Where-Object {{ $_.Status -eq 'OK' -and $_.PNPDeviceID -like 'USB\{VID_PID}*' -and $_.PNPDeviceID -notlike '*MI_*' -and $_.Name -match '\(COM\d+\)' }} | Select-Object -First 1
+        r#"$d = Get-CimInstance Win32_PnPEntity | Where-Object {{ $_.Status -eq 'OK' -and (($_.PNPDeviceID -like 'USB\{VID_PID}*' -and $_.PNPDeviceID -notlike '*MI_*') -or $_.PNPDeviceID -like 'USB\{VID_PID_CARDS}*') -and $_.Name -match '\(COM\d+\)' }} | Select-Object -First 1
 if (-not $d) {{ 'NOPORT'; exit 0 }}
 $p = [regex]::Match($d.Name, 'COM\d+').Value
 try {{
@@ -3240,7 +3539,9 @@ try {{
         eprintln!("    the loader is already up");
         return Ok(());
     }
-    std::fs::write(&req, b"RPCMD HOME\n").map_err(|e| format!("{}: {e}", req.display()))?;
+    for f in [&req, &shared] {
+        std::fs::write(f, b"RPCMD HOME\n").map_err(|e| format!("{}: {e}", f.display()))?;
+    }
     let start = std::time::Instant::now();
     let mut last_direct: Option<std::time::Instant> = None;
     while start.elapsed().as_secs() < 30 {
@@ -3248,6 +3549,7 @@ try {{
         if String::from_utf8_lossy(&powershell_beside(&loader_up, false)?.stdout).contains("LOADER")
         {
             let _ = std::fs::remove_file(&req);
+            let _ = std::fs::remove_file(&shared);
             eprintln!(
                 "    RetroPane went back to the loader in {} s",
                 start.elapsed().as_secs()
@@ -3256,6 +3558,7 @@ try {{
         }
         // No relay took the request in 3 s: straight to the OS's port.
         if req.exists()
+            && shared.exists()
             && start.elapsed().as_secs() >= 3
             && last_direct.is_none_or(|t| t.elapsed().as_secs() >= 4)
         {
@@ -3268,6 +3571,7 @@ try {{
         }
     }
     let _ = std::fs::remove_file(&req);
+    let _ = std::fs::remove_file(&shared);
     Err("RetroPane didn't go back to the loader in 30 s (is a development image running with its USB up?)".into())
 }
 
@@ -3368,7 +3672,7 @@ function Album-Text($s) {
 # A phrase as MusicBrainz's search (Lucene) reads it.
 function Lucene($s) { '"' + ($s -replace '([\\"])', '\$1') + '"' }
 function Fetch-Bytes($url) {
-    $q = [Net.HttpWebRequest]::Create($url); $q.UserAgent = $ua; $q.Timeout = 15000
+    $q = [Net.HttpWebRequest]::Create($url); $q.UserAgent = Name-For $url; $q.Timeout = 15000
     $q.AutomaticDecompression = [Net.DecompressionMethods]'GZip,Deflate'
     $r = $null
     try {
@@ -3462,9 +3766,12 @@ fn relay_script(
     // The image's own port: its serial-only entry (no `MI_` interface in
     // the device id, unlike the loader's composite one), present now. The
     // first entry with the id was the loader's stale COM4 once (2026-10-31).
+    // (or its port with the cards beside it, which has its own product id)
     open_port().replace(
-        "$_.PNPDeviceID -like",
-        "$_.Status -eq 'OK' -and $_.PNPDeviceID -notlike '*MI_*' -and $_.PNPDeviceID -like",
+        &format!("$_.PNPDeviceID -like 'USB\\{VID_PID}*'"),
+        &format!(
+            "$_.Status -eq 'OK' -and (($_.PNPDeviceID -notlike '*MI_*' -and $_.PNPDeviceID -like 'USB\\{VID_PID}*') -or $_.PNPDeviceID -like 'USB\\{VID_PID_CARDS}*')"
+        ),
     ) + &format!(
         r#"$sp.DtrEnable = $true
 $sp.RtsEnable = $true
@@ -3481,9 +3788,25 @@ $maps = '{maps}'
 $root = '{root_dir}'
 # The rain's frames stitched and encoded for the X51v (R184 step 2):
 # compiled once here.
-Add-Type -Path '{rain_cs}' -ReferencedAssemblies System.Drawing, System.Net.Http
+Add-Type -Path '{rain_cs}','{mrms_cs}' -ReferencedAssemblies System.Drawing, System.Net.Http
 Add-Type -Path '{trim_cs}'
-$ua = 'RetroPaneOS-dev/0.1 (github.com/Drakey83/retropane-os)'
+# What the relay calls itself to every service: what it is, with no account,
+# link or name of the owner's (2026-12-26; before it, his account's name went
+# with every request).
+$ua = 'dock-relay/1.0'
+# MET Norway's and MusicBrainz's own rules want a way to reach whoever runs
+# the program: the line he puts in local\relay-contact.txt, never committed.
+# With none they aren't asked at all, rather than asked against their rules.
+# To those two alone (his yes, 2026-12-26): the Cover Art Archive asks for
+# none and sends its pictures on from archive.org, which would get it too.
+$contactFile = Join-Path $root 'local\relay-contact.txt'
+$contact = if (Test-Path $contactFile) {{ ([string](Get-Content $contactFile -TotalCount 1)).Trim() }} else {{ '' }}
+if ($contact -notmatch '^[\x21-\x27\x2A-\x7E]{{5,100}}$') {{ $contact = '' }}
+function Name-For($url) {{
+    if (([uri]$url).Host -notmatch '(^|\.)(met\.no|musicbrainz\.org)$') {{ return $ua }}
+    if (-not $contact) {{ throw "$(([uri]$url).Host) wants a contact address: none in local\relay-contact.txt" }}
+    "$ua ($contact)"
+}}
 "RELAY on $port"
 function Send-Bytes($b) {{ $sp.Write($b, 0, $b.Length) }}
 # A line to the relay's output from inside a function: a bare string
@@ -3516,8 +3839,8 @@ function Reopen {{
     $refused = 0
     for ($i = 0; $i -lt 14400 -and $refused -lt 240; $i++) {{
         Start-Sleep -Milliseconds 500
-        $all = @(Get-CimInstance Win32_PnPEntity | Where-Object {{ $_.Status -eq 'OK' -and $_.PNPDeviceID -like 'USB\{VID_PID}*' -and $_.Name -match '\(COM\d+\)' }})
-        if ($all | Where-Object {{ $_.PNPDeviceID -like '*MI_*' }}) {{ Say 'LOADER BACK (its port)'; return $false }}
+        $all = @(Get-CimInstance Win32_PnPEntity | Where-Object {{ $_.Status -eq 'OK' -and ($_.PNPDeviceID -like 'USB\{VID_PID}*' -or $_.PNPDeviceID -like 'USB\{VID_PID_CARDS}*') -and $_.Name -match '\(COM\d+\)' }})
+        if ($all | Where-Object {{ $_.PNPDeviceID -like 'USB\{VID_PID}*MI_*' }}) {{ Say 'LOADER BACK (its port)'; return $false }}
         $d = $all | Select-Object -First 1
         if (-not $d) {{
             if ($i % 120 -eq 0) {{ Say "PORT AWAY $([int]($i / 2)) s (out of the cradle?)" }}
@@ -3550,7 +3873,7 @@ function Refuse($code, $why) {{
     Send-Bytes ([Text.Encoding]::ASCII.GetBytes("RPNET $code 0`n"))
 }}
 function Fetch($url) {{
-    $r = Invoke-WebRequest -UseBasicParsing -UserAgent $ua $url
+    $r = Invoke-WebRequest -UseBasicParsing -UserAgent (Name-For $url) $url
     [Text.Encoding]::UTF8.GetBytes($r.Content)
 }}
 {cover_fns}
@@ -3559,7 +3882,7 @@ function Fetch($url) {{
 # and its lifetime (max-age, else Expires) as Unix seconds ('-' for none),
 # and its bytes unless the provider said 304. Only those headers pass.
 function Fetch-Kept($url, $since) {{
-    $q = [Net.HttpWebRequest]::Create($url); $q.UserAgent = $ua
+    $q = [Net.HttpWebRequest]::Create($url); $q.UserAgent = Name-For $url
     $q.AutomaticDecompression = [Net.DecompressionMethods]'GZip,Deflate'
     if ($since) {{ $q.IfModifiedSince = [DateTimeOffset]::FromUnixTimeSeconds([long]$since).UtcDateTime }}
     try {{ $r = $q.GetResponse() }} catch {{
@@ -3673,6 +3996,13 @@ while ($true) {{
         $utc = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
         $off = [int][TimeZoneInfo]::Local.GetUtcOffset([DateTime]::Now).TotalMinutes
         Send-Bytes ([Text.Encoding]::ASCII.GetBytes("RPNET 200 0 $utc $off`n"))
+        continue
+    }}
+    # The running OS asks whether this relay follows its port to the device
+    # with both cards beside it (ADR-0037; Reopen does): yes.
+    if ($w[1] -eq 'CARDS') {{
+        Send-Bytes ([Text.Encoding]::ASCII.GetBytes("RPNET 200 0`n"))
+        'CARDS (both cards beside the port next)'
         continue
     }}
     "ASKED $($w[1])"
@@ -4176,6 +4506,25 @@ while ($true) {{
                 Answer $b
             }}
             'FRAMES' {{
+                # The rain's source for the device's view (R159, the owner's
+                # pick B): the US weather service's own radar where it covers
+                # the view (tools/maps/RpMrms.cs: a frame every two minutes),
+                # RainViewer elsewhere and whenever MRMS doesn't answer.
+                $script:mr = [long[]]@()
+                if (-not $canned -and $w.Length -eq 7 -and -not ($w[2..6] | Where-Object {{ $_ -notmatch '^-?\d{{1,4}}$' }})) {{
+                    $z, $tx, $ty, $ox, $oy = [int[]]$w[2..6]
+                    if ($z -ge 1 -and $z -le 7 -and $ox -ge 0 -and $ox -le 255 -and $oy -ge 0 -and $oy -le 255) {{
+                        try {{
+                            $script:mr = [RpMrms]::List($z, $tx, $ty, $ox, $oy, $ua)
+                            [RpMrms]::Prefetch($script:mr, $z, $tx, $ty, $ox, $oy, $ua)
+                        }} catch {{ $script:mr = [long[]]@(); "RADAR MRMS not used: $($_.Exception.GetBaseException().Message)" }}
+                    }}
+                }}
+                if ($script:mr.Count -gt 0) {{
+                    "RADAR $($script:mr.Count) frames, NOAA MRMS"
+                    Answer ([Text.Encoding]::ASCII.GetBytes('MRMS ' + ($script:mr -join ' ')))
+                    continue
+                }}
                 # RainViewer's radar frames: its whole past list (two hours,
                 # every ten minutes: 13; R184 step 2), kept for the tiles
                 # that follow; their times (Unix) to the device.
@@ -4199,6 +4548,19 @@ while ($true) {{
                 if ($w.Length -ne 8 -or $w[2] -notmatch '^\d{{1,2}}$' -or ($w[3..7] | Where-Object {{ $_ -notmatch '^-?\d{{1,4}}$' }})) {{ Refuse 400 'not a frame'; continue }}
                 $f = [int]$w[2]; $z = [int]$w[3]; $tx = [int]$w[4]; $ty = [int]$w[5]; $ox = [int]$w[6]; $oy = [int]$w[7]
                 if ($z -lt 1 -or $z -gt 7 -or $ox -lt 0 -or $ox -gt 255 -or $oy -lt 0 -or $oy -gt 255) {{ Refuse 400 'not a frame'; continue }}
+                if ($script:mr.Count -gt 0) {{
+                    if ($f -ge $script:mr.Count) {{ Refuse 404 'no such frame'; continue }}
+                    try {{
+                        $b = [RpMrms]::Frame($script:mr[$f], $z, $tx, $ty, $ox, $oy, $ua).GetAwaiter().GetResult()
+                    }} catch {{
+                        [RpMrms]::Drop($script:mr[$f])
+                        Refuse 502 "a frame not fetched: $($_.Exception.GetBaseException().Message)"; continue
+                    }}
+                    if ($null -eq $b -or $b.Length -gt 240000) {{ Refuse 422 'too many colours or too big'; continue }}
+                    "RAIN $f $($b.Length) bytes, NOAA MRMS"
+                    Answer $b
+                    continue
+                }}
                 if (-not $canned -and $f -ge $script:rv.Count) {{ Refuse 404 'no such frame'; continue }}
                 if ($canned) {{
                     $n = 1 -shl $z
@@ -4215,10 +4577,14 @@ while ($true) {{
                     $paths = [string[]]@($script:rv | ForEach-Object {{ $_.path }})
                     [RpRain]::Prefetch($script:rvHost, $paths, $z, $tx, $ty, $ox, $oy, $ua)
                     try {{
-                        $b = [RpRain]::Frame($script:rvHost, $paths[$f], $z, $tx, $ty, $ox, $oy, $ua).Result
+                        # (never `.Result`: PowerShell gives nothing for a
+                        # property that throws, so a tile not fetched was
+                        # told as "too many colours" and its frame, never
+                        # dropped, stayed refused until the list moved on)
+                        $b = [RpRain]::Frame($script:rvHost, $paths[$f], $z, $tx, $ty, $ox, $oy, $ua).GetAwaiter().GetResult()
                     }} catch {{
                         [RpRain]::Drop($paths[$f])
-                        Refuse 502 "a tile not fetched: $($_.Exception.InnerException.Message)"; continue
+                        Refuse 502 "a tile not fetched: $($_.Exception.GetBaseException().Message)"; continue
                     }}
                 }}
                 if ($null -eq $b -or $b.Length -gt 240000) {{ Refuse 422 'too many colours or too big'; continue }}
@@ -4300,7 +4666,7 @@ while ($true) {{
                 if ($w.Length -ge 3 -and $w[2] -match '^[A-Za-z0-9-]{{8,64}}$') {{ $key = $w[2] }}
                 elseif (Test-Path $keyFile) {{ $key = (Get-Content -Raw $keyFile).Trim() }}
                 if (-not $key) {{ Refuse 404 'no Tempest key: enter it on the device'; continue }}
-                $st = Invoke-RestMethod "https://swd.weatherflow.com/swd/rest/stations?token=$key"
+                $st = Invoke-RestMethod -UserAgent $ua "https://swd.weatherflow.com/swd/rest/stations?token=$key"
                 $sid = $st.stations[0].station_id
                 $b = Fetch "https://swd.weatherflow.com/swd/rest/better_forecast?station_id=$sid&token=$key&units_temp=c&units_wind=kph&units_pressure=mb&units_precip=mm&units_distance=km"
                 # Cut to the {hours} hours and {days} days the image reads,
@@ -4323,11 +4689,11 @@ while ($true) {{
                 if ($w.Length -ge 3 -and $w[2] -match '^[A-Za-z0-9-]{{8,64}}$') {{ $key = $w[2] }}
                 elseif (Test-Path $keyFile) {{ $key = (Get-Content -Raw $keyFile).Trim() }}
                 if (-not $key) {{ Refuse 404 'no Tempest key: enter it on the device'; continue }}
-                $st = Invoke-RestMethod "https://swd.weatherflow.com/swd/rest/stations?token=$key"
+                $st = Invoke-RestMethod -UserAgent $ua "https://swd.weatherflow.com/swd/rest/stations?token=$key"
                 $dev = @($st.stations[0].devices | Where-Object {{ $_.device_type -eq 'ST' }})[0]
                 if (-not $dev) {{ Refuse 404 'no Tempest outdoor unit'; continue }}
                 $end = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-                $obs = Invoke-RestMethod "https://swd.weatherflow.com/swd/rest/observations/device/$($dev.device_id)?time_start=$($end - 86400)&time_end=$end&token=$key"
+                $obs = Invoke-RestMethod -UserAgent $ua "https://swd.weatherflow.com/swd/rest/observations/device/$($dev.device_id)?time_start=$($end - 86400)&time_end=$end&token=$key"
                 $rows = foreach ($r in @($obs.obs)) {{
                     $f = foreach ($v in @($r)[0..15]) {{ if ($null -eq $v) {{ 'null' }} else {{ [string]::Format([Globalization.CultureInfo]::InvariantCulture, '{{0}}', $v) }} }}
                     '[' + ($f -join ',') + ']'
@@ -4363,6 +4729,7 @@ try {{ $sp.Close() }} catch {{ }}
             .join("radar_layers.py")
             .display(),
         rain_cs = root.join("tools").join("maps").join("RpRain.cs").display(),
+        mrms_cs = root.join("tools").join("maps").join("RpMrms.cs").display(),
         trim_cs = root.join("tools").join("relay").join("RpTrim.cs").display(),
         hours = rp_weather::HOURS,
         days = rp_weather::DAYS,

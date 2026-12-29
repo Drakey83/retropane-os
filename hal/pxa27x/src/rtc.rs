@@ -13,6 +13,10 @@ pub const RCNR: usize = 0x4090_0000;
 pub const RTAR: usize = 0x4090_0004;
 /// The status and the interrupt enables (`RTSR`).
 pub const RTSR: usize = 0x4090_0008;
+/// The tick's trim (`RTTR`): the crystal's clocks a second less one in the
+/// low 16 bits, the clocks dropped every 1023 s in bits 25:16. Only read:
+/// it keeps what Windows Mobile left there.
+pub const RTTR: usize = 0x4090_000C;
 
 /// `RTSR` AL: the alarm matched (write 1 to clear).
 pub const AL: u32 = 1 << 0;
@@ -29,6 +33,14 @@ const STATUS: u32 = 0x1553;
 #[must_use]
 pub const fn rtsr_for(was: u32, on: bool) -> u32 {
     (was & !(STATUS | ALE)) | if on { ALE } else { AL }
+}
+
+/// Whether the alarm, read back, will come at `at`: its second is that one,
+/// its interrupt is enabled, and the counter is still before it.
+#[must_use]
+pub const fn will_come(rtar: u32, rtsr: u32, rcnr: u32, at: u32) -> bool {
+    let left = at.wrapping_sub(rcnr);
+    rtar == at && rtsr & ALE != 0 && left != 0 && left <= u32::MAX / 2
 }
 
 /// The alarm as [`Alarm::take`] found it.
@@ -85,6 +97,13 @@ impl Alarm {
         (Self::rd(RTAR), Self::rd(RTSR))
     }
 
+    /// Whether it will come at `at` ([`will_come`]), read back from the chip.
+    #[must_use]
+    pub fn set_for(&self, at: u32) -> bool {
+        let (rtar, rtsr) = self.raw();
+        will_come(rtar, rtsr, seconds(), at)
+    }
+
     /// The alarm put back as [`Self::take`] found it.
     pub fn give_back(self) {
         Self::wr(RTSR, rtsr_for(Self::rd(RTSR), false));
@@ -100,6 +119,14 @@ pub fn seconds() -> u32 {
     // SAFETY: RCNR is a read-only-in-use device register in the peripheral
     // window both device maps cover (`devmap`); a read has no side effect.
     unsafe { (crate::devmap::va(RCNR) as *const u32).read_volatile() }
+}
+
+/// The tick's trim, [`RTTR`], as it reads now.
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+#[must_use]
+pub fn trim() -> u32 {
+    // SAFETY: as in `seconds`: the peripheral window, read only.
+    unsafe { (crate::devmap::va(RTTR) as *const u32).read_volatile() }
 }
 
 #[cfg(test)]

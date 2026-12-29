@@ -525,14 +525,9 @@ mod image {
         // keep one here?).
         let raw = Some(*table);
         let (Some(mmc), Some(dma)) = (rt::take_mmc(), rt::take_dma(dma_map::SD)) else {
-            return (
-                None,
-                None,
-                [0; 16],
-                Some(Cpld::adopt(cpld, table)),
-                None,
-                raw,
-            );
+            let (mut cpld, source) = Cpld::adopt(cpld, table);
+            cpld.light_driver(true);
+            return (None, None, [0; 16], Some((cpld, source)), None, raw);
         };
         // Diagnostics (CF power hunt): the CPLD's registers as Windows
         // Mobile left them, read before our first write. Reads only; whether
@@ -544,6 +539,8 @@ mod image {
         // it keeps the backlight's, the SD card's, the CF slot's and the
         // Wi-Fi's bits in shared registers from undoing each other.
         let (mut cpld, source) = Cpld::adopt(cpld, table);
+        // a program that crashed in the dark left the light's driver off
+        cpld.light_driver(true);
         cpld.set_sd_power(true);
         rt::delay_us(10_000);
         match SdCard::try_init(PxaMmc::with_dma(mmc, dma).with_clock(rt::ticks, rt::TICK_HZ)) {
@@ -958,10 +955,12 @@ mod image {
         }
     }
 
-    /// How SD DMA is used: reads and writes once the start-up self-test has
-    /// shown DMA reads match programmed I/O on this hardware. Writes were
-    /// off until a device run proved them: `rp-storfast` wrote and read back
-    /// ~430 MB by DMA with no error, a card swap included (2026-10-16).
+    /// How SD DMA is used: reads once the start-up self-test has shown DMA
+    /// reads match programmed I/O on this hardware; writes by the FIFO, as
+    /// the OS's own (its `SD_WRITES_BY_DMA`, R1272), unless `card dma writes`
+    /// asks. They were by DMA from 2026-10-16 (`rp-storfast` wrote and read
+    /// back ~430 MB so) to 2026-12-28, when 200 MB copied through the drive
+    /// left a spot that no longer read.
     struct DmaPolicy {
         /// The self-test's verdict.
         verdict: &'static str,
@@ -982,7 +981,7 @@ mod image {
                 verdict: "off (no card to test with)",
             };
         };
-        sd.host_mut().set_dma(true, true);
+        sd.host_mut().set_dma(true, false);
         let many = &mut buf[..BLOCKS * rp_drv_sdcard::BLOCK];
         many.fill(0xA5);
         let before = sd.host().dma_transfers();
@@ -4854,7 +4853,7 @@ mod image {
     /// A layout as the screen names it.
     fn layout_name(l: Layout) -> &'static str {
         match l {
-            Layout::Mtp => "serial + MTP",
+            Layout::Mtp | Layout::Cards => "serial + MTP",
             Layout::Drive => "serial + drive",
             Layout::Serial => "serial-only",
         }
@@ -4863,7 +4862,7 @@ mod image {
     /// A layout as the serial line names it (`USB layout: ...`).
     fn layout_tag(l: Layout) -> &'static str {
         match l {
-            Layout::Mtp => "mtp",
+            Layout::Mtp | Layout::Cards => "mtp",
             Layout::Drive => "composite",
             Layout::Serial => "serial-only",
         }
@@ -5108,12 +5107,28 @@ mod image {
             let mut at = 0;
             while ok && at < file.sectors {
                 let n = (file.sectors - at).min((zeros.len() / 512) as u32);
-                ok = cards.write_many(unit, file.lba + at, &zeros[..n as usize * 512]);
+                // Read back into the zeros themselves (R1344): the log is no
+                // file `put` checks, and a card can lose part of a write.
+                let part = &mut zeros[..n as usize * 512];
+                ok = cards.write_many(unit, file.lba + at, part);
+                // (a pattern first: a read that brings nothing must show)
+                part.fill(0xA5);
+                ok = ok
+                    && cards.read_many(unit, file.lba + at, part)
+                    && part.iter().all(|&b| b == 0);
                 at += n;
+            }
+            if !ok {
+                zeros.fill(0);
             }
             cardlog::set_index_entry(index, slot, entry);
             let n = cardlog::INDEX_BYTES.div_ceil(512).min(ix.sectors as usize);
-            ok = ok && cards.write_many(unit, ix.lba, &index[..n * 512]);
+            ok = ok
+                && cards.write_many(unit, ix.lba, &index[..n * 512])
+                && index[..n * 512].chunks(512).enumerate().all(|(i, want)| {
+                    let mut got = [0u8; 512];
+                    cards.read(unit, ix.lba + i as u32, &mut got) && got[..] == *want
+                });
             if ok {
                 files[unit] = file;
             }
@@ -5527,6 +5542,21 @@ mod image {
     }
 
     impl LogCards<'_> {
+        /// Whole sectors from `lba` on `unit` into `buf`.
+        fn read_many(&mut self, unit: usize, lba: u32, buf: &mut [u8]) -> bool {
+            match unit {
+                cardlog::SD => self
+                    .0
+                    .card
+                    .as_mut()
+                    .is_some_and(|sd| sd.read_many(lba, buf).is_ok()),
+                _ => match &mut self.1.slot {
+                    CfSlot::Card(c) if self.1.inserted => c.read_blocks(lba, buf).is_ok(),
+                    _ => false,
+                },
+            }
+        }
+
         /// Whole sectors `buf` from `lba` on `unit` (the card log's set-up:
         /// a slot zeroed, the index written in place).
         fn write_many(&mut self, unit: usize, lba: u32, buf: &[u8]) -> bool {

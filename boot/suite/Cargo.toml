@@ -14,6 +14,7 @@ rp-aac = { path = "../../lib/aac" }
 rp-vorbis = { path = "../../lib/vorbis" }
 rp-opus = { path = "../../lib/opus" }
 rp-flac = { path = "../../lib/flac" }
+rp-wma = { path = "../../lib/wma" }
 
 [target.'cfg(target_os = "none")'.dependencies]
 rp-hal-pxa27x = { path = "../../hal/pxa27x" }

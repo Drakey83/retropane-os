@@ -255,6 +255,42 @@ impl Error {
     }
 }
 
+/// Where a file a folder's listing gave lies
+/// ([`AnyVolume::for_each_found`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Found {
+    first: u32,
+    /// Its bytes.
+    pub size: u64,
+    /// Its clusters one after the other, the map not kept (exFAT).
+    contiguous: bool,
+    /// Whether all of it was ever written ([`AnyVolume::all_written`]).
+    pub written: bool,
+}
+
+impl Found {
+    /// Kept in nine bytes; `None`: 4 GiB or more.
+    #[must_use]
+    pub fn pack(&self) -> Option<[u8; 9]> {
+        let mut b = [0; 9];
+        b[..4].copy_from_slice(&self.first.to_le_bytes());
+        b[4..8].copy_from_slice(&u32::try_from(self.size).ok()?.to_le_bytes());
+        b[8] = u8::from(self.contiguous) | u8::from(self.written) << 1;
+        Some(b)
+    }
+
+    /// What [`Self::pack`] kept.
+    #[must_use]
+    pub fn unpack(b: &[u8; 9]) -> Self {
+        Self {
+            first: le32(b, 0),
+            size: u64::from(le32(b, 4)),
+            contiguous: b[8] & 1 != 0,
+            written: b[8] & 2 != 0,
+        }
+    }
+}
+
 /// Where a root-directory file is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct File {
@@ -363,6 +399,50 @@ impl RunSearch {
     pub const fn bytes(&self) -> usize {
         self.bytes
     }
+}
+
+/// A card's erase block in sectors (4 MiB, SDHC's allocation unit): a file
+/// at least this long begins on one (ADR-0036 decision 6).
+const ERASE: u32 = 8192;
+
+/// How far past the first fit a boundary is looked for, in erase blocks.
+const ERASE_LOOK: u32 = 32;
+
+/// The first cluster at or after `c` that begins an erase block, on a volume
+/// whose cluster 2 is at the card's sector `data`: `None` where the clusters
+/// never line up with one.
+fn on_erase(data: u32, per: u32, c: u32) -> Option<u32> {
+    let at = c.checked_sub(2)?.checked_mul(per)?.checked_add(data)?;
+    let next = at.checked_next_multiple_of(ERASE)? - data;
+    next.is_multiple_of(per).then(|| 2 + next / per)
+}
+
+/// The run of `need` clusters a whole file takes: the first that begins an
+/// erase block, looked for from `first` (the first fit), or `first` itself
+/// for a file under one block or with no such run near. `free(lo, hi)` says
+/// whether `[lo, hi)` is all free: `Ok`, or `Err` with the free clusters
+/// ending at `hi`.
+fn placed(
+    (data, per, end): (u32, u32, u32),
+    first: u32,
+    need: u32,
+    free: &mut dyn FnMut(u32, u32) -> Result<Result<u32, u32>, Error>,
+) -> Result<u32, Error> {
+    if need.saturating_mul(per) < ERASE {
+        return Ok(first);
+    }
+    let far = first.saturating_add(ERASE_LOOK * (ERASE / per).max(1));
+    let mut from = first;
+    while let Some(at) = on_erase(data, per, from) {
+        let Some(hi) = at.checked_add(need).filter(|&h| h <= end && at <= far) else {
+            break;
+        };
+        match free(at, hi)? {
+            Ok(_) => return Ok(at),
+            Err(run) => from = hi - run,
+        }
+    }
+    Ok(first)
 }
 
 /// The FAT sectors a search holds in its scratch: the first, how many,
@@ -1231,6 +1311,31 @@ impl<D: BlockDevice> Volume<D> {
         Ok(None)
     }
 
+    /// [`Self::find_free_run`] for a whole file: from `from`, on an erase
+    /// block where one is near ([`placed`]).
+    #[optimize(size)]
+    fn find_file_run(
+        &mut self,
+        from: u32,
+        need: u32,
+        scratch: &mut [u8],
+    ) -> Result<Option<u32>, Error> {
+        match self.find_free_run(from, need, scratch)? {
+            Some(first) => self.place_run(first, need, scratch).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// Where the file whose first fit is `first` goes ([`placed`]).
+    #[optimize(size)]
+    fn place_run(&mut self, first: u32, need: u32, scratch: &mut [u8]) -> Result<u32, Error> {
+        let volume = (self.data_start, self.sectors_per_cluster, 2 + self.clusters);
+        let mut held = Held::default();
+        placed(volume, first, need, &mut |lo, hi| {
+            self.free_run_in(lo, hi, need, 0, &mut held, scratch)
+        })
+    }
+
     /// The first run of `need` free clusters in `[lo, hi)`, counting `run`
     /// free clusters just before `lo` as its start (a search resumed:
     /// [`RunSearch`]): `Ok(first)`, or `Err(run)` with the free clusters
@@ -1354,7 +1459,10 @@ impl<D: BlockDevice> Volume<D> {
         };
         let r = self.free_run_in(search.at, stop, need, search.run, &mut held, scratch)?;
         match r {
-            Ok(first) => Ok(Some(self.staged_at(first, need, search.bytes)?)),
+            Ok(first) => {
+                let first = self.place_run(first, need, scratch)?;
+                Ok(Some(self.staged_at(first, need, search.bytes)?))
+            }
             Err(run) if stop < hi => {
                 (search.at, search.run) = (stop, run);
                 Ok(None)
@@ -2186,7 +2294,7 @@ impl<D: BlockDevice> Volume<D> {
         }
         let hint = self.fsinfo_hint()?;
         let start = self
-            .find_free_run(hint, need, scratch)?
+            .find_file_run(hint, need, scratch)?
             .ok_or(Error::Fragmented)?;
         Ok(Staged {
             lba: self.cluster_lba(start),
@@ -2262,9 +2370,20 @@ impl<D: BlockDevice> Volume<D> {
     #[optimize(size)]
     pub fn runs(&mut self, path: &str, f: &mut dyn FnMut(u32, u32) -> bool) -> Result<u64, Error> {
         let file = self.find(path)?;
-        let size = u64::from(file.size);
-        let mut left = file.size.div_ceil(self.sectors_per_cluster * SECTOR as u32);
-        let mut c = file.first_cluster;
+        self.runs_from(file.first_cluster, file.size, f)
+    }
+
+    /// [`Self::runs`] of a file whose entry was read already.
+    #[optimize(size)]
+    fn runs_from(
+        &mut self,
+        first: u32,
+        bytes: u32,
+        f: &mut dyn FnMut(u32, u32) -> bool,
+    ) -> Result<u64, Error> {
+        let size = u64::from(bytes);
+        let mut left = bytes.div_ceil(self.sectors_per_cluster * SECTOR as u32);
+        let mut c = first;
         while left > 0 {
             if !self.valid_cluster(c) {
                 return Err(Error::Corrupt);
@@ -2609,7 +2728,7 @@ impl<D: BlockDevice> Volume<D> {
             contiguous: true,
         };
         if need > 0 {
-            match self.find_free_run(hint, need, scratch)? {
+            match self.find_file_run(hint, need, scratch)? {
                 Some(start) => {
                     // One run: write it as few long transfers as the data
                     // allows (whole clusters in one go), then link it.
@@ -2852,6 +2971,28 @@ impl<D: BlockDevice> AnyVolume<D> {
         }
     }
 
+    /// Makes the folder `path`, its parent there ([`Volume::mkdir`]).
+    ///
+    /// # Errors
+    /// [`Error::Exists`], or the device's.
+    #[optimize(size)]
+    pub fn mkdir(&mut self, path: &str, scratch: &mut [u8]) -> Result<(), Error> {
+        match self {
+            Self::Fat(v) => v.mkdir(path, scratch),
+            Self::ExFat(v) => v.mkdir(path, scratch),
+        }
+    }
+
+    /// The device, the volume given up.
+    #[must_use]
+    #[optimize(size)]
+    pub fn into_inner(self) -> D {
+        match self {
+            Self::Fat(v) => v.into_inner(),
+            Self::ExFat(v) => v.into_inner(),
+        }
+    }
+
     /// Links a staged file as `path` ([`Volume::commit`]).
     #[optimize(size)]
     pub fn commit(&mut self, path: &str, s: Staged, scratch: &mut [u8]) -> Result<Written, Error> {
@@ -2873,6 +3014,86 @@ impl<D: BlockDevice> AnyVolume<D> {
         match self {
             Self::Fat(v) => v.reserve(path, bytes, scratch),
             Self::ExFat(v) => v.reserve(path, bytes, scratch),
+        }
+    }
+
+    /// Calls `f` with the name of each entry of the folder `path`, and
+    /// whether it is a folder (`Volume::for_each_in`).
+    #[optimize(size)]
+    pub fn for_each_in(&mut self, path: &str, f: &mut dyn FnMut(&[u8], bool)) -> Result<(), Error> {
+        match self {
+            Self::Fat(v) => v.for_each_in(path, |e| f(e.name, e.is_dir)),
+            Self::ExFat(v) => v.for_each_in(path, |name, e| f(name, e.is_dir)),
+        }
+    }
+
+    /// As [`Self::for_each_in`], each entry with where it lies, so that a
+    /// file is followed ([`Self::runs_of`]) with no search for its name: a
+    /// search reads every folder on the way to it from its start (an old
+    /// game's 829 files took 75,777 reads of the card, 2026-12-28).
+    #[optimize(size)]
+    pub fn for_each_found(
+        &mut self,
+        path: &str,
+        f: &mut dyn FnMut(&[u8], bool, Found),
+    ) -> Result<(), Error> {
+        match self {
+            Self::Fat(v) => v.for_each_in(path, |e| {
+                let at = Found {
+                    first: e.first_cluster,
+                    size: u64::from(e.size),
+                    contiguous: false,
+                    written: true,
+                };
+                f(e.name, e.is_dir, at);
+            }),
+            Self::ExFat(v) => v.for_each_in(path, |name, e| f(name, e.is_dir, e.found())),
+        }
+    }
+
+    /// Where the file at `path` lies.
+    #[optimize(size)]
+    pub fn found(&mut self, path: &str) -> Result<Found, Error> {
+        match self {
+            Self::Fat(v) => v.find(path).map(|f| Found {
+                first: f.first_cluster,
+                size: u64::from(f.size),
+                contiguous: false,
+                written: true,
+            }),
+            Self::ExFat(v) => match v.find(path)? {
+                f if f.is_dir => Err(Error::NotFound),
+                f => Ok(f.found()),
+            },
+        }
+    }
+
+    /// Every run of the sectors of a file [`Self::for_each_found`] gave, in
+    /// order, and its size (as [`Self::runs`]). Nothing may have been written
+    /// to the volume since.
+    #[optimize(size)]
+    pub fn runs_of(
+        &mut self,
+        at: &Found,
+        f: &mut dyn FnMut(u32, u32) -> bool,
+    ) -> Result<u64, Error> {
+        match self {
+            Self::Fat(v) => {
+                let size = u32::try_from(at.size).map_err(|_| Error::Corrupt)?;
+                v.runs_from(at.first, size, f)
+            }
+            Self::ExFat(v) => v.runs_from(at, f),
+        }
+    }
+
+    /// Whether all of a file was ever written
+    /// ([`ExVolume::all_written`](exfat:ExVolume:all_written)); on FAT it
+    /// always was.
+    #[optimize(size)]
+    pub fn all_written(&mut self, path: &str) -> Result<bool, Error> {
+        match self {
+            Self::Fat(v) => v.find(path).map(|_| true),
+            Self::ExFat(v) => v.all_written(path),
         }
     }
 

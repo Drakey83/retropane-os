@@ -1,0 +1,41 @@
+title = "VGA out"
+dell = ["Mirror.exe", "MirrorMode.exe"]
+code = ["drivers/pxa-lcd/", "drivers/mbx-display/src/monitor.rs"]
+
+[[measure]]
+id = "refresh"
+what = "How often the picture on the monitor is refreshed"
+unit = "Hz"
+better = "higher"
+test = "the monitor's own menu, mirroring on, Windows Mobile then ours"
+note = "Decided 2026-12-28: written the way Dell did it, for the people who have built docks; no run here, so it stays unproven here until one of them reports. No VGA cable or dock here"
+
+[[job]]
+id = "9.1"
+what = "Turn mirroring on, a tick box in Settings (nothing found that notices the cable)"
+read = "read"
+source = "docs/hw/2700g.md"
+state = "missing"
+code = []
+note = "R668; blocked: no VGA cable or dock at hand (2026-12-26), so it can't be shown on the X51v; last in the list. Dell's own is a tick box over the 2700G's second port"
+reminder = "R668"
+
+[[job]]
+id = "9.2"
+what = "Show the screen on a monitor, turned or doubled in size to fit"
+read = "read"
+source = "docs/hw/2700g.md"
+state = "part"
+code = ["drivers/mbx-display/src/monitor.rs"]
+note = "R668; blocked: no VGA cable or dock at hand (2026-12-26), so it can't be shown on the X51v; last in the list. Written with host tests, never run: the monitor shows the frame the 2700G already made, with no copy. 1:1 or exactly doubled; turning is still to do. Dell copies the whole screen by CPU, ten times a second at most"
+reminder = "R668"
+
+[[job]]
+id = "9.3"
+what = "The device's own screen off while mirroring, to run faster"
+read = "read"
+source = "docs/hw/2700g.md"
+state = "part"
+code = ["drivers/mbx-display/src/monitor.rs"]
+note = "R668; blocked: no VGA cable or dock at hand (2026-12-26), so it can't be shown on the X51v; last in the list. Written with host tests, never run: the panel let go, or lit by the processor. The processor's side is `drivers/pxa-lcd`; the clocks, pins and image that join them are still to do"
+reminder = "R668"

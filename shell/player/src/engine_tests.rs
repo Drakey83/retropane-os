@@ -31,6 +31,11 @@ impl BlockDevice for Card {
 
 /// A card holding `songs` songs of `len` bytes each, and its volume's start.
 fn card(songs: usize, len: usize) -> (Card, u32) {
+    card_with(songs, len, &[])
+}
+
+/// [`card`] with files of its own after its songs.
+fn card_with(songs: usize, len: usize, more: &[(&str, &[u8])]) -> (Card, u32) {
     let names: Vec<String> = (0..songs).map(|k| std::format!("SONG{k}.MP3")).collect();
     let data: Vec<Vec<u8>> = (0..songs)
         .map(|k| (0..len).map(|i| (i * 7 + k) as u8).collect())
@@ -39,6 +44,10 @@ fn card(songs: usize, len: usize) -> (Card, u32) {
         .iter()
         .zip(&data)
         .map(|(name, data)| rp_fat::format::Entry { name, data })
+        .chain(
+            more.iter()
+                .map(|(name, data)| rp_fat::format::Entry { name, data }),
+        )
         .collect();
     let img = rp_fat::format::build(&rp_fat::format::Image {
         total_sectors: 16 * 1024 * 1024 / 512,
@@ -390,6 +399,51 @@ fn a_station_on_the_speaker_is_read_while_its_parts_wait() {
     assert!(loud, "the parts are sound");
 }
 
+/// Kit 21 (today-0291: a station paused at 1,438 s, then thousands of
+/// passes with no sound ready): let go on with nothing in hand, it waits
+/// for its cushion again and then plays through the network's jitter.
+#[test]
+fn a_station_let_go_on_has_its_cushion_first() {
+    let one = include_bytes!("../../../lib/aac/data/transient48.aac");
+    let sound: Vec<u8> = one.iter().copied().cycle().take(one.len() * 90).collect();
+    let mut m = player(Pc {
+        wifi: true,
+        radio_ok: true,
+        radio_playing: true,
+        sound,
+        ..Pc::default()
+    });
+    let mut c = card(1, 5000);
+    m.radio(b"http://hub.example/stream");
+    let per_ms = |ms: usize| one.len() * ms / 341;
+    let mut out = [0i16; 2 * 441];
+    let mut pass = |m: &mut Music<Pc>, came: usize| {
+        m.os.came += per_ms(came);
+        radio_read(m);
+        m.player.take(&mut out)
+    };
+    for _ in 0..300 {
+        pass(&mut m, 10);
+    }
+    // the network quiet until nothing is in hand
+    while pass(&mut m, 0) > 0 {}
+    say(&mut m, &mut c, "pause", 0);
+    assert!(m.paused);
+    say(&mut m, &mut c, "pause", 0);
+    assert!(!m.paused);
+    // its sound 400 ms at a time
+    let (mut begun, mut gaps) = (false, 0);
+    for k in 0..1_000 {
+        let n = pass(&mut m, if k % 40 == 0 { 400 } else { 0 });
+        gaps += u32::from(begun && n < 441);
+        begun |= n > 0;
+    }
+    assert!(begun, "it plays again");
+    assert_eq!(gaps, 0, "passes short of sound once it plays");
+    // (no dry spell of the station's: the cushion doesn't grow)
+    assert_eq!(m.player.cushion(), (crate::music::LIVE_START_MS, 0));
+}
+
 /// R1111: a film's sound (samples behind a WAV header, as an AVI's come):
 /// it starts with its small cushion measured in its own rate, a hold keeps
 /// what the ring still has and goes on from it with no sample lost, and it
@@ -456,4 +510,93 @@ fn a_film_held_up_goes_on_from_the_sample_it_stopped_at() {
     // A song asked for takes the sound; no station is closed for it.
     say(&mut m, &mut c, "1", 0);
     assert!(m.film.is_none() && !m.radio && m.song.unwrap().1 == 1);
+}
+
+/// A song that can't be played says why when it is asked for, and is passed
+/// over in the queue, which goes on with the next.
+#[test]
+fn a_song_that_cant_be_played_is_passed_over() {
+    let wma = &include_bytes!("../../../lib/asf/data/tones.wma")[..];
+    let coding = wma
+        .windows(3)
+        .position(|w| w == [0x61, 1, 2] || w == [0x61, 1, 1]);
+    let mut pro = wma.to_vec();
+    pro[coding.unwrap()] = 0x62;
+    pro[coding.unwrap() + 2] = 6;
+    let files = [("X.WMA", &pro[..]), ("Y.WMA", &pro[..]), ("Z.WMA", wma)];
+    let mut c = card_with(1, 4_000, &files);
+    let mut m = player(Pc::default());
+    let mut out = [0u8; 1024];
+    let refused = ask(&mut m, &mut c.0, c.1, b"1", 0, &mut out);
+    assert_eq!(refused.err(), Some("it is surround or studio sound"));
+    say(&mut m, &mut c, "0", 0);
+    let (lines, _) = say(&mut m, &mut c, "next", 0);
+    assert!(lines[0].starts_with("P 3 "), "{lines:?}");
+    // the only songs left can't be: the queue stops, never goes round them
+    let mut c = card_with(0, 0, &files[..2]);
+    let mut m = player(Pc::default());
+    let _ = ask(&mut m, &mut c.0, c.1, b"repeat all", 0, &mut out);
+    assert!(ask(&mut m, &mut c.0, c.1, b"0", 0, &mut out).is_err());
+    assert!(ask(&mut m, &mut c.0, c.1, b"next", 0, &mut out).is_err());
+}
+
+/// A song paused and played on: not a sample of it lost (0.7 s were, the
+/// ring's, at every pause), and the place told is the one heard, by what the
+/// ring holds: half a second ahead of the sound until 2026-12-26, so the
+/// lyrics' words ran early and jumped after a pause.
+#[test]
+fn a_song_paused_goes_on_from_what_was_heard_and_says_that_place() {
+    use crate::speaker::PARTS;
+    const PART: usize = 1_024 * 4;
+    let mut wav = b"RIFF\xFF\xFF\xFF\x7FWAVEfmt \x10\0\0\0\x01\0\x02\0".to_vec();
+    wav.extend(44_100u32.to_le_bytes());
+    wav.extend((44_100u32 * 4).to_le_bytes());
+    wav.extend(b"\x04\0\x10\0data\xDB\xFF\xFF\x7F");
+    wav.extend((0..200_000u32).flat_map(|n| (n % 60_000 + 1).to_le_bytes()));
+    let mut m = player(Pc {
+        came: usize::MAX,
+        sound: wav,
+        ..Pc::default()
+    });
+    let mut c = card(2, 60_000);
+    // (its samples come as a film's do: the fake card's songs are noise)
+    m.film(7);
+    let mut none = None;
+    let mut ring = std::vec![0u8; PART * PARTS];
+    let mut next = 0;
+    while next < 20 {
+        let part = &mut ring[next * PART..(next + 1) * PART];
+        if music_fill(&mut m, part, &mut none, &mut true, false, false) {
+            next += 1;
+        }
+    }
+    (m.film, m.radio) = (None, false);
+    m.song = Some((crate::cardfiles::Opened::stream(), 1));
+    let place = |m: &mut Music<Pc>, c: &mut (Card, u32), words: &str| {
+        let (s, _) = say(m, c, words, 0);
+        let w: Vec<String> = s[0].split(' ').skip(8).map(String::from).collect();
+        (s[0].starts_with('P'), w.join(" "))
+    };
+    // 5 parts and 100 frames in: 5,220 frames of the 20,480 decoded
+    m.speaker_at(5 * PART + 400, ring.len(), next);
+    assert_eq!(place(&mut m, &mut c, "state"), (true, "118".into()));
+    assert_eq!(place(&mut m, &mut c, "pause"), (false, "118".into()));
+    let part_5 = ring[5 * PART..6 * PART].to_vec();
+    m.film_held(&mut ring, 5);
+    assert_eq!((m.film_kept, m.spk), (Some(15), None));
+    assert!(ring[..PART] == part_5[..], "the part it was in, first");
+    assert_eq!(place(&mut m, &mut c, "state"), (false, "116".into()));
+    assert_eq!(place(&mut m, &mut c, "pause"), (true, "116".into()));
+    // the ring played over meanwhile: on without those parts, said so
+    m.ring_taken();
+    assert_eq!(place(&mut m, &mut c, "state"), (true, "464".into()));
+    // a song just decoded behind the end of another: its first note's wait
+    say(&mut m, &mut c, "1", 0);
+    m.speaker_at(0, ring.len(), 0);
+    let (_, w) = place(&mut m, &mut c, "state");
+    assert_eq!(w, "0 743");
+    // a station goes on from now, keeping nothing
+    (m.radio, m.spk) = (true, Some(4));
+    m.film_held(&mut ring, 0);
+    assert!(m.film_kept.is_none());
 }

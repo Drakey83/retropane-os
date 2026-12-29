@@ -50,6 +50,42 @@ pub struct StagedStats {
     pub failed: u32,
 }
 
+/// Words written and the time they took (the clock's ticks).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Writes {
+    /// The words.
+    pub words: u32,
+    /// The ticks.
+    pub ticks: u64,
+}
+
+impl Writes {
+    fn add(&mut self, words: usize, ticks: u32) {
+        self.words = self.words.wrapping_add(words as u32);
+        self.ticks += u64::from(ticks);
+    }
+}
+
+/// The timed writes (R1199): on the X51v they go at ~12 MB/s in the OS and
+/// 33 in the test programs, and nothing said which of these it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WriteTimes {
+    /// By DMA, the copy into the staging with them.
+    pub dma: Writes,
+    /// By the CPU.
+    pub cpu: Writes,
+    /// Of both: with a frame on its way through the 2700G's engines.
+    pub in_frame: Writes,
+    /// Of both: with the display reading a second plane.
+    pub second_plane: Writes,
+    /// Words in pieces too short to time.
+    pub short_words: u32,
+}
+
+/// A piece the CPU stores is timed from this length on (a row of the screen
+/// is 240): two reads of the clock are lost in it, not in a glyph's few.
+pub const TIMED_MIN_WORDS: usize = 64;
+
 /// One upload's staging in front of `mem` ([module docs](self)).
 pub struct Staged<'a, M: LocalMem + ?Sized> {
     mem: &'a mut M,
@@ -212,6 +248,11 @@ pub struct StagingMem<'s, M: LocalMem, S: Sender> {
     mem: M,
     stage: Option<(S, &'s mut [u32])>,
     stats: StagedStats,
+    times: WriteTimes,
+    clock: fn() -> u32,
+    /// What else is at the memory now ([`LocalMem::working`]).
+    frame: bool,
+    second: bool,
 }
 
 impl<'s, M: LocalMem, S: Sender> StagingMem<'s, M, S> {
@@ -229,7 +270,24 @@ impl<'s, M: LocalMem, S: Sender> StagingMem<'s, M, S> {
             mem,
             stage,
             stats: StagedStats::default(),
+            times: WriteTimes::default(),
+            clock: || 0,
+            frame: false,
+            second: false,
         }
+    }
+
+    /// Its longer writes timed by `clock` (ticks): [`Self::times`].
+    #[must_use]
+    pub fn timed(mut self, clock: fn() -> u32) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// The writes so far and the time they took.
+    #[must_use]
+    pub const fn times(&self) -> WriteTimes {
+        self.times
     }
 
     /// Every staged store so far, summed.
@@ -249,7 +307,34 @@ impl<M: LocalMem, S: Sender> StagingMem<'_, M, S> {
     /// A long store, staged: out of line, so the renderer's many store
     /// sites stay one compare and a call (inlined, the staging grew
     /// rp-today ~20 KB).
+    ///
+    /// Timed (R1199): the clock read once either side, nothing in the loop.
     #[inline(never)]
+    fn timed_store(&mut self, at: usize, words: &[u32]) {
+        let sent = self.stats.sent;
+        let t0 = (self.clock)();
+        if words.len() >= SEND_MIN_WORDS && self.stage.is_some() {
+            self.staged_store(at, words);
+        } else {
+            self.mem.store(at, words);
+        }
+        let took = (self.clock)().wrapping_sub(t0);
+        let t = &mut self.times;
+        let by = if self.stats.sent == sent {
+            &mut t.cpu
+        } else {
+            &mut t.dma
+        };
+        by.add(words.len(), took);
+        if self.frame {
+            t.in_frame.add(words.len(), took);
+        }
+        if self.second {
+            t.second_plane.add(words.len(), took);
+        }
+    }
+
+    /// A long store through the staging, or by the CPU where it can't.
     fn staged_store(&mut self, at: usize, words: &[u32]) {
         let Some((send, staging)) = self.stage.as_mut() else {
             self.mem.store(at, words);
@@ -270,9 +355,10 @@ impl<M: LocalMem, S: Sender> StagingMem<'_, M, S> {
 
 impl<M: LocalMem, S: Sender> LocalMem for StagingMem<'_, M, S> {
     fn store(&mut self, at: usize, words: &[u32]) {
-        if words.len() >= SEND_MIN_WORDS && self.stage.is_some() {
-            self.staged_store(at, words);
+        if words.len() >= TIMED_MIN_WORDS {
+            self.timed_store(at, words);
         } else {
+            self.times.short_words = self.times.short_words.wrapping_add(words.len() as u32);
             self.mem.store(at, words);
         }
     }
@@ -283,6 +369,10 @@ impl<M: LocalMem, S: Sender> LocalMem for StagingMem<'_, M, S> {
 
     fn sync(&mut self) {
         self.mem.sync();
+    }
+
+    fn working(&mut self, frame: bool, second: bool) {
+        (self.frame, self.second) = (frame, second);
     }
 }
 
@@ -498,6 +588,46 @@ mod tests {
             }
             assert_eq!(s.failed > 0, fail > 0, "{s:?}");
         }
+    }
+
+    /// R1199: each longer piece timed once, by what wrote it and by what
+    /// else was at the memory; short ones only counted.
+    #[test]
+    fn writes_are_timed_a_piece_by_what_wrote_them_and_what_else_was_on() {
+        use core::sync::atomic::{AtomicU32, Ordering};
+        static NOW: AtomicU32 = AtomicU32::new(u32::MAX - 20);
+        // (five ticks a look, over the clock's wrap)
+        let clock = || NOW.fetch_add(5, Ordering::Relaxed);
+        let mem = Rc::new(RefCell::new(vec![0u32; WORDS]));
+        let dma = Dma {
+            mem: mem.clone(),
+            pending: None,
+            sends: 0,
+            refuse: 0,
+            fail: 0,
+        };
+        let mut buf = vec![0u32; 4 * 1024];
+        let mut m = StagingMem::new(Mem(mem.clone(), 0), Some((dma, &mut buf[..]))).timed(clock);
+        let row = vec![7u32; 20_000];
+        m.store(0, &row[..TIMED_MIN_WORDS - 1]);
+        m.store(0, &row[..240]);
+        m.working(true, false);
+        m.store(0, &row[..240]);
+        m.store(0, &row);
+        m.working(false, true);
+        m.store(0, &row);
+        let w = |words, ticks| Writes { words, ticks };
+        assert_eq!(
+            m.times(),
+            WriteTimes {
+                dma: w(40_000, 10),
+                cpu: w(480, 10),
+                in_frame: w(20_240, 10),
+                second_plane: w(20_000, 5),
+                short_words: TIMED_MIN_WORDS as u32 - 1,
+            }
+        );
+        assert_eq!(&mem.borrow()[..20_000], &row[..]);
     }
 
     #[test]

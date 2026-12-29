@@ -61,12 +61,16 @@ use rp_vram_map::Pool;
 pub mod compose;
 mod fade;
 mod film;
+mod fly;
+pub mod glide;
 #[cfg(any(test, feature = "host"))]
 pub mod host;
 mod layer;
+pub mod question;
 pub mod route;
 pub mod slide;
 pub use fade::{FADE_US, NoFade, alpha_at};
+pub use fly::{FLY_US, risen};
 
 /// The words [`Graphics::lend`] keeps the screen shown in.
 pub const SHOWN_WORDS: usize = rp_mbx_render::SCREEN_BYTES / 4;
@@ -563,6 +567,9 @@ pub struct Graphics<'a, R, M> {
     copies: Schedule,
     /// R571: the open scene's frames are alike ([`Self::scene_steady`]).
     steady: bool,
+    /// The open scene's next frame is being set beside its render
+    /// ([`Self::scene_beside`]).
+    beside: bool,
     /// Frames still planned by the spike rule after one outran its band.
     spike_guard: u8,
     /// The slow side of the band the frame in flight on screen 0 was
@@ -604,6 +611,10 @@ pub struct Graphics<'a, R, M> {
     plane_wanted: bool,
     /// The look's cross-fade (R442 L4, [`Self::fade_begin`]).
     fade: Option<fade::Fade>,
+    /// The card it carries (R1197), and the picture that fades.
+    fly: Option<fly::Fly>,
+    faded: usize,
+    fade_steps: u32,
     /// Tests: the copy (1 = the next) before which the hook runs (it makes
     /// the model engine stall).
     #[cfg(test)]
@@ -633,6 +644,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             sched: Schedule::new(),
             copies: Schedule::new(),
             steady: false,
+            beside: false,
             spike_guard: 0,
             planned_slow: 0,
             carry_due: false,
@@ -681,6 +693,9 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             plane_lent: false,
             plane_wanted: false,
             fade: None,
+            fly: None,
+            faded: 0,
+            fade_steps: 0,
             epoch: 0,
             #[cfg(test)]
             before_copy: None,
@@ -720,6 +735,57 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         if self.open().is_some_and(|s| s.owner == c.0) {
             self.steady = on;
         }
+    }
+
+    /// Client `c`'s next scene frame set beside its last one's render, from
+    /// here to [`Self::scene_made`]: [`Self::set`] is taken while the core
+    /// draws, every word kept in RAM until the render ends (R824's way for
+    /// lists, here for the ring and the switcher: on the X51v their frames
+    /// took a 14.5 ms render and then 2.5 to 4.4 ms of CPU with the core
+    /// idle, 40 to 51 fps under the finger where 16.6 ms is the panel's
+    /// 60: today-0273). `false`, nothing changed, unless `c`'s steady scene
+    /// is what the core is drawing on the shown screen.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    pub fn scene_beside(&mut self, c: ClientId) -> bool {
+        self.beside = self.steady
+            && self.job == Job::ThreeD
+            && self.open().is_some_and(|s| s.owner == c.0)
+            && self.two_d.parts().1.hold();
+        self.beside
+    }
+
+    /// The frame set since [`Self::scene_beside`] is whole: its lists made
+    /// too, so that only its start is left for [`Self::frame`].
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    pub fn scene_made<C: Clock>(&mut self, clock: &mut C) {
+        if !core::mem::take(&mut self.beside) {
+            return;
+        }
+        let safe = self.two_d.screens()[0];
+        let (e, mem) = self.two_d.parts();
+        if let Some(s) = self
+            .three_d
+            .as_deref_mut()
+            .and_then(|t| t.scene.as_mut().filter(|s| s.live))
+        {
+            // (the core looked at on either side, so the plan learns when
+            // the render ended, not when this did)
+            s.r.glance(&mut e.regs, clock);
+            let target = Self::target(s, safe);
+            // (refused: they are made as the frame is handed in)
+            let _ = s.r.prepare(&mut e.regs, mem, clock, target);
+            s.r.glance(&mut e.regs, clock);
+        }
+        mem.unhold();
+    }
+
+    /// Whether what was set beside a render is still there now that it has
+    /// ended; `false` (more words than their room) means every quad is to
+    /// be set again.
+    pub fn scene_kept(&mut self, c: ClientId) -> bool {
+        self.scene(c).is_ok_and(|s| !s.r.take_lost())
     }
 
     /// Screen 1's copy of the scene's area brought level with screen 0's
@@ -1033,6 +1099,14 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 if now.wrapping_sub(at) <= 2 * REFRESH_US {
                     return Step::Wait(self.when_line(POSTED_BY, clock));
                 }
+                // The CPU writes it: slept to its lines like any flip (on
+                // any line, the write spun up to a refresh for them), but
+                // for a scan that never gets there.
+                if now.wrapping_sub(at) <= 4 * REFRESH_US
+                    && let Some(wait) = self.reach_line(FLIP_LINES.0, FLIP_LINES.1, clock)
+                {
+                    return wait;
+                }
                 self.two_d.write_posted();
                 self.starts.flips_refused += 1;
             } else {
@@ -1302,7 +1376,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         (self.steady, self.carry_due, self.spike_guard) = (false, false, 0);
         self.kept_owner = None;
         self.seed = false;
-        self.fade = None;
+        (self.fade, self.fly) = (None, None);
         self.epoch = self.epoch.wrapping_add(1);
         n
     }
@@ -1321,7 +1395,20 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
     /// The 2D renderer (wallpaper, showing the picture: the service's own
     /// set-up).
     pub fn two_d(&mut self) -> &mut Mbx2dRenderer<R, M> {
+        self.tell_memory();
         self.two_d
+    }
+
+    /// What is at the 2700G's memory beside the CPU now, for the writes'
+    /// times in the run log (R1199).
+    pub(crate) fn tell_memory(&mut self) {
+        self.tell_memory_as(self.job != Job::None);
+    }
+
+    /// [`Self::tell_memory`] with whether a frame is on its way.
+    fn tell_memory_as(&mut self, frame: bool) {
+        let second = !self.no_layer() || self.fade.is_some() || self.two_d.depth_busy();
+        self.two_d.parts().1.working(frame, second);
     }
 
     /// A new client allowed `quota` bytes of 2700G memory.
@@ -1661,6 +1748,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             return Err(Error::BadWindow);
         }
         let at = (t.at + offset) as usize;
+        self.tell_memory();
         let (_, mem) = self.two_d.parts();
         match words {
             Words::Read(out) => {
@@ -1708,28 +1796,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         {
             return Err(Error::BadHandle);
         }
-        if self.job == Job::None {
-            self.compose_yield();
-        }
-        if self.open().is_some() || self.job != Job::None {
-            return Err(Error::Busy);
-        }
-        if self.layer().is_some() || self.layer_due() {
-            return Err(Error::LayerAnd3d);
-        }
-        // (`from` may be a copy only handed in: [`Self::keep_rows`])
-        if !self.two_d.finish() {
-            return Err(Error::Busy);
-        }
-        let params = if self.lists_on_die {
-            rp_vram_map::LISTS_ON_DIE
-        } else {
-            rp_vram_map::PARAMS
-        };
-        if !self.three_d.as_deref().is_some_and(|t| t.scene.is_some()) {
-            self.scene_room()?;
-        }
-        self.reopen(c, Rect::new(0, 0, w, h), params)?;
+        self.picture_scene(c, (w, h))?;
         let u1 = (i64::from(r3d::UV_ONE) * i64::from(w) / i64::from(src.side())) as i32;
         let v1 = (i64::from(r3d::UV_ONE) * i64::from(h) / i64::from(src.height())) as i32;
         let draw = Draw::rect(
@@ -1754,40 +1821,134 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
             x: 0,
             y: 0,
         };
-        let res = {
-            let Some(s) = self.three_d.as_deref_mut().and_then(|t| t.scene.as_mut()) else {
-                return Err(Error::No3d);
-            };
-            let (e, mem) = self.two_d.parts();
-            let mut res = s.r.set(mem, 0, Some(&draw)).map_err(Error::Scene);
-            if res.is_ok() {
-                s.r.set_halve(true);
-                res = match s.r.render(&mut e.regs, mem, clock, target) {
-                    Ok(_) => {
-                        let t0 = clock.now_us();
-                        loop {
-                            match s.r.poll(&mut e.regs, mem, clock) {
-                                r3d::Poll::Done(_) | r3d::Poll::Idle => break Ok(()),
-                                r3d::Poll::Wait(at)
-                                    if clock.now_us().wrapping_sub(t0) < 200_000 =>
-                                {
-                                    let now = clock.now_us();
-                                    clock.delay_us(at.wrapping_sub(now).clamp(1, 2_000));
-                                }
-                                _ => break Err(Error::Busy),
-                            }
+        let res = self
+            .set_one(&draw)
+            .and_then(|()| self.render_picture(target, true, clock));
+        self.picture_done();
+        res
+    }
+
+    /// The scene [`Self::halve_into`] and [`Self::draw_into`] draw in, open
+    /// for client `c` over `w` x `h`: refused while another is or the core
+    /// is busy.
+    fn picture_scene(&mut self, c: ClientId, (w, h): (u16, u16)) -> Result<(), Error> {
+        if self.job == Job::None {
+            self.compose_yield();
+        }
+        if self.open().is_some() || self.job != Job::None {
+            return Err(Error::Busy);
+        }
+        if self.layer().is_some() || self.layer_due() {
+            return Err(Error::LayerAnd3d);
+        }
+        // (a picture read may be a copy only handed in: [`Self::keep_rows`])
+        if !self.two_d.finish() {
+            return Err(Error::Busy);
+        }
+        let params = if self.lists_on_die {
+            rp_vram_map::LISTS_ON_DIE
+        } else {
+            rp_vram_map::PARAMS
+        };
+        if !self.three_d.as_deref().is_some_and(|t| t.scene.is_some()) {
+            self.scene_room()?;
+        }
+        self.reopen(c, Rect::new(0, 0, w, h), params)
+    }
+
+    /// `draw` alone in the open scene.
+    fn set_one(&mut self, draw: &Draw) -> Result<(), Error> {
+        let s = self
+            .three_d
+            .as_deref_mut()
+            .and_then(|t| t.scene.as_mut())
+            .ok_or(Error::No3d)?;
+        let (_, mem) = self.two_d.parts();
+        s.r.set(mem, 0, Some(draw)).map_err(Error::Scene)
+    }
+
+    /// The open scene rendered into `target`, at half the size if `halve`,
+    /// and waited for.
+    fn render_picture<C: Clock>(
+        &mut self,
+        target: Target,
+        halve: bool,
+        clock: &mut C,
+    ) -> Result<(), Error> {
+        let Some(s) = self.three_d.as_deref_mut().and_then(|t| t.scene.as_mut()) else {
+            return Err(Error::No3d);
+        };
+        let (e, mem) = self.two_d.parts();
+        s.r.set_halve(halve);
+        let res = match s.r.render(&mut e.regs, mem, clock, target) {
+            Ok(_) => {
+                let t0 = clock.now_us();
+                loop {
+                    match s.r.poll(&mut e.regs, mem, clock) {
+                        r3d::Poll::Done(_) | r3d::Poll::Idle => break Ok(()),
+                        r3d::Poll::Wait(at) if clock.now_us().wrapping_sub(t0) < 200_000 => {
+                            let now = clock.now_us();
+                            clock.delay_us(at.wrapping_sub(now).clamp(1, 2_000));
                         }
+                        _ => break Err(Error::Busy),
                     }
-                    Err(e) => Err(Error::Scene(e)),
-                };
-                s.r.set_halve(false);
+                }
             }
+            Err(e) => Err(Error::Scene(e)),
+        };
+        s.r.set_halve(false);
+        res
+    }
+
+    /// [`Self::picture_scene`]'s scene let go.
+    fn picture_done(&mut self) {
+        if let Some(s) = self.three_d.as_deref_mut().and_then(|t| t.scene.as_mut()) {
             let freed = s.r.release_in_place(&mut self.pool);
             debug_assert!(freed, "the scene's regions not in the pool");
             s.live = false;
-            res
-        };
+        }
         self.after_3d();
+    }
+
+    /// `quads` over `back` drawn by the 3D core into client `c`'s picture
+    /// `to`, its top-left `w` x `h` pixels (whole 8 x 16 tiles), and waited
+    /// for: what lies under a card about to fly off (R1197). Refused as
+    /// [`Self::halve_into`] is.
+    pub fn draw_into<C: Clock>(
+        &mut self,
+        c: ClientId,
+        to: Handle,
+        (w, h): (u16, u16),
+        back: u32,
+        quads: &mut dyn Iterator<Item = Quad>,
+        clock: &mut C,
+    ) -> Result<(), Error> {
+        let dst = self.texture(c, to)?;
+        let stride = dst.side() * 2;
+        if self.held(to) < stride * u32::from(h) || u32::from(w) > dst.side() {
+            return Err(Error::BadHandle);
+        }
+        self.picture_scene(c, (w, h))?;
+        let target = Target {
+            picture: Picture {
+                at: dst.at,
+                stride,
+                w,
+                h,
+                format: r3d::PixelFormat::Rgb565,
+            },
+            x: 0,
+            y: 0,
+        };
+        let res = self
+            .set_background(c, Some(back))
+            .and_then(|()| {
+                quads
+                    .enumerate()
+                    .try_for_each(|(k, q)| self.set(c, k, Some(&q)))
+            })
+            .and_then(|()| self.render_picture(target, false, clock));
+        self.picture_done();
         res
     }
 
@@ -1998,7 +2159,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
                 })
             }
         };
-        if self.job != Job::None {
+        if self.job != Job::None && !self.beside {
             return Err(Error::Busy);
         }
         let s = match self
@@ -2023,6 +2184,15 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         self.kept_owner = Some(c.0);
         self.two_d.keep_shown();
         Ok(())
+    }
+
+    /// The number of the whole screen the kept picture holds; `None` while it
+    /// holds none that is usable. Another number once any other was kept or
+    /// composed there: what is taken from it in a later pass (a ring face)
+    /// is taken only while the number holds.
+    #[must_use]
+    pub fn kept_number(&self) -> Option<u32> {
+        self.two_d.kept_number()
     }
 
     /// The next [`Self::frame`] or [`Self::frame_commit`] of client `c`
@@ -2094,6 +2264,7 @@ impl<'a, R: RegisterBus, M: LocalMem> Graphics<'a, R, M> {
         let free = self.no_layer() && self.open().is_none() && self.fade.is_none();
         self.two_d.allow_depth(free);
         let t0 = self.row_ticks()();
+        self.tell_memory_as(true);
         self.two_d.draw(frame);
         self.part_took(7, t0);
         // A commit held by a drop (E6): this frame is its 2D part, its

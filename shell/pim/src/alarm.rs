@@ -27,6 +27,10 @@ pub const MAX: usize = 6;
 /// The title an alarm rings with.
 pub const TITLE: &[u8] = b"Alarm";
 
+/// The title a desktop's timer rings with: an alarm of its own kind,
+/// never one of [`list`]'s (R1146).
+pub const TIMER: &[u8] = b"Timer";
+
 /// One alarm.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Alarm {
@@ -98,7 +102,7 @@ pub fn list(store: &Store<'_>, out: &mut [Alarm; MAX]) -> usize {
     let mut n = 0;
     for r in store
         .all(Kind::Appointment)
-        .filter(|r| r.num(tag::CAL) == Some(cal))
+        .filter(|r| r.num(tag::CAL) == Some(cal) && r.text(tag::TITLE) != TIMER)
     {
         if n == MAX {
             break;
@@ -174,6 +178,48 @@ pub fn keep(store: &mut Store<'_>, a: &Alarm, today: i32, minute: u16) -> Option
         (tag::TONE, tone_b),
     ];
     store.put(Kind::Appointment, id, &fields).ok()
+}
+
+/// When the timer rings (minutes from 1970, the device's time), while that
+/// is after `now`.
+#[must_use]
+pub fn timer(store: &Store<'_>, now: u32) -> Option<u32> {
+    let cal = calendar(store)?;
+    store
+        .all(Kind::Appointment)
+        .filter(|r| r.num(tag::CAL) == Some(cal) && r.text(tag::TITLE) == TIMER)
+        .filter_map(|r| r.num(tag::START))
+        .find(|&at| at > now)
+}
+
+/// The timer set to ring at `at`, or (`None`) stopped; the one before it
+/// goes. It is an alarm like any other, so it rings from standby and
+/// through mute, and nothing counts while it waits.
+pub fn set_timer(store: &mut Store<'_>, at: Option<u32>) -> bool {
+    while let Some(id) = calendar(store).and_then(|cal| {
+        store
+            .all(Kind::Appointment)
+            .find(|r| r.num(tag::CAL) == Some(cal) && r.text(tag::TITLE) == TIMER)
+            .map(|r| r.id)
+    }) {
+        if store.remove(id).is_err() {
+            return false;
+        }
+    }
+    let Some(at) = at else { return true };
+    let Some(cal) = calendar_made(store) else {
+        return false;
+    };
+    let zero = 0u32.to_le_bytes();
+    let fields: [(u8, &[u8]); 6] = [
+        (tag::TITLE, TIMER),
+        (tag::START, &at.to_le_bytes()),
+        (tag::MINUTES, &1u32.to_le_bytes()),
+        (tag::CAL, &cal.to_le_bytes()),
+        (tag::REMIND, &zero),
+        (tag::RING, &[1]),
+    ];
+    store.put(Kind::Appointment, None, &fields).is_ok()
 }
 
 /// Alarm `id` taken away.

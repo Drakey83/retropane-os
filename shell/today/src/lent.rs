@@ -6,6 +6,8 @@
 //! milliseconds. Here only the hand-over of the object is masked: it is
 //! taken out, used, and put back.
 
+use core::mem::MaybeUninit;
+
 use rp_hal_pxa27x::rt;
 
 pub struct Lent<T: 'static> {
@@ -24,10 +26,25 @@ impl<T: 'static> Lent<T> {
     /// `f` with the object (made `make` the first time); `None` while it is
     /// out already (a pass that, deep inside, asks it again).
     pub fn with<R>(&'static self, make: fn() -> T, f: impl FnOnce(&mut T) -> R) -> Option<R> {
-        let t = self
-            .at
-            .with(Option::take)
-            .or_else(|| self.room.put_with(make))?;
+        self.lend(|room| room.put_with(make), f)
+    }
+
+    /// [`Self::with`] for an object too big to be made on the stack: `make`
+    /// writes it where it stays (`rp_hal_mem::in_place!`).
+    pub fn with_in<R>(
+        &'static self,
+        make: fn(&'static mut MaybeUninit<T>) -> &'static mut T,
+        f: impl FnOnce(&mut T) -> R,
+    ) -> Option<R> {
+        self.lend(|room| room.put_in(make), f)
+    }
+
+    fn lend<R>(
+        &'static self,
+        make: impl FnOnce(&'static rt::Slot<T>) -> Option<&'static mut T>,
+        f: impl FnOnce(&mut T) -> R,
+    ) -> Option<R> {
+        let t = self.at.with(Option::take).or_else(|| make(&self.room))?;
         let r = f(t);
         self.at.with(|a| *a = Some(t));
         Some(r)

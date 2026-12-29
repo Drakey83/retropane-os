@@ -423,11 +423,7 @@ impl Shell {
             return false;
         }
         match self.screen {
-            Screen::Weather => {
-                self.tab == 0
-                    && self.smart_station().is_some()
-                    && (i < 5 || self.strip_reading(usize::from(i) - 5).is_some())
-            }
+            Screen::Weather => self.tab == 0 && self.now_slot(i).is_some(),
             Screen::Station => self.station.is_some() && i < 7,
             _ => false,
         }
@@ -444,34 +440,17 @@ impl Shell {
             Reading::Lightning,
             Reading::Sun,
         ];
-        let now = [
-            Reading::Temp,
-            Reading::Wind,
-            Reading::Pressure,
-            Reading::Humidity,
-            Reading::Sun,
-        ];
         match self.screen {
             Screen::Station => station[usize::from(i).min(6)],
-            _ if i >= 5 => self
-                .strip_reading(usize::from(i) - 5)
-                .unwrap_or(Reading::Temp),
-            _ => now[usize::from(i).min(4)],
+            _ => self.now_slot(i).unwrap_or(Reading::Temp),
         }
     }
 
-    /// The reading the strip's `k`th item is.
-    fn strip_reading(&self, k: usize) -> Option<Reading> {
-        let n = self.smart_station()?;
-        let (name, ..) = self.strip_readings(&n).get(k).copied().flatten()?;
-        Some(match name {
-            b"LIGHTNING" => Reading::Lightning,
-            b"RAIN TODAY" => Reading::Rain,
-            b"GUSTS" => Reading::Gust,
-            b"PRESSURE" => Reading::Pressure,
-            b"UV" => Reading::Uv,
-            _ => Reading::Dew,
-        })
+    /// The reading Now's field `i` shows, if it has one.
+    fn now_slot(&self, i: u8) -> Option<Reading> {
+        self.smart_station()?;
+        let (_, r) = Self::now_slots().get(usize::from(i)).copied()?;
+        Some(r)
     }
 
     /// Where slot `i`'s field is.

@@ -20,6 +20,8 @@
 
 #![cfg_attr(not(test), no_std)]
 
+pub mod gfx;
+
 /// Why a call failed: the C library's `errno` values (picolibc's
 /// `sys/errno.h`, the numbers C programs test against).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

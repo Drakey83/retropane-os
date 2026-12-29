@@ -20,6 +20,26 @@
 //! channel stopped at a STOP link while I2S runs, restarted as A6's option
 //! B would restart it, timed to its first move.
 //!
+//! Built with `RP_TONE_WAKE` (R1151, docs/drivers/sound.toml), it wakes the codec eight ways instead,
+//! each named on the screen, then a short note: the way the OS does it (Dell's 75 ms for VMID, then
+//! Dell's 70 ms for the amplifier: 152 ms measured), then with each wait shorter and the two
+//! together, then twice from the codec's own standby, its reference kept charged so there is no 75 ms
+//! to wait. The user listens for a pop; the shortest way without one is ours. Rule 0: Dell waits for
+//! each in turn, both fixed; nobody has measured what this board needs.
+//!
+//! Built with `RP_TONE_COPIED` (R1151), it asks about the two values still
+//! copied from Dell with no test, unattended, about 30 s, a quiet note at 5%:
+//! the codec's first word 1,000 to 0 us after its clock starts (refusals
+//! counted, and the microphone's samples coming in as proof that the set-up
+//! was taken), and the microphone at each of its four boosts, hearing the
+//! speaker's note and then the quiet: the boost to use is the one with the
+//! most note over hiss, not the largest. `RP_TONE_MIC` asks the second alone,
+//! about 90 s: on the X51v (2026-12-26) one turn a boost gave notes in the
+//! boosts' own steps but a hiss that jumped with the room's noise. So the four
+//! take [`TURNS`] turns of 2 s, 10 s a boost, each judged by its middle turn; the hiss is taken
+//! without the rumble below a voice; and the note's own pitch is listened for
+//! in the quiet too, which says whether the note was heard at all.
+//!
 //! The speaker amplifier (CPLD `0x14` bit 1, measured under Windows
 //! Mobile: on only for the speaker) is switched on for the speaker, 70 ms
 //! settle, and put back as found at the end, as the codec's power is.
@@ -41,7 +61,7 @@ mod image {
     use rp_drv_pxa_gpio::Gpio;
     use rp_drv_pxa_i2c::PxaI2c;
     use rp_drv_pxa_i2s::{PxaI2s, Rate, StreamError, TX_PORT, Tone, stream};
-    use rp_drv_wm8750::{Gate, Gated, Output, Wm8750};
+    use rp_drv_wm8750::{Gate, Gated, Mic, Output, SampleRate, Wm8750};
     use rp_hal_api::{DmaEngine, DmaRing, I2cBus};
     use rp_hal_pxa27x::dma::Dma;
     use rp_hal_pxa27x::{Mmio, dma_map, rt};
@@ -72,6 +92,38 @@ mod image {
     const STOPPED_MS: [u32; 5] = [0, 1, 10, 100, 1_000];
     /// Tries for each stop length.
     const RESTART_TRIES: u32 = 3;
+    /// `RP_TONE_WAKE` at build time: the codec's wake, eight ways.
+    const WAKE: bool = option_env!("RP_TONE_WAKE").is_some();
+    /// `RP_TONE_COPIED` at build time: `sound.i2s-on` and `sound.mic-boost`.
+    const COPIED: bool = option_env!("RP_TONE_COPIED").is_some() || MIC;
+    /// `RP_TONE_MIC` at build time: `sound.mic-boost` alone.
+    const MIC: bool = option_env!("RP_TONE_MIC").is_some();
+    /// The microphone's turns through its boosts.
+    const TURNS: usize = 5;
+    /// The waits after I2S starts (us), Dell's first; three tries each.
+    const I2S_ON_US: [u32; 4] = [1_000, 100, 20, 0];
+    /// Off before each: past the 645 ms I2S needs (docs/hw/audio.md).
+    const I2S_REST_MS: u32 = 1_000;
+    /// The codec's boosts, in dB.
+    const BOOSTS: [u32; 4] = [0, 13, 20, 29];
+    /// The note for the microphone: 32 samples a turn at 48 kHz, so the ring
+    /// holds whole turns and plays by itself.
+    const HEARD_HZ: u32 = 1_500;
+    /// Each way: its letter, VMID's charge (ms), the amplifier on with it
+    /// (else after it), and the amplifier's own wait after VMID's (ms).
+    const WAKES: [(char, u32, bool, u32); 6] = [
+        ('A', 75, false, 70),
+        ('B', 75, false, 20),
+        ('C', 75, false, 5),
+        ('D', 75, true, 0),
+        ('E', 40, true, 0),
+        ('F', 20, true, 0),
+    ];
+    /// From the codec's standby (`Wm8750::standby`): the letter and the
+    /// amplifier's wait (ms).
+    const STANDBY_WAKES: [(char, u32); 2] = [('G', 20), ('H', 5)];
+    /// Off before each wake: long enough for VMID to fall.
+    const WAKE_REST_MS: u32 = 2_500;
     /// A6's pass criterion: a restart moves within this (us).
     const RESTART_PASS_US: u32 = 500;
     /// The transfer: eight descriptors longer than the channel's chain, so
@@ -89,6 +141,7 @@ mod image {
     /// run at night, 2026-10-18).
     const LEVEL: u32 = match option_env!("RP_TONE_LEVEL") {
         Some(v) => parse(v),
+        None if COPIED => 5,
         None => 60,
     };
 
@@ -478,6 +531,16 @@ mod image {
             finish(&mut power)
         };
         let ring = &mut scratch[..RING];
+        if WAKE {
+            wakes(&mut out, codec, &mut power, &mut i2s, &mut dma, ring);
+            i2s.stop();
+            finish(&mut power)
+        }
+        if COPIED {
+            copied(&mut out, codec, &mut power, &mut i2s, &mut dma, ring);
+            i2s.stop();
+            finish(&mut power)
+        }
         for hz in NOTES {
             play(&mut out, &codec, &mut i2s, &mut dma, ring, hz, NOTE_MS);
         }
@@ -527,6 +590,363 @@ mod image {
         );
         i2s.stop();
         finish(&mut power)
+    }
+
+    /// The codec put to sleep and woken each of [`WAKES`]' ways, a 660 Hz
+    /// note after each; I2S runs throughout, as in the OS.
+    #[inline(never)]
+    fn wakes(
+        out: &mut impl Write,
+        mut codec: Codec,
+        power: &mut Power,
+        i2s: &mut PxaI2s<Mmio>,
+        dma: &mut Dma,
+        ring: &mut [u8],
+    ) {
+        let plugged = codec.bus_mut().gate.0.read(HP_DETECT);
+        let _ = writeln!(
+            out,
+            "\nLISTEN FOR A POP BEFORE EACH NOTE ({})",
+            if plugged {
+                "HEADPHONES ARE IN"
+            } else {
+                "speaker"
+            }
+        );
+        for (name, vmid_ms, together, amp_ms) in WAKES {
+            // Asleep, as the service leaves it: the amplifier off first, the
+            // codec's insides, the I2C pins low, the supply.
+            if let Some(c) = power.cpld.as_mut() {
+                c.clear(SPEAKER_AMP.0, SPEAKER_AMP.1);
+            }
+            let (r, mut bus) = codec.power_down();
+            for pin in [117, 118] {
+                bus.gate.0.set_function(pin, 0);
+                bus.gate.0.make_output(pin, false);
+            }
+            if let Some(c) = power.cpld.as_mut() {
+                c.clear(CODEC_POWER.0, CODEC_POWER.1);
+            }
+            for _ in 0..WAKE_REST_MS / 100 {
+                rt::check_in();
+                rt::delay_us(100_000);
+            }
+            let _ = writeln!(out, "WAKE {name}");
+            rt::delay_us(300_000);
+            let t0 = rt::ticks();
+            if let Some(c) = power.cpld.as_mut() {
+                c.set(CODEC_POWER.0, CODEC_POWER.1);
+            }
+            for pin in [117, 118] {
+                bus.gate.0.set_function(pin, 1);
+                bus.gate.0.make_output(pin, true);
+            }
+            // Asked until it answers: what Dell's 1 ms waits stand for.
+            let mut tries = 1u32;
+            while rp_drv_wm8750::ADDRESSES
+                .iter()
+                .all(|&a| bus.write(a, &RESET_WORD).is_err())
+                && tries < 50
+            {
+                tries += 1;
+                rt::delay_us(20);
+            }
+            let answered = rt::ticks().wrapping_sub(t0) / 13 * 4;
+            let started = Wm8750::start_at(bus, 0, SampleRate::Khz48);
+            let mut amp = |on: bool| {
+                if on
+                    && !plugged
+                    && let Some(c) = power.cpld.as_mut()
+                {
+                    c.set(SPEAKER_AMP.0, SPEAKER_AMP.1);
+                    power.amp = true;
+                }
+            };
+            amp(together);
+            rt::delay_us(vmid_ms * 1_000);
+            codec = match started.and_then(Wm8750::charged) {
+                Ok(c) => c,
+                Err(_) => {
+                    let _ = writeln!(out, "wake {name}: the codec didn't answer");
+                    return;
+                }
+            };
+            amp(!together);
+            rt::delay_us(amp_ms * 1_000);
+            let up = codec
+                .route(output(plugged))
+                .and_then(|()| codec.set_level(LEVEL));
+            let ms = rt::ticks().wrapping_sub(t0) / (TICK_1S / 1000);
+            let _ = writeln!(
+                devices::RunLog,
+                "wake {name}: VMID {vmid_ms} ms, the amplifier {} and {amp_ms} ms more: up in {ms} ms, the codec answered {answered} us after its power (try {tries}), asleep {} up {}",
+                if together { "with it" } else { "after it" },
+                r.is_ok(),
+                up.is_ok()
+            );
+            play(&mut devices::RunLog, &codec, i2s, dma, ring, 660, 300);
+        }
+        for (name, amp_ms) in STANDBY_WAKES {
+            if let Some(c) = power.cpld.as_mut() {
+                c.clear(SPEAKER_AMP.0, SPEAKER_AMP.1);
+            }
+            let r = codec.standby();
+            for _ in 0..WAKE_REST_MS / 100 {
+                rt::check_in();
+                rt::delay_us(100_000);
+            }
+            let _ = writeln!(out, "WAKE {name}");
+            rt::delay_us(300_000);
+            let t0 = rt::ticks();
+            let back = codec.resume();
+            if !plugged && let Some(c) = power.cpld.as_mut() {
+                c.set(SPEAKER_AMP.0, SPEAKER_AMP.1);
+                power.amp = true;
+            }
+            rt::delay_us(amp_ms * 1_000);
+            let up = back
+                .and_then(|()| codec.route(output(plugged)))
+                .and_then(|()| codec.set_level(LEVEL));
+            let us = rt::ticks().wrapping_sub(t0) / 13 * 4;
+            let _ = writeln!(
+                devices::RunLog,
+                "wake {name}: from standby, the amplifier {amp_ms} ms: up in {us} us, asleep {} up {}",
+                r.is_ok(),
+                up.is_ok()
+            );
+            play(&mut devices::RunLog, &codec, i2s, dma, ring, 660, 300);
+        }
+        let _ = writeln!(out, "WAKES DONE");
+    }
+
+    /// What the microphone heard over `frames` samples.
+    #[derive(Default)]
+    struct Heard {
+        frames: u32,
+        /// Samples unlike the one before.
+        moved: u32,
+        /// The loudest sample, the effective value of what is above 300 Hz
+        /// (a voice's, without the room's rumble) and the note's height
+        /// ([`HEARD_HZ`]), all in sample steps, the last two tenfold.
+        peak: u32,
+        voice10: u32,
+        note10: u32,
+    }
+
+    /// Listens for `frames` samples after dropping `skip`; fewer if none come
+    /// for 100 ms.
+    fn hear(i2s: &mut PxaI2s<Mmio>, skip: u32, frames: u32) -> Heard {
+        let mut wave = [0i64; 32];
+        for (w, f) in wave
+            .iter_mut()
+            .zip(Tone::new(HEARD_HZ, Rate::Khz48.hz(), 1_024))
+        {
+            *w = i64::from(f as u16 as i16);
+        }
+        let mut h = Heard::default();
+        let (mut low, mut squares, mut a, mut b) = (0i64, 0i64, 0i64, 0i64);
+        let mut was = 0i64;
+        let mut seen = 0;
+        let mut last = rt::ticks();
+        while h.frames < frames {
+            let Some(f) = i2s.try_read() else {
+                if rt::ticks().wrapping_sub(last) > TICK_1S / 10 {
+                    break;
+                }
+                continue;
+            };
+            last = rt::ticks();
+            seen += 1;
+            if seen % 4_800 == 0 {
+                rt::check_in();
+            }
+            let x = i64::from(f as u16 as i16);
+            // What is below 300 Hz (a 25-sample average, in 1/256 steps):
+            // the converter's offset too. It settles while skipping.
+            low += (x * 256 - low) / 25;
+            if seen <= skip {
+                continue;
+            }
+            let k = (h.frames % 32) as usize;
+            let voice = x * 256 - low;
+            squares += voice * voice / 256;
+            a += x * wave[k];
+            b += x * wave[(k + 8) % 32];
+            h.moved += u32::from(x != was);
+            h.peak = h.peak.max(x.unsigned_abs() as u32);
+            was = x;
+            h.frames += 1;
+        }
+        let n = i64::from(h.frames.max(1));
+        h.voice10 = (squares * 100 / (n * 256)).unsigned_abs().isqrt() as u32;
+        let (a, b) = (a * 20 / (n * 1_024), b * 20 / (n * 1_024));
+        h.note10 = (a * a + b * b).unsigned_abs().isqrt() as u32;
+        h
+    }
+
+    /// `RP_TONE_COPIED`: the two values copied from Dell, asked.
+    #[inline(never)]
+    fn copied(
+        out: &mut impl Write,
+        mut codec: Codec,
+        power: &mut Power,
+        i2s: &mut PxaI2s<Mmio>,
+        dma: &mut Dma,
+        ring: &mut [u8],
+    ) {
+        let plugged = codec.bus_mut().gate.0.read(HP_DETECT);
+        let _ = writeln!(
+            out,
+            "{}. NOTHING TO DO",
+            if MIC {
+                "THE MICROPHONE, ABOUT 100 S"
+            } else {
+                "TWO SOUND CHECKS, ABOUT 2 MINUTES"
+            }
+        );
+        power.speaker(false);
+        for wait_us in I2S_ON_US.into_iter().take(if MIC { 1 } else { 4 }) {
+            let (mut clean, mut taken, mut refused) = (0, 0, 0);
+            for _ in 0..3 {
+                let (_, mut bus) = codec.power_down();
+                for pin in [117, 118] {
+                    bus.gate.0.set_function(pin, 0);
+                    bus.gate.0.make_output(pin, false);
+                }
+                if let Some(c) = power.cpld.as_mut() {
+                    c.clear(CODEC_POWER.0, CODEC_POWER.1);
+                }
+                i2s.stop();
+                for _ in 0..I2S_REST_MS / 100 {
+                    rt::check_in();
+                    rt::delay_us(100_000);
+                }
+                // The OS's order (`rp-audio`'s `power_on`).
+                if let Some(c) = power.cpld.as_mut() {
+                    c.set(CODEC_POWER.0, CODEC_POWER.1);
+                }
+                rt::delay_us(1_000);
+                for pin in [117, 118] {
+                    bus.gate.0.set_function(pin, 1);
+                    bus.gate.0.make_output(pin, true);
+                }
+                let on = i2s.start(Rate::Khz48);
+                rt::delay_us(wait_us);
+                let mut tries = 0u32;
+                while rp_drv_wm8750::ADDRESSES
+                    .iter()
+                    .all(|&a| bus.write(a, &RESET_WORD).is_err())
+                    && tries < 50
+                {
+                    tries += 1;
+                    rt::delay_us(20);
+                }
+                refused += tries;
+                let started = Wm8750::start_at(bus, 0, SampleRate::Khz48);
+                rt::delay_us(rp_drv_wm8750::VMID_CHARGE_US);
+                codec = match started.and_then(Wm8750::charged) {
+                    Ok(c) => c,
+                    Err(_) => {
+                        let _ = writeln!(out, "clock {wait_us} us: the codec didn't answer");
+                        return;
+                    }
+                };
+                clean += u32::from(on && tries == 0);
+                // The converter's samples: they come and move only if the
+                // set-up was taken as written.
+                let asked = codec.listen_flat(Mic::Builtin, 3).is_ok();
+                i2s.record(true);
+                let h = hear(i2s, 4_800, 4_800);
+                i2s.record(false);
+                taken += u32::from(asked && h.frames == 4_800 && h.moved > 480);
+            }
+            let _ = writeln!(
+                devices::RunLog,
+                "clock {wait_us} us before the first word: {clean} of 3 answered at once, {refused} words refused, the set-up taken {taken} of 3"
+            );
+        }
+        if plugged {
+            let _ = writeln!(out, "boosts: headphones in, so no note to hear");
+            let _ = writeln!(out, "SOUND CHECKS DONE");
+            return;
+        }
+        power.speaker(true);
+        let up = codec
+            .route(Output::Speaker)
+            .and_then(|()| codec.set_level(LEVEL));
+        // Each boost's turns: the note, its pitch in the quiet, the hiss, the
+        // note over the hiss in hundredths.
+        let mut turns = [[[0u32; TURNS]; 4]; BOOSTS.len()];
+        let (mut set, mut peak) = ([true; BOOSTS.len()], [0; BOOSTS.len()]);
+        for turn in 0..TURNS {
+            for (step, got) in turns.iter_mut().enumerate() {
+                set[step] &= codec.listen_flat(Mic::Builtin, step as u8).is_ok();
+                // The quiet first, then the note.
+                let [quiet, note] = [0, 12_000].map(|height| {
+                    let mut tone = Tone::new(HEARD_HZ, Rate::Khz48.hz(), height);
+                    for f in ring.as_chunks_mut::<4>().0 {
+                        *f = tone.next().unwrap_or(0).to_le_bytes();
+                    }
+                    dma.filled(ring);
+                    let playing = dma.start(TX_PORT, ring);
+                    i2s.record(true);
+                    let _ = i2s.overran();
+                    let h = hear(i2s, 9_600, 96_000);
+                    let whole = !i2s.overran() && h.frames == 96_000;
+                    i2s.record(false);
+                    dma.stop();
+                    set[step] &= playing && whole;
+                    h
+                });
+                peak[step] = note.peak.max(peak[step]);
+                for (t, v) in got.iter_mut().zip([
+                    note.note10,
+                    quiet.note10,
+                    quiet.voice10,
+                    note.note10 * 100 / quiet.voice10.max(1),
+                ]) {
+                    t[turn] = v;
+                }
+            }
+        }
+        let (mut whole, mut heard) = (0, 0);
+        for (step, db) in BOOSTS.into_iter().enumerate() {
+            let over = turns[step][3];
+            let [note, floor, hiss, middle] = turns[step].map(|mut t| {
+                t.sort_unstable();
+                t[TURNS / 2]
+            });
+            let hears = note >= 5 * floor.max(1);
+            whole += u32::from(up.is_ok() && set[step]);
+            heard += u32::from(hears);
+            let _ = writeln!(
+                devices::RunLog,
+                "boost +{db} dB: note {}.{}, that pitch in the quiet {}.{}, hiss {}.{}, note over hiss {middle} hundredths (its turns {over:?}), loudest {} of 32768, {}, set {}",
+                note / 10,
+                note % 10,
+                floor / 10,
+                floor % 10,
+                hiss / 10,
+                hiss % 10,
+                peak[step],
+                if hears { "HEARD" } else { "NOT HEARD" },
+                up.is_ok() && set[step]
+            );
+        }
+        let _ = codec.listen(None);
+        if MIC {
+            // A microphone that gave nothing is a failure, never a quiet end.
+            let _ = writeln!(
+                devices::RunLog,
+                "RETROPANE-TONE-MIC: {} - {whole} of 4 boosts recorded whole, the note heard at {heard}",
+                if whole == 4 && heard > 0 {
+                    "DONE"
+                } else {
+                    "FAIL"
+                }
+            );
+        }
+        let _ = writeln!(out, "SOUND CHECKS DONE");
     }
 
     /// Milliseconds until the DMA ring into I2S first moves (it reads from

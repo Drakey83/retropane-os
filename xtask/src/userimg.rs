@@ -39,6 +39,11 @@ pub const IMAGES: &[&str] = &[
     "rp-app-music",
     // The films on the cards (R1111).
     "rp-app-videos",
+    // The PC and what syncs with it (R940).
+    "rp-app-legacysync",
+    // Run 2's touch and button test (R1151): put in Calculator's place on
+    // the card for one run, never on a kit.
+    "rp-drivertest",
     // The music decoders (os-slim F5): loaded by the shell when music
     // first needs them, let go after a minute of none.
     "rp-decode",
@@ -57,6 +62,17 @@ pub const IMAGES: &[&str] = &[
 /// others there itself (its `build.rs`; `layout::LARGE_BASE`).
 fn base(name: &str) -> u32 {
     if name == "rp-ce" { 0x7800_0000 } else { BASE }
+}
+
+/// The program that runs old programs says so in its file, so that no other
+/// game is given their files (`rp_today::oldfiles::is_host`).
+fn say_host(name: &str, pe: &mut [u8]) {
+    use rp_today::oldfiles::{HOST_AT, HOST_SAYS};
+    if name == "rp-ce"
+        && let Some(to) = pe.get_mut(HOST_AT..HOST_AT + HOST_SAYS.len())
+    {
+        to.copy_from_slice(&HOST_SAYS);
+    }
 }
 
 const SHT_REL: u32 = 9;
@@ -350,59 +366,96 @@ pub fn package_at(elf: &[u8], base: u32) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// What each app takes open, in KB (its zeroed RAM too, whole pages), as
+/// built on 2026-12-28 for kit 23 (R1189). Against kit 21's: Classic was
+/// 172 and Home 392 (choosing several, the photo grid and the pages since),
+/// the music decoders 536 (Windows Media's three kinds), the films 576
+/// (Windows Media Video 9, its frames kept for the next). Raised after
+/// kit 23, against its own build symbol by symbol: Classic from 284 (its
+/// slide show opens the photos itself: 38 KB, the JPEG decoder and the
+/// picture's making), Music from 492 (covers and the dial made in slices:
+/// 12 KB), Calendar from 260 (0.8 KB that crossed a page), Tasks from 236
+/// (it lists 255 tasks, R689: 13.4 KB of its own store; its code is 0.3 KB
+/// more). Classic down from 332 with the Game, Radar and Radio widgets in:
+/// 380 as it was built, 252 built for size as the other pages are.
+const TAKES: &[(&str, usize)] = &[
+    ("rp-app-calculator", 120),
+    ("rp-app-calendar", 280),
+    ("rp-app-classic", 252),
+    ("rp-app-contacts", 296),
+    ("rp-app-home", 484),
+    ("rp-app-legacysync", 108),
+    ("rp-app-music", 512),
+    ("rp-app-notes", 288),
+    ("rp-app-settings", 264),
+    ("rp-app-tasks", 260),
+    ("rp-app-videos", 264),
+    ("rp-app-wireless", 172),
+    ("rp-ce", 496),
+    ("rp-decode", 616),
+    ("rp-display-host", 8),
+    ("rp-drivertest", 56),
+    ("rp-film-program", 904),
+    ("rp-game-probe", 20),
+    ("rp-tls-program", 524),
+];
+
+/// How much an app may grow past its [`TAKES`] before the build stops.
+const MAY_GROW: usize = 16;
+
+/// Whether app `name` takes no more memory open (`len` bytes) than it may.
+///
+/// Iterate: until R1189 the 352 KiB buffer every app's file was read into
+/// was what stopped one from growing, by chance and only the largest. An
+/// app has 1 MiB of addresses now, so each is held to its own size: more
+/// is a decision, made here with its reason, not something found later in
+/// the free memory.
+fn grown(name: &str, len: usize) -> Result<(), String> {
+    match TAKES.iter().find(|(n, _)| *n == name) {
+        Some(&(_, kb)) if len > (kb + MAY_GROW) * 1024 => Err(format!(
+            "{name}.pe takes {} KB open, more than {MAY_GROW} past its {kb} (userimg::TAKES): make it smaller, or raise its number there and say why",
+            len / 1024
+        )),
+        Some(_) => Ok(()),
+        None => Err(format!(
+            "{name}.pe takes {} KB open and has no size to be held to: give it one (userimg::TAKES)",
+            len / 1024
+        )),
+    }
+}
+
 /// Packages every program in [`IMAGES`] built in `release` (next to it,
 /// `<name>.pe`), reporting its sizes.
 pub fn package_all(release: &Path) -> Result<(), String> {
+    // (every one past its size said at once: a build takes minutes)
+    let mut past = Vec::new();
     for name in IMAGES {
         let elf_path = release.join(name);
         let elf = std::fs::read(&elf_path).map_err(|e| format!("{}: {e}", elf_path.display()))?;
-        let pe = package_at(&elf, base(name)).map_err(|e| format!("{name}: {e}"))?;
-        // The programs the shell calls are laid out as they are read
-        // (R1057), so no buffer bounds them.
-        let called = matches!(*name, "rp-tls-program" | "rp-decode" | "rp-film-program");
-        // The shell reads an app whole into one buffer: a file past it
-        // never opens (R414, 2026-11-25: Calendar past the old file buffer
-        // was only caught by emu-apps, as "no file on the card").
-        use rp_today::program::{FILE, ROOM, SCRATCH, load, load_as_read};
-        if !called && pe.len() > FILE {
-            return Err(format!(
-                "{name}.pe is {} bytes, past the shell's {FILE}-byte file buffer (rp_today::program::FILE)",
-                pe.len()
-            ));
-        }
+        let mut pe = package_at(&elf, base(name)).map_err(|e| format!("{name}: {e}"))?;
+        say_host(name, &mut pe);
         // It must load (kit os-0030's emulator check: the Pages and Music
         // programs, laid out past their slot, passed the build and never
-        // opened on the device), at an address like the device's.
-        // Both ways in give the same bytes at the same address.
-        let at = 0x8030_0000;
-        let laid = |whole: bool| {
-            let mut memory = vec![[0u8; 4096]; ROOM / 4096];
-            let mut from = 0;
-            let mut next = |out: &mut [u8]| {
-                let n = out.len().min(pe.len() - from);
-                out[..n].copy_from_slice(&pe[from..from + n]);
-                from += n;
-                Some(n)
-            };
-            let mut room = |len: usize, _: &mut [u8]| len <= ROOM;
-            let mut page = |p: usize, fill: &mut dyn FnMut(&mut [u8; 4096])| {
-                memory.get_mut(p).map(fill).is_some()
-            };
-            let mut scratch = vec![0u8; SCRATCH];
-            if whole {
-                load(&pe, at, &mut scratch, &mut room, &mut page)
-            } else {
-                load_as_read(&mut next, at, &mut scratch, &mut room, &mut page)
-            }
-            .map(|placed| (placed, memory))
-            .map_err(|why| format!("{name}.pe doesn't load in an app's own memory ({why:?})"))
+        // opened on the device), at an address like the device's, a piece
+        // of its file at a time as the shell reads it (R1057, R1189).
+        use rp_today::program::{ROOM, SCRATCH, load_as_read};
+        let mut memory = vec![[0u8; 4096]; ROOM / 4096];
+        let mut from = 0;
+        let mut next = |out: &mut [u8]| {
+            let n = out.len().min(pe.len() - from);
+            out[..n].copy_from_slice(&pe[from..from + n]);
+            from += n;
+            Some(n)
         };
-        let (placed, memory) = laid(true)?;
-        if (placed, memory) != laid(false)? {
-            return Err(format!(
-                "{name}.pe laid out as it is read isn't what it is whole"
-            ));
-        }
+        let placed = load_as_read(
+            &mut next,
+            0x8030_0000,
+            &mut vec![0u8; SCRATCH],
+            &mut |len, _| len <= ROOM,
+            &mut |p, fill| memory.get_mut(p).map(fill).is_some(),
+        )
+        .map_err(|why| format!("{name}.pe doesn't load in an app's own memory ({why:?})"))?;
+        past.extend(grown(name, placed.len).err());
         let pages = placed.len / 4096;
         let out = release.join(format!("{name}.pe"));
         // R1036, R1041 (2026-12-24; the kit's stage and load each compiled
@@ -421,13 +474,45 @@ pub fn package_all(release: &Path) -> Result<(), String> {
             placed.own
         );
     }
-    Ok(())
+    if past.is_empty() {
+        Ok(())
+    } else {
+        Err(past.join("\n"))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use rp_kernel_pe::Image;
+
+    /// One program's file size without the hour's `cross` (a look, no
+    /// check): `RP_ELF=<its elf> cargo test -p xtask one_programs_file -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a look at one built program (RP_ELF)"]
+    fn one_programs_file() {
+        let elf = std::fs::read(std::env::var_os("RP_ELF").expect("RP_ELF")).unwrap();
+        println!("file: {} bytes", package_at(&elf, BASE).unwrap().len());
+    }
+
+    /// R1189: every program is held to the memory in [`TAKES`].
+    #[test]
+    fn a_program_that_grew_stops_the_build() {
+        for name in IMAGES {
+            let kb = TAKES.iter().find(|(n, _)| n == name).expect(name).1;
+            assert_eq!(grown(name, kb * 1024), Ok(()));
+            if *name == "rp-ce" {
+                assert_eq!((kb + MAY_GROW) as u64 * 1024, crate::size::OLD_PROGRAMS);
+            }
+            assert_eq!(grown(name, (kb + MAY_GROW) * 1024), Ok(()));
+            let more = grown(name, (kb + MAY_GROW) * 1024 + 4096);
+            assert!(more.is_err_and(|e| e.contains("say why")), "{name}");
+        }
+        assert!(
+            grown("rp-app-new", 4096).is_err(),
+            "a new one is given a size"
+        );
+    }
 
     #[test]
     fn a_veneer_holding_an_absolute_address_is_told_apart() {
@@ -573,6 +658,14 @@ mod tests {
     fn hostile_or_unexpected_input_is_refused() {
         let code = [0u8; 16];
         assert!(package(b"not an elf").is_err());
+        // only the old programs' host says it is one, and loads as before
+        let mut pe = package(&elf(&code, BASE + 0x1000, &[(8, 2)])).unwrap();
+        say_host("rp-game-probe", &mut pe);
+        assert!(!rp_today::oldfiles::is_host(&pe));
+        let before = Image::parse(&pe).map(|i| i.entry).ok();
+        say_host("rp-ce", &mut pe);
+        assert!(rp_today::oldfiles::is_host(&pe));
+        assert_eq!(Image::parse(&pe).map(|i| i.entry).ok(), before);
         assert!(package(&elf(&code, BASE + 0x1000, &[])[..60]).is_err());
         // A relocation type this packer doesn't understand.
         assert!(package(&elf(&code, BASE + 0x1000, &[(0, 43)])).is_err());

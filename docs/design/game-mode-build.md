@@ -332,6 +332,16 @@ the record kept, so the session is never dropped; a way in that fails part way u
 that can't fail in a game; the check went). **Still open:** the stand-ins become the real hosts with K2; the service as a process in the emulator then; hold Power 3
 s after R366.
 
+**The question's look and its answers (R482, the pick C of 2026-12-26).**
+`rp_graphics::question` draws it with the processor alone, over an averaged
+copy of the frozen picture, in the 2700G's memory from 0xF00000 (past every
+game layout's end) and points the display there; `shell/today`'s
+`image/question.rs` reads the D-pad and the stylus from the kernel's watch,
+every 20 ms while it is up. Everything it touches is a register, the chip's
+memory, the image's own statics or the shell's stack, since the shell's RAM
+is frozen. `SYS_SAVED` is how a game says its last save is whole on the
+card; the runner says it only once the ring of writes held back is empty.
+
 ### G7. Half-Life's runner as Game Mode's one program
 
 The runner (ADR-0039) started by the kernel into the large region, its

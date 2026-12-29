@@ -1,0 +1,86 @@
+title = "Built-in flash"
+dell = ["TrueFFS.dll", "aximFsdspy.dll"]
+code = ["drivers/docg3/", "hal/x51v/src/flashguard.rs"]
+
+[[measure]]
+id = "read"
+what = "Reading pages one after another"
+unit = "KB/s"
+better = "higher"
+test = "4 MB of the built-in flash read in order: rp-flashlook's time a page; rp-wmbench, a file of Windows Mobile's own in ROM, not cached"
+note = "The emulator's ~110 us a page says nothing of the X51v's; rp-flashlook waits for its run"
+
+[[job]]
+id = "14.1"
+what = "Find and identify the chips"
+read = "read"
+source = "docs/hw/flash.md"
+state = "emulator"
+code = ["drivers/docg3"]
+note = "`drivers/docg3`: reading only, by its make; the program that runs it, `rp-flashlook`, stays on claude/driver-tests-visit2 until it is cleared for the X51v"
+
+[[job]]
+id = "14.2"
+what = "Read pages, with errors corrected"
+read = "read"
+source = "docs/hw/flash.md"
+state = "emulator"
+code = ["drivers/docg3/src/bch.rs"]
+note = "`drivers/docg3/src/bch.rs`: four wrong bits put right, no tables"
+
+[[job]]
+id = "14.3"
+what = "Which page holds what (the translation layer)"
+read = "read"
+source = "docs/hw/flash.md"
+state = "part"
+code = ["drivers/docg3/src/disk.rs"]
+note = "a reader for Windows Mobile's own storage, host tests only: which copy of a sector is newest, 2 bytes a unit (Dell 5), and it says when a copy may be old; the system needs none: blocks in order, bad ones skipped"
+reminder = "R740"
+
+[[job]]
+id = "14.4"
+what = "Bad blocks and worn blocks"
+read = "read"
+source = "docs/hw/flash.md"
+state = "part"
+code = ["drivers/docg3"]
+note = "`drivers/docg3`: the factory's list read; worn blocks with the install"
+
+[[job]]
+id = "14.5"
+what = "The protected areas"
+read = "read"
+source = "docs/hw/flash.md"
+state = "part"
+code = ["drivers/docg3"]
+note = "`drivers/docg3`: the areas' registers read; which blocks they are, the first run says"
+
+[[job]]
+id = "14.6"
+what = "Write and erase"
+read = "read"
+source = "docs/hw/flash.md"
+state = "missing"
+code = []
+note = "not run on any device without approval"
+reminder = "R740"
+
+[[job]]
+id = "14.7"
+what = "The chip's deep sleep"
+read = "read"
+source = "docs/hw/flash.md"
+state = "missing"
+code = []
+note = "about its idle draw; with 1.5"
+reminder = "R740"
+
+[[job]]
+id = "14.8"
+what = "Sit between programs and the user's files (a pass-through that can refuse)"
+read = "read"
+source = "`aximFsdspy.dll`"
+state = "declined"
+code = []
+note = "a hook for Dell's own programs; ours costs every file call nothing"

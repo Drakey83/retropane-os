@@ -26,6 +26,15 @@ FAT32 (partition type `0x0C`, measured), with the kit files in its root.
    (several) in `rp-drv-sdcard`; the PXA27x MMC controller's transmit FIFO,
    `CMDAT.WRITE` and the program-done status in `rp-drv-pxa-mmc`. Tested
    against the mock bus and, end to end, in the emulator's SD card model.
+   *(2026-12-28: runs of blocks can go by DMA in the OS too, as the loader's
+   have since its self-test; off there, R1272. 430 MB were written and read
+   back on the X51v on 2026-10-16 with 0 errors, but on 2026-12-28 the
+   drivers' test read 128 KiB of 3.75 MB back wrong with no error reported:
+   two write commands never reached the card. The DMA now starts once the
+   card has answered, and every write asks the card whether it took it
+   (R1344): not yet run on the X51v, so the OS's switch stays off until it
+   has. A run the DMA fails at is stopped and sent again by the FIFO, and so
+   is every run after it.)*
 2. **A minimal FAT32 writer (`kernel/fat`, `rp-fat`):** reads the boot
    sector, FAT and root directory (long names included); finds a file;
    follows its cluster chain. Replacing a file is **copy-then-swap**, not

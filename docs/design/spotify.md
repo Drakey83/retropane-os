@@ -154,8 +154,10 @@ Where it stands (2026-12-14 night, K12 in the roadmap):
   its history, so it is typed once. Since 2026-12-16 it answers requests in
   the clear from the PC itself only; the X51v comes by the home network's
   sealed link or Tailscale's (below).
-- **K12b, next:** TLS in the station path (rustls, R642's yes), so the
-  Tailscale Funnel address (HTTPS) plays away from home.
+- **K12b, built, host-tested only (2026-12-25):** away from home the X51v
+  goes to LegacySync's `https://` address over TLS, with our own seal inside
+  it ([tailscale.md](tailscale.md) "Way A"). Not yet run on an X51v or over a
+  real Funnel (R1164).
 - **K12c, the PC's half built (host-tested against stand-ins, not yet
   against Spotify: it needs Soloist on the PC, and the app and sign-in):**
   `legacysync spotify-login <client id>` signs in once in the PC's browser

@@ -265,6 +265,35 @@ pub fn encode_tga(w: u32, h: u32, rgb: &[u8]) -> Vec<u8> {
 /// A layout that names a piece that is not there or is not a plain
 /// picture.
 pub fn background(game: &Path) -> Result<Option<(Vec<u8>, &'static str)>, String> {
+    let made = canvas(game)?.map(|(canvas, layout)| {
+        let screen = to_screen_colours(&cover(&canvas, SCREEN.0, SCREEN.1), SCREEN.0);
+        (encode_tga(SCREEN.0, SCREEN.1, &screen), layout)
+    });
+    Ok(made)
+}
+
+/// The game's own title picture as the Games card reads it (R682): its
+/// large size, then its small, in the screen's 16-bit colors, the low byte
+/// first (`rp_app_home::GAME_PICTURE_BYTES`). `None` as [`background`].
+///
+/// # Errors
+/// As [`background`]'s.
+pub fn title(game: &Path) -> Result<Option<Vec<u8>>, String> {
+    Ok(canvas(game)?.map(|(canvas, _)| {
+        let mut file = Vec::new();
+        for (w, h) in [(448, 280), (144, 84)] {
+            let px = to_screen_colours(&cover(&canvas, w, h), w);
+            for p in px.as_chunks::<3>().0 {
+                let c = u16::from(p[0] >> 3) << 11 | u16::from(p[1] >> 2) << 5;
+                file.extend((c | u16::from(p[2] >> 3)).to_le_bytes());
+            }
+        }
+        file
+    }))
+}
+
+/// The game's menu background whole, and which layout it was made from.
+fn canvas(game: &Path) -> Result<Option<(Picture, &'static str)>, String> {
     for layout in [
         "resource/HD_BackgroundLayout.txt",
         "resource/BackgroundLayout.txt",
@@ -293,8 +322,7 @@ pub fn background(game: &Path) -> Result<Option<(Vec<u8>, &'static str)>, String
         if canvas.rgb.iter().all(|&v| v == 0) {
             continue;
         }
-        let screen = to_screen_colours(&cover(&canvas, SCREEN.0, SCREEN.1), SCREEN.0);
-        return Ok(Some((encode_tga(SCREEN.0, SCREEN.1, &screen), layout)));
+        return Ok(Some((canvas, layout)));
     }
     Ok(None)
 }
@@ -309,6 +337,25 @@ mod tests {
             h,
             rgb: v.repeat((w * h) as usize),
         }
+    }
+
+    /// R682: the Games card's file from a game's background: both sizes, a
+    /// plain color exact in the screen's own bits; none from a black one.
+    #[test]
+    fn a_title_picture_is_the_two_sizes_the_games_card_reads() {
+        let dir = std::env::temp_dir().join(format!("rp-r682-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("resource")).unwrap();
+        let layout = "resolution 8 6\na.tga fit 0 0\n";
+        std::fs::write(dir.join("resource/BackgroundLayout.txt"), layout).unwrap();
+        let put = |v: [u8; 3]| {
+            std::fs::write(dir.join("a.tga"), encode_tga(8, 6, &v.repeat(48))).unwrap();
+            title(&dir).unwrap()
+        };
+        let file = put([255, 0, 255]).unwrap();
+        assert_eq!(file.len(), rp_app_home::GAME_PICTURE_BYTES);
+        assert!(file.as_chunks::<2>().0.iter().all(|p| *p == [0x1F, 0xF8]));
+        assert_eq!(put([0; 3]), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

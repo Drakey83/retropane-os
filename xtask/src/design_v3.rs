@@ -336,6 +336,7 @@ impl Program for ContactsHome {
             let cell = Rect::new(16 + i as u16 * 112, 112, 112, 100);
             kit::avatar(
                 f,
+                cx,
                 self.big[i],
                 cell.x + 24,
                 cell.y + 2,
@@ -348,7 +349,7 @@ impl Program for ContactsHome {
         }
         // The last person spoken to.
         card(f, cx, Rect::new(16, 220, 448, 92), b"", t);
-        kit::avatar(f, self.big[4], 28, 234, 64, cx.fonts.title, people[4]);
+        kit::avatar(f, cx, self.big[4], 28, 234, 64, cx.fonts.title, people[4]);
         kit::text(f, 106, 246, label, t, b"RECENT");
         kit::text(f, 106, 274, cx.fonts.title, TEXT, b"Margaret Hamilton");
         kit::text(f, 106, 298, ui, DIM, b"Called yesterday");
@@ -358,7 +359,7 @@ impl Program for ContactsHome {
         let groups: [(&[u8], &[Person]); 2] = [
             (
                 b"D",
-                &[(b"Edsger Dijkstra", b"TU Eindhoven", b"(555) 555-0133", 0)],
+                &[(b"Edsger Dijkstra", b"TU Eindhoven", b"(206) 555-0133", 0)],
             ),
             (
                 b"H",
@@ -382,7 +383,7 @@ impl Program for ContactsHome {
                         color: kit::alpha(TEXT, 0x28),
                     });
                 }
-                kit::avatar(f, self.small[*pic], 28, ry + 7, 40, ui, name);
+                kit::avatar(f, cx, self.small[*pic], 28, ry + 7, 40, ui, name);
                 kit::text(f, 82, ry + 24, ui, TEXT, name);
                 kit::text(f, 82, ry + 44, label, DIM, org);
                 kit::right(f, 450, ry + 24, ui, DIM, phone);

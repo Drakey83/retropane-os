@@ -26,6 +26,9 @@ use crate::contact::{Address, Day};
 use crate::keep::{self, Kept};
 use crate::net::Short;
 
+#[path = "vcardpatch.rs"]
+pub mod patch;
+
 /// Phones a card keeps.
 pub const PHONES: usize = 8;
 /// E-mails a card keeps.
@@ -1064,44 +1067,9 @@ fn write_dyn(card: &Card, photo: Option<(&[u8], &[u8])>, v: Version, out: &mut d
         f.escaped(card.uid.get());
         f.end();
     }
-    f.put(b"N:");
-    for (k, part) in [
-        card.last.get(),
-        card.first.get(),
-        card.middle.get(),
-        card.prefix.get(),
-        card.suffix.get(),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        if k > 0 {
-            f.put(b";");
-        }
-        f.escaped(part);
-    }
-    f.end();
-    // FN is required: the name, or the company for a company's card.
-    f.put(b"FN:");
-    if card.first.is_empty() && card.last.is_empty() {
-        f.escaped(card.company.get());
-    } else {
-        f.escaped(card.first.get());
-        if !card.first.is_empty() && !card.last.is_empty() {
-            f.put(b" ");
-        }
-        f.escaped(card.last.get());
-    }
-    f.end();
-    if !card.company.is_empty() || !card.department.is_empty() {
-        f.put(b"ORG:");
-        f.escaped(card.company.get());
-        if !card.department.is_empty() {
-            f.put(b";");
-            f.escaped(card.department.get());
-        }
-        f.end();
-    }
+    put_name(&mut f, card);
+    put_full_name(&mut f, card);
+    put_org(&mut f, card);
     if !card.nickname.is_empty() {
         f.put(b"NICKNAME:");
         f.escaped(card.nickname.get());
@@ -1113,68 +1081,14 @@ fn write_dyn(card: &Card, photo: Option<(&[u8], &[u8])>, v: Version, out: &mut d
         f.end();
     }
     let mut item = 0u8;
-    let mut labelled = |f: &mut Folder<'_>, name: &[u8], l: &Labelled, phone: bool| {
-        let ty = label_type(l.label.get(), phone);
-        let group = ty.is_none().then(|| {
-            item += 1;
-            [b'i', b't', b'e', b'm', b'0' + item / 10, b'0' + item % 10]
-        });
-        if let Some(g) = group {
-            f.put(&g);
-            f.put(b".");
-        }
-        f.put(name);
-        if let Some(t) = ty {
-            f.put(b";TYPE=");
-            if v == Version::V4 && t.contains(&b',') {
-                f.put(b"\"");
-                f.put(t);
-                f.put(b"\"");
-            } else {
-                f.put(t);
-            }
-        }
-        if v == Version::V4 && phone {
-            f.put(b";VALUE=uri:tel:");
-            f.put(l.value.get());
-        } else {
-            f.put(b":");
-            f.escaped(l.value.get());
-        }
-        f.end();
-        if let Some(g) = group {
-            f.put(&g);
-            f.put(b".X-ABLabel:");
-            f.escaped(l.label.get());
-            f.end();
-        }
-    };
     for p in &card.phones[..card.n_phones.min(PHONES)] {
-        labelled(&mut f, b"TEL", p, true);
+        put_labelled(&mut f, b"TEL", p, true, v, &mut item);
     }
     for e in &card.emails[..card.n_emails.min(EMAILS)] {
-        labelled(&mut f, b"EMAIL", e, false);
+        put_labelled(&mut f, b"EMAIL", e, false, v, &mut item);
     }
     if !card.address().is_empty() {
-        f.put(b"ADR;TYPE=");
-        // Only a plain word goes into the parameter (the store's text
-        // could be anything).
-        let kind = card.adr_kind.get();
-        f.put(
-            if kind.is_empty() || !kind.iter().all(u8::is_ascii_alphabetic) {
-                b"home"
-            } else {
-                kind
-            },
-        );
-        f.put(b":;;");
-        for (k, part) in card.address.iter().enumerate() {
-            if k > 0 {
-                f.put(b";");
-            }
-            f.escaped(part.get());
-        }
-        f.end();
+        put_address(&mut f, card);
     }
     if let Some(d) = card.birthday {
         put_day(&mut f, b"BDAY", d, v);
@@ -1219,6 +1133,125 @@ fn write_dyn(card: &Card, photo: Option<(&[u8], &[u8])>, v: Version, out: &mut d
         f.end();
     }
     f.put(b"END:VCARD");
+    f.end();
+}
+
+/// The N line.
+fn put_name(f: &mut Folder<'_>, card: &Card) {
+    f.put(b"N:");
+    for (k, part) in [
+        card.last.get(),
+        card.first.get(),
+        card.middle.get(),
+        card.prefix.get(),
+        card.suffix.get(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if k > 0 {
+            f.put(b";");
+        }
+        f.escaped(part);
+    }
+    f.end();
+}
+
+/// The FN line.
+fn put_full_name(f: &mut Folder<'_>, card: &Card) {
+    // FN is required: the name, or the company for a company's card.
+    f.put(b"FN:");
+    if card.first.is_empty() && card.last.is_empty() {
+        f.escaped(card.company.get());
+    } else {
+        f.escaped(card.first.get());
+        if !card.first.is_empty() && !card.last.is_empty() {
+            f.put(b" ");
+        }
+        f.escaped(card.last.get());
+    }
+    f.end();
+}
+
+/// The ORG line, if there is a company or a department.
+fn put_org(f: &mut Folder<'_>, card: &Card) {
+    if !card.company.is_empty() || !card.department.is_empty() {
+        f.put(b"ORG:");
+        f.escaped(card.company.get());
+        if !card.department.is_empty() {
+            f.put(b";");
+            f.escaped(card.department.get());
+        }
+        f.end();
+    }
+}
+
+/// A phone's or an e-mail's line; a label of its own in a group after
+/// `item`.
+fn put_labelled(
+    f: &mut Folder<'_>,
+    name: &[u8],
+    l: &Labelled,
+    phone: bool,
+    v: Version,
+    item: &mut u8,
+) {
+    let ty = label_type(l.label.get(), phone);
+    let group = ty.is_none().then(|| {
+        *item += 1;
+        [b'i', b't', b'e', b'm', b'0' + *item / 10, b'0' + *item % 10]
+    });
+    if let Some(g) = group {
+        f.put(&g);
+        f.put(b".");
+    }
+    f.put(name);
+    if let Some(t) = ty {
+        f.put(b";TYPE=");
+        if v == Version::V4 && t.contains(&b',') {
+            f.put(b"\"");
+            f.put(t);
+            f.put(b"\"");
+        } else {
+            f.put(t);
+        }
+    }
+    if v == Version::V4 && phone {
+        f.put(b";VALUE=uri:tel:");
+        f.put(l.value.get());
+    } else {
+        f.put(b":");
+        f.escaped(l.value.get());
+    }
+    f.end();
+    if let Some(g) = group {
+        f.put(&g);
+        f.put(b".X-ABLabel:");
+        f.escaped(l.label.get());
+        f.end();
+    }
+}
+
+/// The ADR line.
+fn put_address(f: &mut Folder<'_>, card: &Card) {
+    f.put(b"ADR;TYPE=");
+    // Only a plain word goes into the parameter (the store's text
+    // could be anything).
+    let kind = card.adr_kind.get();
+    f.put(
+        if kind.is_empty() || !kind.iter().all(u8::is_ascii_alphabetic) {
+            b"home"
+        } else {
+            kind
+        },
+    );
+    f.put(b":;;");
+    for (k, part) in card.address.iter().enumerate() {
+        if k > 0 {
+            f.put(b";");
+        }
+        f.escaped(part.get());
+    }
     f.end();
 }
 

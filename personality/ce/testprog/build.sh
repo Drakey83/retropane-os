@@ -17,6 +17,8 @@ trap 'rm -r "$lib"' EXIT
     grep -o '("[A-Za-z_][A-Za-z0-9_]*",[1-9][0-9]*)' ../api/src/numbers/coredll.rs |
         sed 's/("\(.*\)",\(.*\))/\1 @ \2 NONAME/'
 } > "$lib/coredll.def"
-"$bin-dlltool" -d "$lib/coredll.def" -l "$lib/libcoredll.a"
+# (from there: it leaves thousands of small files where it runs until its end)
+(cd "$lib" && "$bin-dlltool" -d coredll.def -l libcoredll.a)
 "$bin-gcc" $flags -o hello.wmexe hello.c
 "$bin-gcc" $flags -L"$lib" -o hello-n.wmexe hello.c
+"$bin-gcc" $flags -L"$lib" -o window.wmexe window.c

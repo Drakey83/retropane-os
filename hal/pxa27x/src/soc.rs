@@ -53,6 +53,8 @@ pub mod intc_reg {
     pub const ICMR: usize = 0x04;
     /// Level (0 = IRQ, 1 = FIQ), sources 0-31.
     pub const ICLR: usize = 0x08;
+    /// FIQ pending, sources 0-31.
+    pub const ICFP: usize = 0x0C;
     /// Control: bit 0 DIM (only unmasked sources wake from idle).
     pub const ICCR: usize = 0x14;
     /// IRQ pending, sources 32-39.
@@ -61,6 +63,8 @@ pub mod intc_reg {
     pub const ICMR2: usize = 0xA0;
     /// Level, sources 32-39.
     pub const ICLR2: usize = 0xA4;
+    /// FIQ pending, sources 32-39.
+    pub const ICFP2: usize = 0xA8;
 }
 
 /// OS timer registers.
@@ -474,6 +478,56 @@ impl<B: RegisterBus> OstChannels<B> {
     }
 }
 
+/// What the program before left on the FIQ: Windows Mobile, or whatever
+/// ran under it, hands over with timers running and lines routed as it
+/// had them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FiqLeft {
+    /// `ICFP`: the FIQs waiting, sources 0-31.
+    pub waiting: u32,
+    /// `ICFP2`: the same, sources 32-39.
+    pub waiting2: u32,
+    /// `OSSR`: the timer's channels that have matched.
+    pub matched: u32,
+    /// `OIER`: the timer's channels that may interrupt.
+    pub allowed: u32,
+}
+
+impl FiqLeft {
+    /// As it stands now.
+    pub fn read<B: RegisterBus>(ost: &mut B, intc: &mut B) -> Self {
+        Self {
+            waiting: intc.read32(intc_reg::ICFP),
+            waiting2: intc.read32(intc_reg::ICFP2),
+            matched: ost.read32(ost_reg::OSSR),
+            allowed: ost.read32(ost_reg::OIER),
+        }
+    }
+
+    /// Whether an FIQ waits that isn't the run limit running out.
+    #[must_use]
+    pub const fn stray(&self) -> bool {
+        self.waiting | self.waiting2 != 0 && self.matched & self.allowed & 1 << 4 == 0
+    }
+
+    /// Leaves the FIQ to the run limit alone (timer channel 4, whose
+    /// settings and match are kept): channels 5-11, which share its line,
+    /// stopped, and every other source back to IRQ. What was there before.
+    /// Call with the FIQ masked and before any of those is used.
+    pub fn clear<B: RegisterBus>(ost: &mut B, intc: &mut B) -> Self {
+        let was = Self::read(ost, intc);
+        const SHARED: u32 = 0xFE0;
+        if (was.matched | was.allowed) & SHARED != 0 {
+            ost.write32(ost_reg::OIER, was.allowed & !SHARED);
+            ost.write32(ost_reg::OSSR, SHARED);
+        }
+        let level = intc.read32(intc_reg::ICLR);
+        intc.write32(intc_reg::ICLR, level & 1 << irq::OST_4_11);
+        intc.write32(intc_reg::ICLR2, 0);
+        was
+    }
+}
+
 /// OS timer match channel 2: a one-shot timer interrupt for kernel use
 /// (the scheduler's alarm is channel 1). Its interrupt is claimed and
 /// waited for like any device's (`rt::take_irq(irq::OST2)`).
@@ -528,6 +582,25 @@ impl<B: RegisterBus> Watchdog<B> {
         self.0.read32(ost_reg::OWER) & 1 != 0
     }
 }
+
+/// How far off the watchdog is put for a risky run with the user there
+/// (`rt::owner_present`): 20 min. The counter wraps after 22.
+pub const PRESENT_MS: u32 = 20 * 60 * 1000;
+
+/// `ms` as ticks of the counter, whole; `None` when it wraps first, and so
+/// would come early.
+#[must_use]
+pub const fn watchdog_ticks(ms: u32) -> Option<u32> {
+    let t = ms as u64 * (crate::elapsed::TICK_HZ as u64 / 1000);
+    if t < u32::MAX as u64 {
+        Some(t as u32)
+    } else {
+        None
+    }
+}
+
+/// [`PRESENT_MS`] in ticks: a build where it wraps fails here.
+pub const PRESENT_TICKS: u32 = watchdog_ticks(PRESENT_MS).unwrap();
 
 /// Whether counter value `at` is still ahead of `now` (strictly; within
 /// half the counter's range, so it works across the wrap).
@@ -634,6 +707,56 @@ mod tests {
     use rp_hal_mock::MockBus;
     extern crate std;
     use std::vec::Vec;
+
+    /// Channel 5 left matched on the run limit's line (the X51v,
+    /// 2026-12-26: every program stopped at its first unmasked FIQ), and
+    /// another line left on the FIQ: both gone, the run limit untouched.
+    #[test]
+    fn what_was_left_on_the_fiq_is_cleared_but_the_run_limit() {
+        let (mut ost, mut intc) = (MockBus::new(), MockBus::new());
+        ost.preset(ost_reg::OSSR, 1 << 5);
+        ost.preset(ost_reg::OIER, 1 << 1 | 1 << 4 | 1 << 5);
+        intc.preset(intc_reg::ICFP, 1 << irq::OST_4_11);
+        intc.preset(intc_reg::ICLR, 1 << irq::OST_4_11 | 1 << 22);
+        intc.preset(intc_reg::ICLR2, 3);
+        let was = FiqLeft::clear(&mut ost, &mut intc);
+        assert!(was.stray());
+        assert_eq!(was.matched, 1 << 5);
+        assert_eq!(ost.value(ost_reg::OIER), 1 << 1 | 1 << 4);
+        let acked = ost.writes().into_iter().rfind(|w| w.0 == ost_reg::OSSR);
+        assert_eq!(
+            acked.map(|w| w.1 & 1 << 4),
+            Some(0),
+            "the limit's match kept"
+        );
+        assert_eq!(intc.value(intc_reg::ICLR), 1 << irq::OST_4_11);
+        assert_eq!(intc.value(intc_reg::ICLR2), 0);
+        // The run limit's own: not a stray one.
+        let limit = FiqLeft {
+            waiting: 1 << 7,
+            matched: 1 << 4,
+            allowed: 1 << 4,
+            ..FiqLeft::default()
+        };
+        assert!(!limit.stray());
+        assert!(!FiqLeft::default().stray());
+    }
+
+    #[test]
+    fn twenty_minutes_with_the_owner_there_never_wrap() {
+        assert_eq!(PRESENT_TICKS, 3_900_000_000);
+        assert_eq!(u64::from(PRESENT_TICKS), u64::from(PRESENT_MS) * 3_250);
+        // 22 min 1 s is past the counter: refused, not come early
+        assert_eq!(watchdog_ticks((22 * 60 + 1) * 1000 + 600), None);
+        // set near the wrap, it still comes that far on
+        let mut w = Watchdog(MockBus::new());
+        w.0.preset(ost_reg::OSCR0, u32::MAX - 5);
+        w.feed(PRESENT_TICKS);
+        assert_eq!(
+            w.0.value(ost_reg::OSMR3).wrapping_sub(u32::MAX - 5),
+            PRESENT_TICKS
+        );
+    }
 
     #[test]
     fn feeding_the_watchdog_moves_its_deadline_and_arms_it() {

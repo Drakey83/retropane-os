@@ -47,6 +47,9 @@ mod mmc {
 
     pub const STRPCL_START: u32 = 1 << 1;
     pub const STAT_TOUT_RES: u32 = 1 << 1;
+    /// The card refused the block: its CRC status bad (bit 2), or the
+    /// flash error (bit 9), as the driver (docs/hw/sd.md).
+    pub const STAT_REFUSED: u32 = 1 << 2 | 1 << 9;
     pub const STAT_DATA_DONE: u32 = 1 << 11;
     pub const STAT_PRG_DONE: u32 = 1 << 12;
     pub const STAT_END_CMD_RES: u32 = 1 << 13;
@@ -158,7 +161,9 @@ pub fn sd_send<B: RegisterBus + RegisterBus8>(
     if !sd_fifo(regs, sector) {
         return false;
     }
-    wait(regs, mmc::STAT, mmc::STAT_DATA_DONE, WRITE_SPIN_LIMIT).is_some()
+    // The data ends whether or not the card took it (R1344).
+    let end = mmc::STAT_DATA_DONE | mmc::STAT_REFUSED;
+    wait(regs, mmc::STAT, end, WRITE_SPIN_LIMIT).is_some_and(|s| s & mmc::STAT_REFUSED == 0)
 }
 
 /// [`sd_settle`] without waiting for the programming: `None` while the
@@ -175,8 +180,9 @@ pub fn sd_poll<B: RegisterBus>(regs: &mut B, card: Sd) -> Option<bool> {
 /// whether it is ready again. Nothing but this may reach the card
 /// between the two.
 pub fn sd_settle<B: RegisterBus>(regs: &mut B, card: Sd) -> bool {
-    if wait(regs, mmc::STAT, mmc::STAT_PRG_DONE, WRITE_SPIN_LIMIT).is_none() {
-        return false;
+    match wait(regs, mmc::STAT, mmc::STAT_PRG_DONE, WRITE_SPIN_LIMIT) {
+        Some(s) if s & mmc::STAT_REFUSED == 0 => {}
+        _ => return false,
     }
     // Programmed by the controller's account; the card's own (CMD13), as
     // the driver checks after every write.

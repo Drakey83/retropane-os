@@ -68,6 +68,31 @@ pub fn keep(root: &Path, elf: &Path) {
     }
 }
 
+/// The card's file system is in the image once. Lent a loan of the card
+/// (`&mut &mut Card`), generic code is made all over again for that type:
+/// 17,296 B in kit 22's merge, which nothing but a look at the symbols
+/// showed.
+///
+/// # Errors
+/// It is there twice, or the symbols can't be read.
+pub fn one_file_system(elf: &Path) -> Result<(), String> {
+    second_file_system(&symbols(&nm()?, elf)?)
+}
+
+fn second_file_system(symbols: &std::collections::BTreeMap<String, i64>) -> Result<(), String> {
+    let twice = symbols
+        .iter()
+        .filter(|(k, _)| k.contains("rp_fat::") && k.contains("&mut &mut "));
+    let (n, bytes) = twice.fold((0, 0), |(n, b), (_, s)| (n + 1, b + s));
+    if n == 0 {
+        return Ok(());
+    }
+    Err(format!(
+        "the card's file system is in the image twice ({n} functions, {bytes} B): \
+         something mounts a `&mut &mut` card; lend the card itself (`card: &mut D`)"
+    ))
+}
+
 /// The kept builds, oldest first.
 fn list(root: &Path) -> Vec<PathBuf> {
     let mut v: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(dir(root))
@@ -189,4 +214,24 @@ pub fn diff(root: &Path, old: Option<&str>, new: Option<&str>) -> Result<(), Str
         println!("  {d:+7}  {k}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::second_file_system;
+
+    #[test]
+    fn a_second_file_system_is_refused() {
+        let of = |k: &str| [(k.to_owned(), 720i64)].into_iter().collect();
+        let once = "<rp_fat::Volume<&mut rp_today::image::Card>>::mount";
+        let twice = "<rp_fat::Volume<&mut &mut rp_today::image::Card>>::mount";
+        assert_eq!(second_file_system(&of(once)), Ok(()));
+        assert!(
+            second_file_system(&of(twice))
+                .unwrap_err()
+                .contains("720 B")
+        );
+        let other = "core::iter::fold::<&mut &mut rp_shell::Target>";
+        assert_eq!(second_file_system(&of(other)), Ok(()));
+    }
 }

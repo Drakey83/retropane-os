@@ -244,6 +244,12 @@ mod image {
     /// removed, so only that start records the game's demo.
     const DEMO_FILE: &str = "demo.txt";
     const DEMO_ROOM: usize = 64;
+    /// The folder the game's own folder is in, when that is not `Ports`:
+    /// the OS writes it as the game starts from its Games card (R682,
+    /// `rp_today::program::GAME_WHERE`). A copy in `Ports` comes first.
+    const WHERE_FILE: &str = "where.txt";
+    const IN_PORTS: &[u8] = b"/Ports/valve";
+    static WHERE_TEXT: rt::Slot<[u8; 256]> = rt::Slot::new();
     static DEMO_TEXT: rt::Slot<[u8; DEMO_ROOM]> = rt::Slot::new();
 
     /// A test run's two words for ending by itself, which the program's
@@ -503,7 +509,8 @@ mod image {
     /// The card's turn after every frame (`end`: the program is over).
     /// While the game plays, the next piece of what the file system wrote
     /// goes onto the card if the card is free; at the end, all of it.
-    fn upkeep(disk: &mut Disk, end: bool) {
+    /// Whether the card has everything.
+    fn upkeep(disk: &mut Disk, end: bool) -> bool {
         let ring = disk.device();
         if end {
             let left = ring.queued();
@@ -534,21 +541,22 @@ mod image {
                 c.failed,
                 c.most
             );
-            return;
+            return done.is_ok();
         }
         if BEHIND.with(|b| b.off) {
-            return;
+            // (every write waited for the card)
+            return true;
         }
         if !BEHIND.with(|b| b.held) {
             if !CARD.with(|c| c.playing) {
-                return;
+                return true;
             }
             BEHIND.with(|b| b.held = true);
             ring.device().defer = true;
             let _ = ring.hold(true);
         }
         if ring.queued() == 0 {
-            return;
+            return !ring.broken();
         }
         let t0 = rt::ticks();
         let sent = ring.pump();
@@ -590,6 +598,7 @@ mod image {
                 ring.chunk()
             );
         }
+        left == 0 && !ring.broken()
     }
 
     impl BlockDevice for Card {
@@ -874,6 +883,7 @@ mod image {
                 lines.feed(bytes, &mut |line| match said(line) {
                     Some(Said::Step { n, of, text }) => step(n, of, text),
                     Some(Said::Note(text)) => panel::note(text),
+                    Some(Said::Left) => super::gfx::LEFT.with(|l| l.0 = true),
                     None => {}
                 });
             });
@@ -1443,6 +1453,55 @@ mod image {
             slow_us / 1000,
             at,
             put
+        );
+    }
+
+    /// The game's last frame, made its picture as the chip was given back
+    /// ([`super::gfx::LEFT`]), kept in its folder for the ring's Games card
+    /// (R682). A card that takes only part of it keeps none of it: the
+    /// card shows the game's own title picture then.
+    #[inline(never)]
+    fn left_picture() {
+        use rp_hal_cabi::flags::{CREATE, TRUNCATE};
+        const PATH: &[u8] = b"/rp-xash/last.565";
+        const _: () = assert!(FOLDER.len() == 7);
+        let Some(at) = super::gfx::LEFT.with(|l| l.1.take()) else {
+            return;
+        };
+        let t0 = rt::ticks();
+        let Some((vram, offset, stride)) = panel::take() else {
+            return;
+        };
+        let put = rp_hal_cabi::with_system(|s| {
+            let fd = s.open(PATH, 1 | CREATE | TRUNCATE)?;
+            let mut wrote = Ok(0);
+            // (through RAM: the card's engine reads no 2700G memory)
+            let mut part = [0u8; 2048];
+            let whole = vram.get(at..at + rp_port::left::BYTES).unwrap_or(&[]);
+            for c in whole.chunks(part.len()) {
+                let p = &mut part[..c.len()];
+                p.copy_from_slice(c);
+                wrote = wrote.and_then(|_| s.write(fd, p));
+            }
+            let done = wrote.and(s.close(fd));
+            if done.is_err()
+                && let Ok(fd) = s.open(PATH, 1 | CREATE | TRUNCATE)
+            {
+                let _ = s.close(fd);
+            }
+            done
+        });
+        let _ = (offset, stride);
+        panel::give_back(vram);
+        let _ = writeln!(
+            Out,
+            "runner: R682: the game's last frame kept as its picture: {} ({} ms)",
+            match put {
+                Some(Ok(_)) => "written",
+                Some(Err(_)) => "NOT written",
+                None => "NOT written: no system",
+            },
+            rt::ticks().wrapping_sub(t0) / (rt::TICK_HZ / 1000)
         );
     }
 
@@ -2034,12 +2093,14 @@ mod image {
     }
 
     /// The SD card, as the loader starts it (power through the CPLD, then
-    /// the card); `None` if there is none.
-    fn open_card(cpld: &mut BoardCpld) -> Option<Sd> {
+    /// the card); `None` if there is none. Never written with its lock tab on.
+    fn open_card(cpld: &mut BoardCpld, gpio: &SharedGpio) -> Option<Sd> {
         let (mmc, dma) = (rt::take_mmc()?, rt::take_dma(rp_hal_pxa27x::dma_map::SD)?);
         cpld.set_sd_power(true);
         rt::delay_us(10_000);
-        SdCard::try_init(PxaMmc::with_dma(mmc, dma)).ok()
+        let mut card = SdCard::try_init(PxaMmc::with_dma(mmc, dma)).ok()?;
+        card.set_read_only(gpio.borrow_mut().read(rp_hal_x51v::board::SD_LOCK));
+        Some(card)
     }
 
     /// The card's first partition (or the whole card), mounted.
@@ -2415,16 +2476,19 @@ mod image {
             b"Starting: the card,|the sound, the|program's modules.",
         );
         let mut cpld = devices::take_cpld().map(|(b, t)| Cpld::adopt(b, t).0);
-        let volume = cpld.as_mut().and_then(open_card).and_then(mount);
-        // Sound (the audio service, ADR-0032): the codec brought up as the
-        // service does it; its two board bits are put back at the end.
-        let board_found = found(cpld.as_ref());
         let Some(gpio) =
             rt::take_gpio().and_then(|bus| GPIO.put_with(|| RefCell::new(Gpio::new(bus))))
         else {
             rp_image::fail("no GPIO block")
         };
         let gpio: &'static SharedGpio = gpio;
+        let volume = cpld
+            .as_mut()
+            .and_then(|c| open_card(c, gpio))
+            .and_then(mount);
+        // Sound (the audio service, ADR-0032): the codec brought up as the
+        // service does it; its two board bits are put back at the end.
+        let board_found = found(cpld.as_ref());
         // M7b: a headset's running stream the OS handed the game: the
         // game's sound goes there (the codec left off).
         // R925: a controller's record after the headset's, or alone
@@ -2683,6 +2747,21 @@ mod image {
             }
             let _ = writeln!(uart, " from {ARGS_FILE}");
         }
+        // The alignment, as the OS keeps it (R1151): until 2026-12-25
+        // every game aimed by the default's numbers.
+        let mut cal = Calibration::X51V_DEFAULT;
+        if let Ok(cfd) = files.open(rp_touch_cal::KEPT_PATH.as_bytes()) {
+            let mut kept = [0u8; rp_touch_cal::KEPT + 1];
+            let n = files.read(cfd, &mut kept).unwrap_or(0);
+            let _ = files.close(cfd);
+            let c = Calibration::from_kept(&kept[..n]);
+            let _ = writeln!(
+                uart,
+                "input: the kept alignment {}",
+                if c.is_some() { "in use" } else { "refused" }
+            );
+            cal = c.unwrap_or(cal);
+        }
         // The OS's hand-over, read once and removed (R570).
         let dlen = FOLDER.len() + 1 + DEMO_FILE.len();
         let mut dpath = [0u8; 64];
@@ -2729,6 +2808,36 @@ mod image {
                         "runner: {DEMO_FILE}: no room on the command line, the game not recorded"
                     );
                 }
+            }
+        }
+        // R682: the game's files in another folder than Ports, named by the
+        // OS; the command line's own `-rpbase` (a test's) stands.
+        let wlen = FOLDER.len() + 1 + WHERE_FILE.len();
+        let mut wpath = [0u8; 64];
+        wpath[..FOLDER.len()].copy_from_slice(FOLDER.as_bytes());
+        wpath[FOLDER.len()] = b'/';
+        wpath[FOLDER.len() + 1..wlen].copy_from_slice(WHERE_FILE.as_bytes());
+        if !cfg!(feature = "bench")
+            && !args[..arg_count].iter().any(|a| a.to_bytes() == b"-rpbase")
+            && arg_count + 2 <= args.len()
+            && files.stat(IN_PORTS).is_err()
+            && let Ok(wfd) = files.open(&wpath[..wlen])
+            && let Some(text) = WHERE_TEXT.put_with(|| [0; 256])
+        {
+            let n = files.read(wfd, &mut text[..255]).unwrap_or(0);
+            let _ = files.close(wfd);
+            let text: &'static [u8] = &text[..=n];
+            if let Ok(folder) = core::ffi::CStr::from_bytes_until_nul(text)
+                && !folder.is_empty()
+            {
+                args[arg_count] = c"-rpbase";
+                args[arg_count + 1] = folder;
+                arg_count += 2;
+                let _ = writeln!(
+                    uart,
+                    "runner: {WHERE_FILE}: the game's folder is in {}",
+                    folder.to_str().unwrap_or("?")
+                );
             }
         }
         // 7h3: a replay runs the tape's own command line.
@@ -2892,7 +3001,7 @@ mod image {
             .any(|a| a.to_bytes() == b"-rppadfull");
         match pad(gpio, pad_whole).and_then(|p| {
             INPUT.put_with(|| {
-                let i = Input::new(p, Calibration::X51V_DEFAULT);
+                let i = Input::new(p, cal);
                 let i = if pen_raw { i.without_pen_smooth() } else { i };
                 if pen_log { i.with_pen_log(gfx_log) } else { i }
             })
@@ -2909,6 +3018,9 @@ mod image {
         // R570: the OS's ask to end (Power held), said to the game as an
         // input event so it closes its demo and settings itself
         s.set_quit(devices::quit_asked);
+        // R482: whether the last save is on the card, for the OS's words
+        // if the game stops answering
+        s.set_saved(devices::saved);
         // `-rpwmclock`: Windows Mobile's 2700G clock kept (R343's picker
         // run, where the chip never wedged), whatever `-rpclock` says
         let rung = if args[..arg_count]
@@ -3431,6 +3543,7 @@ mod image {
         if let Some((buf, taken, full)) = rt::stop_sampling() {
             write_samples(buf, taken, full);
         }
+        left_picture();
         // R340's measure: the manager's snapshots to the card
         if let Some(w) = super::gfx::PM_WATCH.with(Option::take) {
             let put = write_card(super::gfx::PM_WATCH_FILE, &[w.bytes()]);

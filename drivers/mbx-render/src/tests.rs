@@ -478,6 +478,45 @@ fn small_changes_redraw_both_pictures_right() {
 }
 
 #[test]
+fn a_still_screen_rests_on_screen_0_and_the_next_frames_are_right() {
+    let (mut r, mem) = gpu();
+    let mut cpu = Reference::new();
+    let mut f = Frame::new();
+    let mut moved = 0;
+    for (k, shift) in [0u16, 0, 7, 3, 40, 0, 9, 12].into_iter().enumerate() {
+        scene(&mut f, shift);
+        if k == 0 {
+            f.damage(Rect::new(0, 0, W, H));
+        } else {
+            f.damage(Rect::new(0, 50, 300, 140));
+        }
+        r.draw(&f);
+        assert!(r.poll());
+        let want = cpu.draw(&f);
+        let before = shown(&mut r, &mem);
+        same(&before, &want, 2).unwrap_or_else(|e| panic!("frame {k}: {e}"));
+        // from either screen shown, twice in a row and after a gap
+        if [2, 3, 6].contains(&k) {
+            let was = r.front();
+            for _ in 0..100 {
+                if r.rest_on_screen_0() {
+                    break;
+                }
+            }
+            assert!(r.rest_on_screen_0(), "frame {k} never rested");
+            assert_eq!(r.front(), r.screens()[0]);
+            assert_eq!(
+                shown(&mut r, &mem),
+                before,
+                "frame {k}: the picture changed"
+            );
+            moved += u32::from(was != r.front());
+        }
+    }
+    assert!(moved > 0, "screen 1 was never the one shown");
+}
+
+#[test]
 fn many_translucent_fills_wrap_the_row_ring() {
     let (mut r, mem) = gpu();
     let mut cpu = Reference::new();
@@ -1392,6 +1431,117 @@ fn a_clip_limits_the_commands_after_it() {
 /// A store picture draws exactly as the same pixels as a static picture,
 /// and a slot freed and reused for another picture is uploaded again (its
 /// copy is kept by slot and era), never shown stale.
+/// Music's row of albums under a finger (R813, R1095): seven sleeves
+/// standing and two turning, those two new pictures each frame. Only the
+/// new ones are sent: until 2026-12-25 what the old ones left fitted
+/// neither, and all nine went again (the X51v's today-0275).
+#[test]
+fn a_turning_row_of_sleeves_sends_only_the_two_that_turn() {
+    use rp_draw::pics::Pics;
+    let pics: &'static Pics<'static> = std::boxed::Box::leak(std::boxed::Box::new(Pics::new(
+        std::boxed::Box::leak(std::vec![0; 37 * 220 * 8 + 88 * 220 * 4].into_boxed_slice()),
+        &[(37, 220, 8), (88, 220, 4)],
+    )));
+    let make = |w: u16, c: u32| {
+        let p = pics.alloc(w / 2, 220).expect("a slot");
+        assert!(pics.write(p, |px| px.fill(c)));
+        p
+    };
+    let (mut r, _mem) = gpu();
+    r.set_pics(pics);
+    let still: std::vec::Vec<_> = (0..7).map(|k| make(74, 0x1111_1111 * k)).collect();
+    let mut sent = std::vec::Vec::new();
+    let mut turning = [None; 2];
+    for step in 0..40u32 {
+        // two albums' turns are one: as one opens the other closes
+        let turn = (step * 7) % 65;
+        for (k, t) in [turn, 64 - turn].into_iter().enumerate() {
+            if let Some(old) = turning[k].take() {
+                pics.free(old);
+            }
+            let w = (176 - 102 * t / 64) as u16 & !1;
+            turning[k] = Some(make(w, 0x0123_4567 ^ step ^ (k as u32) << 16));
+        }
+        let mut f = Frame::new();
+        for (k, &pic) in still.iter().chain(turning.iter().flatten()).enumerate() {
+            f.push(Cmd::Pic16 {
+                x: 8 + 40 * k as u16,
+                y: 100,
+                pic,
+            });
+        }
+        f.damage(Rect::new(0, 100, W, 220));
+        r.draw(&f);
+        assert!(r.poll());
+        assert_eq!(r.last.pics_missed.n, 0);
+        sent.push(r.last.images);
+    }
+    assert_eq!(sent[0], 9, "the row as it opens");
+    assert!(sent[1..].iter().all(|&n| n == 2), "{sent:?}");
+}
+
+/// R571: a big still picture with something moving over it (the radio
+/// dial's glass under its scale) is blended once, into the background, and
+/// each frame after is what drawing it whole gives: moved, changed or gone
+/// too.
+#[test]
+fn a_big_still_picture_is_blended_once_under_what_moves_over_it() {
+    use rp_draw::pics::Pics;
+    let (pw, ph) = (58u16, 150u16);
+    let pics: &'static Pics<'static> = std::boxed::Box::leak(std::boxed::Box::new(Pics::new(
+        std::boxed::Box::leak(std::vec![0; 58 * 150 * 2].into_boxed_slice()),
+        &[(58, 150, 2)],
+    )));
+    let make = |seed: u32| {
+        let p = pics.alloc_exact(pw, ph).expect("a slot");
+        assert!(pics.write(p, |px| {
+            for (i, p) in px.iter_mut().enumerate() {
+                *p = (i as u32 % 256) << 24 | seed.wrapping_mul(i as u32 / 58 + 1) & 0xFF_FFFF;
+            }
+        }));
+        p
+    };
+    let (one, two) = (make(0x01_0305), make(0x07_0201));
+    let frame = |k: u16, glass: &[(u16, i16, rp_draw::pics::Pic)]| {
+        let mut f = Frame::new();
+        for &(x, y, pic) in glass {
+            f.push(Cmd::Pic { x, y, pic });
+        }
+        f.push(Cmd::Tint {
+            r: Rect::new(60 + 3 * k, 130, 9, 60),
+            color: 0x80FF_C060,
+        });
+        f
+    };
+    let (mut r, mem) = gpu();
+    r.set_pics(pics);
+    let mut blended = std::vec::Vec::new();
+    for k in 0..14u16 {
+        let glass: &[_] = match k {
+            0..6 => &[(50, 100, one), (108, 100, one)],
+            6..10 => &[(50, 100, one), (108, 100, two)],
+            _ => &[(50, 100, one)],
+        };
+        let mut f = frame(k, glass);
+        f.damage(Rect::new(50, 100, 116, 150));
+        r.draw(&f);
+        assert!(r.poll());
+        blended.push(r.last.px_blend);
+        let (mut w, mem_w) = gpu();
+        w.set_pics(pics);
+        let mut f = frame(k, glass);
+        f.damage(Rect::new(0, 0, W, H));
+        w.draw(&f);
+        assert!(w.poll());
+        assert_eq!(shown(&mut r, &mem), shown(&mut w, &mem_w), "frame {k}");
+    }
+    let glass = 2 * u32::from(pw) * u32::from(ph);
+    assert!(blended[0] >= glass, "{blended:?}");
+    for k in [2, 3, 4, 5, 8, 9, 12, 13] {
+        assert!(blended[k] <= 1_000, "frame {k}: {blended:?}");
+    }
+}
+
 #[test]
 fn a_store_picture_draws_as_an_image_and_a_reused_slot_is_uploaded_again() {
     use rp_draw::pics::Pics;
@@ -2058,6 +2208,167 @@ fn a_16_bit_picture_draws_as_its_widened_pixels_from_half_the_bytes() {
         assert_eq!(got, want, "at ({x}, {y})");
         assert_eq!((small, big), (96, 192), "half the bytes uploaded");
     }
+}
+
+/// What is under a solid 16-bit picture is not drawn (R1111: the Videos
+/// card's large picture out of the dark), and the screen is what drawing it
+/// all makes; a picture that can't be had hides nothing.
+#[test]
+fn nothing_is_drawn_under_a_solid_16_bit_picture() {
+    use rp_draw::pics::Pics;
+    let pics: &'static Pics<'static> = std::boxed::Box::leak(std::boxed::Box::new(Pics::new(
+        std::boxed::Box::leak(std::vec![0; 60 * 80 + 120 * 80].into_boxed_slice()),
+        &[(60, 80, 1), (120, 80, 1)],
+    )));
+    let half = pics.alloc(60, 80).unwrap();
+    assert!(pics.write(half, |w| w.fill(0x1234_1234)));
+    let full = pics.alloc(120, 80).unwrap();
+    assert!(pics.write(full, |px| px.fill(rp_gfx::render::from565(0x1234))));
+    let draw = |c: Option<Cmd>, area: Rect| {
+        let (mut r, mem) = gpu();
+        r.set_pics(pics);
+        for damage in [SCREEN, SCREEN, area, area] {
+            let mut f = Frame::new();
+            scene(&mut f, 0);
+            f.push(Cmd::Panel {
+                r: Rect::new(20, 40, 300, 300),
+                art: &PANEL,
+                cut: 0,
+                left: 0,
+            });
+            f.text(60, 120, &FONT, 0xFFFF_FFFF, b"ABBA");
+            if let Some(c) = c {
+                f.push(c);
+            }
+            // The dark over it, as it comes out.
+            f.push(Cmd::Tint {
+                r: Rect::new(50, 100, 120, 80),
+                color: 0x8000_0000,
+            });
+            f.damage(damage);
+            r.draw(&f);
+            assert!(r.poll());
+        }
+        (shown(&mut r, &mem), r.last)
+    };
+    let (x, y) = (50, 100);
+    // Its own place, one inside it, one past its edges.
+    for (area, all) in [
+        (Rect::new(50, 100, 120, 80), true),
+        (Rect::new(60, 110, 60, 40), true),
+        (Rect::new(44, 96, 140, 100), false),
+    ] {
+        let (want, open) = draw(Some(Cmd::Pic { x, y, pic: full }), area);
+        let (got, shut) = draw(Some(Cmd::Pic16 { x, y, pic: half }), area);
+        assert_eq!(got, want, "in {area:?}");
+        assert!(shut.px_blend < open.px_blend, "{shut:?} {open:?}");
+        if all {
+            // The picture's own copy, and nothing before it.
+            assert_eq!(shut.px_copy, u32::from(area.w) * u32::from(area.h));
+        }
+    }
+    // Gone from the store: what is under it shows, as with none.
+    let area = Rect::new(50, 100, 120, 80);
+    let (none, _) = draw(None, area);
+    pics.free(half);
+    let (got, last) = draw(Some(Cmd::Pic16 { x, y, pic: half }), area);
+    assert_eq!(last.pics_missed.n, 1);
+    assert_eq!(got, none);
+}
+
+/// Two 16-bit pictures of 300 KB, which the 384 KiB picture cache can't
+/// hold together, over a panel.
+fn two_large(
+    first: Option<rp_draw::pics::Pic>,
+    second: Option<rp_draw::pics::Pic>,
+) -> std::boxed::Box<Frame> {
+    let mut f = std::boxed::Box::new(Frame::new());
+    f.push(Cmd::Panel {
+        r: Rect::new(0, 0, 480, 640),
+        art: &PANEL,
+        cut: 0,
+        left: 0,
+    });
+    f.text(60, 420, &FONT, 0xFFFF_FFFF, b"ABBA");
+    for (pic, y) in [(first, 0), (second, 320)] {
+        if let Some(pic) = pic {
+            f.push(Cmd::Pic16 { x: 0, y, pic });
+        }
+    }
+    f.damage(SCREEN);
+    f
+}
+
+fn large_store() -> &'static rp_draw::pics::Pics<'static> {
+    use rp_draw::pics::Pics;
+    std::boxed::Box::leak(std::boxed::Box::new(Pics::new(
+        std::boxed::Box::leak(std::vec![0; 2 * 240 * 320].into_boxed_slice()),
+        &[(240, 320, 2)],
+    )))
+}
+
+/// Looking for solid pictures loads none: two that don't fit together cost
+/// no more uploads with the rule than without it, frame after frame.
+#[test]
+fn hiding_under_solid_pictures_loads_none_to_find_out() {
+    let run = |solids: bool| {
+        let pics = large_store();
+        let [a, b] = [0x1234_1234, 0x4321_4321].map(|c| {
+            let p = pics.alloc(240, 320).unwrap();
+            assert!(pics.write(p, |w| w.fill(c)));
+            p
+        });
+        let (mut r, mem) = gpu();
+        r.solids = solids;
+        r.set_pics(pics);
+        let mut cost = Vec::new();
+        for _ in 0..3 {
+            r.draw(&two_large(Some(a), Some(b)));
+            assert!(r.poll());
+            assert_eq!(r.last.pics_missed.n, 0);
+            cost.push((r.last.image_bytes, r.last.images_evicted));
+        }
+        (cost, shown(&mut r, &mem))
+    };
+    let ((with, got), (without, want)) = (run(true), run(false));
+    for (a, b) in with.iter().zip(&without) {
+        assert!(a.0 <= b.0 && a.1 <= b.1, "{with:?} against {without:?}");
+    }
+    assert!(
+        without[1].0 > 0,
+        "they fit together: the test shows nothing"
+    );
+    assert!(got == want, "other pixels");
+}
+
+/// A picture in the cache when the frame begins, pushed out by the frame's
+/// own before its turn and gone from the store: what it hid is drawn.
+#[test]
+fn a_solid_picture_lost_before_its_turn_leaves_what_was_under_it() {
+    let run = |solids: bool| {
+        let pics = large_store();
+        let kept = pics.alloc(240, 320).unwrap();
+        assert!(pics.write(kept, |w| w.fill(0x1234_1234)));
+        let other = pics.alloc(240, 320).unwrap();
+        assert!(pics.write(other, |w| w.fill(0x4321_4321)));
+        let (mut r, mem) = gpu();
+        r.solids = solids;
+        r.set_pics(pics);
+        for _ in 0..2 {
+            r.draw(&two_large(None, Some(kept)));
+            assert!(r.poll());
+        }
+        pics.free(kept);
+        r.draw(&two_large(Some(other), Some(kept)));
+        assert!(r.poll());
+        assert_eq!(r.last.pics_missed.n, 1);
+        shown(&mut r, &mem)
+    };
+    let got = run(true);
+    assert!(got == run(false), "other pixels");
+    // The panel under it, not the picture.
+    let row = &got[500 * usize::from(W)..][..usize::from(W)];
+    assert!(row.iter().all(|&p| p != model::widen(0x1234) & 0x00FF_FFFF));
 }
 
 /// One cell of a 16-bit atlas drawn through a clip, the picture placed so
@@ -3248,6 +3559,35 @@ fn the_backdrop_behind_a_slid_list_is_exact_and_drawing_goes_on_after_it() {
     assert!(shown(&mut r, &mem) == want, "the second");
 }
 
+/// R1183: strips a few pixels apart (Now Playing's meters) are drawn as one
+/// area; far ones, and any the area cache would keep, stay their own; all
+/// that was listed is still covered.
+#[test]
+fn areas_near_each_other_are_drawn_as_one() {
+    let mut l = [Rect::default(); MAX_DIRTY];
+    l[0] = Rect::new(184, 182, 64, 64);
+    for i in 0..7u16 {
+        l[1 + usize::from(i)] = Rect::new(336 + 14 * i, 211 + 2 * i, 10, 125 - 2 * i);
+    }
+    let was = l;
+    let mut n = 8;
+    super::join(&mut l, &mut n);
+    assert_eq!(n, 2, "{:?}", &l[..n]);
+    assert!(
+        was.iter()
+            .all(|r| l[..n].iter().any(|d| d.intersect(r) == *r))
+    );
+    // one large enough for the cache keeps its rectangle
+    let big = Rect::new(0, 0, 200, 100);
+    let mut l = [big, Rect::new(200, 0, 2, 100)];
+    let mut n = 2;
+    super::join(&mut l, &mut n);
+    assert_eq!((n, l[0]), (2, big));
+    let mut n = 0;
+    super::join(&mut l, &mut n);
+    assert_eq!(n, 0);
+}
+
 /// Letters past ASCII (R1128): each a plain letter and its own part, drawn
 /// as the CPU draws them, in opaque and see-through words; more of them at
 /// once than the table holds ([`MORE`]) still all draw, and a pair given up
@@ -3331,4 +3671,83 @@ fn letters_past_ascii_draw_as_the_cpu_draws_them_past_their_table_too() {
         cpu.draw(&f);
     }
     assert_eq!((r.stalls, r.refused), (0, 0));
+}
+
+/// The ring opening over Today (today-0274 on the X51v: all of Today drawn
+/// under the carousel's stage, "0 hidden"): the last fill hides everything
+/// before it however many smaller fills came first.
+#[test]
+fn a_stage_over_a_busy_screen_hides_it_all_past_the_covers_kept() {
+    let (mut r, mem) = gpu();
+    let stage = Rect::new(0, 36, 480, 564);
+    let mut f = Frame::new();
+    for k in 0..48u16 {
+        let (x, y) = (8 + k % 6 * 76, 40 + k / 6 * 54);
+        f.push(Cmd::Fill {
+            r: Rect::new(x, y, 60 + k % 3, 40),
+            color: 0xFF20_3040 + u32::from(k) * 0x0102,
+        });
+        f.text(x + 4, y + 24, &FONT, 0xFFFF_FFFF, b"AB");
+    }
+    f.push(Cmd::Fill {
+        r: stage,
+        color: 0xFF10_1828,
+    });
+    f.damage(SCREEN);
+    r.draw(&f);
+    assert!(r.poll());
+    let reference = Reference::new().draw(&f);
+    assert_eq!(r.last.hidden, 96, "the fills and words under the stage");
+    same(&shown(&mut r, &mem), &reference, 2).unwrap();
+}
+
+/// R1062: every color of a font drawn from one set of colorless letters, and
+/// every glow, black or white, from another: each word still comes out in its
+/// own color and its own glow, beside the others in one frame, whole and at
+/// each of the engine's sixteen steps of fading.
+#[test]
+fn words_that_share_their_letters_keep_their_own_color_and_glow() {
+    static GLOWS: Font = Font {
+        glows: true,
+        ..FONT
+    };
+    let (mut r, mem) = gpu();
+    let mut cpu = Reference::new();
+    let inks = [0xFF_FFFF, 0x00_0000, 0xFF_C040, 0x10_40A0, 0xE0_2020];
+    // (white, gold: a black glow; black, blue, red: a white one)
+    let ring = |c| rp_draw::glow_ring(&GLOWS, 0xFF00_0000 | c, b"A");
+    let dark = |c| ring(c) == Some(0xFF00_0000);
+    assert!(inks.iter().all(|&c| ring(c).is_some()));
+    assert!(inks.iter().any(|&c| dark(c)) && !inks.iter().all(|&c| dark(c)));
+    let words = |step: u32| {
+        let mut f = Frame::new();
+        f.push(Cmd::Fill {
+            r: Rect::new(0, 0, W, H),
+            color: 0xFF60_7080,
+        });
+        for (k, c) in inks.iter().enumerate() {
+            f.text(
+                20,
+                40 + 30 * k as u16,
+                &GLOWS,
+                (step * 17) << 24 | c,
+                b"AAAA",
+            );
+        }
+        f.damage(Rect::new(0, 0, W, H));
+        f
+    };
+    for step in (1..=15).rev() {
+        let f = words(step);
+        r.draw(&f);
+        assert!(r.poll());
+        let got = shown(&mut r, &mem);
+        same(&got, &cpu.draw(&f), 2).unwrap_or_else(|e| panic!("step {step}: {e}"));
+        // one set for the words' step, and the glows' the once
+        assert_eq!(
+            r.last.atlases,
+            if step == 15 { 2 } else { 1 },
+            "step {step}"
+        );
+    }
 }

@@ -617,6 +617,35 @@ fn a_failed_app_s_half_change_never_reaches_the_card() {
 
 /// Two copies of one log kept the same by what each adds, with the X51v's
 /// packing, a race and damage in between.
+/// R940: what changed since a place, by kind, each record once.
+#[test]
+fn what_moved_since_a_place_is_counted_once_by_kind() {
+    let mut m = memory(8192);
+    let mut s = fresh(&mut m, 40);
+    let old = s.put(Kind::Note, None, &[(tag::TEXT, b"old")]).unwrap();
+    let gone = s.put(Kind::Contact, None, &[(tag::FIRST, b"A")]).unwrap();
+    let at = s.place().unwrap();
+    assert_eq!(s.moved_since(at), Some([0; 4]));
+    for k in 0..5u8 {
+        s.change(old, &[(tag::TEXT, &[b'a' + k])]).unwrap();
+    }
+    s.put(Kind::Task, None, &[(tag::TITLE, b"t")]).unwrap();
+    s.put(Kind::Task, None, &[(tag::TITLE, b"u")]).unwrap();
+    s.put(Kind::Data, None, &[(tag::NAME, b"settings:x")])
+        .unwrap();
+    s.remove(gone).unwrap();
+    assert_eq!(s.moved_since(at), Some([0, 1, 2, 1]));
+    assert_eq!(s.moved_since(s.place().unwrap()), Some([0; 4]));
+    // another log's place, or none of this one's: not known
+    let odd = Place {
+        generation: at.generation + 1,
+        ..at
+    };
+    assert_eq!(s.moved_since(odd), None);
+    let odd = Place { crc: !at.crc, ..at };
+    assert_eq!(s.moved_since(odd), None);
+}
+
 #[test]
 fn a_log_is_kept_the_same_over_a_link_by_its_tail() {
     let (mut a, mut b) = (vec![0; INDEX_BYTES + 4096], vec![0; INDEX_BYTES + 65536]);

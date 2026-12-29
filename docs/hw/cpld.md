@@ -88,7 +88,10 @@ from its users.
 
 | Offset | Bit | Function | Users (D) | Confidence | Evidence |
 |---|---|---|---|---|---|
-| `0x02` | `0x0040` | Wi-Fi power sequence step 1 (AxDroid writes it at `0x00`) | `pcc_socket`, `tiacxwln` | likely | D; C (offset `0x00`) |
+| `0x02` | `0x0040` | Wi-Fi power sequence step 1 (AxDroid writes it at `0x00`): **the mask of Wi-Fi's own pending flag**, `0x00` bit 6, which `pcc_socket` acknowledges as it arms GPIO107 (2026-12-25) | `pcc_socket`, `tiacxwln` | likely | D; C (offset `0x00`) |
+| `0x04` (read) | `0x0030` | **which panel power sequence to use** (2026-12-25, `0x02110BB0`): the X51v reads bit 5 set and bit 4 clear (`0x00A0`), one of Dell's two sequences for VGA panels; the other needs both set. Panel supplies: `0x12` below | `ddi_2700g` | likely (code) | D; P (the reading) |
+| `0x04` (read) | `0x0100` | **the battery latch, set = open** (2026-12-25, `keybddr.dll` `0x022095A4`): Dell suspends at once on it ([keypad.md](keypad.md)) | `keybddr` | likely (code) | D |
+| `0x04` (read) | `0x0200` | **the serial cradle's connect line** (2026-12-25; [serial.md](serial.md)) | `serial32` | likely (code) | D |
 | `0x04` (read) | `0x0002` | **CompactFlash card present when clear** | `pcc_socket` | likely | D; P (`0x00a0`, bit clear, with the card in) |
 | `0x08` | `0x0002` | set by the kernel's reboot just before its board reset (GPIO99); purpose unknown | `nk.exe` (OAL) | likely | D (README.md "Software reset") |
 | `0x10` | `0x0004` | **Bluetooth radio power, stage 2** (set after stage 1 and the 32 kHz clock; bluetooth.md) | `serial32`, `BTuartDMA` | likely | D (static, 2026-10-18) |
@@ -97,9 +100,9 @@ from its users.
 | `0x10` | `0x2000` | Wi-Fi power sequence step 4 | `pcc_socket`, `tiacxwln` | likely | D; C |
 | `0x10` | `0x0100`-`0x0800` | **the notification light's pattern** (R741, the OAL's LED call, KernelIoControl `0x0101011B` tag `sDeL`, `nk` `0x8c254524`): written together, then `0x8000` set to show it; code 1/8/9 = `0x0400`, code 7 (battery low) = `0x0500`, any other = none ([battery.md](battery.md)) | OAL, `battdrvr` (via the call) | likely (code) | D |
 | `0x10` | `0x8000` | **the notification light's latch**: cleared, the pattern bits written, then set when a pattern shows (the OAL's LED call); OemNotify clears it | OAL, `OemNotify` | likely (code) | D |
-| `0x12` | `0x0001`-`0x0008` | **LCD panel supplies, sequenced**: `ddi_2700g`'s power-down (`0x1B24568`, REA 2026-10-28) clears bit 2, 1, 0 then 3, 1-30 ms apart, with GPIO 17 / 53 and the panel's serial line on GPIO 114-116 | `ddi`, `ddi_2700g` | likely (code) | D |
+| `0x12` | `0x0001`-`0x0008` | **LCD panel supplies, sequenced**: `ddi_2700g`'s power-down (`0x1B24568`, REA 2026-10-28) clears bit 2, 1, 0 then 3, 1-30 ms apart, with GPIO 17 / 53 and the panel's serial line on GPIO 114-116 | `ddi`, `ddi_2700g` | likely (code); **the whole sequence, both ways, below: "The panel's power"** | D |
 | `0x14` | `0x0002` | **Speaker amplifier** (on only for the speaker; 70 ms to settle) | `wavedev` | **confirmed** | D; P (Windows Mobile measured, `rp-wmaudio`; `rp-tone` run 9 played on the speaker, 2026-10-18) |
-| `0x14` | `0x0004` | peripheral / serial (guess) | `peripheral`, `serial32` | guess | D |
+| `0x14` | `0x0004` | **the serial port to the dock connector** (2026-12-25): set while a serial cradle or a snap-on keyboard is attached, cleared otherwise ([serial.md](serial.md)) | `peripheral`, `serial32` | likely (code) | D |
 | `0x14` | `0x0008` | display (AxDroid: audio amplifier, set at boot). **Clearing this or `0x1A` bit 1 for 1 s wedged the device** (no check-ins after it; hardware watchdog into Dell's factory prompt; rp-unplug run 1, 2026-10-16, docs/hw/udc.md T4): never cleared outside a run built to find out which | `ddi`, `ddi_2700g` | guess | D; C; P (the hang) |
 | `0x16` | `0x0001` | **SD card power** | `pxa27x_sdhc` | confirmed | D; C; P |
 | `0x16` | `0x0002` | **CompactFlash slot power, stage 1** | `pcc_socket` | confirmed | D; P |
@@ -113,7 +116,7 @@ from its users.
 | `0x1A` | `0x0008` | **the notification light's power** (R741, the OAL's LED call `nk` `0x8c2536dc`: set for codes 1, 7, 8, 9, cleared otherwise) | OAL, `OemNotify` | likely (code) | D |
 | `0x1C` | `0x0001` | Wi-Fi power sequence step 2 | `pcc_socket`, `tiacxwln` | likely | D; C |
 | `0x1C` | `0x0002` | **Audio codec (WM8750) power** | `wavedev` | **confirmed** | D; P (set by Windows Mobile while audio plays; RetroPane's sound with it set, 2026-10-18) |
-| `0x1C` | `0x0008` | **USB / dock** (AxDroid: "USB power?"): Windows Mobile's shadow read `0x1C` = `000F` docked and `0007` out of the dock, the same session (`rp-wmtones` runs 2 and 3, 2026-10-18) | `usbfndrv` | likely (one observation) | D; C; P |
+| `0x1C` | `0x0008` | **USB / dock** (AxDroid: "USB power?"): Windows Mobile's shadow read `0x1C` = `000F` docked and `0007` out of the dock, the same session (`rp-wmtones` runs 2 and 3, 2026-10-18); Dell's X51v driver sets it with a cable in and clears it without one (udc.md, 2026-12-25) | `usbfndrv` | confirmed (code; one observation) | D; C; P |
 | `0x1E` | `0x0001`-`0x0004` | **the TSC2046 AUX input's analog switch** (REA #35, 2026-10-30): `battdrvr` sets these three bits (shadow slot 8, `0x023e2d18`, read from the machine code: the decompiler dropped the masks), waits 100 ms, then reads AUX (`0xE4`/`0xE5`). Its five settings, by what Dell does with each: `0,1,0` (bits 1, 2, 4 = 0, 1, 0) **the battery thermistor**; `0,0,0` the battery voltage (x 1.5); `1,0,0` the battery current; `1,1,0` the battery-type resistor (three types and "none"); `0,1,1` read, use not found. **Measured on the X51v (wifistart-104/106, 2026-12-09):** AUX as Dell reads it (`0xE4`) at settings 0/1/2/3/6: on battery 3581 (3.93 V x 1.5), 1047-1225 (the current: 730-854 mA, 1.05 mV for each mA; read as 342-359 until 2026-12-25 by the wrong scale, battery.md "The current's scale"), 755, 497, 755; on the dock's power (its power cable in) 3791, **0** (the current line reads only what the battery gives; the dock's USB cable alone leaves it reading, wifistart-106), 721, 505, 721. Setting 6 reads as setting 2 | `battdrvr` | confirmed (switching and the voltage, current and resistor readings); setting 6's signal unknown | D; P |
 | `0x1E` | `0x0008` | write 1 to enable the LCD-type readout | `AximSDK`, `Backlight`, `battdrvr`, `ddi` | likely | C; D |
 | `0x1E` (read) | `0x0003` | **LCD type**: 0 = 3.7" Sharp, 1 = 3.5" Sharp, 2 = 3.7" Samsung, 3 = 3.5" Sharp. Even = VGA (X50v/X51v), odd = QVGA | `AximSDK` | confirmed | C; A; P (reads 3.7" Sharp VGA on the X51v) |
@@ -198,6 +201,37 @@ proves it on the X51v: a CF pull, then `0x0002` written to `0x00`, GPIO13 watche
 - The other outputs' cold-start values, all from the same function: `0x12`, `0x14`, `0x16`,
   `0x18`, `0x1C`, `0x1E` = 0 and `0x1A` = 6. A resume that finds the CPLD without power would
   start from these, then the shadow (ADR-0031 D3).
+
+## The panel's power (D: `ddi_2700g`, read 2026-12-25; high for the order, nothing run)
+
+The X51v's a08 driver and the l16 one differ in one unrelated line, so
+either's addresses serve (l16's here). **Dell's own type number is not the
+raw panel ID:** raw 0 (3.7" Sharp, the X51v) is the 2, raw 2 (3.7" Samsung)
+the 3, raw 1 the 1, raw 3 the 0 (`0x1B24AD0`). For the Sharp panel:
+
+| Step | Off (`0x1B24568`) | On (`0x1B24898`) |
+|---|---|---|
+| 1 | serial word (6, 5) | only if `0x12` bit 3 is clear in the shadow |
+| 2 | GPIO17 low, output, plain (the light's PWM pin) | `0x12` bit 3 set; GPIO53 high |
+| 3 | `0x12` bit 2 off, 20 ms | serial words (6, 7), (6, 5) |
+| 4 | **`0x14` bit 3 off**, 10 ms | PWM1 set again (VCOM, backlight.md), 16 ms |
+| 5 | `0x12` bit 0 off, 10 ms | `0x12` bit 2 on, 5 ms |
+| 6 | `0x12` bit 1 off, 10 ms | `0x12` bit 0, **`0x14` bit 3**, `0x12` bit 1 on |
+| 7 | serial word (6, 6), 20 ms | serial word (6, 1) |
+| 8 | GPIO53, 116, 114, 115 low, 10 ms | the light's level and driver (`0x18` bit 2) |
+| 9 | `0x12` bit 3 off | |
+
+The serial word is eight bits, high first: three of address, five of data;
+GPIO115 its select (low during the word), GPIO114 the clock (taken rising),
+GPIO116 the data. About 90 ms off and 25 ms on. He sets the shadow's bit and
+writes the register each time; the light goes off before the panel does.
+
+**So `0x14` bit 3 is one of the panel's supplies** (likely): it goes off and
+on in the middle of the three others, every time Windows Mobile turns its
+screen off. That makes `0x1A` bit 1 (the backup cell's charger) the likelier
+of the two that wedged the X51v on 2026-10-16. **Not proven, so nothing of
+ours clears `0x14` bit 3:** the run that finds out does Dell's whole sequence
+off and on, attended (R659).
 
 **Where the interrupt would pay (R24, Claude's call, 2026-12-25):** the CF slot is polled only by
 the loader (50 ms, one CPLD read, on the dock's power). The OS never polls it, and takes the power

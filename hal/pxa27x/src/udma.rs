@@ -73,6 +73,9 @@ pub struct Dma {
     ch: u32,
     /// A transfer started and not yet seen done.
     armed: bool,
+    /// Made ready and not started ([`DmaEngine::ready_to_device`]): its
+    /// descriptors and its request line.
+    ready: Option<(usize, u8)>,
     ring: Option<Ring>,
     /// The descriptors handed over (four words each, in order).
     descs: [[u32; 4]; MOST],
@@ -84,6 +87,7 @@ impl Dma {
         Some(Self {
             ch,
             armed: false,
+            ready: None,
             ring: None,
             descs: [[0; 4]; MOST],
         })
@@ -142,11 +146,18 @@ impl Dma {
     }
 
     fn arm(&mut self, port: Port, addr: u32, len: usize, to_device: bool) -> bool {
+        match self.fill(port, addr, len, to_device) {
+            Some(n) => self.start(n, Some(port.request)),
+            None => false,
+        }
+    }
+
+    /// Everything of [`arm`](Self::arm) but the start: how many
+    /// descriptors.
+    fn fill(&mut self, port: Port, addr: u32, len: usize, to_device: bool) -> Option<usize> {
         // Whole cache lines only, as the bare engine: a shared line could
         // be written back over what the device wrote.
-        let Ok(len) = u32::try_from(len) else {
-            return false;
-        };
+        let len = u32::try_from(len).ok()?;
         // A send only reads memory: on a line, any length (a UART's
         // packet, M7b), as the bare engine.
         let lines = if to_device {
@@ -154,20 +165,17 @@ impl Dma {
         } else {
             (addr | len) & (cpu::LINE - 1) == 0
         };
-        if !lines || len == 0 {
-            return false;
+        if self.armed || !lines || len == 0 {
+            return None;
         }
         let cmd = DCMD_SIZE32 | width(port.width);
         let n = if to_device {
             self.shape(addr, port.addr, len, DCMD_INCSRC | DCMD_FLOWTRG | cmd)
         } else {
             self.shape(port.addr, addr, len, DCMD_INCTRG | DCMD_FLOWSRC | cmd)
-        };
-        let Some(n) = n else {
-            return false;
-        };
+        }?;
         cpu::clean_invalidate_range(addr, len);
-        self.start(n, Some(port.request))
+        Some(n)
     }
 
     /// A memory-to-memory copy of `src` (whole cache lines) to `dst` in
@@ -203,6 +211,7 @@ impl Dma {
     fn stop(&mut self) {
         let _ = sys::dma_ctl(sys::DMA_ABORT | self.ch << 8, 0, 0, 0);
         self.armed = false;
+        self.ready = None;
     }
 }
 
@@ -215,6 +224,24 @@ impl DmaEngine for Dma {
     fn arm_to_device(&mut self, port: Port, buf: &[u8]) -> bool {
         let (addr, len) = (buf.as_ptr() as u32, buf.len());
         self.arm(port, addr, len, true)
+    }
+
+    fn ready_to_device(&mut self, port: Port, buf: &[u8]) -> bool {
+        self.ready = if self.ring.is_some() {
+            None
+        } else {
+            self.fill(port, buf.as_ptr() as u32, buf.len(), true)
+                .map(|n| (n, port.request))
+        };
+        self.ready.is_some()
+    }
+
+    fn go(&mut self) {
+        // Refused by the kernel: `done` never comes, and the driver's own
+        // limit ends the transfer as failed.
+        if let Some((n, request)) = self.ready.take() {
+            self.start(n, Some(request));
+        }
     }
 
     fn done(&mut self) -> Option<bool> {

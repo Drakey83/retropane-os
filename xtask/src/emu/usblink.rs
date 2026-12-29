@@ -162,6 +162,31 @@ pub(crate) fn usb_connect(n: u16) -> Result<std::net::TcpStream, String> {
     }
 }
 
+/// The emulated cable as LegacySync's dock service takes it (R1141); the
+/// bytes the X51v took are counted.
+pub(crate) struct EmuCable<'a>(
+    pub(crate) std::net::TcpStream,
+    pub(crate) &'a std::sync::atomic::AtomicU64,
+);
+
+impl rp_legacysync::dock::talk::Port for EmuCable<'_> {
+    fn read(&mut self, buf: &mut [u8], ms: u32) -> std::io::Result<usize> {
+        use std::io::ErrorKind::{TimedOut, WouldBlock};
+        self.0
+            .set_read_timeout(Some(Duration::from_millis(ms.max(1).into())))?;
+        match self.0.read(buf) {
+            Ok(0) => Err(std::io::Error::other("the emulated cable closed")),
+            Err(e) if matches!(e.kind(), WouldBlock | TimedOut) => Ok(0),
+            r => r,
+        }
+    }
+    fn write_all(&mut self, b: &[u8]) -> std::io::Result<()> {
+        self.1
+            .fetch_add(b.len() as u64, std::sync::atomic::Ordering::SeqCst);
+        self.0.write_all(b)
+    }
+}
+
 /// Reads from `s` until `want` arrives (or `secs` pass). Returns what came.
 pub(crate) fn usb_read_until(
     s: &mut std::net::TcpStream,
@@ -373,6 +398,175 @@ pub fn boot_loader_usb(root: &Path) -> Result<(), String> {
     eprintln!(
         "    loader over USB OK: image in, run log out, through the emulated USB port; the same image twice, fresh both times"
     );
+    Ok(())
+}
+
+/// `cargo xtask emu-usb-speed` (R1151): `rp-usb` built with `RP_USB_LINK`,
+/// sent the orders `tools/wmbench/usb-link.ps1` times on the X51v: a file to
+/// the card and back byte for byte, bytes dropped, bytes from memory, sizes
+/// that end inside a piece, a megabyte in the PC's pieces, an order it doesn't
+/// know, the end; and the loader after it, with the test's file off the card.
+/// Then a PC that never sends an order: back at the loader by itself. Its speeds are the emulator's.
+pub fn boot_loader_usb_speed(root: &Path) -> Result<(), String> {
+    if !has_usb_model(root) {
+        eprintln!("    usb speed: skipped (this emulator has no USB controller model)");
+        return Ok(());
+    }
+    let loader = raw_image(root, "rp-loader")?;
+    let image = variant_image(root, "rp-usb", ("RP_USB_LINK", "1"))?;
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let (disk, start) = super::apps::card(&crate::arm_release(root), 64 * 1024 * 1024)?;
+    let sd = scratch(root, "usb-speed-card.img")?;
+    std::fs::write(&sd, &disk.0).map_err(|e| format!("{}: {e}", sd.display()))?;
+    let args = usb_args(1);
+    let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    let check = || -> Result<(), String> {
+        let mut s = usb_connect(1)?;
+        usb_read_until(&mut s, "RPLOAD1 READY", 10)?;
+        s.write_all(&rp_loadproto::frame(&payload))
+            .map_err(|e| e.to_string())?;
+        usb_read_line(&mut s, "RPL OK sha256 ", 15)?;
+        guest_hold(
+            &mut crate::screen::Monitor::connect(monitor_port())?,
+            3_000,
+            "usb speed",
+        )?;
+        let take = |s: &mut std::net::TcpStream, n: usize| -> Result<Vec<u8>, String> {
+            let end = Instant::now() + Duration::from_secs(60);
+            let (mut out, mut buf) = (Vec::new(), vec![0u8; 65536]);
+            while out.len() < n {
+                let room = buf.len().min(n - out.len());
+                match s.read(&mut buf[..room]) {
+                    Ok(0) => return Err("usb speed: the port closed".into()),
+                    Ok(k) => out.extend_from_slice(&buf[..k]),
+                    Err(_) if Instant::now() < end => {}
+                    Err(e) => return Err(format!("usb speed: {} of {n} came: {e}", out.len())),
+                }
+            }
+            Ok(out)
+        };
+        // `joined`: the order and its data in one write, so the first packet
+        // holds both and every later one lies five bytes off the pieces.
+        let joined = std::cell::Cell::new(false);
+        let order = |s: &mut std::net::TcpStream, what: u8, n: usize, data: &[u8]| {
+            let mut head = vec![what];
+            head.extend_from_slice(&(n as u32).to_le_bytes());
+            if joined.get() {
+                head.extend_from_slice(data);
+                return s.write_all(&head).map_err(|e| e.to_string());
+            }
+            s.write_all(&head).map_err(|e| e.to_string())?;
+            std::thread::sleep(Duration::from_millis(50));
+            s.write_all(data).map_err(|e| e.to_string())
+        };
+        let ended = |s: &mut std::net::TcpStream, what: &str, want: u8| match take(s, 1)?[0] {
+            b if b == want => Ok(()),
+            b => Err(format!(
+                "usb speed: {what} answered {:?} (order and data in one write: {})",
+                char::from(b),
+                joined.get()
+            )),
+        };
+        // (32 KiB is one piece: under it, over it, whole ones)
+        for (n, one) in [512, 32 * 1024, 100 * 1024 + 512, 256 * 1024]
+            .into_iter()
+            .flat_map(|n| [(n, false), (n, true)])
+        {
+            joined.set(one);
+            let data: Vec<u8> = (0..n as u32)
+                .map(|i| (i.wrapping_mul(0x9E37_79B1) >> 21) as u8)
+                .collect();
+            order(&mut s, b'W', n, &data)?;
+            ended(&mut s, "W", b'k')?;
+            order(&mut s, b'R', n, &[])?;
+            if take(&mut s, n)? != data {
+                return Err(format!("usb speed: {n} bytes came back changed"));
+            }
+            ended(&mut s, "R", b'k')?;
+            order(&mut s, b'N', n, &data)?;
+            ended(&mut s, "N", b'k')?;
+            order(&mut s, b'S', n, &[])?;
+            take(&mut s, n)?;
+            ended(&mut s, "S", b'k')?;
+        }
+        // more than a piece of the PC's, in its pieces of 256 KiB with a pause
+        // between, as usb-link.ps1 sends its 16 MB
+        joined.set(false);
+        let data: Vec<u8> = (0..1024 * 1024 + 512u32)
+            .map(|i| (i.wrapping_mul(0x9E37_79B1) >> 21) as u8)
+            .collect();
+        order(&mut s, b'W', data.len(), &[])?;
+        for piece in data.chunks(256 * 1024) {
+            s.write_all(piece).map_err(|e| e.to_string())?;
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        ended(&mut s, "W in pieces", b'k')?;
+        order(&mut s, b'R', data.len(), &[])?;
+        if take(&mut s, data.len())? != data {
+            return Err("usb speed: a megabyte in pieces came back changed".into());
+        }
+        ended(&mut s, "R", b'k')?;
+        order(&mut s, b'X', 512, &[])?;
+        ended(&mut s, "an unknown order", b'e')?;
+        order(&mut s, b'Q', 0, &[])?;
+        let log = usb_read_until(&mut s, "RPL END", 60)?;
+        if !log.contains("the test file removed") || !log.contains("RP-USB-LINK done") {
+            return Err(format!("usb speed: not a clean end: {log:?}"));
+        }
+        Ok(())
+    };
+    boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: Some(&sd),
+            steps: &[],
+            extra: &extra,
+            input: None,
+            during: Some(&check),
+            then: None,
+            timeout: Duration::from_secs(300),
+        },
+    )?;
+    // The X51v's hang of 2026-12-26: a PC that never sends an order. It must
+    // end at the loader by itself, two minutes of its own clock later.
+    let silent = || -> Result<(), String> {
+        let mut s = usb_connect(1)?;
+        usb_read_until(&mut s, "RPLOAD1 READY", 10)?;
+        s.write_all(&rp_loadproto::frame(&payload))
+            .map_err(|e| e.to_string())?;
+        usb_read_line(&mut s, "RPL OK sha256 ", 15)?;
+        let log = usb_read_until(&mut s, "RPL END", 400)?;
+        if !log.contains("No order from the PC for 2 min") {
+            return Err(format!("usb speed: no order, and it ended so: {log:?}"));
+        }
+        usb_read_until(&mut s, "RPLOAD1 READY", 30).map(|_| ())
+    };
+    boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: Some(&sd),
+            steps: &[],
+            extra: &extra,
+            input: None,
+            during: Some(&silent),
+            then: None,
+            timeout: Duration::from_secs(600),
+        },
+    )?;
+    eprintln!("    usb speed: no order for 2 minutes, back at the loader by itself");
+    let mut disk = Disk(std::fs::read(&sd).map_err(|e| format!("{}: {e}", sd.display()))?);
+    let mut vol =
+        rp_fat::Volume::mount(&mut disk, start).map_err(|e| format!("usb speed: {}", e.name()))?;
+    if vol.find("rp-usb-link.tmp").is_ok() {
+        return Err("usb speed: its test file is still on the card".into());
+    }
+    eprintln!("    usb speed OK: every order answered, the card's bytes identical, its file gone");
     Ok(())
 }
 

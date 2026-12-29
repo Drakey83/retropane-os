@@ -788,6 +788,7 @@ impl<H: Host> View<'_, H> {
         if core::mem::take(&mut self.m.sl_save) {
             let _ = rp_app::menu::save(cx, KEPT, &[self.m.sl.sort, self.m.sl.only]);
         }
+        self.keep_words(cx);
         if let Some((s, stars)) = self.m.rate_to.take() {
             self.read_ratings(cx);
             // (the star it already has, tapped again: not rated)

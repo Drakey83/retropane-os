@@ -1,0 +1,189 @@
+# Screen: Dell's figures and ours. Format: docs/drivers/README.md
+title = "Screen"
+dell = ["ddi_2700g.dll", "ddi.dll", "gx.dll", "gxdma.dll", "HTCDispSrvc.dll"]
+code = [
+    "drivers/mbx-display/",
+    "drivers/gfx/",
+    "drivers/vram-map/",
+]
+
+[[measure]]
+id = "refresh"
+what = "Pictures a second the panel shows"
+unit = "hundredths of a Hz"
+better = "higher"
+noise = 5
+test = "the vertical blanking counted for 2 s, three times, at Dell's display clock and at ours in one run"
+note = "Dell's setting run by us, as the CPLD's; under Windows Mobile itself the frame timed 56.46 Hz (docs/hw/2700g.md)"
+
+[[measure.dell]]
+value = 5650
+date = "2026-10-24"
+run = "docs/reports/runs/2026-10-24-refresh-ladder.md"
+log = "local/rp-refresh-P17.txt"
+quote = "ladder 1/4: DISPPLL EC5 Some(23562) kHz (expect 5637 centi-Hz), locked true after 1 us: 5650 5600 5650 centi-Hz, faults 00000000"
+
+[[measure.ours]]
+value = 6050
+date = "2026-10-24"
+run = "docs/reports/runs/2026-10-24-refresh-ladder.md"
+log = "local/rp-refresh-P17.txt"
+quote = "ladder 3/4: DISPPLL FC5 Some(25187) kHz (expect 6026 centi-Hz), locked true after 0 us: 6050 6050 6000 centi-Hz, faults 00000000"
+
+[[measure.ours]]
+value = 6035
+date = "2026-12-28"
+run = "docs/reports/runs/2026-12-28-drivers-os-1.md"
+log = "local/rp-drivers-os-20261228.txt"
+whole_os = true
+quote = "group: screen refresh: 6035 centi-Hz over 100 pictures"
+
+[[measure]]
+id = "tears"
+what = "Torn pictures in a 5 s full-screen scroll"
+unit = "pictures"
+better = "lower"
+noise = 0
+test = "32 pictures 8 rows apart, back and forth, one whole-screen copy after another for 5 s: a refresh whose checksum (the display's own, 0x2184) is none of the 32 is torn. rp-mbx built with RP_MBX_SCROLL"
+note = "Dell's side has no test: a program reading the display block for it (rp-wmtears, removed unrun 2026-12-26) could freeze the X51v, as reads there froze it three times under Windows Mobile (docs/hw/2700g.md, 2026-10-23)"
+
+[[measure.ours]]
+value = 0
+date = "2026-12-26"
+run = "docs/reports/runs/2026-12-26-drivers-visit-1.md"
+log = "local/rp-mbx-scroll-20261226.txt"
+quote = "TEARS 0 torn of 302 refreshes, 302 pictures shown in 5006 ms, 0 refreshes not looked at, the checksums all different at the OS's clock"
+
+[[copied]]
+id = "bus.cs3"
+what = "The processor's bus to the 2700G: ours is 7 / 3 / 1 (in the OS since 2026-12-25, not yet run there)"
+path = "drivers/mbx-display/src/clock.rs"
+tag = "iv-A2 R3, Dell's CS3 tier as Windows Mobile leaves MSC1 (only RDF stepped, rp-cs3bus)"
+verdict = "beaten"
+run = "docs/reports/runs/2026-10-27-cs3bus-grid.md"
+log = "local/rp-cs3bus-run2.txt"
+quote = "13 7 3 1 14 13742481 | 31908 38 0 | 20584 12 | 0 | 0 | 0 | 0"
+
+[[copied]]
+id = "display.lmtim"
+what = "The 2700G memory's timing and refresh"
+path = "drivers/mbx-display/src/clock.rs"
+tag = "iv-A9, the local memory's rated times (tRC 85, tRP and tRCD 25, tRAS 48 ns, 64 ms)"
+verdict = "hardware"
+source = "docs/hw/2700g.md"
+quote = "tRAS 48, tRP 25, tRCD 25, tRC 85 ns"
+
+[[copied]]
+id = "display.gdrctrl"
+what = "GDRCTRL bits 31 and 29"
+path = "drivers/mbx-display/src/blendtest.rs"
+tag = "GDRCTRL bits 31 and 29, Dell ddi_2700g and Linux mbxfb (proven on the X51v by P9d step 11)"
+verdict = "hardware"
+source = "docs/hw/2700g.md"
+quote = "programs through `GDRCTRL`'s pixel and line doubling: nearest"
+
+[[copied]]
+id = "display.svctrl-filter"
+what = "The scaler filter's control word"
+path = "drivers/mbx-display/src/filter.rs"
+tag = "iv-A10 C73, Linux mbxfb (drivers/video/fbdev/mbx/mbxfb.c, mbxfb_setup)"
+verdict = "owed"
+note = "2026-12-26: read on the X51v: Linux's start puts a picture enlarged 2x 1.5 screen pixels low and half a pixel right. 2026-12-27: films start where their own scale belongs (filter.rs, start), worked out within 0.06 of a source pixel except down at 2x, half a screen pixel low; owed until the X51v shows a film with it"
+
+[[copied]]
+id = "display.vscoeff"
+what = "The scaler filter's coefficients"
+path = "drivers/mbx-display/src/filter.rs"
+tag = "iv-A10 C73, Linux mbxfb (mbxfb_setup's VSCOEFF0-4, HSCOEFF0-8)"
+verdict = "owed"
+note = "2026-12-26: the X51v uses a table's weights as written. 2026-12-27: films enlarged by other than 2x take our own tables, 0 to 1 dB closer than Linux's on four photographs, computed with the chip's own rule; owed until the X51v shows a film with them"
+
+[[copied]]
+id = "display.spoctrl"
+what = "SPOCTRL bit 27"
+path = "drivers/mbx-display/src/layers.rs"
+tag = "iv-A10 C70, Windows Mobile (SPOCTRL 0xC8030000, probe 2026-10-11)"
+verdict = "best"
+run = "docs/reports/runs/2026-10-25-scaler-bit27.md"
+log = "local/rp-blend-P9d-run2-log.txt"
+quote = "P9d step 10/11 HALF DOWN, NO BIT 27: frame events in 1500 polls of 10 ms: 906, under/overrun in 1500 (bits 00000020)"
+
+[[copied]]
+id = "display.svctrl"
+what = "The scaler's start-up set"
+path = "drivers/mbx-display/src/layers.rs"
+tag = "iv-A10 C73, Linux mbxfb (drivers/video/fbdev/mbx/mbxfb.c, mbxfb_setup)"
+verdict = "owed"
+note = "2026-12-27: films load our start and tables; this set is left for a picture shown as it is and for 32-bit pictures at 2x; owed until the X51v has shown a film with ours"
+
+[[copied]]
+id = "display.shctrl"
+what = "SHCTRL's first phase"
+path = "drivers/mbx-display/src/layers.rs"
+tag = "C70, mbxfb and Windows Mobile (SHCTRL 0x20000000)"
+verdict = "hardware"
+source = "docs/hw/2700g.md"
+quote = "`HINITIAL` \"set to centre tap position, for 8 taps 4.000\""
+
+[[job]]
+id = "8.1"
+what = "Set up the panel (three makers)"
+read = "read"
+source = "docs/hw/2700g.md"
+state = "proven"
+code = ["drivers/mbx-display"]
+note = "`drivers/mbx-display`"
+
+[[job]]
+id = "8.2"
+what = "2D fills, copies, blends"
+read = "read"
+source = "docs/hw/2700g.md"
+state = "proven"
+code = ["drivers/blit2d"]
+note = "`drivers/blit2d`; every command word asked on the X51v (V15, runs B9 to mbx-blend-0052)"
+
+[[job]]
+id = "8.3"
+what = "Overlay planes and the cursor plane"
+read = "read"
+source = "docs/hw/2700g.md"
+state = "part"
+code = ["drivers/mbx-display"]
+note = "`drivers/mbx-display`; the cursor plane, planes' order and keys shown on the X51v (V6, runs blend-0008 to -0015), the cursor plane not used by the OS yet; Dell never uses it"
+
+[[job]]
+id = "8.4"
+what = "Turn the picture (portrait, landscape)"
+read = "read"
+source = "docs/hw/2700g.md"
+state = "part"
+code = []
+note = "games only; Dell turns the picture by drawing it again with the 3D core"
+
+[[job]]
+id = "8.5"
+what = "Panel off and on for sleep"
+read = "read"
+source = "docs/hw/2700g.md"
+state = "part"
+code = ["drivers/mbx-display/src/rebuild.rs"]
+note = "`drivers/mbx-display/src/rebuild.rs`; not used by sleep yet"
+
+[[job]]
+id = "8.6"
+what = "Copies between memory and the 2700G"
+read = "read"
+source = "`gxdma.dll` `0x021eb190`"
+state = "proven"
+code = ["hal/pxa27x/src/dma.rs"]
+note = "`hal/pxa27x/src/dma.rs`: real DMA; Dell's, despite its name, is a CPU loop doubling a small picture"
+
+[[job]]
+id = "8.7"
+what = "Exercise the panel so it doesn't hold an image"
+read = "read"
+source = "`HTCDispSrvc.dll` `0x100014e0`"
+state = "declined"
+code = []
+note = "cycles a full-screen shade while a voltage is changed; a leftover of another HTC device, no panel fault known on ours"

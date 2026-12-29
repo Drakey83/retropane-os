@@ -366,6 +366,55 @@ fn tint_is_one_command_and_the_guard_finds_a_fill_through_a_panel() {
     ));
 }
 
+/// The pick B (R487, 2026-12-25): a see-through fill over a pane is laid on
+/// its glass, by the 40th pane as by the first (a keyboard has more than the
+/// 32 the old guard knew), where it shows there; one off the glass, an
+/// opaque one, a clear one and a gradient stay.
+#[test]
+fn a_fill_over_a_pane_is_laid_on_its_glass() {
+    let art = &CUT_ART;
+    let mut f = Frame::new();
+    for k in 0..40u16 {
+        let r = Rect::new((k % 8) * 60, (k / 8) * 60, 50, 50);
+        f.push(Cmd::Panel {
+            r,
+            art,
+            cut: 0,
+            left: 0,
+        });
+    }
+    let fill = |x, y, color| Cmd::Fill {
+        r: Rect::new(x, y, 20, 1),
+        color,
+    };
+    f.push(fill(430, 250, 0x4C00_0000)); // on the last pane
+    f.push(fill(40, 10, 0x4C00_0000)); // half on the first
+    f.push(fill(10, 400, 0x4C00_0000)); // off every one
+    f.push(fill(10, 10, 0xF000_0000 | 0x0D00_0000));
+    f.push(fill(10, 10, CLEAR));
+    f.push(Cmd::Clip {
+        r: Rect::new(50, 0, 10, 60),
+    });
+    f.push(fill(40, 10, 0x4C00_0000)); // shown only beside the pane
+    f.push(Cmd::HGradient {
+        r: Rect::new(60, 0, 20, 20),
+        left: 0x4C00_0000,
+        right: 0,
+    });
+    assert!(f.fill_through_panel().is_some());
+    assert_eq!(f.tint_the_glass(), 2);
+    let tinted: Vec<bool> = f
+        .cmds()
+        .skip(40)
+        .map(|c| matches!(c, Cmd::Tint { .. }))
+        .collect();
+    assert_eq!(
+        tinted,
+        [true, true, false, false, false, false, false, false]
+    );
+    assert_eq!(f.tint_the_glass(), 0, "once");
+}
+
 /// A coverage picture turns with the look as lettering does (R1103: Songs'
 /// letters stayed white on the light glass).
 #[test]
@@ -385,7 +434,8 @@ fn a_coverage_picture_is_mapped_as_text() {
 }
 
 /// R1147: a word on the lit panel is kept; one beside it, and one on a
-/// panel laid over it since, are not.
+/// panel laid over it since, are not. What lies on a mark kept with the
+/// panel (a badge) is kept too; on a cover larger than the panel, not.
 #[test]
 fn only_the_words_on_a_lit_panel_are_kept() {
     static LIT: PanelArt = PanelArt {
@@ -431,6 +481,29 @@ fn only_the_words_on_a_lit_panel_are_kept() {
         })
         .collect();
     assert_eq!(got, [2, 1, 1]);
+
+    let tints = |w: u16| {
+        let mut f = Frame::new();
+        panel(&mut f, 0, &LIT);
+        f.tint(Rect::new(4, 14, w, 30), 0x9000_0000);
+        f.tint(Rect::new(10, 20, 4, 4), 0xFF00_0001);
+        f.keep_on(
+            0,
+            |a| core::ptr::eq(a.rows, LIT.rows),
+            |c| (c & 0xF0FF_FFFF) | 0x0D00_0000,
+        );
+        let got: Vec<Argb> = f
+            .cmds()
+            .filter_map(|c| match c {
+                Cmd::Tint { color, .. } => Some(*color),
+                _ => None,
+            })
+            .collect();
+        got
+    };
+    let kept = [0x9000_0000 | 0x0D00_0000, 0xF000_0001 | 0x0D00_0000];
+    assert_eq!(tints(40), kept, "a badge's word");
+    assert_eq!(tints(120), [0x9000_0000, 0xFF00_0001], "a cover's");
 }
 
 /// R756: the fill guard counts only what a command can touch, its rect
@@ -464,6 +537,29 @@ fn the_fill_guard_counts_what_each_clip_lets_be_drawn() {
         color: 0x5800_0000,
     });
     assert!(g.fill_over_drawn().is_some());
+    audit_allow_fills();
+}
+
+/// A word is under a fill where its ink is, not its line box and margin: a
+/// key's letter just inside the keyboard isn't under the page above it.
+#[test]
+fn the_fill_guard_takes_a_word_by_its_ink() {
+    let word = |page_ends: u16| {
+        let mut f = Frame::new();
+        f.text(20, 100, &FONT, 0xFFFF_FFFF, b"A");
+        f.push(Cmd::Fill {
+            r: Rect::new(0, 0, 480, page_ends),
+            color: 0x5800_0000,
+        });
+        let word = f.cmds().next().unwrap().bounds(&f);
+        let found = f.fill_over_drawn().is_some();
+        (word, found)
+    };
+    let top = FONT.ink(b"A").unwrap().2;
+    let ink_top = (100 + top) as u16;
+    assert!(word(1).0.y < ink_top, "the box reaches past the ink");
+    assert!(!word(ink_top).1, "the page ends where the ink begins");
+    assert!(word(ink_top + 1).1, "one row of ink under it");
     audit_allow_fills();
 }
 
@@ -706,6 +802,14 @@ fn glow_words_swaps_to_the_twin_unless_skipped_and_adds_nothing() {
         "before start, faint, skipped"
     );
     assert_eq!(f.len(), 4);
+    // a word on the bare wallpaper: once more over itself, glowing words
+    // from the start only
+    f.glow_twice(0);
+    assert_eq!(f.len(), 5);
+    let Some(Cmd::Text { baseline, font, .. }) = f.cmds().last() else {
+        panic!("a word");
+    };
+    assert!(*baseline == 40 && font.glows);
 }
 
 #[test]

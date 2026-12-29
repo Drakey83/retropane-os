@@ -89,6 +89,12 @@ impl Shell {
             self.dirty(CALENDAR_PANEL);
         }
         self.wl_radios_changed();
+        self.radio_map_changed();
+        // The desktop's widget: told, and drawn again if it shows it.
+        self.tell_desk_system();
+        if self.desk_home() {
+            self.desk_tick();
+        }
         titled || shown || self.wl_card_up()
     }
 

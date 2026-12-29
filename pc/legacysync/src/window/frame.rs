@@ -111,6 +111,7 @@ unsafe extern "system" {
     fn DestroyIcon(i: Ptr) -> i32;
     fn IsZoomed(h: Ptr) -> i32;
     fn IsWindowVisible(h: Ptr) -> i32;
+    fn IsIconic(h: Ptr) -> i32;
     fn GetDpiForWindow(h: Ptr) -> u32;
     fn GetDpiForSystem() -> u32;
     fn GetSystemMetricsForDpi(k: i32, dpi: u32) -> i32;
@@ -134,6 +135,7 @@ unsafe extern "system" {
 const CLASS: &str = "RetroPane LegacySync";
 const WM_TRAY: u32 = 0x8001;
 const WM_SHOW: u32 = 0x8002;
+const WM_LIVE: u32 = 0x8003;
 const TICK: usize = 1;
 /// The window's size at 96 dpi: the page's own drawing.
 const SIZE: [i32; 2] = [800, 690];
@@ -146,6 +148,8 @@ pub(super) trait Desk {
     fn heard(&mut self, line: &str, to: &Window);
     /// Every quarter second: what to tell the page, if it changed.
     fn tick(&mut self, to: &Window);
+    /// The X51v's screen changed ([`hail`]).
+    fn live(&mut self, to: &Window);
     /// Folders the page reads from, each under its name.
     fn folders(&self) -> Vec<(&'static str, PathBuf)>;
 }
@@ -189,6 +193,12 @@ impl Window {
     pub(super) fn seen(&self) -> bool {
         // SAFETY: our window.
         self.view.is_some() && unsafe { IsWindowVisible(self.h) != 0 }
+    }
+
+    /// Whether it is open on the desktop, not down in the taskbar.
+    pub(super) fn open(&self) -> bool {
+        // SAFETY: our window.
+        self.seen() && unsafe { IsIconic(self.h) == 0 }
     }
 
     /// Brought to the front.
@@ -246,6 +256,13 @@ impl Window {
 thread_local! {
     static BALL: RefCell<Option<(bool, String)>> = const { RefCell::new(None) };
     static NOTICE: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
+}
+
+/// The window of this number ([`Window::handle`]) told, from any thread,
+/// that the X51v's screen changed.
+pub(super) fn hail(h: usize) {
+    // SAFETY: a message to a window; one gone refuses it.
+    unsafe { PostMessageW(h as Ptr, WM_LIVE, 0, 0) };
 }
 
 /// Windows' own notice from the ball by the clock (R894: a recording here
@@ -544,6 +561,13 @@ unsafe extern "system" fn proc(h: Ptr, m: u32, w: usize, l: isize) -> isize {
                     {
                         notice(h, x.icon[usize::from(x.lit)], &title, &text);
                     }
+                });
+                return 0;
+            }
+            WM_LIVE => {
+                held(|x| {
+                    let win = x.win;
+                    x.desk.live(&win);
                 });
                 return 0;
             }

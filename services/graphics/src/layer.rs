@@ -479,11 +479,13 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
 
     /// [`Self::write_picture`] by the CPU's own stores, in pieces shorter
     /// than the staged DMA takes (`rp_vram_map::staged::SEND_MIN_WORDS`),
-    /// synced once: a slid list's rows (R524). On the X51v the staged DMA
-    /// moved a row's 480 words at about 11 MB/s, each store its own
-    /// transfer waited for (slide-8, today-0154: 134 ms for 384 rows), where
-    /// the CPU's stores, as the 3D compose's ring rows go, run at about
-    /// 109 MB/s (12.9 ms for 736 rows, today-0148).
+    /// synced once: a slid list's rows (R524). On the X51v it is 6% faster
+    /// than the staged DMA for 480-word rows, no more: the same 384 rows,
+    /// each written twice, took 134.3 ms staged (slide-8, today-0154) and
+    /// 126.0 ms this way (slide-9b, today-0155), both about 12 MB/s. (This
+    /// said 109 MB/s until 2026-12-26: wrong, as the bus takes 32-41 MB/s at
+    /// most, docs/hw/2700g.md "The bus timing" and ADR-0022.) Why both stay
+    /// at a third of what `rp-cs3bus` measured, 33 MB/s, is not known.
     pub(crate) fn write_picture_cpu(
         &mut self,
         c: ClientId,
@@ -509,6 +511,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         if !offset.is_multiple_of(4) || end > u64::from(p.stride()) * u64::from(p.h) {
             return Err(Error::BadWindow);
         }
+        self.tell_memory();
         let (_, mem) = self.two_d.parts();
         let mut at = (p.at + offset) as usize;
         for chunk in words.chunks(piece) {
@@ -1028,6 +1031,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
 
     #[cfg_attr(target_os = "none", optimize(size))]
     fn poll_inner<C: Clock>(&mut self, clock: &mut C) -> Step {
+        self.tell_memory();
         let job = self.poll_job(clock);
         if self.layer.staged.is_none_or(|s| s.held) || matches!(self.job, Job::Commit { .. }) {
             return job;

@@ -20,7 +20,7 @@ root = here.parent.parent
 NAMES = ['Calendar', 'Tasks', 'Notes', 'Inbox', 'Contacts', 'Weather', 'Browser',
          'Media', 'Games', 'Settings', 'My Device', 'Trash can', 'Folder',
          'Documents folder', 'Calculator', 'File Explorer', 'Programs', 'Today',
-         'Start: orb', 'Clock & Alarms', 'Pictures & Videos', 'Web page', 'Help',
+         'Start: orb', 'Clock & Alarms', 'Pictures & Videos', 'LegacySync', 'Help',
          'Search', 'Themes & desktop', 'Record', 'Reader']
 SIZES = [64, 48, 32, 24]
 COLS = 8

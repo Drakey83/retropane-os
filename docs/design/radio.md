@@ -36,15 +36,35 @@ Mock-ups (drawn by the image's own 2D renderer code, both looks):
   only what it plays (MP3, AAC, Ogg; no HLS, `hidebroken`): about 16 KB a page
   of 50, well under a second. LegacySync, when it is there, only adds each
   station's 64 px logo already converted for the 2700G; without it the station's
-  own icon where the X51v can show it, else the made sleeve. (It was planned the
-  other way, the PC first and the X51v's own ask only away from home: a few KB
-  saved made the radio need the PC, R1020.) **Kept on the card (2026-12-23):**
-  the directory's playable stations fetched in the background into one compact
-  file on the card the OS is installed on (about 100 bytes a station: 20,000 is
-  ~2 MB), by genre and by place, refreshed about once a day on Wi-Fi or the
-  dock; the dial's pages, jumps and turns read from it in milliseconds, browsing
-  works with no connection, and each logo is kept in it once first shown. The
-  phone apps above download the full JSON and every favicon on the device.
+  own icon where the X51v can show it, else the made sleeve. (Built 2026-12-28,
+  R1050: the X51v reads the logo's file and makes the same sleeve itself,
+  `rp_player::logo`; the station never waits for it. The Classic page's Radio
+  widget shows it at 80 px, off the card's kept one, or made as its station
+  plays and then kept.) (It was planned the other way, the PC first and the
+  X51v's own ask only away from home: a few KB saved made the radio need the PC,
+  R1020.) **Kept on the card (2026-12-23):** the directory's playable stations
+  fetched in the background into one compact file on the card the OS is
+  installed on (about 100 bytes a station: 20,000 is ~2 MB), by genre and by
+  place, refreshed about once a day on Wi-Fi or the dock; the dial's pages,
+  jumps and turns read from it in milliseconds, browsing works with no
+  connection, and each logo is kept in it once first shown. The phone apps above
+  download the full JSON and every favicon on the device.
+- **What changed since the catalog was made (picked A, 2026-12-25; R1055):** the catalog
+  is never written on the X51v. Once a day, with the radio open, nothing playing and a
+  way to the internet, the X51v asks the directory for its latest changes, newest first,
+  and stops at the newest it already has. The catalog carries a 4-byte mark of each
+  station's address and name; one short read says whether a changed station is news.
+  News goes into `RetroPane/Radio/changes.rpc` (64 KB and 512 stations at most), written
+  in one pass and linked last, so a power cut leaves the old file. A search reads it
+  beside the catalog: a changed station stands in for its old line, in its votes' place.
+  A newer catalog ends the file. The directory's own way sends every edit: up to 15,000
+  a day, and of 60 looked at on 2026-12-25 none had a new address or name, only tags.
+  What it doesn't do: a station the directory drops stays in the catalog until a newer
+  one (the directory's feed doesn't name them), and past 512 changed stations the oldest
+  changes give way. `rp_player::radionew`.
+- **A list being read has its card space from the first piece**
+  (`rp_today::claimed`): it was only found free, so another file put on the
+  card meanwhile could be given the same space and be written over.
 - **Three ways to browse it, for the pick:** F1 lists (Saved, Popular,
   Genres, Places: what the Android apps do), F2 a genre as sleeves on
   glass (Music's album flow), F3 a single tuner dial with every station a
@@ -80,5 +100,13 @@ is no longer cut to ASCII. A font for other scripts is its own line
   (on the needle, at once), a drag turns it a station a tick, the D-pad's
   left and right a station a press, Enter the station under the needle.
 - Away from the PC the directory itself: R1020.
+- **No card in (R1163, 2026-12-25; the user: the OS is complete with no
+  card):** the lists and the search ask the directory over the internet, as
+  with a card and no list kept. What comes is kept in RAM until the X51v is
+  turned off or a card goes in, so nothing is asked twice: 628 KB from the
+  RAM pool, lent back to the kernel until the first list is asked for
+  (`rp_today::listram`). With a card nothing changes. The one gap: with
+  neither a card nor Wi-Fi there are no lists (a small list in ROM is the
+  decision 23).
 - R1012's fix (a gateway's 502 waited out, 36239442) is proven on the PC
   only.

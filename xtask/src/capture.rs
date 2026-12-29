@@ -67,6 +67,10 @@ fn tour() -> Vec<Option<Input>> {
     t
 }
 
+/// The most screens a recording may miss at its start: 0.4 s of the tour's
+/// (it misses 8 now).
+const LATE_MOST: usize = 12;
+
 /// The tour recorded; its screens and the recording.
 fn record(wall: &[u8]) -> (Vec<Vec<u8>>, Vec<u8>, u32) {
     let mut screen = Replay::new(wall, crate::emu::preview_pics());
@@ -196,6 +200,32 @@ pub fn check(root: &Path) -> Result<(), String> {
             got.push(s);
         }
     }
+    // The first frames go to what they show (its fonts and pictures, a share
+    // a frame: R890, R1075), so a recording begins a moment late: its first
+    // screen is one of the tour's first, and every one after it is there.
+    let late = got
+        .first()
+        .and_then(|g| want.iter().take(LATE_MOST + 1).position(|w| w == g))
+        .unwrap_or(0);
+    let want = want.split_off(late);
+    let mut bad = Vec::new();
+    for (i, (a, b)) in got.iter().zip(&want).enumerate() {
+        let off = a.chunks(3).zip(b.chunks(3)).filter(|(x, y)| x != y).count();
+        if off > 0 {
+            write_ppm(&dir.join(format!("replay-{i:03}.ppm")), a)?;
+            write_ppm(&dir.join(format!("drawn-{i:03}.ppm")), b)?;
+            bad.push(format!("screen {i} in {off} pixels"));
+        }
+    }
+    if !bad.is_empty() {
+        return Err(format!(
+            "capture: replayed against drawn: {} ({}); {} screens replayed, {} drawn",
+            bad.join(", "),
+            dir.display(),
+            got.len(),
+            want.len()
+        ));
+    }
     if got.len() != want.len() {
         return Err(format!(
             "capture: the replay made {} different screens, the tour {}",
@@ -203,22 +233,8 @@ pub fn check(root: &Path) -> Result<(), String> {
             want.len()
         ));
     }
-    for (i, (a, b)) in got.iter().zip(&want).enumerate() {
-        let off = a.chunks(3).zip(b.chunks(3)).filter(|(x, y)| x != y).count();
-        if off > 0 {
-            let p = dir.join(format!("replay-{i:03}.ppm"));
-            let q = dir.join(format!("drawn-{i:03}.ppm"));
-            write_ppm(&p, a)?;
-            write_ppm(&q, b)?;
-            return Err(format!(
-                "capture: screen {i} replayed differs in {off} pixels ({} against {})",
-                p.display(),
-                q.display()
-            ));
-        }
-    }
     eprintln!(
-        "    capture OK: {drawn} frames drawn over {:.1} s, {} recorded ({} the same as the last, skipped); every one of {} screens replayed pixel-exact; {} bytes in all: frames {} ({:.0} B a recorded frame, {:.0} B a drawn one, {:.1} KB/s), definitions {} (fonts, panel art, pictures: once), events {}; written to {}",
+        "    capture OK: {drawn} frames drawn over {:.1} s, {} recorded ({} the same as the last, skipped); begun {late} screens late, then every one of {} replayed pixel-exact; {} bytes in all: frames {} ({:.0} B a recorded frame, {:.0} B a drawn one, {:.1} KB/s), definitions {} (fonts, panel art, pictures: once), events {}; written to {}",
         stats.secs,
         stats.frames,
         drawn - stats.frames,

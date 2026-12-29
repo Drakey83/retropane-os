@@ -96,7 +96,7 @@ ANNIVERSARY:19300615\r\nEND:VCARD\r\n"
         .to_string();
     // Outlook's own: 2.1, quoted-printable, a soft line break.
     let outlook21 = "BEGIN:VCARD\r\nVERSION:2.1\r\nN:Kit;Edsger\r\nFN:Edsger Kit\r\n\
-TEL;WORK;VOICE:(555) 555-0123\r\n\
+TEL;WORK;VOICE:(206) 555-0123\r\n\
 NOTE;ENCODING=QUOTED-PRINTABLE:Imported from Outlook =\r\nthrough the dock\r\n\
 EMAIL;PREF;INTERNET:edsger.kit@example.net\r\nEND:VCARD\r\n"
         .to_string();

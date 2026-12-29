@@ -60,6 +60,9 @@ METADATA_BLOCK_PICTURE).
      (`tools/music/wma_to_flac.py`: Windows' own Media Foundation decodes
      them, nothing downloaded; FLAC exact to that decode, tags and cover
      kept: R719), so they play without a WMA decoder on the device.
+     **Since 2026-12-25** WMA 1 and 2 play as they are, by our own decoder
+     (`lib/wma`, ADR-0042 amendment B1; not yet run on the X51v), so only
+     Pro, Lossless and Voice need converting.
 - **The library reads every container's tags**, so Albums and Songs (R756)
   list every file by its title, artist and album, never its file name.
 - **Gapless** (the research page's rule): FLAC and WAV are gapless by

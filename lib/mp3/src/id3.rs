@@ -492,6 +492,7 @@ impl Body<'_, '_> {
 
     /// Words in encoding `enc` up to their end (a zero, or the frame's),
     /// as UTF-8; at most `most` letters are read.
+    #[cfg_attr(target_os = "none", optimize(size))]
     fn text(&mut self, enc: u8, most: usize) -> Text {
         let mut t = Text::EMPTY;
         match enc {
@@ -623,6 +624,8 @@ pub fn read(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> Tags {
 
 /// The ID3v2 tag walked, its header `head` already read.
 #[inline(never)]
+// a few hundred bytes a song, between card reads: built small (R901)
+#[cfg_attr(target_os = "none", optimize(size))]
 fn v2(src: &mut Src<'_>, head: &[u8; 10], size: u64, tags: &mut Tags) {
     let (ver, flags) = (head[3], head[5]);
     if head[6..10].iter().any(|b| b & 0x80 != 0) {
@@ -816,6 +819,7 @@ fn follows(src: &mut Src<'_>, at: u64, end: u64) -> bool {
 /// ID3v1's 128 bytes at the file's end, for what the newer tag left
 /// unsaid: 30 Latin-1 letters each.
 #[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
 fn v1(src: &mut Src<'_>, size: u64, tags: &mut Tags) {
     if size < 128
         || !(tags.title.is_empty()

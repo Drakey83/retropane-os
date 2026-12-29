@@ -95,6 +95,8 @@ pub(crate) fn today_screens(
     rp_today::show_gpu(&mut gpu, wall, |_| {}, &mut scratch);
     let mut shell = rp_shell::Shell::new(rp_today::shell_fonts(), today_icons(), true);
     rp_today::keep_graph(&mut shell, preview_pics(), &mut None);
+    // As the image: the glass follows what the wallpaper needs (R901).
+    shell.set_wall(scratch.found());
     shell.set_dials(today_dials());
     shell.set_time(preview_clock(rp_shell::Time {
         hour: 12,
@@ -168,11 +170,6 @@ pub(crate) fn today_screens(
                 .lock()
                 .unwrap()
                 .push(format!("{:?}", frame.cmds_clipped().nth(i).map(|(c, _)| c)));
-        }
-        // `RP_PREVIEW_TINT=1`: those fills drawn as tints over the panel,
-        // the after-pictures of R487's look sheet.
-        if std::env::var_os("RP_PREVIEW_TINT").is_some() {
-            frame.fills_over_panels_as_tints();
         }
         window_backdrop(&mut gpu, &mem, &shell, &frame, &mut window);
         // The lit backdrop's pieces under the Aero panels of a list the
@@ -811,6 +808,9 @@ thread_local! {
         classes.push((cw, ch, 1));
         // the standby face's glyph's own slot (rp_today::PIC_CLASSES)
         classes.push((rp_shell::STANDBY_GLYPH, rp_shell::STANDBY_GLYPH, 1));
+        // the clouds' last pixels at the weather card's sides
+        let (ew, eh) = rp_shell::sky::EDGE_PIC;
+        classes.push((ew, eh, rp_shell::sky::EDGES as u8));
         let shell = classes.len();
         // The app programs': exactly the image's (rp_app::kit), behind
         // the same wall, so an app runs out here where it does there.
@@ -860,7 +860,8 @@ pub(crate) fn preview_set(file: &[u8]) -> rp_shell::Icons {
 /// (the image carries none of its own: option C).
 pub(crate) fn today_icons() -> rp_shell::Icons {
     let release = crate::arm_release(&crate::workspace_root());
-    preview_set(&today_output(&release, "rp-icons0.pak").unwrap_or_default())
+    let n = PREVIEW_PACK.with(std::cell::Cell::get);
+    preview_set(&today_output(&release, &format!("rp-icons{n}.pak")).unwrap_or_default())
 }
 
 /// An SD card image holding the default icon pack in its parts
@@ -871,6 +872,11 @@ pub(crate) fn today_icons() -> rp_shell::Icons {
 /// does with an empty pack (R556: no card at all left the image's clock
 /// and its kept-forecast path unlike the references').
 pub(crate) fn today_card(root: &Path, release: &Path) -> Result<Option<PathBuf>, String> {
+    today_card_of(root, release, 0)
+}
+
+/// [`today_card`], pack `chosen` on it too and chosen (0: none).
+fn today_card_of(root: &Path, release: &Path, chosen: u8) -> Result<Option<PathBuf>, String> {
     let pack = today_output(release, "rp-icons0.pak").unwrap_or_default();
     let mut parts: Vec<(String, &[u8])> = pack
         .chunks(rp_today::PACK_PART)
@@ -887,6 +893,19 @@ pub(crate) fn today_card(root: &Path, release: &Path) -> Result<Option<PathBuf>,
     let time = rp_today::clock::card_time(utc, off);
     parts.push(("RPTIMA.PAK".to_string(), &time[..]));
     parts.push(("RPTIMB.PAK".to_string(), &[]));
+    let (own, record);
+    if chosen != 0 {
+        own = today_output(release, &format!("rp-icons{chosen}.pak"))?;
+        record = pack_record(chosen);
+        let part = |p: usize| format!("RPIC{chosen}{}.PAK", (b'A' + p as u8) as char);
+        let n = own.chunks(rp_today::PACK_PART).len();
+        for (p, c) in own.chunks(rp_today::PACK_PART).enumerate() {
+            parts.push((part(p), c));
+        }
+        parts.push((part(n), &[]));
+        parts.push(("RPSETA.PAK".to_string(), &record[..]));
+        parts.push(("RPSETB.PAK".to_string(), &[]));
+    }
     let files: Vec<rp_fat::format::Entry> = parts
         .iter()
         .map(|(name, data)| rp_fat::format::Entry { name, data })
@@ -903,7 +922,18 @@ pub(crate) fn today_card(root: &Path, release: &Path) -> Result<Option<PathBuf>,
     Ok(Some(path))
 }
 
+/// The weather settings with icon pack `n` chosen, as the card keeps them.
+fn pack_record(n: u8) -> [u8; rp_weather::store::LEN] {
+    rp_weather::store::encode(&rp_weather::settings::Settings {
+        pack: n,
+        ..rp_weather::settings::Settings::DEFAULT
+    })
+}
+
 thread_local! {
+    /// The icon pack the references wear: a card's own while a check has
+    /// one chosen, else the default.
+    static PREVIEW_PACK: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     /// The clock the references are drawn at instead of the previews'
     /// noon: the image's own start (its build's local time) while a check
     /// compares the image's screens, whose look (Auto: light by day, dark
@@ -1028,7 +1058,13 @@ pub(crate) fn preview_net(shell: &mut rp_shell::Shell) {
         .collect();
     while let Some(q) = shell.next_ask() {
         match q.ask {
-            rp_shell::Ask::Frames => shell.net_answer(true, times.join(" ").as_bytes()),
+            rp_shell::Ask::Frames => {
+                // (a whole view's frame is the US weather service's, R159)
+                let us = PREVIEW_RAIN
+                    .with(|c| c.borrow().as_ref().is_some_and(|f| f.starts_with(b"RPRN")));
+                let from = if us { "MRMS " } else { "" };
+                shell.net_answer(true, (from.to_string() + &times.join(" ")).as_bytes());
+            }
             rp_shell::Ask::Tile => shell.net_answer(true, b""),
             _ => shell.net_answer(false, b""),
         }
@@ -1058,13 +1094,20 @@ pub(crate) fn preview_bands(
     let mut tile = vec![0u32; 256 * 256];
     let mut data = vec![0u8; 256 * 1024];
     let mut raw = vec![0u8; 256 * (1 + 256 * 4)];
-    if rp_weather::png::decode(&png, &mut tile, &mut data, &mut raw) != Ok((256, 256)) {
-        return;
-    }
-    let v = shell.radar_view();
     let mut rain = vec![0u32; VIEW_W * VIEW_H];
-    for k in 0..9 {
-        v.place(k, &tile, &mut rain);
+    if png.starts_with(b"RPRN") {
+        // A whole view's frame, as the relay sends it.
+        if rp_weather::rprn::decode(&png, &mut rain).is_err() {
+            return;
+        }
+    } else {
+        if rp_weather::png::decode(&png, &mut tile, &mut data, &mut raw) != Ok((256, 256)) {
+            return;
+        }
+        let v = shell.radar_view();
+        for k in 0..9 {
+            v.place(k, &tile, &mut rain);
+        }
     }
     let spans = rp_today::rain::bands_of(&rain);
     let at = rp_vram_map::POOL.at as usize;
@@ -1398,9 +1441,11 @@ pub fn boot_loader_today_wall(root: &Path) -> Result<(), String> {
         || !log.contains("hosts: the storage worker's piece ended by a fault")
         || !log.contains("hosts: the pen thread's sample ended by a fault")
         || !log.contains("hosts: the sound thread's wake ended by a fault")
+        || !log.contains("hosts: the secure connection ended by a fault")
+        || !log.contains("hosts: the film's turn ended by a fault")
     {
         return Err(format!(
-            "today wall: the storage worker's, the pen thread's and the sound thread's touches outside their hosts didn't each end their unit with the OS running on (R847) ({})",
+            "today wall: the storage worker's, the pen thread's, the sound thread's, the secure connection's and the film thread's touches outside their hosts didn't each end their unit with the OS running on (R847) ({})",
             keep.display()
         ));
     }
@@ -1451,6 +1496,20 @@ pub fn boot_loader_today_wall(root: &Path) -> Result<(), String> {
 /// menu (pixel-exact again), and the menu's "Back to loader" returns with
 /// the touch-to-flush latencies in the run log.
 pub fn boot_loader_today(root: &Path) -> Result<(), String> {
+    boot_loader_today_pack(root, 0)
+}
+
+/// [`boot_loader_today`] with a card's own icon pack chosen (`pack`; 0:
+/// none, the default pack): its pictures come off the card and are made part
+/// by part as the user uses it; the same screens, in that pack.
+pub fn boot_loader_today_pack(root: &Path, pack: u8) -> Result<(), String> {
+    PREVIEW_PACK.with(|p| p.set(pack));
+    let r = boot_loader_today_in(root, pack);
+    PREVIEW_PACK.with(|p| p.set(0));
+    r
+}
+
+fn boot_loader_today_in(root: &Path, pack: u8) -> Result<(), String> {
     use rp_shell::Input;
     let release = crate::arm_release(root);
     let dir = emu_dir(root)?;
@@ -1466,14 +1525,20 @@ pub fn boot_loader_today(root: &Path) -> Result<(), String> {
     // The card the X51v's has: the default icon pack (option C: the image
     // carries no pictures), read and decoded as on the device; the
     // references draw it as the image makes it (`today_icons`).
-    let sd = today_card(root, &release)?;
+    let sd = today_card_of(root, &release, pack)?;
     // R194: this exact run (the images, the card, the wallpaper and map,
     // and xtask itself, which draws the references) passed before? Then
     // it is not booted again.
     let (exe, map_bytes) = (super::memo::host_exe()?, map.clone().unwrap_or_default());
     let mut files: Vec<&Path> = vec![&loader, &bin];
     files.extend(sd.as_deref());
-    let Some(memo) = super::memo::run(root, "today", &files, &[&exe, &wall, &map_bytes])? else {
+    let Some(memo) = super::memo::run(
+        root,
+        if pack == 0 { "today" } else { "today-pack" },
+        &files,
+        &[&exe, &wall, &map_bytes],
+    )?
+    else {
         return Ok(());
     };
     let start = rp_shell::START;
@@ -1494,6 +1559,9 @@ pub fn boot_loader_today(root: &Path) -> Result<(), String> {
         &|s| {
             s.use_programs(true);
             empty_organiser(s);
+            if pack != 0 {
+                s.settings_from_card(&pack_record(pack));
+            }
         },
     );
     let bare = compare_screens(&wall);
@@ -1840,6 +1908,15 @@ pub fn boot_loader_today(root: &Path) -> Result<(), String> {
     if !log.contains("forecast: the card's not used (none kept)") {
         return Err(format!("today: no kept-forecast line at start:{log}"));
     }
+    if pack != 0 {
+        let want = format!("icons: pack {pack} chosen: its table read");
+        if !log.contains(&want) {
+            return Err(format!("today: no {want:?} in the run log:{log}"));
+        }
+        for l in log.lines().filter(|l| l.contains("icons: ")) {
+            eprintln!("    today, pack {pack}: {}", l.trim());
+        }
+    }
     let stack =
         check_stack(log)?.ok_or_else(|| format!("today: no stack line in the run log:{log}"))?;
     eprintln!(
@@ -1960,6 +2037,13 @@ pub fn today_steps(root: &Path) -> Result<(), String> {
 /// emulator, with the SD card holding the default icon pack, the screen saved
 /// every second (`target/emulator/watch-NNN.ppm`) to see what the panel
 /// showed (the run log says only what the image believed it did).
+///
+/// `RETROPANE_WATCH_STEADY=1` is for its frame rates: the card holds the
+/// whole OS build (its apps open), and the emulator's clock no longer
+/// follows the PC's while the image sleeps (`sleep=off`, R793), so a busy
+/// PC doesn't show as slow frames; two runs of one recording still differ
+/// by a few frames a movement (17% at most of 36, 2026-12-25).
+/// The screens saved are then few: an idle second passes at once.
 pub fn today_watch(root: &Path, recording: &str) -> Result<(), String> {
     let release = crate::arm_release(root);
     let envs = [
@@ -1971,7 +2055,14 @@ pub fn today_watch(root: &Path, recording: &str) -> Result<(), String> {
     let loader = emu_dir(root)?.join("rp-loader.bin");
     crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
     let payload = std::fs::read(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
-    let sd = today_card(root, &release)?;
+    let steady = std::env::var_os("RETROPANE_WATCH_STEADY").is_some();
+    let sd = if steady {
+        let sd = scratch(root, "watch-card.img")?;
+        super::happy::card(root, &sd, &[])?;
+        Some(sd)
+    } else {
+        today_card(root, &release)?
+    };
     let wsl = matches!(emulator(root)?, Emulator::Wsl);
     let shots = || -> Result<(), String> {
         for k in 0..240 {
@@ -1999,17 +2090,23 @@ pub fn today_watch(root: &Path, recording: &str) -> Result<(), String> {
             screenshot: None,
             sd_image: sd.as_deref(),
             steps: &[],
-            extra: &["-icount", "shift=0"],
+            extra: if steady {
+                &["-icount", "shift=0,sleep=off"]
+            } else {
+                &["-icount", "shift=0"]
+            },
             input: Some((&rp_loadproto::frame(&payload), rp_today::MARKER)),
             during: Some(&shots),
             then: Some("RPL END"),
-            timeout: Duration::from_secs(600),
+            // steady: a full PC took 497 s of it to start the image alone
+            timeout: Duration::from_secs(if steady { 5400 } else { 600 }),
         },
     )?;
     if let Some((_, log)) = output.rsplit_once("RPL LOG") {
         let path = scratch(root, "watch-log.txt")?;
         std::fs::write(&path, log).map_err(|e| e.to_string())?;
         eprintln!("    watch: run log in {}", path.display());
+        eprint!("{}", crate::motion::verdict(log).0);
     }
     Ok(())
 }

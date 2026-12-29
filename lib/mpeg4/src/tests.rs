@@ -165,6 +165,61 @@ fn any_data_at_all_gives_whole_pictures() {
     );
 }
 
+/// The plain formats: heads bent, and any data after a good one.
+#[test]
+fn any_plain_data_at_all_gives_whole_pictures() {
+    use crate::short::Short;
+    let mut seed = 0x2468_ACE1u32;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    };
+    let mut d = Box::new(Decoder::new());
+    let mut pictures = 0;
+    for round in 0..8_000 {
+        // H.263 at 176 x 144 and Flash at 160 x 120, key and not.
+        let start = format!("{:017b}{:05b}{:08b}", 1, next() / 2 % 2 * (round & 1), 0);
+        let (short, head) = if round & 1 == 0 {
+            let p = next() % 2;
+            (Short::Plain, format!("{start}10000010{p}0000{:05b}00", 5))
+        } else {
+            let kind = next() % 3;
+            (Short::Flash, format!("{start}110{kind:02b}1{:05b}0", 5))
+        };
+        let mut data: Vec<u8> = head
+            .as_bytes()
+            .chunks(8)
+            .map(|b| {
+                b.iter()
+                    .enumerate()
+                    .fold(0, |v, (k, c)| v | (c & 1) << (7 - k))
+            })
+            .collect();
+        if next() % 4 == 0 {
+            let at = next() as usize % data.len();
+            data[at] ^= 1 << (next() % 8);
+        }
+        for _ in 0..next() % 300 {
+            data.push((next() | next()) as u8);
+        }
+        d.short(short, (176, 144)).unwrap();
+        let Ok(Some(vop)) = d.find(&data, &mut 0) else {
+            continue;
+        };
+        let (cols, rows) = d.vol().unwrap().size();
+        let mut sink = Count {
+            next: 0,
+            cols: cols as u32,
+        };
+        d.picture(&data, &vop, &mut sink).unwrap();
+        assert_eq!(sink.next as usize, cols * rows, "every macroblock");
+        pictures += 1;
+    }
+    assert!(pictures > 4_000, "{pictures}");
+}
+
 #[test]
 fn refusals_have_names() {
     let mut data = header(0);

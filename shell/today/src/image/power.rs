@@ -4,9 +4,9 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
-/// The battery (R707): read once a minute in steps, logged, the status
-/// bar's gauge and the low notice; its heat judged and the charge rate
-/// cut when hot.
+/// The battery (R707): read once a minute (sooner near empty) in steps,
+/// logged, the status bar's gauge and the low notice; its heat judged and
+/// the charge rate cut when hot. What a battery running out asks for.
 #[inline(never)]
 // cold: once an occasion, a log or a check (built for size: R787a's
 // call boundaries kept the image in its budget)
@@ -22,8 +22,11 @@ pub(super) fn battery_pass(
     heat: &mut crate::osbatt::Heat,
     gpio: &rp_audio_x51v::SharedGpio,
     rate_was: &mut Option<bool>,
+    light: u32,
     shell: &mut Shell,
-) {
+) -> rp_drv_battmeter::last::Do {
+    let mut asked = rp_drv_battmeter::last::Do::default();
+    runout::power_look(gpio, gauge, now_ms);
     let c = super::radios::cpld_of(audio, spare_cpld);
     if let Some(c) = c {
         use rp_drv_battmeter::{MUX_BITS, MUX_REG};
@@ -40,16 +43,28 @@ pub(super) fn battery_pass(
         // A reading no running X51v's battery can give is no
         // reading (R750): said once in the log and passed by,
         // never taken as "empty" (the face with the light off).
-        let got = got.filter(|r| batt_real(*r, batt_odd));
-        if let Some(r) = got {
+        let got = got
+            .map(|r| draws::played(runout::played(r, now_ms), now_ms))
+            .filter(|r| batt_real(*r, batt_odd));
+        if let Some(r) = got
+            && !draws::took(&r, gauge, shell.on_battery(), now_ms)
+        {
             let level = fuel.reading(r.mv, r.ma, r.docked(), now_ms);
+            grouptest::reading(r.ma, r.docked(), now_ms);
             batt_log(r, fuel, now_ms);
-            wakes_said(now_ms);
+            asked = runout::reading(&r, level, fuel.doubt(), gauge, now_ms);
+            if !r.docked() {
+                on_log(c, light, now_ms);
+            }
+            wakes::said(now_ms);
+            parts_said(gpio, shell);
+            LOGGED.store(true, core::sync::atomic::Ordering::Relaxed);
             if SLEEP_LOG {
                 sleep_log(now_ms);
             }
             let was = *heat;
             *heat = heat.judge(&r);
+            grouptest::warmth(heat.deci_c);
             heat_log(&r, was, *heat);
             battery_rate(gpio, heat.cut, rate_was);
             shell.set_battery_hot(heat.hot);
@@ -72,6 +87,52 @@ pub(super) fn battery_pass(
             crate::oswifi::battery(level, r.docked());
         }
     }
+    asked
+}
+
+/// Whether the owner has Wi-Fi (bit 0) and Bluetooth (bit 1) on.
+pub(super) static RADIOS: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+/// The radios as the shell has them, told at every change.
+pub(super) fn radios_are(wifi: bool, bluetooth: bool) {
+    RADIOS.store(
+        u8::from(wifi) | u8::from(bluetooth) << 1,
+        core::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+/// What was powered at the battery reading just logged (R659), so each
+/// kit's log compares state by state with Windows Mobile's figures (`cargo
+/// xtask draw`): the light, the radios, the sound chip, the processor's
+/// speed and the clock enables. A radio powered while it is off for the
+/// user, at two readings in a row (a minute apart: not one starting or
+/// stopping), is `LEFT ON`, and that check fails on it.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn on_log(c: &rp_audio_x51v::BoardCpld, light: u32, now_ms: u64) {
+    static WAS: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+    let asked = RADIOS.load(core::sync::atomic::Ordering::Relaxed);
+    // each radio's own supply (`rp_wifi_x51v::POWER_BITS`, bt's)
+    let on = u8::from(c.shadow(0x1C) & 1 != 0) | u8::from(c.shadow(0x16) & 8 != 0) << 1;
+    let extra = on & !asked;
+    let left = extra & WAS.swap(extra, core::sync::atomic::Ordering::Relaxed);
+    let name = |bit: u8, name: &'static str| if on & bit != 0 { name } else { "" };
+    let _ = rp_logln!(
+        RunLog,
+        "power: on: light {}{}{}{}{}, clocks {:08x}, {} MHz, at {} s",
+        light * 1000 / rp_drv_pxa_pwm::COUNTS,
+        name(1, ", Wi-Fi"),
+        name(2, ", Bluetooth"),
+        if c.shadow(0x1C) & 2 != 0 {
+            ", sound"
+        } else {
+            ""
+        },
+        if left != 0 { " (LEFT ON)" } else { "" },
+        rt::clock_enables(),
+        rp_hal_pxa27x::clocks::read().point().core_khz() / 1000,
+        now_ms / 1000
+    );
 }
 
 /// What the processor did since the last battery reading (R659, R858): the
@@ -95,36 +156,62 @@ fn sleep_log(now_ms: u64) {
     }
 }
 
-/// How often each asked for the loop's next wake.
-static ASKED: rt::Global<[u32; naps::N]> = rt::Global::new([0; naps::N]);
+/// A battery reading was just logged: its split by parts is owed.
+static LOGGED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
-/// This pass's sleep was asked for by `who`.
-#[inline(always)]
-pub(super) fn asked(who: Who) {
-    ASKED.with(|a| a[who as usize] = a[who as usize].wrapping_add(1));
+/// Whether one is owed ([`super::draw::rest_line`]), once a reading.
+pub(super) fn logged() -> bool {
+    LOGGED.swap(false, core::sync::atomic::Ordering::Relaxed)
 }
 
-/// Since the last battery reading: the loop's wakes a second and the three
-/// that asked for most of them (the X51v's own count: the emulator's isn't).
+/// Ticks the loop has rested, wrapping: its own sleeps, in which the other
+/// threads may work: not the processor's rest. (The processor's own count, [`sleep_log`], isn't shown on the X51v: C126.)
+static RESTED: rt::Global<u32> = rt::Global::new(0);
+
+/// The loop slept for `ticks`.
+#[inline(always)]
+pub(super) fn rested(ticks: u32) {
+    RESTED.with(|r| *r = r.wrapping_add(ticks));
+}
+
+/// What could draw or heat the battery, beside its reading (kit 21 ended at
+/// 48.3 C and its log could not split the parts). Every pin only read.
 #[inline(never)]
 #[cfg_attr(target_os = "none", optimize(size))]
-fn wakes_said(now_ms: u64) {
-    static LAST: rt::Global<([u32; naps::N], u64)> = rt::Global::new(([0; naps::N], 0));
-    let now = ASKED.with(|a| *a);
-    let (was, at) = LAST.with(|l| core::mem::replace(l, (now, now_ms)));
-    let ms = now_ms.saturating_sub(at).max(1);
-    let all: u32 = now.iter().zip(&was).map(|(a, b)| a.wrapping_sub(*b)).sum();
-    let [a, b, c] = naps::most(&now, &was);
+fn parts_said(gpio: &rp_audio_x51v::SharedGpio, shell: &Shell) {
+    static LAST: rt::Global<Option<(u32, u32)>> = rt::Global::new(None);
+    let now = (rt::ticks(), RESTED.with(|r| *r));
+    // (none in the first line: no reading before it to count from)
+    let share = LAST
+        .with(|l| l.replace(now))
+        .and_then(|was| crate::osbatt::asleep((was.0, was.1, 0), (now.0, now.1, 0), rt::TICK_HZ))
+        .map(|s| s.0 / 10);
+    let pins = gpio.try_borrow_mut().ok().map(|mut g| {
+        // GPIO93 low: charging; GPIO88 low: done; GPIO36 high: the fast
+        // rate (docs/hw/battery.md)
+        [93, 88, 36].map(|p| u8::from(g.read(p)))
+    });
+    let song = sound::with(|p| {
+        p.music
+            .as_ref()
+            .is_some_and(|m| m.song.is_some() && !m.paused)
+    });
     let _ = rp_logln!(
         RunLog,
-        "power: {} loop wakes a second in {} s, asked by {} {}, {} {}, {} {}",
-        u64::from(all) * 1000 / ms,
-        ms / 1000,
-        naps::NAMES[a.0],
-        a.1,
-        naps::NAMES[b.0],
-        b.1,
-        naps::NAMES[c.0],
-        c.1
+        "power: charger pins 93, 88, 36 {pins:?}; light {}%; core {} MHz, the loop at rest {share:?} %; Wi-Fi {}; {}",
+        shell.backlight_level(),
+        rp_hal_pxa27x::clocks::read().point().core_khz() / 1000,
+        match (crate::oswifi::is_on(), crate::oswifi::air().2) {
+            (false, _) => "off",
+            (true, true) => "dozing",
+            (true, false) => "awake",
+        },
+        if crate::osradio::playing() {
+            "a station playing"
+        } else if song {
+            "a song playing"
+        } else {
+            "no music"
+        }
     );
 }

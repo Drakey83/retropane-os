@@ -27,6 +27,7 @@
 
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
+#![cfg_attr(target_os = "none", feature(optimize_attribute))]
 
 mod tables;
 
@@ -138,6 +139,7 @@ fn ilog(x: u32) -> u32 {
 
 /// A setup's packed float (21-bit mantissa, 10-bit exponent biased by
 /// 788) times `mult`, plus `add` (Q16), in Q16 saturated.
+#[cfg_attr(target_os = "none", optimize(size))]
 fn unpack_q16(x: u32, mult: u32) -> i64 {
     let m = i128::from(x & 0x1F_FFFF) * i128::from(mult);
     let m = if x & 0x8000_0000 != 0 { -m } else { m };
@@ -297,6 +299,7 @@ fn lookup1_values(entries: u32, dims: u32) -> u32 {
 /// One codebook read into the slab: lengths into a bit tree as they come
 /// (libvorbis' codeword rule: each the lowest free word of its length),
 /// then its VQ values in Q16.
+#[cfg_attr(target_os = "none", optimize(size))]
 fn read_book(s: &mut Slab, r: &mut Bits) -> Result<usize, Bad> {
     if r.read(24) != 0x56_4342 {
         return Err(Bad::Broken);
@@ -570,6 +573,7 @@ impl Decoder {
 
     /// One of the stream's three headers, in order; `Ok(true)` once the
     /// setup is read and audio may follow. The arena keeps the setup.
+    #[cfg_attr(target_os = "none", optimize(size))]
     pub fn header(&mut self, arena: &mut [i32], parts: &[&[u8]]) -> Result<bool, Bad> {
         let mut r = Bits::new(parts);
         let kind = r.read(8);
@@ -636,6 +640,7 @@ impl Decoder {
     }
 
     #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(size))]
     fn setup(&mut self, arena: &mut [i32], r: &mut Bits) -> Result<(), Bad> {
         let cap = arena.len() - self.runtime_words();
         let cap = cap.min(0xFFFF);
@@ -865,6 +870,7 @@ impl Decoder {
     /// long FFT's roots, both window slopes (Vorbis' power-sine,
     /// sin(pi/2 sin^2 x)).
     #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(size))]
     fn tables(&self, arena: &mut [i32]) {
         let (nl, ns) = (self.bs[1], self.bs[0]);
         let t = &mut arena[self.setup_end..self.setup_end + self.tables_len()];

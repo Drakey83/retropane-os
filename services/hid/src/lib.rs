@@ -623,11 +623,23 @@ pub fn read(l: &Layout, report: &[u8]) -> Result<State, Skip> {
     if any { Ok(s) } else { Err(Skip::Malformed) }
 }
 
+/// [`read`], and what was held `before` that the report says nothing of
+/// ([`keep`]): what is held now, over both USB and Bluetooth (R1127).
+///
+/// # Errors
+/// As [`read`].
+pub fn read_held(l: &Layout, report: &[u8], before: &State) -> Result<State, Skip> {
+    let mut now = read(l, report)?;
+    keep(l, report, before, &mut now);
+    Ok(now)
+}
+
 /// Completes `now`, read from `report`, with what was held `before` and the
 /// report says nothing of: a keyboard sending its keys in one report ID and
-/// its media keys in another keeps a held Shift while its volume turns.
-/// Motion is each report's alone.
-pub fn keep(l: &Layout, report: &[u8], before: &State, now: &mut State) {
+/// its media keys in another keeps a held Shift while its volume turns, and
+/// a controller whose Guide key has its own keeps its stick, D-pad and
+/// buttons. Motion is each report's alone.
+fn keep(l: &Layout, report: &[u8], before: &State, now: &mut State) {
     if !l.ids {
         return;
     }
@@ -641,6 +653,13 @@ pub fn keep(l: &Layout, report: &[u8], before: &State, now: &mut State) {
     }
     if !says(page::CONSUMER) {
         now.media = before.media;
+    }
+    // places (a stick's, the D-pad's), never a mouse's motion
+    let place = |f: &&Field| f.page == page::DESKTOP && !f.relative;
+    if l.fields().iter().any(|f| place(&f)) && !l.fields().iter().any(|f| f.id == id && place(&f)) {
+        (now.axes, now.hat) = (before.axes, before.hat);
+        (now.dx, now.dy, now.z) = (before.dx, before.dy, before.z);
+        (now.rx, now.ry, now.rz) = (before.rx, before.ry, before.rz);
     }
 }
 

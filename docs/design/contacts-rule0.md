@@ -63,33 +63,33 @@ without fighting the keyboard; the same people as the phone and the PC.
 
 ## Build list
 
-| Item | From | Status | Code |
-|---|---|---|---|
-| Large title with the count; list with letter headers, avatars and secondary lines | sheet | built | apps/contacts/src/lib.rs |
-| Favourites grid of large photos or initials | apps-and-packs: favourites | built | apps/contacts/src/lib.rs |
-| Coloured initials for everyone without a photo | apps-and-packs: initials when there's no photo | built | apps/api/src/kit.rs, apps/contacts/src/lib.rs |
-| Photos: chosen from the avatar (the card's or the editor's) out of the pictures in the photos folder on the PC, over the dock; cropped to a circle and kept small (about 6.9 KB a person: the disc only, brightness at five bits, colour at a quarter of the resolution); shown on the card, the list and the favourites; removed by a key, and with the person | apps-and-packs: photos | built | apps/contacts/src/photo.rs, apps/contacts/src/lib.rs, xtask/src/usb.rs |
-| Photos from a picture file on the card, and from vCard PHOTO | apps-and-packs: photos | built | shell/pim/src/jpeg.rs, apps/contacts/src/io.rs, apps/contacts/src/photo.rs, shell/player/src/cardfiles.rs, apps/contacts/src/tests.rs |
-| Search over every field with the match highlighted | apps-and-packs: Fast search | built | apps/contacts/src/lib.rs, apps/contacts/src/tests.rs |
-| Letter strip with the large letter bubble | sheet | built | apps/contacts/src/lib.rs, apps/contacts/src/tests.rs |
-| The card: the poster, the action row's Copy, and every line (three numbers, the e-mail, the address) copied by a tap or the D-pad with a COPIED mark | sheet | built | apps/contacts/src/lib.rs, apps/contacts/src/tests.rs |
-| The card's E-mail and Send to PC keys (drawn dim until then, R210; Map is its own row below) | sheet | blocked: owner 2026-11-15 sign off without them: no mail program and no PC side for a sent card exist yet; the keys are drawn dim (R210) | |
-| The editor: every field typed (first, last, company, three numbers, e-mail, street, city), a favourite switch, a kept person changed or deleted (asked twice) | sheet | built | apps/contacts/src/lib.rs, apps/contacts/src/tests.rs |
-| The list in pages: a drag or the D-pad turns the page (a letter with more people than fit was cut off) | sheet | built | apps/contacts/src/lib.rs, apps/contacts/src/tests.rs |
-| Phone pad for phone fields; numbers formatted as typed for their country, stored as E.164 | apps-and-packs: phone numbers formatted as typed | built | shell/pim/src/phone.rs, shell/core/src/keyboard.rs |
-| Address suggestions while typing (Photon over any connection; ZIP table and past addresses offline) | apps-and-packs: address suggestions while typing | built | shell/pim/src/net.rs, apps/contacts/src/lib.rs, xtask/src/usb.rs |
-| Capitals at each word in names, companies and addresses; e-mail keyboard | apps-and-packs: capitals at each word in names and addresses | built | shell/core/src/lib.rs |
-| Structured address, + add for more phones and e-mails, custom labels, birthday, anniversary, website | sheet | built | shell/pim/src/contact.rs, apps/contacts/src/form.rs, apps/contacts/src/lib.rs, apps/contacts/src/tests.rs |
-| Map: the address on the radar's map tiles with a pin | sheet | built | apps/contacts/src/map.rs, apps/contacts/src/lib.rs, shell/core/src/prog_map.rs, shell/today/src/main.rs, shell/pim/src/net.rs, drivers/draw/src/lib.rs |
-| Duplicates offered as one merge | sheet | built | shell/pim/src/contact.rs, shell/pim/src/vcard.rs, apps/contacts/src/io.rs, apps/contacts/src/tests.rs |
-| vCard 3 and 4 import and export | apps-and-packs: vCard import/export | built | shell/pim/src/vcard.rs, shell/pim/src/jpeg_out.rs, apps/contacts/src/io.rs, shell/player/src/cardfiles.rs, shell/today/src/main.rs, xtask/src/usb.rs |
-| CardDAV and Google contacts sync, read and write, over any connection | apps-and-packs: online contacts (CardDAV, Google) | blocked: owner 2026-11-15 sign off without it: CalDAV, CardDAV and Google sign-in need an app registration and accounts only the user can create, and a server to test against | |
-| Birthdays feed Calendar's Birthdays calendar | sheet | built | shell/pim/src/birthdays.rs, shell/pim/src/contact.rs, apps/calendar/src/lib.rs, shell/core/src/today_feed.rs |
-| The Contacts button opens Contacts | sheet | built | shell/core/src/lib.rs, shell/core/src/tests.rs |
-| The light look: the app's own light palette (its content is drawn after the shell's look pass, so rounded shapes keep one colour edge to edge) | sheet | built | shell/core/src/lib.rs, apps/api/src/kit.rs, tools/shell-assets/accents.py |
-| Chips and cards as rounded shapes of one colour, no glass art inside (2026-11-14) | 2026-11-14 | built | apps/api/src/kit.rs, shell/core/src/panel_art.rs |
-| Its own program, loaded when opened and released when left | 2026-11-14 | built | apps/contacts/src/main.rs, shell/today/src/program.rs |
-| Records in internal storage (the card only as the test stage's stand-in) | 2026-11-14 | blocked: owner 2026-11-15 sign off without it: internal storage waits on the flash driver; the card stands in, same code and format | |
+| Item | From | Status | Code | Id | Level | Proof |
+|---|---|---|---|---|---|---|
+| Large title with the count; list with letter headers, avatars and secondary lines | sheet | built | apps/contacts/src/lib.rs | b1 | code | test apps/contacts/src/tests.rs::keep_both_is_remembered_and_never_asked_again (shown) |
+| Favourites grid of large photos or initials | apps-and-packs: favourites | built | apps/contacts/src/lib.rs | b2 | code | test apps/contacts/src/tests.rs::the_favorites_tab_lists_the_starred_and_all_brings_everyone_back (pen) |
+| Coloured initials for everyone without a photo | apps-and-packs: initials when there's no photo | built | apps/api/src/kit.rs, apps/contacts/src/lib.rs | b3 | code | test apps/contacts/src/tests.rs::the_edit_form_follows_the_stylus_and_its_rows_below_take_a_tap (shown) |
+| Photos: chosen from the avatar (the card's or the editor's) out of the pictures in the photos folder on the PC, over the dock; cropped to a circle and kept small (about 6.9 KB a person: the disc only, brightness at five bits, colour at a quarter of the resolution); shown on the card, the list and the favourites; removed by a key, and with the person | apps-and-packs: photos | built | apps/contacts/src/photo.rs, apps/contacts/src/lib.rs, xtask/src/usb.rs | b4 | code | test apps/contacts/src/tests.rs::a_person_s_picture_is_chosen_from_the_avatar_kept_shown_and_removed (kept, pen, soft) |
+| Photos from a picture file on the card, and from vCard PHOTO | apps-and-packs: photos | built | shell/pim/src/jpeg.rs, apps/contacts/src/io.rs, apps/contacts/src/photo.rs, shell/player/src/cardfiles.rs, apps/contacts/src/tests.rs | b5 | code | test apps/contacts/src/tests.rs::a_card_picture_is_read_in_pieces_into_a_person_s_picture (kept, pen) |
+| Search over every field with the match highlighted | apps-and-packs: Fast search | built | apps/contacts/src/lib.rs, apps/contacts/src/tests.rs | b6 | code | test apps/contacts/src/tests.rs::search_by_name_initials_digits_and_city (typed) |
+| Letter strip with the large letter bubble | sheet | built | apps/contacts/src/lib.rs, apps/contacts/src/tests.rs | b7 | code | test apps/contacts/src/tests.rs::the_letter_strip_starts_the_list_at_its_letter_and_a_row_opens_its_card (pen) |
+| The card: the poster, the action row's Copy, and every line (three numbers, the e-mail, the address) copied by a tap or the D-pad with a COPIED mark | sheet | built | apps/contacts/src/lib.rs, apps/contacts/src/tests.rs | b8 | code | test apps/contacts/src/tests.rs::a_card_shows_every_line_and_each_copies_by_tap_or_dpad (key) |
+| The card's E-mail and Send to PC keys (drawn dim until then, R210; Map is its own row below) | sheet | blocked: owner 2026-11-15 sign off without them: no mail program and no PC side for a sent card exist yet; the keys are drawn dim (R210) |  | b9 | missing |  |
+| The editor: every field typed (first, last, company, three numbers, e-mail, street, city), a favourite switch, a kept person changed or deleted (asked twice) | sheet | built | apps/contacts/src/lib.rs, apps/contacts/src/tests.rs | b10 | code | test apps/contacts/src/tests.rs::the_map_key_shows_the_address_kept_found_once_and_never_stale (kept, soft, typed) |
+| The list in pages: a drag or the D-pad turns the page (a letter with more people than fit was cut off) | sheet | built | apps/contacts/src/lib.rs, apps/contacts/src/tests.rs | b11 | code | test apps/contacts/src/tests.rs::a_letter_with_more_people_than_fit_goes_on_over_the_page (pen) |
+| Phone pad for phone fields; numbers formatted as typed for their country, stored as E.164 | apps-and-packs: phone numbers formatted as typed | built | shell/pim/src/phone.rs, shell/core/src/keyboard.rs | b12 | code | test apps/contacts/src/tests.rs::every_field_is_typed_and_a_kept_person_is_changed_and_deleted (typed) |
+| Address suggestions while typing (Photon over any connection; ZIP table and past addresses offline) | apps-and-packs: address suggestions while typing | built | shell/pim/src/net.rs, apps/contacts/src/lib.rs, xtask/src/usb.rs | b13 | code | test apps/contacts/src/tests.rs::a_suggested_address_fills_the_street_and_the_city_line |
+| Capitals at each word in names, companies and addresses; e-mail keyboard | apps-and-packs: capitals at each word in names and addresses | built | shell/core/src/lib.rs | b14 | code | test apps/contacts/src/tests.rs::each_field_brings_the_keyboard_it_needs |
+| Structured address, + add for more phones and e-mails, custom labels, birthday, anniversary, website | sheet | built | shell/pim/src/contact.rs, apps/contacts/src/form.rs, apps/contacts/src/lib.rs, apps/contacts/src/tests.rs | b15 | code | test apps/contacts/src/tests.rs::the_kits_ada_is_kept_by_the_keyboards_done (kept, typed) |
+| Map: the address on the radar's map tiles with a pin | sheet | built | apps/contacts/src/map.rs, apps/contacts/src/lib.rs, shell/core/src/prog_map.rs, shell/today/src/main.rs, shell/pim/src/net.rs, drivers/draw/src/lib.rs | b16 | X51v | os-0038-a50-card.txt:9683 "program map: from the card, 154552 bytes: read in 70852 us, unpacked in 181740 us" |
+| Duplicates offered as one merge | sheet | built | shell/pim/src/contact.rs, shell/pim/src/vcard.rs, apps/contacts/src/io.rs, apps/contacts/src/tests.rs | b17 | code | test apps/contacts/src/tests.rs::a_vcard_file_is_imported_with_its_picture_and_its_double_offered_as_one (kept, pen) |
+| vCard 3 and 4 import and export | apps-and-packs: vCard import/export | built | shell/pim/src/vcard.rs, shell/pim/src/jpeg_out.rs, apps/contacts/src/io.rs, shell/player/src/cardfiles.rs, shell/today/src/main.rs, xtask/src/usb.rs | b18 | code | test apps/contacts/src/tests.rs::a_vcard_file_is_imported_with_its_picture_and_its_double_offered_as_one (kept, pen) |
+| CardDAV and Google contacts sync, read and write, over any connection | apps-and-packs: online contacts (CardDAV, Google) | blocked: owner 2026-11-15 sign off without it: CalDAV, CardDAV and Google sign-in need an app registration and accounts only the user can create, and a server to test against |  | b19 | missing |  |
+| Birthdays feed Calendar's Birthdays calendar | sheet | built | shell/pim/src/birthdays.rs, shell/pim/src/contact.rs, apps/calendar/src/lib.rs, shell/core/src/today_feed.rs | b20 | code | test apps/calendar/src/tests.rs::contacts_birthdays_make_the_birthdays_calendar |
+| The Contacts button opens Contacts | sheet | built | shell/core/src/lib.rs, shell/core/src/tests.rs | b21 | code | test shell/core/src/tests.rs::the_program_buttons_open_their_apps_from_anywhere (key) |
+| The light look: the app's own light palette (its content is drawn after the shell's look pass, so rounded shapes keep one colour edge to edge) | sheet | built | shell/core/src/lib.rs, apps/api/src/kit.rs, tools/shell-assets/accents.py | b22 | code | test xtask/src/conformance.rs::every_app_has_its_own_light_look |
+| Chips and cards as rounded shapes of one colour, no glass art inside (2026-11-14) | 2026-11-14 | built | apps/api/src/kit.rs, shell/core/src/panel_art.rs | b23 | code | no test |
+| Its own program, loaded when opened and released when left | 2026-11-14 | built | apps/contacts/src/main.rs, shell/today/src/program.rs | b24 | X51v | today-0240.txt:12757 "program: Contacts read in 31004 us (216064 bytes, 29696 of them read ahead on the press)," |
+| Records in internal storage (the card only as the test stage's stand-in) | 2026-11-14 | blocked: owner 2026-11-15 sign off without it: internal storage waits on the flash driver; the card stands in, same code and format |  | b25 | missing |  |
 
 ## The map as built (group E, 2026-11-23; the pick A)
 
@@ -126,6 +126,11 @@ fixed 0adbd838).
   ("turns 211 next"), the anniversary, the website and the note's first
   line; more than fit go on over the page by the D-pad or a drag, with
   "1-6 of 11" on the band.
+- **A label being typed keeps its number beside it** (the pick "B",
+  2026-12-26, `mockups/contacts/label-row.png`): the label has 212 px, its
+  start fading out as a long one goes on, and the number stands after it;
+  until then typing a label hid the number. A tap on the label's part stays
+  on the label, one on the number goes to the number.
 - **Import and export** (the key with three dots beside the search):
   the .vcf files on the card (its root and RetroPane folder) and the PC
   (Documents\RetroPane, Downloads, the Desktop) listed together; vCard
@@ -136,18 +141,24 @@ fixed 0adbd838).
   each picture as a baseline JPEG of the kept disc (about 4 KB, read a
   pixel at a time from its pages: `rp_pim::jpeg_out`), so a picture
   survives a round trip through any phone or Outlook.
-- **Pictures:** chosen from a grid of thumbnails, twelve a page, the
-  card's and the PC's together and badged (R397 design A, the pick
-  2026-11-24): a tap tries the picture in the person's disc as the card
-  will show it, USE PICTURE keeps it, packed from the thumbnail with
-  nothing fetched again (a thumbnail is the 96 px square kept); the
-  thumbnails are one 16-bit atlas in the program's map slot, no new
-  picture memory (`apps/contacts/src/chooser.rs`). From a vCard's PHOTO
-  and from a JPEG on the card, read with `rp_pim::jpeg`: a camera's own
-  Exif thumbnail when it covers the square (a 12-megapixel photo without
-  reading its 4 MB), else decoded straight to the size needed from the
-  DCT's lowest frequencies, box-filtered and turned upright, in pieces;
-  checked against Pillow on six kinds of file.
+- **Pictures:** chosen from one grid that scrolls, the card's and the
+  PC's together and badged (R397 design A, 2026-11-24, and R478 B,
+  2026-12-25, the picks): a tap tries the picture in the person's disc as
+  the card will show it, USE PICTURE keeps it, packed from the thumbnail
+  with nothing fetched again (a thumbnail is the 96 px square kept). Read
+  ahead of the scroll, two rows below and one above, thirty kept; each in
+  a slot the store already has for such pictures, no new picture memory
+  (`apps/contacts/src/chooser.rs`). From a vCard's PHOTO and from a JPEG
+  on the card, read with `rp_pim::jpeg`: a camera's own Exif thumbnail
+  when it covers the square (a 12-megapixel photo without reading its 4
+  MB), else decoded straight to the size needed from the DCT's lowest
+  frequencies, box-filtered and turned upright, in pieces; checked
+  against Pillow on six kinds of file.
+- **Several at once** (R692, design pick A, 2026-12-26): a name held
+  half a second, or the three-dot menu, offers "Select several"; then a
+  tap chooses, the person's picture turning into the check, and the
+  softkeys are Cancel and Delete with the count, which asks once more
+  (`apps/api/src/several.rs`, Notes' sheets too, the check in the corner).
 - **Duplicates:** after an import, and from the tools page, people with
   a number or an e-mail in common are offered one pair at a time: the
   two side by side, what they share, what the one card keeps ("As one: 3
@@ -191,33 +202,34 @@ resource file is shared with WM's phone edition; its phone-only parts
 aren't the X51v's and have no row. Ours may show it better or in another
 place; it may never be missing.
 
-| WM feature or information | WM's | Status | Code |
-|---|---|---|---|
-| The contacts listed by name, a letter's index to jump | Contacts list; ABC tabs | built | apps/contacts/src/lib.rs |
-| The list by company instead (ours: Settings' Sorted by: last name, first name or company; by company each company is one card under its name, no company last) | View > By Company | built | apps/contacts/src/lib.rs |
-| Names only, more to a screen (ours: Settings' Rows: 34-pixel rows of the name and first number, no picture, half again as many to a screen) | Options > Show contact names only | built | apps/contacts/src/lib.rs |
-| Find a contact by typing any part | Find a contact | built | apps/contacts/src/lib.rs |
-| A contact's summary: its numbers, e-mail and address, each acted on | Summary tab | built | apps/contacts/src/lib.rs |
-| Name in parts: title, first, middle, last, suffix (ours: their own rows, with the nickname; out of the way under + More fields while empty, iOS's way over Windows Mobile's dialog) | Confirm Name | built | apps/contacts/src/lib.rs, apps/contacts/src/form.rs |
-| A picture | Picture | built | apps/contacts/src/photo.rs, apps/contacts/src/lib.rs |
-| Company, department, job title and office (the office kept as Outlook's own X-MS-OFFICE line, so a file read and written stays Outlook's) | Company; Department; Title; Office location | built | apps/contacts/src/lib.rs, apps/contacts/src/form.rs |
-| Phone numbers of every kind (work, home, mobile, car, pager, fax, assistant's and more), formatted for their country | Work tel, Home tel, Mobile tel and the rest | built | shell/pim/src/phone.rs, apps/contacts/src/lib.rs |
-| Several e-mail addresses | E-mail, E-mail2, E-mail3 | built | apps/contacts/src/lib.rs |
-| Instant messaging addresses (X-MS-IMADDRESS, typed with the e-mail keyboard) | IM | built | apps/contacts/src/lib.rs, apps/contacts/src/form.rs |
-| Home, work and other addresses in parts (street, city, state, ZIP, country) (ours: the first address as before with its suggestions and map; a work and an other address in parts behind More fields until they hold something, kept as the record's own vCard ADR lines so a file's second and third addresses open in them and go back out as they came, an other line's type kept, any further ones kept whole; both shown on the card, the street over the rest) | Confirm Address | built | apps/contacts/src/form.rs, apps/contacts/src/lib.rs |
-| A web page | Web page | built | apps/contacts/src/lib.rs |
-| Birthday and anniversary (birthdays on Calendar's days) | Birthday; Anniversary | built | shell/pim/src/birthdays.rs, apps/contacts/src/lib.rs |
-| Spouse, children, assistant and manager (Outlook's X-MS- lines edited in place; on the card as lines) | Spouse; Children; Assistant; Manager | built | apps/contacts/src/lib.rs, apps/contacts/src/form.rs |
-| Categories given to a contact; the list shown by category (ours: typed as "a, b", shown on the card; a category's name typed in the search shows its people, no filter menu to open) | Categories; Filter | built | apps/contacts/src/lib.rs |
-| Notes written on a contact (typed in sentences; a longer note from the PC is never cut by an edit) | Notes tab | built | apps/contacts/src/lib.rs |
-| A copy of a contact made (the card's menu: Copy opens a new contact with everything this one has, no UID twice, since Outlook matches by it) | Copy Contact | built | apps/contacts/src/lib.rs |
-| Delete a contact, or several | Delete Contact | built | apps/contacts/src/lib.rs |
-| Send a contact by e-mail | Send Contact | blocked: owner 2026-11-15 sign off without them: no mail program and no PC side for a sent card exist yet; the keys are drawn dim (R210) |  |
-| Beam a contact | Beam Contact | blocked: owner 2026-10-18 ADR-0033 P3 and fix 6: beaming is OBEX, which the built-in radio's PIN pairing refuses (HID, A2DP, AVRCP, HFP and HSP only); the secure dongle's, later |  |
-| Find someone in the company's directory | Company Directory | blocked: owner 2026-11-15 sign off without it: Exchange and online accounts need an app registration and accounts only the user can create, and a server to test against |  |
-| The area code for new numbers (ours: the region's country, numbers formatted as typed) | Options > Country/Region | built | shell/pim/src/phone.rs |
-| Contacts from the PC's Outlook kept and sent back (ours: vCard 3 and 4 files from the PC or the card, Outlook's own lines kept whole) | ActiveSync | built | shell/pim/src/vcard.rs, apps/contacts/src/io.rs |
-| The Contacts button opens Contacts | Program button | built | shell/core/src/lib.rs |
+| WM feature or information | WM's | Status | Code | Id | Level | Proof |
+|---|---|---|---|---|---|---|
+| The contacts listed by name, a letter's index to jump | Contacts list; ABC tabs | built | apps/contacts/src/lib.rs | w1 | code | test apps/contacts/src/tests.rs::keep_both_is_remembered_and_never_asked_again (shown) |
+| The list by company instead (ours: Settings' Sorted by: last name, first name or company; by company each company is one card under its name, no company last) | View > By Company | built | apps/contacts/src/lib.rs | w2 | code | test apps/contacts/src/tests.rs::the_list_sorts_by_first_name_or_company_and_shows_names_only (shown) |
+| Names only, more to a screen (ours: Settings' Rows: 34-pixel rows of the name and first number, no picture, half again as many to a screen) | Options > Show contact names only | built | apps/contacts/src/lib.rs | w3 | code | test apps/contacts/src/tests.rs::the_list_sorts_by_first_name_or_company_and_shows_names_only (shown) |
+| Find a contact by typing any part | Find a contact | built | apps/contacts/src/lib.rs | w4 | code | test apps/contacts/src/tests.rs::search_by_name_initials_digits_and_city (typed) |
+| A contact's summary: its numbers, e-mail and address, each acted on | Summary tab | built | apps/contacts/src/lib.rs | w5 | code | test apps/contacts/src/tests.rs::a_card_shows_every_line_and_each_copies_by_tap_or_dpad (key) |
+| Name in parts: title, first, middle, last, suffix (ours: their own rows, with the nickname; out of the way under + More fields while empty, iOS's way over Windows Mobile's dialog) | Confirm Name | built | apps/contacts/src/lib.rs, apps/contacts/src/form.rs | w6 | code | test apps/contacts/src/tests.rs::an_edit_keeps_the_windows_mobile_fields_the_form_does_not_show (kept, shown) |
+| A picture | Picture | built | apps/contacts/src/photo.rs, apps/contacts/src/lib.rs | w7 | code | test apps/contacts/src/tests.rs::a_person_s_picture_is_chosen_from_the_avatar_kept_shown_and_removed (kept, pen, shown, soft) |
+| Company, department, job title and office (the office kept as Outlook's own X-MS-OFFICE line, so a file read and written stays Outlook's) | Company; Department; Title; Office location | built | apps/contacts/src/lib.rs, apps/contacts/src/form.rs | w8 | code | test apps/contacts/src/tests.rs::the_kits_ada_is_kept_by_the_keyboards_done (kept, typed) |
+| Phone numbers of every kind (work, home, mobile, car, pager, fax, assistant's and more), formatted for their country | Work tel, Home tel, Mobile tel and the rest | built | shell/pim/src/phone.rs, apps/contacts/src/lib.rs | w9 | code | test apps/contacts/src/tests.rs::the_kits_ada_is_kept_by_the_keyboards_done (kept, typed) |
+| Several e-mail addresses | E-mail, E-mail2, E-mail3 | built | apps/contacts/src/lib.rs | w10 | code | test apps/contacts/src/tests.rs::every_field_is_typed_and_a_kept_person_is_changed_and_deleted (kept, soft) |
+| Instant messaging addresses (X-MS-IMADDRESS, typed with the e-mail keyboard) | IM | built | apps/contacts/src/lib.rs, apps/contacts/src/form.rs | w11 | code | test apps/contacts/src/tests.rs::more_fields_types_the_name_parts_office_im_and_people (kept, shown) |
+| Home, work and other addresses in parts (street, city, state, ZIP, country) (ours: the first address as before with its suggestions and map; a work and an other address in parts behind More fields until they hold something, kept as the record's own vCard ADR lines so a file's second and third addresses open in them and go back out as they came, an other line's type kept, any further ones kept whole; both shown on the card, the street over the rest) | Confirm Address | built | apps/contacts/src/form.rs, apps/contacts/src/lib.rs | w12 | code | test apps/contacts/src/tests.rs::the_map_key_shows_the_address_kept_found_once_and_never_stale (kept, soft, typed) |
+| A web page | Web page | built | apps/contacts/src/lib.rs | w13 | code | test apps/contacts/src/tests.rs::the_kits_ada_is_kept_by_the_keyboards_done (kept, typed) |
+| Birthday and anniversary (birthdays on Calendar's days) | Birthday; Anniversary | built | shell/pim/src/birthdays.rs, apps/contacts/src/lib.rs | w14 | code | test apps/contacts/src/tests.rs::the_kits_ada_is_kept_by_the_keyboards_done (kept, typed) |
+| Spouse, children, assistant and manager (Outlook's X-MS- lines edited in place; on the card as lines) | Spouse; Children; Assistant; Manager | built | apps/contacts/src/lib.rs, apps/contacts/src/form.rs | w15 | code | test apps/contacts/src/tests.rs::copy_on_a_card_makes_a_new_contact_and_leaves_the_original (kept, shown) |
+| Categories given to a contact; the list shown by category (ours: typed as "a, b", shown on the card; a category's name typed in the search shows its people, no filter menu to open) | Categories; Filter | built | apps/contacts/src/lib.rs | w16 | code | test apps/contacts/src/tests.rs::an_edit_keeps_the_windows_mobile_fields_the_form_does_not_show (kept, shown) |
+| Notes written on a contact (typed in sentences; a longer note from the PC is never cut by an edit) | Notes tab | built | apps/contacts/src/lib.rs | w17 | code | test apps/contacts/src/tests.rs::a_note_is_typed_and_a_long_one_from_the_pc_is_never_cut (kept, typed) |
+| A copy of a contact made (the card's menu: Copy opens a new contact with everything this one has, no UID twice, since Outlook matches by it) | Copy Contact | built | apps/contacts/src/lib.rs | w18 | code | test apps/contacts/src/tests.rs::copy_on_a_card_makes_a_new_contact_and_leaves_the_original (kept, shown) |
+| Delete a contact | Delete Contact | built | apps/contacts/src/lib.rs | w19 | code | test apps/contacts/src/tests.rs::a_person_s_picture_is_chosen_from_the_avatar_kept_shown_and_removed (soft) |
+| Send a contact by e-mail | Send Contact | blocked: owner 2026-11-15 sign off without them: no mail program and no PC side for a sent card exist yet; the keys are drawn dim (R210) |  | w20 | missing |  |
+| Beam a contact | Beam Contact | blocked: owner 2026-10-18 ADR-0033 P3 and fix 6: beaming is OBEX, which the built-in radio's PIN pairing refuses (HID, A2DP, AVRCP, HFP and HSP only); the secure dongle's, later |  | w21 | missing |  |
+| Find someone in the company's directory | Company Directory | blocked: owner 2026-11-15 sign off without it: Exchange and online accounts need an app registration and accounts only the user can create, and a server to test against |  | w22 | missing |  |
+| The area code for new numbers (ours: the region's country, numbers formatted as typed) | Options > Country/Region | built | shell/pim/src/phone.rs | w23 | code | test apps/contacts/src/tests.rs::a_card_shows_every_line_and_each_copies_by_tap_or_dpad (shown) |
+| Contacts from the PC's Outlook kept and sent back (ours: vCard 3 and 4 files from the PC or the card, Outlook's own lines kept whole) | ActiveSync | built | shell/pim/src/vcard.rs, apps/contacts/src/io.rs | w24 | code | test apps/contacts/src/tests.rs::a_vcard_file_is_imported_with_its_picture_and_its_double_offered_as_one (kept, pen) |
+| The Contacts button opens Contacts | Program button | built | shell/core/src/lib.rs | w25 | code | test shell/core/src/tests.rs::the_program_buttons_open_their_apps_from_anywhere (key) |
+| Several contacts deleted at once | Delete Contact | blocked: owner 2026-12-25 design decisions are the user's, asked before building: how several people are chosen at once (found 2026-12-25: this was marked built with no code) |  | w26 | missing |  |
 
 ## What would overturn it
 

@@ -1,0 +1,144 @@
+# CompactFlash card: Dell's figures and ours. Format: docs/drivers/README.md
+title = "CompactFlash card"
+dell = ["pcmcia.dll", "atadisk.dll", "pcc_socket.dll", "pcc_serv.dll", "pxa27x_serial.dll", "serial.dll", "ne2000.dll"]
+code = [
+    "drivers/cf/",
+    "hal/x51v/src/cfsocket.rs",
+]
+
+[[measure]]
+id = "file-read"
+what = "Reading a 4 MB file, not cached"
+unit = "KB/s"
+better = "higher"
+noise = 10
+test = "a 4 MB file in 64 KB pieces, not cached: rp-wmbench CF_Card_read_4m; rp-storfast F3 CF read"
+note = "the driver's own figure, by DMA at the card's timing in rp-storfast. The OS doesn't read so yet: 16-bit loads at every card's timing until RP_TODAY_CF_DMA and RP_TODAY_CF_FAST have had their first runs in it"
+
+[[measure.dell]]
+value = 1928
+date = "2026-10-23"
+run = "docs/reports/runs/2026-10-23-wm-baseline-stock.md"
+log = "local/rp-wm-baseline-stock.txt"
+quote = "BENCH CF_Card_read_4m 1928 KB/s"
+
+[[measure.ours]]
+value = 5887
+date = "2026-10-16"
+run = "docs/reports/runs/2026-10-16-storfast-run1.md"
+log = "local/rp-storfast-run1.txt"
+quote = "C2 read 4096 KiB by DMA from the window: 5887 KiB/s, 0 commands failed, 0 sectors differ from the port, 0 DMA refusals"
+
+[[measure.ours]]
+value = 11275
+date = "2026-12-26"
+run = "docs/reports/runs/2026-12-26-drivers-1a.md"
+log = "local/rp-storfast-files-20261226.txt"
+quote = "F3 CF read 4096 KiB in 64 KiB pieces: 11275 KiB/s, ok, 0 blocks differ"
+first_same_test = "a file in 64 KB pieces; the run before was raw commands with no file system"
+
+[[measure.ours]]
+value = 2962
+date = "2026-12-28"
+run = "docs/reports/runs/2026-12-28-drivers-os-1.md"
+log = "local/rp-drivers-os-20261228.txt"
+whole_os = true
+quote = "group: CF read 4096 KiB: 2962 KB/s, 0 bytes differ"
+
+[[measure]]
+id = "file-write"
+what = "Writing a 4 MB file"
+unit = "KB/s"
+better = "higher"
+noise = 10
+test = "a 4 MB file in 64 KB pieces, written through: rp-wmbench CF_Card_write_4m; rp-storfast F1 CF write"
+
+[[measure.dell]]
+value = 195
+date = "2026-10-23"
+run = "docs/reports/runs/2026-10-23-wm-baseline-stock.md"
+log = "local/rp-wm-baseline-stock.txt"
+quote = "BENCH CF_Card_write_4m 195 KB/s"
+
+[[measure.ours]]
+value = 3979
+date = "2026-10-25"
+run = "docs/reports/runs/2026-10-25-storfast-c11.md"
+log = "local/rp-storfast-C12.txt"
+quote = "C11 fresh at Windows Mobile's: 3979 KiB/s over 4 regions"
+
+[[measure.ours]]
+value = 2626
+date = "2026-12-26"
+run = "docs/reports/runs/2026-12-26-drivers-1a.md"
+log = "local/rp-storfast-files-20261226.txt"
+quote = "F1 CF write 4096 KiB in 64 KiB pieces: 2626 KiB/s, ok"
+first_same_test = "a file in 64 KB pieces, the first of two as Dell's; the run before was raw 32 KB commands with no file system"
+
+[[measure.ours]]
+value = 3473
+date = "2026-12-28"
+run = "docs/reports/runs/2026-12-28-drivers-os-1.md"
+log = "local/rp-drivers-os-20261228.txt"
+whole_os = true
+quote = "group: CF write 4096 KiB: 3473 KB/s"
+
+[[copied]]
+id = "cf.mcmem1"
+what = "The socket's common-memory timing: commands, and any card with no timing of its own proven"
+path = "hal/x51v/src/cfsocket.rs"
+tag = "iv-A4 R7, Windows Mobile's MCMEM1 read by the probe (storage-speed.md A1)"
+verdict = "owed"
+note = "the test card takes its commands right at its own timing, 0 of 120,000 bytes wrong, a sector in 180 us against 221 (docs/reports/runs/2026-12-26-drivers-visit-1.md). 2026-12-27: the driver sends them so in builds with RP_TODAY_CF_FAST, the address read back before each and the old timing taken for good if a bit differs; owed until such a build has written on the X51v"
+
+[[copied]]
+id = "cf.power-loader"
+what = "308 ms off and 100 ms on when the slot is powered"
+path = "boot/loader/src/main.rs"
+tag = "iv-A11, Windows Mobile's CF socket driver (308 ms off, 100 ms on)"
+verdict = "owed"
+note = "plan: shorten the 308 and 100 ms by halves in the loader-side CF program, the card asked for its name after each, 20 starts a step; what the card needs is its own answer, so the end state is a wait for READY, not a time (R1336)"
+
+[[copied]]
+id = "cf.power-cpld"
+what = "10 ms between the slot's two power stages"
+path = "drivers/cpld/src/lib.rs"
+tag = "iv-A11, Windows Mobile's CF socket driver (10 ms between stages)"
+verdict = "owed"
+note = "plan: with cf.power-loader, the same 20 starts with 10, 5, 2, 1 and 0 ms between the stages (R1336)"
+
+[[job]]
+id = "13.1"
+what = "Read and write cards"
+read = "read"
+source = "docs/hw/cf.md"
+state = "proven"
+code = ["drivers/cf"]
+note = "`drivers/cf`"
+
+[[job]]
+id = "13.2"
+what = "Notice a card going in or out"
+read = "read"
+source = "docs/hw/cf.md"
+state = "part"
+code = ["shell/today/src/image/switches.rs", "drivers/switches", "drivers/cpld"]
+note = "`cf_watch` in `shell/today/src/image/switches.rs`: the card let go of at the first look without it, so a swapped card is never written. In the emulator (2026-12-26, `emu-today-cards` on `claude/r1168-cards` 6e782440e): nothing in the slot written after its card left; not on an X51v. Left: taking one up again without a restart, as Windows Mobile does; built with the first app that opens files on that card (the OS keeps only the games' swap file there now)"
+
+[[job]]
+id = "13.3"
+what = "Power the slot up, reset it, power it down"
+read = "read"
+source = "`pcc_socket.dll`; docs/hw/cf.md"
+state = "proven"
+code = ["drivers/cpld/src/lib.rs"]
+note = "`drivers/cpld/src/lib.rs`; down on removal still missing"
+
+[[job]]
+id = "13.4"
+what = "Modem, serial and network cards"
+read = "read"
+source = "docs/hw/other-attachments.md"
+state = "part"
+code = ["drivers/cf-serial"]
+note = "PC-tested only, against a simulated chip; not provable on the test X51v: no such card is at hand; last in the list. `drivers/cf-serial`: serial and network cards known by their own description and driven; the slot not handed to them yet"

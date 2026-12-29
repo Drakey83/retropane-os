@@ -1184,6 +1184,30 @@ pub fn bring_up_script(
     }
 }
 
+/// The radio told it may sleep (R740), in builds with `RP_BT_SLEEP` until a
+/// run on the X51v shows its links steady with it and the battery better:
+/// no log of ours has ever counted one of its sleep bytes.
+const SLEEP: Option<u16> = rp_drv_brf6150::sleep::timer(option_env!("RP_BT_SLEEP"));
+
+/// [`rp_drv_brf6150::sleep`]'s commands sent. A radio that refuses one
+/// works on, awake, as before.
+#[inline(never)]
+fn let_it_sleep(out: &mut dyn Write, port: &mut Uart, timer: u16) {
+    use rp_drv_brf6150::sleep;
+    let mut buf = [0u8; 260];
+    for (opcode, params) in sleep::commands(timer) {
+        match ask_with(port, opcode, &params, &mut buf) {
+            Ok(_) => {
+                let _ = writeln!(out, "  sleep: {opcode:04X} taken");
+            }
+            Err(e) => {
+                let _ = writeln!(out, "  sleep: {opcode:04X} refused ({e:?}): it stays awake");
+                return;
+            }
+        }
+    }
+}
+
 /// TI's script being run, a step at a time (R805).
 pub struct SetUp {
     run: rp_drv_brf6150::Run,
@@ -1236,6 +1260,9 @@ impl SetUp {
                     "  set up: {n} commands answered as the script waits, in {} us",
                     us_since(self.t0)
                 );
+                if let Some(timer) = SLEEP {
+                    let_it_sleep(out, port, timer);
+                }
                 Some(true)
             }
             Ok(_) => None,

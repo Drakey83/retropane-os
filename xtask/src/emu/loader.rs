@@ -52,6 +52,257 @@ pub fn boot_loader(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// What the emulated CPLD last had written to `latch`.
+fn latch_value(mon: &mut crate::screen::Monitor, latch: &str) -> Result<u32, String> {
+    let said = mon.query(&format!("qom-get /machine/peripheral/cpld {latch}"))?;
+    said.lines()
+        .find_map(|l| l.trim().parse().ok())
+        .ok_or_else(|| format!("boardbit: {latch} read {said:?}"))
+}
+
+/// One of the emulated GPIO block's registers, read from outside.
+fn gpio_word(mon: &mut crate::screen::Monitor, at: u32) -> Result<u32, String> {
+    let said = mon.query(&format!("xp /1wx {:#x}", 0x40E0_0000 + at))?;
+    said.split_once("0x")
+        .and_then(|(_, h)| u32::from_str_radix(h.split_whitespace().next()?, 16).ok())
+        .ok_or_else(|| format!("boardbit: GPIO {at:#x} read {said:?}"))
+}
+
+/// The SD slot's lines (GPIO32, 92, 109-112): outputs, functions, levels.
+type SlotLines = ([bool; 6], [u32; 6], [bool; 6]);
+
+fn slot_lines(mon: &mut crate::screen::Monitor) -> Result<SlotLines, String> {
+    // each word asked once: a question takes some 50 ms
+    let mut words = std::collections::BTreeMap::new();
+    let mut word = |at: u32| -> Result<u32, String> {
+        if let Some(&v) = words.get(&at) {
+            return Ok(v);
+        }
+        let v = gpio_word(mon, at)?;
+        words.insert(at, v);
+        Ok(v)
+    };
+    let mut l: SlotLines = Default::default();
+    for (i, pin) in [32u32, 92, 109, 110, 111, 112].into_iter().enumerate() {
+        let bank = |low: u32| {
+            if pin < 96 {
+                low + pin / 32 * 4
+            } else {
+                low + 0x100
+            }
+        };
+        l.0[i] = word(bank(0x0C))? >> (pin % 32) & 1 != 0;
+        l.1[i] = word(0x54 + pin / 16 * 4)? >> (pin % 16 * 2) & 3;
+        l.2[i] = word(bank(0))? >> (pin % 32) & 1 != 0;
+    }
+    Ok(l)
+}
+
+/// GPIO81 (the infrared part's shutdown) goes high, then low again.
+fn watch_infrared(mon: &mut crate::screen::Monitor) -> Result<(), String> {
+    for (want, what) in [(true, "never went high"), (false, "stayed high")] {
+        let mut clock = GuestClock::start(mon, "boardbit")?;
+        while (gpio_word(clock.mon, 0x08)? >> 17 & 1 != 0) != want {
+            if clock.ms()? > 60_000 {
+                return Err(format!("boardbit: GPIO81 {what}"));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    eprintln!("    board bit: GPIO81 went high and low again");
+    Ok(())
+}
+
+/// One board bit changed and put back (`rp-boardbit`, R740), the step in
+/// `RP_BOARDBIT`, on Windows Mobile's own CPLD table and with an SD card in:
+/// the emulated chip itself is watched from outside (the program's word
+/// isn't taken for it), what it was about to do is on the card, and the
+/// image is home by itself. With `RP_BOARDBIT_FAIL` too, a build that fails
+/// on purpose: the bits come back all the same.
+pub fn boot_loader_boardbit(root: &Path) -> Result<(), String> {
+    let step = std::env::var("RP_BOARDBIT").unwrap_or_else(|_| "look".into());
+    let fail = std::env::var("RP_BOARDBIT_FAIL").ok();
+    let release = crate::arm_release(root);
+    let dir = emu_dir(root)?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let loader = dir.join("rp-loader.bin");
+    // (a build that fails on purpose never lies beside the real ones' names)
+    let image = match &fail {
+        None => dir.join(format!("rp-boardbit-{step}.bin")),
+        Some(f) => dir.join(format!("never-load-boardbit-{step}-{f}.bin")),
+    };
+    crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
+    crate::sdkit::raw_binary(&release.join("rp-boardbit"), &image)?;
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let mut input = rp_loadproto::control_frame("name boardbit");
+    input.extend(rp_loadproto::frame(&payload));
+    let sd = scratch(root, "sd-boardbit.img")?;
+    cardlog_card(&sd, b"another file: must stay as it is", 0)?;
+    // the register, its bits while changed, and as found
+    let watched: Option<(&str, u32, u32, u32)> = match step.as_str() {
+        "light-power" => Some(("latch-1a", 0x0008, 0x0008, 0x0006)),
+        "light-low" => Some(("latch-10", 0x8F00, 0x8500, 0x1000)),
+        "light-notice" => Some(("latch-10", 0x8F00, 0x8400, 0x1000)),
+        "dock-port" => Some(("latch-14", 0x0004, 0x0004, 0x0008)),
+        "sd-power" => Some(("latch-16", 0x0001, 0x0000, 0x0003)),
+        _ => None,
+    };
+    let watch = || -> Result<(), String> {
+        let mut mon = crate::screen::Monitor::connect(monitor_port())?;
+        if step == "infrared" {
+            return watch_infrared(&mut mon);
+        }
+        let Some((latch, mask, changed, found)) = watched else {
+            return Ok(());
+        };
+        let lines = (step == "sd-power")
+            .then(|| slot_lines(&mut mon))
+            .transpose()?;
+        let mut clock = GuestClock::start(&mut mon, "boardbit")?;
+        while latch_value(clock.mon, latch)? & mask != changed {
+            if clock.ms()? > 60_000 {
+                return Err(format!("boardbit: {latch} never changed"));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let mut clock = GuestClock::start(&mut mon, "boardbit")?;
+        if lines.is_some() {
+            // no power: every line a plain output, low
+            let off = slot_lines(clock.mon)?;
+            if off != ([true; 6], [0; 6], [false; 6]) {
+                return Err(format!("boardbit: the slot off, its lines {off:?}"));
+            }
+        }
+        let mut now = found;
+        let mut took = 0;
+        while took < 30_000 {
+            now = latch_value(clock.mon, latch)?;
+            took = clock.ms()?;
+            if now == found {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if now != found {
+            return Err(format!(
+                "boardbit: {latch} left at {now:#06x}, found {found:#06x}"
+            ));
+        }
+        if let Some(was) = lines {
+            std::thread::sleep(Duration::from_millis(200));
+            let back = slot_lines(&mut mon)?;
+            if (back.0, back.1) != (was.0, was.1) || was.1 != [2, 1, 1, 1, 1, 1] {
+                return Err(format!("boardbit: the lines were {was:?}, are {back:?}"));
+            }
+            eprintln!("    board bit: the slot's six lines low while it was off, then as found");
+        }
+        eprintln!(
+            "    board bit: {latch} changed, back to {found:#06x} after {took} ms of its own time"
+        );
+        Ok(())
+    };
+    let mut args = wm_cpld_table_args();
+    // the slot's lines outputs, as Windows Mobile left them on the X51v
+    // (GPDR1-3, probe-2026-10-11.md); the emulator starts every pin an input
+    // but the voltage's three and GPIO81 (38 and 81 share these words)
+    for (at, bits) in [(0x10, 0x41u32), (0x14, 0x1002_0000), (0x10C, 0x1_E000)] {
+        args.push("-device".into());
+        args.push(format!(
+            "loader,addr={:#x},data={bits:#x},data-len=4",
+            0x40E0_0000u32 + at
+        ));
+    }
+    let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    let output = boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: Some(&sd),
+            steps: &[],
+            extra: &extra,
+            input: Some((&input, "RPL OK sha256")),
+            during: Some(&watch),
+            then: Some("RPL END"),
+            timeout: BOOT_TIMEOUT,
+        },
+    )?;
+    let log = output
+        .rsplit_once("RPL LOG")
+        .map(|(_, l)| l)
+        .ok_or("boardbit: no run log after the image returned")?;
+    // the emulated pin may not be the plain output Windows Mobile leaves:
+    // refusing it is then the right answer
+    let refused = step == "infrared" && log.contains("not the plain output at 0");
+    let ok = format!("RETROPANE-BOARDBIT-OK {step}");
+    let wants: &[&str] = match fail.as_deref() {
+        _ if refused => &[],
+        None if step == "look" => &["table: ", &ok],
+        None => &["next: ", "put back:", &ok],
+        Some("fault") => &["next: ", "put back:", "NOT DONE: a fault in the change"],
+        Some("limit") => &["next: ", "FAULT RunLimit"],
+        Some(_) => &["next: ", "PANIC", "asked for"],
+    };
+    let card = joined_card_log(&sd, &sd, "boardbit", 1).map_err(|e| format!("boardbit: {e}"))?;
+    for want in wants {
+        for (which, text) in [("run log", log), ("card's log", card.as_str())] {
+            if !text.contains(want) {
+                return Err(format!("boardbit: no {want:?} in the {which}:{text}"));
+            }
+        }
+    }
+    if fail.is_some() && log.contains(&ok) {
+        return Err(format!("boardbit: failed on purpose, yet OK:{log}"));
+    }
+    eprintln!(
+        "    board bit {step}{} OK{}: back at the loader:{log}",
+        fail.map_or(String::new(), |f| format!(" ({f} on purpose)")),
+        if refused { " (refused)" } else { "" }
+    );
+    Ok(())
+}
+
+/// Three registers read as found (`rp-asfound`, R740) under the loader:
+/// each line is in the run log and the image is home by itself.
+pub fn boot_loader_asfound(root: &Path) -> Result<(), String> {
+    let release = crate::arm_release(root);
+    let dir = emu_dir(root)?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let loader = dir.join("rp-loader.bin");
+    let image = dir.join("rp-asfound.bin");
+    crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
+    crate::sdkit::raw_binary(&release.join("rp-asfound"), &image)?;
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let frame = rp_loadproto::frame(&payload);
+    let output = boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: None,
+            steps: &[],
+            extra: &[],
+            input: Some((&frame, "RPL END")),
+            during: None,
+            then: None,
+            timeout: BOOT_TIMEOUT,
+        },
+    )?;
+    let log = output
+        .rsplit_once("RPL LOG")
+        .map(|(_, l)| l)
+        .ok_or("asfound: no run log after the image returned")?;
+    for want in ["RTTR: ", "RCSR: ", "KPKDI", "ASFOUND-OK"] {
+        if !log.contains(want) {
+            return Err(format!("asfound: no {want:?} in the run log:{log}"));
+        }
+    }
+    eprintln!("    as found OK: three reads, back at the loader:{log}");
+    Ok(())
+}
+
 /// Hand-over facts (items 72 and 77): `rp-handover` under the loader, with
 /// Windows Mobile's CPLD shadow table in RAM as at HaRET's hand-off. The
 /// loader adopts the table first (its start), so the image finds
@@ -1017,25 +1268,231 @@ pub fn boot_loader_btpower(root: &Path) -> Result<(), String> {
 /// battery, the thermistor and the charger are not in the model, so their
 /// numbers mean nothing here (docs/hw/emulator.md).
 pub fn boot_loader_power(root: &Path) -> Result<(), String> {
-    power_run(root, "RP_POWER_DOCKED", "RETROPANE-POWER-DOCKED: ", "5")?;
-    // The standby run (R136, R372): attended on the device. The model
-    // stops the core at PWRMODE 2 until an interrupt, but its timer goes
-    // on and any interrupt ends it: the registers put back, the alarm and
-    // the image's way through are what this shows, never the wake.
-    power_run(root, "RP_POWER_STANDBY", "RETROPANE-POWER-STANDBY: ", "4")?;
-    // The watched run (R659), held for a second a state: every part turned
-    // off and back on once here before the user stands by for it.
-    power_run(root, "RP_POWER_QUICK", "RETROPANE-POWER-WATCHED: ", "6")?;
+    power_run(
+        root,
+        &["RP_POWER_DOCKED"],
+        "RETROPANE-POWER-DOCKED: ",
+        "5 steps",
+    )?;
+    // The standby run (R136, R372): attended on the device. Since fb9243b16
+    // it must refuse: Intel gives no standby at the clock and the voltage
+    // the loader leaves, and the way down to one that is allowed moves the
+    // voltage, so it waits for approval (ADR-0031). When it is built this
+    // asks for its 4 steps again.
+    power_run(
+        root,
+        &["RP_POWER_STANDBY", "RP_OWNER_PRESENT"],
+        "RETROPANE-POWER-STANDBY: ",
+        "0 steps, 1 BAD",
+    )?;
+    // The battery run (R659), held for a second a state: the 2700G's memory
+    // slept and woken, every part turned off and back on once here before
+    // it goes to the X51v. As it goes there: without `RP_POWER_VOLTS`,
+    // so no voltage pin is written.
+    power_run(
+        root,
+        &["RP_POWER_QUICK"],
+        "RETROPANE-POWER-PARTS: ",
+        "14 states",
+    )?;
+    // The voltage run, apart from it: one run on the X51v, by approval of
+    // 2026-12-25 to exactly this (docs/reminders.md R659).
+    power_run(
+        root,
+        &["RP_POWER_QUICK", "RP_POWER_VOLTS"],
+        "RETROPANE-POWER-PARTS: ",
+        "15 states",
+    )?;
+    power_hang(root, false)?;
+    // and stopped for good at the lowered voltage: up again before the clock
+    power_hang(root, true)?;
+    volts_faults(root)?;
     eprintln!(
-        "    power OK: the watched run's parts off one after another and back; the docked run's steps with no clock changed, sleeps ended by the clock's alarm; four standbys ended by it with every power register put back; back at the loader"
+        "    power OK: the battery run's parts off one after another and back, and stopped for good with the 2700G's memory asleep: woken by the way out, every figure before it kept; the docked run's steps with no clock changed, sleeps ended by the clock's alarm; a standby at the clock found refused before it was entered; back at the loader"
     );
     Ok(())
 }
 
-/// One `rp-power` variant under the loader: its last line says `steps`
-/// steps, none bad, and the loader has the X51v again.
-fn power_run(root: &Path, env: &str, marker: &'static str, steps: &str) -> Result<(), String> {
-    let image = super::variant_image_envs(root, "rp-power", &[(env, "1")])?;
+/// The battery run stopped for good at its seventh state, the 2700G's
+/// memory asleep (`RP_POWER_HANG`): the run limit ends it, the way out wakes
+/// the memory before the crash path reads the display, the six figures
+/// before it are in the log, and the loader has the X51v again. (The model
+/// reads the display block asleep without freezing, unlike the X51v: the
+/// order is held by `memsleep`'s host tests.)
+///
+/// With `volts` it stops at the voltage run's last state instead, the
+/// voltage lowered: the way out must raise it, read it back and only then
+/// put the clock back, with all fourteen figures before it kept.
+fn power_hang(root: &Path, volts: bool) -> Result<(), String> {
+    let mut envs = vec![("RP_POWER_QUICK", "1"), ("RP_POWER_HANG", "1")];
+    if volts {
+        envs.push(("RP_POWER_VOLTS", "1"));
+    }
+    let want = if volts { 14 } else { 6 };
+    let image = super::variant_image_envs(root, "rp-power", &envs)?;
+    let loader = super::raw_image(root, "rp-loader")?;
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let mut input = rp_loadproto::control_frame("limit 5");
+    input.extend(rp_loadproto::frame(&payload));
+    let args = super::wm_cpld_table_args();
+    let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    let output = boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: None,
+            steps: &[],
+            extra: &extra,
+            input: Some((&input, "RPL LOG")),
+            during: None,
+            then: Some("RPL END"),
+            timeout: BOOT_TIMEOUT + Duration::from_secs(180),
+        },
+    )?;
+    let log = output
+        .rsplit_once("RPL LOG")
+        .map(|(_, l)| l)
+        .ok_or("power: no run log after the hang")?;
+    let figures = log.lines().filter(|l| l.contains(" mA (")).count();
+    let raised = found_code(log).is_some_and(|c| {
+        log.contains(&format!(
+            "the voltage raised by the way out, code {c}, before the clock"
+        ))
+    });
+    if figures != want
+        || raised != volts
+        // (the 2700G's memory is awake while the voltage is low)
+        || log.contains("woken by the way out") == volts
+        || !log.contains("RunLimit")
+    {
+        return Err(format!(
+            "power: a hang (voltage lowered: {volts}) kept {figures} of {want} figures, or was not ended and put back:{log}"
+        ));
+    }
+    Ok(())
+}
+
+/// The voltage run's bad ways (`RP_POWER_VOLTS_FAULTS`, one build; the run
+/// limit's seconds name the fault). Two come back by themselves, the voltage
+/// raised, nothing measured. Three must never come back: the voltage pins
+/// never read raised, so only the model's hardware watchdog may end them,
+/// with no crash report and no return, and the loader starts again after
+/// its reset.
+fn volts_faults(root: &Path) -> Result<(), String> {
+    let image = super::variant_image_envs(
+        root,
+        "rp-power",
+        &[
+            ("RP_POWER_QUICK", "1"),
+            ("RP_POWER_VOLTS", "1"),
+            ("RP_POWER_VOLTS_FAULTS", "1"),
+        ],
+    )?;
+    let loader = super::raw_image(root, "rp-loader")?;
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let args = super::wm_cpld_table_args();
+    let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    for (limit, what, wants) in [
+        (
+            21,
+            "the pins wrong going down",
+            Some("BAD the voltage pins read 000, not 100"),
+        ),
+        (22, "never read back going up", None),
+        (23, "never read back on the way out", None),
+        (24, "a crash inside the way out", None),
+        (
+            25,
+            "low past its limit",
+            Some("BAD the voltage was low as long as it may be"),
+        ),
+    ] {
+        let mut input = rp_loadproto::control_frame(&format!("limit {limit}"));
+        input.extend(rp_loadproto::frame(&payload));
+        let output = boot(
+            root,
+            &Boot {
+                image: &loader,
+                marker: LOADER_MARKER,
+                screenshot: None,
+                sd_image: None,
+                steps: &[],
+                extra: &extra,
+                input: Some((&input, "RPL LOG")),
+                during: None,
+                then: Some("RPL END"),
+                timeout: BOOT_TIMEOUT + Duration::from_secs(120),
+            },
+        )?;
+        let log = output
+            .rsplit_once("RPL LOG")
+            .map(|(_, l)| l)
+            .ok_or_else(|| format!("power volts, {what}: no run log"))?;
+        let reset = log.contains("the image did not return: it hung and the device was reset");
+        let back = log.contains("RETROPANE-POWER-PARTS: ");
+        let report = super::crashed(log) || log.contains("a crash inside the way out");
+        let ok = match wants {
+            Some(w) => {
+                back && !reset
+                    && !report
+                    && log.contains(w)
+                    && log.contains("  nothing measured")
+                    && raised_again(log)
+            }
+            // it got as far as the low voltage, and no further
+            None => {
+                reset
+                    && !back
+                    && !report
+                    && log.contains("the voltage pins read 100 at 208 MHz")
+                    && !log.contains(" again after ")
+            }
+        };
+        if !ok {
+            return Err(format!(
+                "power volts, {what}: not ended as it must be:{log}"
+            ));
+        }
+        eprintln!(
+            "    power volts OK: {what}: {}",
+            if wants.is_some() {
+                "raised at once, nothing measured, back at the loader"
+            } else {
+                "no report and no return, the hardware watchdog reset it"
+            }
+        );
+    }
+    Ok(())
+}
+
+/// Dell's voltage code for the speed `log` says the run found (docs/hw/clocks.md's
+/// table, written out here so a wrong table in the image can't agree with
+/// itself): the one the voltage must be raised to again. The model starts at
+/// 520 MHz, the X51v at 624.
+fn found_code(log: &str) -> Option<&'static str> {
+    let mhz = log.split(" MHz (208)").next()?.rsplit(' ').next()?;
+    match mhz {
+        "208" => Some("100"),
+        "312" => Some("101"),
+        "416" | "520" => Some("110"),
+        "624" => Some("111"),
+        _ => None,
+    }
+}
+
+/// Whether the voltage was raised to that code again, and read back.
+fn raised_again(log: &str) -> bool {
+    found_code(log)
+        .is_some_and(|c| log.contains(&format!("the voltage pins read {c} again after ")))
+}
+
+/// One `rp-power` variant under the loader: its last line says `ran` (how
+/// much of it ran), none bad, and the loader has the X51v again.
+fn power_run(root: &Path, envs: &[&str], marker: &'static str, ran: &str) -> Result<(), String> {
+    let envs: Vec<_> = envs.iter().map(|e| (*e, "1")).collect();
+    let image = super::variant_image_envs(root, "rp-power", &envs)?;
     let release = crate::arm_release(root);
     let dir = emu_dir(root)?;
     let loader = dir.join("rp-loader.bin");
@@ -1069,11 +1526,33 @@ fn power_run(root: &Path, env: &str, marker: &'static str, steps: &str) -> Resul
     // The model's clock ORs `RTSR`'s enables in and never clears one
     // (pxa2xx.c, `pxa2xx_rtc_write`): that check alone may fail here, and
     // must pass on the X51v.
-    let bad = log
+    if envs.iter().any(|e| e.0 == "RP_OWNER_PRESENT") {
+        let first = log
+            .lines()
+            .find(|l| l.starts_with("OWNER PRESENT") || l.starts_with("RetroPane battery"));
+        if !first.is_some_and(|l| l.starts_with("OWNER PRESENT")) {
+            return Err("power: a run the owner watches doesn't say so first".into());
+        }
+    }
+    let mut bad = log
         .lines()
         .filter(|l| l.starts_with("  BAD ") && !l.contains("the alarm's enable put back"))
         .count();
-    if super::crashed(log) || bad != 0 || !log.contains(&format!("{marker}{steps} steps, ")) {
+    // The standby run's one refusal, for its clock and nothing else.
+    if envs.iter().any(|e| e.0 == "RP_POWER_STANDBY") {
+        if !log.contains("  BAD refused: Clock") {
+            return Err(format!(
+                "power: standby was not refused for its clock:{log}"
+            ));
+        }
+        bad -= 1;
+    }
+    let lowered = envs.iter().any(|e| e.0 == "RP_POWER_VOLTS");
+    let read = log.contains("the voltage pins read 100 at 208 MHz") && raised_again(log);
+    if lowered != read {
+        return Err(format!("power: the voltage pins were not read back:{log}"));
+    }
+    if super::crashed(log) || bad != 0 || !log.contains(&format!("{marker}{ran}, ")) {
         return Err(format!("power: a check failed or it crashed:{log}"));
     }
     Ok(())
@@ -1092,6 +1571,18 @@ fn power_run(root: &Path, env: &str, marker: &'static str, steps: &str) -> Resul
 /// acknowledged, so the silent access point is never given up here; the
 /// session's host tests cover that, and the X51v is to show it).
 pub fn boot_loader_radios(root: &Path) -> Result<(), String> {
+    radios_run(root, false)
+}
+
+/// The same card and air with `rp-radios` built for the idle draw alone
+/// (`RP_RADIOS_IDLE`, R1151): every state set, measured and pinged, the
+/// link kept through all of them, the radio off after. The model's battery
+/// line gives no true current: the figures are the X51v's to give.
+pub fn boot_loader_radios_idle(root: &Path) -> Result<(), String> {
+    radios_run(root, true)
+}
+
+fn radios_run(root: &Path, idle: bool) -> Result<(), String> {
     if !super::usblink::device_has(root, "x51v-cpld", "bt-on") {
         return Err(format!(
             "radios: the emulator has no BRF6150 (fork release {QEMU_RELEASE} and later)"
@@ -1103,7 +1594,12 @@ pub fn boot_loader_radios(root: &Path) -> Result<(), String> {
     let loader = dir.join("rp-loader.bin");
     let image = dir.join("rp-radios.bin");
     crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
-    crate::sdkit::raw_binary(&release.join("rp-radios"), &image)?;
+    let image = if idle {
+        super::variant_image_envs(root, "rp-radios", &[("RP_RADIOS_IDLE", "emu")])?
+    } else {
+        crate::sdkit::raw_binary(&release.join("rp-radios"), &image)?;
+        image
+    };
     let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
     let frame = rp_loadproto::frame(&payload);
     let (file, radio) = wifi_firmware();
@@ -1152,25 +1648,45 @@ pub fn boot_loader_radios(root: &Path) -> Result<(), String> {
         .map(|(_, l)| l)
         .ok_or("radios: no run log after the image returned")?;
     std::fs::write(dir.join("radios-log.txt"), log).map_err(|e| format!("radios: {e}"))?;
-    for want in [
-        "  found: Wi-Fi off, Bluetooth off",
-        "  saved networks: 1 in the sealed store",
-        "both health tests passed",
-        "  scan 3: ",
-        "the address asked for",
-        "  3: the ring unread 400 ms",
-        "  on channel 1 (Ok(())): ended ",
-        "  every 5th beacon (Ok(())): idle ",
-        "  up and set up in ",
-        "  round 1: up true; device 1: whole Some(",
-        "  whole searches heard ",
-        "  receive faults 0",
-        "  started 90 ms after its reset: up after Some(",
-        "  search 3: asked true, status Some(0)",
-        "  Bluetooth off again, as found",
-        "  Wi-Fi off again, as found",
-        "RETROPANE-RADIOS-OK",
-    ] {
+    let wants: &[&str] = if idle {
+        &[
+            "  the light as found: ",
+            "  draw, Wi-Fi off: ",
+            "  draw, awake, all beacons read, as kit 20: ",
+            "  draw, awake: ",
+            "  awake: pings answered 10 of 10",
+            "  draw, every beacon, all read: ",
+            "  draw, every beacon, as Dell's: ",
+            "  draw, every 5th beacon: ",
+            "  draw, every 10th beacon: ",
+            "  draw, every beacon again: ",
+            "  every beacon again: pings answered 10 of 10",
+            "  draw, Wi-Fi off again: ",
+            "  Wi-Fi left off",
+            "RETROPANE-RADIOS-OK",
+        ]
+    } else {
+        &[
+            "  found: Wi-Fi off, Bluetooth off",
+            "  saved networks: 1 in the sealed store",
+            "both health tests passed",
+            "  scan 3: ",
+            "the address asked for",
+            "  3: the ring unread 400 ms",
+            "  on channel 1 (Ok(())): ended ",
+            "  every 5th beacon (Ok(())): idle ",
+            "  up and set up in ",
+            "  round 1: up true; device 1: whole Some(",
+            "  whole searches heard ",
+            "  receive faults 0",
+            "  started 90 ms after its reset: up after Some(",
+            "  search 3: asked true, status Some(0)",
+            "  Bluetooth off again, as found",
+            "  Wi-Fi off again, as found",
+            "RETROPANE-RADIOS-OK",
+        ]
+    };
+    for want in wants {
         if !log.contains(want) {
             return Err(format!(
                 "radios: no {want:?} in the run log (the access point saw {:?}):{log}",
@@ -3009,6 +3525,9 @@ pub(crate) fn crash_kinds(root: &Path, loader: &Path) -> Result<(), String> {
         // let it through before rp-v0.54.0). As the data abort: `main`
         // in the chain, or where it faulted.
         ("RP_CRASH_LDRD", "FAULT DataAbort at ", (MAIN, false)),
+        // Started with another timer channel waiting on the run limit's
+        // line (the X51v, 2026-12-26): it must go on to its own crash.
+        ("RP_CRASH_LEFTOVER", "FAULT Undefined at ", (MAIN, false)),
     ] {
         let image = variant_image(root, "rp-crash", (switch, "1"))?;
         let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
@@ -3053,6 +3572,14 @@ pub(crate) fn crash_kinds(root: &Path, loader: &Path) -> Result<(), String> {
         if log.contains("did not return") {
             return Err(format!(
                 "crash {switch}: went through a watchdog reset instead of back to the loader"
+            ));
+        }
+        if switch == "RP_CRASH_LEFTOVER"
+            && !(log.contains("left waiting: channel 5 matched true")
+                && log.contains("found waiting and cleared: FIQ 80, timer matched 20"))
+        {
+            return Err(format!(
+                "crash {switch}: the interrupt left waiting was not found and cleared:{log}"
             ));
         }
         // R694: before its own crash, each fault kind inside a guarded
@@ -3651,4 +4178,33 @@ pub fn boot_loader_os(root: &Path) -> Result<(), String> {
         os.len()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod voltage_check {
+    use super::{found_code, raised_again};
+
+    fn log(mhz: u32, code: &str) -> String {
+        format!(
+            "  CKEN 01801c41 (00d91aa3); {mhz} MHz (208); Wi-Fi\n  the voltage pins read {code} again after 1506 ms, then the clock\n"
+        )
+    }
+
+    /// Only the code of the speed found passes, at the model's speed and the
+    /// X51v's; no speed in the log, no pass.
+    #[test]
+    fn only_the_right_code_passes() {
+        for (mhz, right) in [(520, "110"), (624, "111")] {
+            for n in 0..8 {
+                let code = format!("{n:03b}");
+                assert_eq!(
+                    raised_again(&log(mhz, &code)),
+                    code == right,
+                    "{mhz} {code}"
+                );
+            }
+        }
+        assert_eq!(found_code("no speed here"), None);
+        assert!(!raised_again(&log(91, "110")));
+    }
 }

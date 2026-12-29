@@ -513,6 +513,21 @@ impl<'a> CpuRenderer<'a> {
                         }
                         p => self.panel_part(frame, &p, art.xf, clip),
                     });
+                } else if rp_draw::on_drawn(frame, cmd, r, false) {
+                    // Glass on glass (a key on its card, R722): the card
+                    // already drawn, streaks and all, shows through it, as
+                    // the 2D path draws it (R705), so its clears are skipped
+                    // and its rows blended over. Cleared, a key was darker
+                    // while its list moved than once it stopped (by 8 of 255).
+                    rp_draw::panel_cmds(r, art, cut, left, |p| match p {
+                        Cmd::Fill { r: f, color } => {
+                            if color != rp_draw::CLEAR {
+                                let c = rp_draw::dialed(color, self.dial.map());
+                                self.layer.fill_over(rect(f).intersect(&clip), c);
+                            }
+                        }
+                        p => self.panel_part(frame, &p, art.xf, clip),
+                    });
                 } else if let Some(dy) = self.streaks {
                     // On the page layer: each glass pixel made to show over
                     // the plain backdrop as it would over the lit one
@@ -783,9 +798,14 @@ impl<'a> CpuRenderer<'a> {
         clip: Rect,
     ) {
         let mut pen = x;
-        // an opaque word in 16 coverage steps, as the 2700G keeps it
-        // (`rp_draw::step16`, R914): the same picture on both
-        let steps = color >> 24 == 0xFF;
+        // a word drawn from masks in the 2700G's 16 coverage steps, as it
+        // keeps them (`rp_draw::mask_step`, R914): the same picture on both
+        let steps = rp_draw::mask_step(color);
+        let color = if steps.is_some() {
+            color | 0xFF00_0000
+        } else {
+            color
+        };
         for (_, g) in font.letters(text) {
             let gx = pen + i32::from(g.left);
             let gy = baseline - i32::from(g.top);
@@ -798,9 +818,9 @@ impl<'a> CpuRenderer<'a> {
                 if !g.row_into(y, &mut row) {
                     break;
                 }
-                if steps {
+                if let Some(n) = steps {
                     for c in &mut row[..usize::from(g.w)] {
-                        *c = rp_draw::step16(*c);
+                        *c = rp_draw::step_at(*c, n);
                     }
                 }
                 let mask = Mask {

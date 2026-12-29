@@ -9,6 +9,7 @@ pub mod loopback;
 pub mod near;
 pub mod outputs;
 pub mod process;
+pub mod raw;
 pub use crate::random;
 pub mod serve;
 pub mod tee;

@@ -8,12 +8,16 @@
 //! decode a stored picture a task as the switcher opens. Ours moves
 //! pictures the 2700G already took as each app was left, so nothing is
 //! woken or decoded, on the carousel's one spring (`rp_ring::motion`): the
-//! front card follows the stylus pixel for pixel, sideways to go through
-//! the stack and up to close, and the D-pad does all of it too.
+//! front card follows the stylus pixel for pixel, down and up to go through
+//! the stack and to either side to close (the directions, 2026-12-26,
+//! R1197), and the D-pad and the softkeys do all of it too.
 
-use rp_ring::motion::{Flick, PROJECT_S, Spring, land};
+use rp_ring::motion::{Flick, PROJECT_S, Spring, round};
 
-use crate::{Action, Input, Key, Rect, SOFT_LEFT, SOFT_RIGHT, Screen, Shell, W, warm::WARM};
+use crate::{
+    Action, Input, Key, ORB, Rect, SOFT_LEFT, SOFT_RIGHT, SOFTKEYS_TOP, Screen, Shell, W,
+    warm::WARM,
+};
 
 /// The front card: its width, its picture's (the window's 480 x 564)
 /// height at that width, its top.
@@ -26,16 +30,48 @@ const STEP: (f32, f32) = (30.0, 28.0);
 const BEHIND: f32 = 3.0;
 /// Each card behind is this much darker.
 const SHADE: f32 = 0.16;
-/// A card gone through leaves to the right over this travel (its whole
-/// width off the screen), a pixel of it for a pixel of the stylus.
-const TRAVEL: f32 = 400.0;
+/// A card gone through leaves downward over this travel (its top at the
+/// bottom bar's), a pixel of it for a pixel of the stylus.
+const TRAVEL: f32 = FULL.2 + FULL.1 - FRONT.2;
+/// How far a flick through the stack runs on, in seconds of its speed.
+/// Twice the ring's ([`PROJECT_S`]): a card's travel here is most of the
+/// screen, and with the ring's a hard flick of 3,000 px/s passed one card
+/// of up to eight.
+const RUN_S: f32 = 0.25;
 /// A press that moves less than this is a tap (R841: the one measured
 /// value, [`rp_app::scroll::DRAG_PX`]).
 const TAP_PX: i32 = rp_app::scroll::DRAG_PX as i32;
-/// Lifted this far (its flick projected), a card let go closes.
+/// The cards go with the stylus from here; a stroke lifted before
+/// [`TAP_PX`] is a swipe only if it was still on its way
+/// ([`MOVING`]). Of the 277 recorded taps one gets past both; of the
+/// recorded swipes cut short at 14 to 26 px, nearly all.
+const START_PX: i32 = 14;
+/// A movement waits for a frame that comes later than this (ms), longest
+/// this long: on the X51v each opening had one 60 to 93 ms late among
+/// frames 20 ms apart, and the cards, moved by the clock alone, leapt over
+/// what it should have shown.
+const LATE_MS: u32 = 34;
+const HELD_MS: u32 = 250;
+/// Still on its way as it lifted: this fast the way it had gone, px/s.
+const MOVING: f32 = 100.0;
+/// The stylus back on the glass this soon after it left never left: the
+/// panel lost it. The recorded strokes broken in two came back after 3 to
+/// 84 ms, the quickest second tap after 95.
+use crate::strokes::JOIN_MS;
+/// Dragged this far aside (its flick projected), a card let go closes.
 const CLOSE_PX: f32 = 120.0;
-/// A card lifted this far is off the screen.
-const GONE_PX: f32 = 520.0;
+/// A card this far aside is off the screen.
+const GONE_PX: f32 = (FULL.0 + FRONT.0) / 2.0;
+/// The bar's stroke from the app filling its window to its card in the
+/// stack: the way its foot goes, a pixel for a pixel of the stylus.
+const LIFT_PX: f32 = FULL.2 + FULL.1 - (FRONT.2 + FRONT.1);
+/// A stroke up from the bar always opens the open apps, at any speed; a
+/// second one goes to Today (R1245). The front card leaves at least this
+/// fast, rows a second, however slow that stroke was.
+const FLICK: f32 = 1_000.0;
+/// The front card's glow comes this long after a stroke from the bar let it
+/// go, whole at the second (the mock-up's: none while the stylus lifts it).
+const SHINE_MS: (u32, u32) = (167, 300);
 /// How far past the stack's ends a drag pulls: this share of the stylus.
 const PAST: f32 = 0.3;
 
@@ -104,7 +140,12 @@ pub enum Out {
     Close(u8),
     /// Back to what was shown before.
     Leave,
+    /// To Today, a flick up from the bar.
+    Today,
 }
+
+/// A quad of the glow's ring ([`Card::rim`]).
+pub type Piece = ([(i32, i32); 4], (f32, f32, f32, f32));
 
 /// A card to draw, the hindmost first.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -133,6 +174,33 @@ impl Card {
         let (l, r) = (at(x - dx), at(x + w + dx));
         let (t, b) = (at(y - dy - top), at(y + h + dy - top));
         [(l, t), (r, t), (r, b), (l, b)]
+    }
+
+    /// The ring round it that the glow's picture shows in, that picture
+    /// spread over `grow` times its size: four quads meeting its edges
+    /// exactly, each with its corners (as [`Self::corners`]) and its part
+    /// of the picture (left, top, right, bottom, of 1). The middle is clear
+    /// and lies under the card, yet the 3D core draws a see-through quad in
+    /// full: 120,320 of the glow's 173,261 pixels for nothing, each frame.
+    #[must_use]
+    pub fn rim(&self, grow: f32, sub: i32, top: f32) -> [Piece; 4] {
+        let out = self.corners(grow, sub, top);
+        let own = self.corners(1.0, sub, top);
+        let xs = [out[0].0, own[0].0, own[2].0, out[2].0];
+        let ys = [out[0].1, own[0].1, own[2].1, out[2].1];
+        let e = (1.0 - 1.0 / grow) / 2.0;
+        let part = [0.0, e, 1.0 - e, 1.0];
+        [(0, 0, 3, 1), (0, 1, 1, 2), (2, 1, 3, 2), (0, 2, 3, 3)].map(|(l, t, r, b)| {
+            (
+                [
+                    (xs[l], ys[t]),
+                    (xs[r], ys[t]),
+                    (xs[r], ys[b]),
+                    (xs[l], ys[b]),
+                ],
+                (part[l], part[t], part[r], part[b]),
+            )
+        })
     }
 
     /// How much of its height shows, from its top, 0 to 1, with the cards
@@ -170,8 +238,13 @@ enum Way {
     Tap,
     /// Going through the stack.
     Through,
-    /// Lifting the front card.
-    Lift,
+    /// Taking the front card aside.
+    Aside,
+    /// The stroke up from the bar that opened it. `card`: the app's window
+    /// shrinks into its card with the stylus (else the stack comes forward by
+    /// itself); `home`: it began anywhere but on Today; `again`: the stack was
+    /// up already, so it goes on to Today.
+    Lift { card: bool, home: bool, again: bool },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -179,7 +252,27 @@ struct Press {
     x0: u16,
     y0: u16,
     spin0: f32,
+    side0: f32,
     way: Way,
+    /// The card in front as it began.
+    target0: f32,
+    /// When it began.
+    t0: u32,
+    /// It has gone [`TAP_PX`]: a swipe, its way chosen.
+    set: bool,
+    /// How many times the panel lost it.
+    breaks: u16,
+}
+
+/// A stroke in the stack as it lifted, for the log.
+#[derive(Clone, Copy, Debug)]
+struct Stroke {
+    dx: i32,
+    dy: i32,
+    ms: u32,
+    v: i32,
+    breaks: u16,
+    what: &'static str,
 }
 
 /// `v` held between 0 and `end`. Not `f32::clamp`: with an end it can't know
@@ -187,6 +280,20 @@ struct Press {
 /// printing into the image (R479).
 fn within(v: f32, end: f32) -> f32 {
     v.min(end).max(0.0)
+}
+
+/// How far what a stroke moves has come when the stylus has gone `d` and it
+/// moves from `start` on: nothing there, all of `d` from three times as far,
+/// so no card leaps to the stylus as it takes hold (they went 14 rows, one
+/// aside 28 pixels, in one frame).
+fn eased(d: i32, start: i32) -> f32 {
+    let far = d.abs();
+    let come = if far >= 3 * start {
+        far as f32
+    } else {
+        (far - start).max(0) as f32 * 1.5
+    };
+    if d < 0 { -come } else { come }
 }
 
 /// The switcher's state.
@@ -197,16 +304,41 @@ pub struct Switcher {
     spin: Spring,
     /// 0 the front card fills the window, 1 the stack.
     pull: Spring,
-    /// The front card's lift, pixels.
-    lift: Spring,
+    /// How far aside the front card is, pixels, right of its place.
+    side: Spring,
     /// The room a closed card left: the cards from this place on stand
     /// this many places further back, coming forward.
     gap: (usize, Spring),
     press: Option<Press>,
+    /// The stroke that lifted last and when, till it can't come back
+    /// ([`JOIN_MS`]).
+    broke: Option<(Press, u32)>,
+    /// When the stylus's sample was taken, if it was said.
+    pub(crate) pen_ms: Option<u32>,
+    /// Beside the cards was tapped, then: it goes once that can't have been
+    /// a part of a stroke.
+    leaving: Option<u32>,
+    /// The last stroke, for the log.
+    stroke: Option<Stroke>,
+    /// Across and along (the bar's stroke: along).
+    flick_x: Flick,
     flick: Flick,
     closing: bool,
     opening: bool,
+    /// How fast the front card flies off for Today, rows a second.
+    thrown: u32,
+    /// How long since the stroke from the bar let the card go, ms: its glow
+    /// comes then ([`SHINE_MS`]).
+    since_lift: u32,
+    /// The bar's stroke: when and at which row it began, and whether from an
+    /// app or a screen of the shell's (not Today).
+    began: (u32, u16, bool),
+    /// The bar's stroke as it lifted: its speed up (rows a second) and how
+    /// far the app had shrunk (hundredths), for the log.
+    lifted: Option<Lifted>,
     last: u32,
+    /// When it moved first since a frame of it was last drawn.
+    unseen: Option<u32>,
 }
 
 impl Switcher {
@@ -223,14 +355,76 @@ impl Switcher {
             apps,
             spin: Spring::at(0.0),
             pull: going(if from_app { 0.0 } else { 1.0 }, 1.0),
-            lift: Spring::at(0.0),
+            side: Spring::at(0.0),
             gap: (0, going(if from_app { 0.0 } else { 1.0 }, 0.0)),
             press: None,
+            broke: None,
+            pen_ms: None,
+            leaving: None,
+            stroke: None,
+            flick_x: Flick::default(),
             flick: Flick::default(),
             closing: false,
             opening: false,
+            thrown: 0,
+            since_lift: SHINE_MS.1,
+            began: (0, 0, false),
+            lifted: None,
             last: now,
+            unseen: None,
         })
+    }
+
+    /// The stylus that opened it still holds it: a stroke up the bar from
+    /// `from` (when, its row), at row `y` now. Where it has come to is where
+    /// the card starts, so nothing jumps to the stylus.
+    pub(crate) fn lift(&mut self, from: (u32, u16), y: u16, card: bool, home: bool, now: u32) {
+        if card {
+            self.since_lift = 0;
+        }
+        self.press = Some(Press {
+            x0: 0,
+            y0: y,
+            spin0: 0.0,
+            side0: 0.0,
+            way: Way::Lift {
+                card,
+                home,
+                again: false,
+            },
+            target0: 0.0,
+            t0: from.0,
+            set: true,
+            breaks: 0,
+        });
+        self.began = (from.0, from.1, home);
+        // (a stroke too quick for a move between has its speed all the same)
+        self.flick.clear();
+        self.flick.add(from.0, f32::from(from.1));
+        self.flick.add(now, f32::from(y));
+    }
+
+    /// A second stroke up the bar, from `from` (when, its row), at row `y`
+    /// now: the front card rises a little with the stylus.
+    pub(crate) fn again(&mut self, from: (u32, u16), y: u16, now: u32) {
+        if let Some(p) = self.press.take() {
+            // (what the press had scrubbed so far)
+            (self.spin.x, self.spin.target) = (p.spin0, p.target0);
+        }
+        self.lift(from, y, true, true, now);
+        if let Some(p) = self.press.as_mut() {
+            p.way = Way::Lift {
+                card: true,
+                home: true,
+                again: true,
+            };
+        }
+    }
+
+    /// Whether the stylus holds the app's window as it shrinks.
+    fn lifting(&self) -> bool {
+        self.press
+            .is_some_and(|p| matches!(p.way, Way::Lift { card: true, .. }))
     }
 
     /// The apps it shows, the newest first.
@@ -242,6 +436,12 @@ impl Switcher {
     /// The place in front once it rests.
     fn front(&self) -> usize {
         (self.spin.target.max(0.0) as usize).min(self.apps.n.saturating_sub(1))
+    }
+
+    /// How far the front card is from filling the window, 0, to its place
+    /// in the stack, 1.
+    pub(crate) fn pulled(&self) -> f32 {
+        within(self.pull.x, 1.0)
     }
 
     /// The app of the card in front: the one a tap opens.
@@ -258,8 +458,34 @@ impl Switcher {
     #[must_use]
     pub fn moving(&self) -> bool {
         self.busy()
-            || !(self.pull.resting() && self.gap.1.resting())
-            || (self.press.is_none() && !(self.spin.resting() && self.lift.resting()))
+            || self.leaving.is_some()
+            || !self.lifting() && self.since_lift < SHINE_MS.1
+            || !((self.pull.resting() || self.lifting()) && self.gap.1.resting())
+            || (!self.holds(Way::Through) && !self.spin.resting())
+            || (!self.holds(Way::Aside) && !self.side.resting())
+    }
+
+    /// Whether the stylus holds what a stroke going `way` moves: a press
+    /// not moved yet holds all of it.
+    fn holds(&self, way: Way) -> bool {
+        self.press
+            .is_some_and(|p| p.way == way || p.way == Way::Tap)
+    }
+
+    /// How bright the front card's glow is, 0 to 1: full while the card is
+    /// in its place or goes aside, fading as the stack moves off it, so it
+    /// never pops on or off.
+    #[must_use]
+    pub fn glow(&self) -> f32 {
+        const FADE: f32 = 5.0;
+        let off = (self.spin.x - self.front() as f32).abs().max(self.gap.1.x);
+        let from = self.since_lift.saturating_sub(SHINE_MS.0) as f32;
+        within(
+            (1.0 - off * FADE)
+                .min(1.0 - (1.0 - self.pull.x) * FADE)
+                .min(from / (SHINE_MS.1 - SHINE_MS.0) as f32),
+            1.0,
+        )
     }
 
     /// Card `k` as it is now; `None` when none of it shows.
@@ -275,13 +501,15 @@ impl Switcher {
         let b = d.max(0.0);
         let w = FRONT.0 - STEP.0 * b;
         let (mut w, mut h) = (w, w * FULL.1 / FULL.0);
-        let mut top = FRONT.2 - STEP.1 * b;
-        let mut x = (FULL.0 - w) / 2.0 + TRAVEL * (-d).max(0.0);
+        let mut top = FRONT.2 - STEP.1 * b + TRAVEL * (-d).max(0.0);
+        let mut x = (FULL.0 - w) / 2.0;
         if focus {
             let p = self.pull.x.clamp(0.0, 1.0);
             let mix = |full: f32, card: f32| full + (card - full) * p;
             (w, h) = (mix(FULL.0, w), mix(FULL.1, h));
-            (x, top) = (mix(0.0, x), mix(FULL.2, top) - self.lift.x);
+            (x, top) = (mix(0.0, x) + self.side.x, mix(FULL.2, top));
+            // (pulled up past its place, or flying off)
+            top -= (self.pull.x - 1.0).max(0.0) * LIFT_PX;
         }
         Some(Card {
             app,
@@ -297,23 +525,56 @@ impl Switcher {
         (0..self.apps.n).rev().filter_map(|k| self.card(k))
     }
 
+    /// A frame of the cards as they are was drawn.
+    pub fn drawn(&mut self) {
+        self.unseen = None;
+    }
+
     /// Time on to `now`.
     pub fn tick(&mut self, now: u32) -> Out {
         let dt = now.wrapping_sub(self.last);
         self.last = now;
+        self.tick_at(now, dt)
+    }
+
+    /// `ms` on from the last step, whatever the clock says.
+    fn tick_by(&mut self, ms: u32) -> Out {
+        self.unseen = None;
+        self.leaving = self.leaving.map(|t| t.wrapping_sub(ms));
+        self.tick_at(self.last, ms)
+    }
+
+    fn tick_at(&mut self, now: u32, dt: u32) -> Out {
         if !self.moving() {
+            self.unseen = None;
             return Out::Still;
         }
-        self.pull.step(dt);
+        // (nothing drawn for so long isn't a late frame: it goes on unseen)
+        let unseen = now.wrapping_sub(*self.unseen.get_or_insert(now));
+        let dt = if (LATE_MS..HELD_MS).contains(&unseen) {
+            0
+        } else {
+            dt
+        };
+        if self.leaving.is_some_and(|t| now.wrapping_sub(t) >= JOIN_MS) {
+            self.leaving = None;
+            return Out::Leave;
+        }
+        if !self.lifting() {
+            self.pull.step(dt);
+            self.since_lift = (self.since_lift + dt).min(SHINE_MS.1);
+        }
         self.gap.1.step(dt);
-        if self.press.is_none() {
+        if !self.holds(Way::Through) {
             self.spin.step(dt);
-            self.lift.step(dt);
+        }
+        if !self.holds(Way::Aside) {
+            self.side.step(dt);
         }
         if self.opening && self.pull.resting() {
             return Out::Open(self.apps()[self.front()]);
         }
-        if self.closing && self.lift.x >= GONE_PX {
+        if self.closing && self.side.x.abs() >= GONE_PX {
             return self.gone();
         }
         Out::Moved
@@ -325,9 +586,10 @@ impl Switcher {
         let app = self.apps()[k];
         self.apps.forget(app);
         self.closing = false;
-        self.lift = Spring::at(0.0);
+        self.broke = None;
+        self.side = Spring::at(0.0);
         if k == self.apps.n {
-            // the hindmost closed: the one before comes back from the right
+            // the hindmost closed: the one before comes back from below
             self.spin.target = k.saturating_sub(1) as f32;
         } else {
             let left = if self.gap.0 == k { self.gap.1.x } else { 0.0 };
@@ -350,16 +612,18 @@ impl Switcher {
         }
         self.last = now;
         self.spin = Spring::at(self.spin.target);
-        self.fly(0.0);
+        // (to the softkey's own side)
+        self.fly(0.0, GONE_PX);
         Out::Moved
     }
 
-    /// The front card on its way off the screen, from `v` pixels a second.
-    fn fly(&mut self, v: f32) {
+    /// The front card on its way off the screen on `to`'s side, from `v`
+    /// pixels a second.
+    fn fly(&mut self, v: f32, to: f32) {
         self.closing = true;
-        self.lift.v = v;
+        self.side.v = v;
         // past the edge, so it leaves at speed rather than easing to a stop
-        self.lift.target = GONE_PX * 1.5;
+        self.side.target = if to < 0.0 { -GONE_PX } else { GONE_PX } * 1.5;
     }
 
     /// Opens the card in front.
@@ -369,8 +633,8 @@ impl Switcher {
         }
         self.last = now;
         self.opening = true;
-        self.spin = Spring::at(self.spin.target);
-        self.lift.target = 0.0;
+        self.spin.v = 0.0;
+        self.side.target = 0.0;
         self.pull.target = 0.0;
         Out::Moved
     }
@@ -390,7 +654,13 @@ impl Switcher {
     }
 
     /// The pen went down at `(x, y)`: a moving stack is caught where it is.
+    /// Back within [`JOIN_MS`], it is the stroke before going on.
     pub fn pen_down(&mut self, x: u16, y: u16, now: u32) -> Out {
+        let at = self.pen_ms.unwrap_or(now);
+        if self.joins(now) {
+            return self.go_on(x, y, now);
+        }
+        self.broke = None;
         if self.busy() {
             return Out::Still;
         }
@@ -403,15 +673,54 @@ impl Switcher {
             x0: x,
             y0: y,
             spin0: self.spin.x,
+            side0: self.side.x,
             way: Way::Tap,
+            target0: self.spin.target,
+            t0: at,
+            set: false,
+            breaks: 0,
         });
         self.flick.clear();
+        self.flick.add(at, f32::from(y));
+        self.flick_x.clear();
+        self.flick_x.add(at, f32::from(x));
         self.last = now;
         Out::Still
     }
 
+    /// Whether a stylus that lands now is the last stroke's, lost by the
+    /// panel for a moment.
+    pub(crate) fn joins(&self, now: u32) -> bool {
+        let at = self.pen_ms.unwrap_or(now);
+        self.press.is_none()
+            && self
+                .broke
+                .is_some_and(|(_, t)| at.wrapping_sub(t) < JOIN_MS)
+    }
+
+    /// The last stroke goes on at `(x, y)`: what its lift began (a card
+    /// opening, flying off, the stack going) is taken back where it is.
+    fn go_on(&mut self, x: u16, y: u16, now: u32) -> Out {
+        let Some((mut p, _)) = self.broke.take() else {
+            return Out::Still;
+        };
+        p.breaks = p.breaks.saturating_add(1);
+        (self.opening, self.closing, self.leaving) = (false, false, None);
+        self.pull.target = 1.0;
+        self.side.target = 0.0;
+        self.spin.v = 0.0;
+        if p.way == Way::Tap {
+            self.spin.target = p.target0;
+        }
+        self.press = Some(p);
+        self.last = now;
+        let _ = self.pen_move(x, y, now);
+        Out::Moved
+    }
+
     /// The pen moved to `(x, y)`.
     pub fn pen_move(&mut self, x: u16, y: u16, now: u32) -> Out {
+        let at = self.pen_ms.unwrap_or(now);
         let Some(mut p) = self.press else {
             return Out::Still;
         };
@@ -419,30 +728,53 @@ impl Switcher {
             i32::from(x) - i32::from(p.x0),
             i32::from(y) - i32::from(p.y0),
         );
-        if p.way == Way::Tap {
-            if dx.abs().max(dy.abs()) < TAP_PX {
+        if let Way::Lift { card, again, .. } = p.way {
+            self.flick.add(at, f32::from(y));
+            if !card {
                 return Out::Still;
             }
-            // up more than across lifts the card; all else goes through
-            p.way = if -dy > dx.abs() {
-                Way::Lift
-            } else {
-                Way::Through
+            let up = (-dy).max(0) as f32 / LIFT_PX;
+            if again {
+                self.pull.x = 1.0 + up * PAST;
+                return Out::Moved;
+            }
+            let in_place = up.min(1.0);
+            self.pull.x = in_place + (up - in_place) * PAST;
+            return Out::Moved;
+        }
+        self.flick.add(at, f32::from(y));
+        self.flick_x.add(at, f32::from(x));
+        if !p.set {
+            let far = dx.abs().max(dy.abs());
+            if p.way == Way::Tap && far < START_PX {
+                return Out::Still;
+            }
+            // chosen once a stroke, and only half as far again across as
+            // along closes: a slanted scrub lets no app go. Till then the
+            // cards only go up and down with it
+            p.set = far >= TAP_PX;
+            let across = dx.abs() * 2 > dy.abs() * 3;
+            p.way = match (across, p.set) {
+                (false, _) => Way::Through,
+                (true, true) => Way::Aside,
+                (true, false) => Way::Tap,
             };
-            if p.way == Way::Lift {
-                self.spin = Spring::at(self.spin.target);
+            if across {
+                (self.spin.x, self.spin.target) = (p.spin0, p.target0);
             }
         }
         self.press = Some(p);
-        if p.way == Way::Lift {
-            self.lift = Spring::at((-dy).max(0) as f32);
-            self.flick.add(now, f32::from(y));
+        if p.way == Way::Aside {
+            self.side = Spring::at(p.side0 + eased(dx, TAP_PX));
         } else {
             let end = (self.apps.n - 1) as f32;
-            let to = p.spin0 + dx as f32 / TRAVEL;
+            let to = p.spin0 + eased(dy, START_PX) / TRAVEL;
             let held = within(to, end);
             self.spin.x = held + (to - held) * PAST;
-            self.flick.add(now, f32::from(x));
+            // the title and the glow go with the card come to
+            if self.pull.resting() {
+                self.spin.target = round(held);
+            }
         }
         Out::Moved
     }
@@ -450,35 +782,111 @@ impl Switcher {
     /// The pen lifted at `(x, y)`.
     pub fn pen_up(&mut self, x: u16, y: u16, now: u32) -> Out {
         let _ = self.pen_move(x, y, now);
-        let Some(p) = self.press.take() else {
+        let Some(mut p) = self.press.take() else {
             return Out::Still;
         };
         self.last = now;
-        let v = self.flick.speed(now);
-        match p.way {
-            Way::Through => {
-                let v = v / TRAVEL;
-                self.spin.v = v;
-                // a card a stroke at least in reach, never past the ends
-                self.spin.target = within(land(self.spin.x, v), (self.apps.n - 1) as f32);
-                Out::Moved
+        let at = self.pen_ms.unwrap_or(now);
+        self.broke = Some((p, at));
+        let (dx, dy) = (
+            i32::from(x) - i32::from(p.x0),
+            i32::from(y) - i32::from(p.y0),
+        );
+        let across = p.way == Way::Aside || p.way == Way::Tap && dx.abs() > dy.abs();
+        let (v, gone) = if across {
+            (self.flick_x.speed(at), dx)
+        } else {
+            (self.flick.speed(at), dy)
+        };
+        // still on its way: a swipe however short
+        let on = gone.abs() >= START_PX && (if gone < 0 { -v } else { v }) >= MOVING;
+        let way = match p.way {
+            Way::Through if !p.set && !on => {
+                (self.spin.target, p.way) = (p.target0, Way::Tap);
+                Way::Tap
             }
-            Way::Lift => {
-                if self.lift.x - v * PROJECT_S >= CLOSE_PX {
-                    self.fly(-v);
-                } else {
-                    self.lift.v = -v;
-                    self.lift.target = 0.0;
+            way => way,
+        };
+        let what = match way {
+            Way::Lift { .. } => "",
+            Way::Through => "through the cards",
+            Way::Aside => "a card aside",
+            Way::Tap if on => "nothing, a short one across",
+            Way::Tap => "a tap",
+        };
+        self.stroke = (!what.is_empty()).then_some(Stroke {
+            dx,
+            dy,
+            ms: at.wrapping_sub(p.t0),
+            v: v as i32,
+            breaks: p.breaks,
+            what,
+        });
+        match way {
+            Way::Lift { card, home, again } => {
+                self.lifted = Some(Lifted {
+                    v: -v as i32,
+                    way: (self.pull.x * 100.0) as i32,
+                    up: i32::from(self.began.1) - i32::from(y),
+                    ms: at.wrapping_sub(self.began.0),
+                    home,
+                    again,
+                });
+                if again && v < MOVING {
+                    let v = v.min(-FLICK);
+                    // (the card goes on up as Today fades in, moved in the
+                    // picture that fades: `rp_graphics`' fly.rs)
+                    self.thrown = -v as u32;
+                    // (and the bars with it: [`Shell::bars_after`])
+                    self.pull.x = self.pulled();
+                    self.pull.target = 1.25;
+                    self.pull.v = -v / LIFT_PX * 0.4;
+                    self.broke = None;
+                    return Out::Today;
+                } else if card
+                    && !again
+                    && v >= MOVING
+                    && self.pull.x - v / LIFT_PX * PROJECT_S < 0.5
+                {
+                    // brought back down: into the app again
+                    return self.enter(now);
                 }
                 Out::Moved
             }
+            Way::Through => {
+                let v = v / TRAVEL;
+                self.spin.v = v;
+                // it runs on and settles on a card, never past the ends
+                let mut to = round(self.spin.x + v * RUN_S);
+                // (one card at least for a stroke still on its way)
+                if on && to == p.target0 {
+                    to += if gone < 0 { -1.0 } else { 1.0 };
+                }
+                self.spin.target = within(to, (self.apps.n - 1) as f32);
+                Out::Moved
+            }
+            Way::Aside => {
+                let to = self.side.x + v * PROJECT_S;
+                // (flicked back across its place, it stays)
+                if to.abs() >= CLOSE_PX && to * self.side.x > 0.0 {
+                    self.fly(v, to);
+                } else {
+                    self.side.v = v;
+                    self.side.target = 0.0;
+                }
+                Out::Moved
+            }
+            Way::Tap if on => Out::Moved,
             Way::Tap => match self.at(f32::from(x), f32::from(y)) {
                 Some(k) if k == self.front() => self.enter(now),
                 Some(k) => {
                     self.spin.target = k as f32;
                     Out::Moved
                 }
-                None => Out::Leave,
+                None => {
+                    self.leaving = Some(now);
+                    Out::Moved
+                }
             },
         }
     }
@@ -493,16 +901,17 @@ impl Switcher {
         })
     }
 
-    /// A key: Right goes to the next older card and Left back, Enter opens
-    /// the one in front, Home leaves. `None` for one it doesn't take.
+    /// A key: Down goes to the next older card and Up back, as the stylus
+    /// does; Enter opens the one in front, Home leaves. Left and Right do
+    /// nothing: a wrong press closes no app. `None` for one it doesn't take.
     pub fn key(&mut self, k: Key, now: u32) -> Option<Out> {
         if self.busy() || self.press.is_some() {
             return Some(Out::Still);
         }
         let step = match k {
-            Key::Right => 1.0,
-            Key::Left => -1.0,
-            Key::Up | Key::Down => return Some(Out::Still),
+            Key::Down => 1.0,
+            Key::Up => -1.0,
+            Key::Left | Key::Right => return Some(Out::Still),
             Key::Enter => return Some(self.enter(now)),
             Key::Home => return Some(Out::Leave),
             _ => return None,
@@ -528,7 +937,55 @@ pub struct Up {
     from: Option<u8>,
     /// The softkey a stroke went down on (Home for Back, Enter for Close).
     soft: Option<Key>,
+    /// A stroke that began on the bottom bar (when, where), until its way
+    /// is clear.
+    bar: Option<(u32, u16, u16)>,
 }
+
+impl Up {
+    /// Its front card's way out of the app `ms` further, nothing else.
+    pub(crate) fn go_on(&mut self, ms: u32) {
+        self.stack.pull.step(ms);
+    }
+}
+
+/// A stroke that went down on the bottom bar: when and where, and whether
+/// it has gone up out of it with no card to follow the stylus (Classic's
+/// list opens as it lifts; with no app open it goes to Today).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Bar {
+    at: u32,
+    x: u16,
+    y: u16,
+    up: bool,
+}
+
+/// The bar's stroke as it lifted, for the log: its speed up, how much of the
+/// way it had come, how far and how long it went, and whether it may go to
+/// Today (it began anywhere but there).
+#[derive(Clone, Copy, Debug)]
+struct Lifted {
+    v: i32,
+    way: i32,
+    up: i32,
+    ms: u32,
+    home: bool,
+    again: bool,
+}
+
+/// A stroke that began on the bottom bar or just over it, until it is taken
+/// for the open apps': where and when it began, and what keeps it from them.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Missed {
+    x: u16,
+    y: u16,
+    at: u32,
+    why: &'static str,
+}
+
+/// How far over the bar a stroke up may begin and still be logged as one
+/// that may have been meant for it, rows.
+const NEAR: u16 = 40;
 
 impl Up {
     /// Whether it moves by itself.
@@ -589,9 +1046,244 @@ impl Shell {
             stack,
             from,
             soft: None,
+            bar: None,
         });
         self.dirty(Rect::new(0, 0, W, crate::H));
         Action::Redraw
+    }
+
+    /// The bottom bar's stroke up (R1197, the pick of 2026-12-26): the open
+    /// apps, the one on the screen shrinking into its card with the stylus.
+    /// The orb's drag stays the ring's, and what lies over the screen
+    /// (menus, the pull-down, the volume, a notice, a film) has had its
+    /// touch before this. `None`: not its.
+    pub(crate) fn bar_stroke_input(&mut self, e: Input) -> Option<Action> {
+        // (the keyboard's button held: its sizes are up over the bar, and the
+        // slide to one of them is theirs, R1128)
+        if self.kb_sizes.is_some() {
+            self.bar_stroke = None;
+            return None;
+        }
+        let desk = self.has_desk();
+        match e {
+            Input::PenDown { x, y } => {
+                let free = y >= SOFTKEYS_TOP
+                    && !self.menu_open
+                    && !self.desk_start
+                    && !(self.orb_shown() && ORB.contains_point(x, y));
+                self.bar_stroke = free.then_some(Bar {
+                    at: self.pen_ms.unwrap_or(self.now),
+                    x,
+                    y,
+                    up: false,
+                });
+                None
+            }
+            Input::PenMove { x, y } => {
+                let b = self.bar_stroke?;
+                if b.up {
+                    return (!desk).then_some(Action::Nothing);
+                }
+                let across = (i32::from(x) - i32::from(b.x)).abs();
+                let up = i32::from(b.y) - i32::from(y);
+                if across.max(up.abs()) < TAP_PX {
+                    return None;
+                }
+                // its first clear direction, once
+                self.bar_stroke = None;
+                if up <= across {
+                    if let Some(m) = self.bar_missed.as_mut() {
+                        m.why = "it set off sideways";
+                    }
+                    return None;
+                }
+                let later = Some(Bar { up: true, ..b });
+                if desk {
+                    // (the desktop goes on seeing its stroke)
+                    self.bar_missed = None;
+                    self.bar_stroke = later;
+                    return None;
+                }
+                let today = self.screen == Screen::Today;
+                if self.open_apps().apps().is_empty() {
+                    if today {
+                        if let Some(m) = self.bar_missed.as_mut() {
+                            m.why = "no app is open";
+                        }
+                        return None;
+                    }
+                    self.bar_missed = None;
+                    self.set_pressed(None);
+                    self.bar_stroke = later;
+                    return Some(Action::Redraw);
+                }
+                self.today_stroke = None;
+                self.bar_missed = None;
+                let a = self.open_switcher();
+                let now = self.pen_ms.unwrap_or(self.now);
+                if let Some(u) = self.switch.as_mut() {
+                    u.stack.lift((b.at, b.y), y, u.from.is_some(), !today, now);
+                }
+                Some(a)
+            }
+            Input::PenUp { x, y } => {
+                self.bar_stroke?;
+                // (no move reported between: the lift is the move)
+                let a = self.bar_stroke_input(Input::PenMove { x, y });
+                if self.switch.is_some() {
+                    return self.switcher_input(e).or(a);
+                }
+                if desk {
+                    return None;
+                }
+                if self.bar_stroke.take()?.up {
+                    self.go_today();
+                    return Some(Action::Redraw);
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// The stylus lifted and a desktop of its own is up: its list, if the
+    /// stroke went up from the bar.
+    pub(crate) fn bar_stroke_lifted(&mut self) -> Action {
+        match self.bar_stroke.take() {
+            Some(b) if b.up && self.has_desk() => self.open_switcher(),
+            _ => Action::Nothing,
+        }
+    }
+
+    /// Home held on after the press that went to Today (or lifted the ring,
+    /// which gives way): the stack of open apps comes forward over it. With
+    /// no app open the ring stays.
+    pub(crate) fn home_held(&mut self) -> Action {
+        if !core::mem::take(&mut self.home_press) || self.open_apps().apps().is_empty() {
+            return Action::Nothing;
+        }
+        self.close_carousel();
+        self.open_switcher()
+    }
+
+    /// The stack was left by a flick for Today: how fast its front card goes
+    /// up, rows a second (0: it has none that does). Today fades in over
+    /// the stack's last picture.
+    #[must_use]
+    pub const fn flicked(&self) -> Option<u32> {
+        self.flicked
+    }
+
+    /// [`Self::flicked`], once.
+    pub const fn take_flicked(&mut self) -> Option<u32> {
+        self.flicked.take()
+    }
+
+    /// Whether the picture kept of Today can be shown as it is: in the look
+    /// of now, of Today and not a desktop's (whose glass it lacks). What it
+    /// differs by is drawn over it after.
+    #[must_use]
+    pub fn today_kept_shows(&self) -> bool {
+        self.screen == crate::Screen::Today
+            && !self.has_desk()
+            && self.today_kept_n.is_some()
+            && self.today_kept_light == self.light()
+    }
+
+    /// A stroke going down at `(x, y)`: if it goes up and isn't taken for
+    /// the open apps', the log says so ([`Self::log_missed`]).
+    pub(crate) fn may_miss(&self, x: u16, y: u16) -> Option<Missed> {
+        let why = if y + NEAR < SOFTKEYS_TOP || self.switch.is_some() {
+            return None;
+        } else if y < SOFTKEYS_TOP {
+            "it began over the bar"
+        } else if self.kb_sizes.is_some() {
+            "the keyboard's sizes are up"
+        } else if self.menu_open || self.desk_start {
+            "a menu is up"
+        } else if self.orb_shown() && ORB.contains_point(x, y) {
+            "it began on the orb"
+        } else {
+            "something over the screen had it"
+        };
+        let at = self.now;
+        Some(Missed { x, y, at, why })
+    }
+
+    /// The stylus lifted at `(x, y)`: a stroke up from the bar that was not
+    /// taken for the open apps', in the log with what kept it.
+    pub(crate) fn log_missed(&mut self, x: u16, y: u16) {
+        let Some(m) = self.bar_missed.take() else {
+            return;
+        };
+        if i32::from(m.y) - i32::from(y) < TAP_PX {
+            return;
+        }
+        let ms = self.now.wrapping_sub(m.at);
+        let mut buf = [0u8; 128];
+        let mut line = rp_app::Bytes::new(&mut buf);
+        let _ = core::fmt::Write::write_fmt(
+            &mut line,
+            format_args!(
+                "switcher: a stroke up not taken, {}: {},{} to {x},{y} in {ms} ms\n",
+                m.why, m.x, m.y
+            ),
+        );
+        let n = line.len();
+        self.push_log(&buf[..n]);
+    }
+
+    /// When the stylus's next sample was taken: a slow frame hands over many
+    /// at once, and by the frame's own clock they had no speed.
+    pub const fn pen_at(&mut self, ms: u32) {
+        self.pen_ms = Some(ms);
+    }
+
+    /// A stroke in the stack, in the log: how it went and what it was.
+    fn log_stroke(&mut self, s: Stroke) {
+        let mut buf = [0u8; 160];
+        let mut line = rp_app::Bytes::new(&mut buf);
+        let _ = core::fmt::Write::write_fmt(
+            &mut line,
+            format_args!(
+                "switcher: a stroke {},{} px in {} ms, lifted at {} px/s, lost {} times: {}\n",
+                s.dx, s.dy, s.ms, s.v, s.breaks, s.what
+            ),
+        );
+        let n = line.len();
+        self.push_log(&buf[..n]);
+    }
+
+    /// The bar's stroke in the log: how it lifted, and what it did.
+    fn log_lifted(&mut self, l: Lifted, o: Out) {
+        let Lifted {
+            v,
+            way,
+            up,
+            ms,
+            home,
+            again,
+        } = l;
+        let from = match (again, home) {
+            (true, _) => " again",
+            (_, true) => "",
+            _ => " on Today",
+        };
+        let to = match self.switch.as_ref().map(|u| u.stack) {
+            Some(s) if s.opening => "back into the app",
+            Some(_) if o != Out::Today => "the open apps",
+            _ => "Today",
+        };
+        let mut buf = [0u8; 160];
+        let mut line = rp_app::Bytes::new(&mut buf);
+        let _ = core::fmt::Write::write_fmt(
+            &mut line,
+            format_args!(
+                "switcher: up from the bar{from}, {up} px in {ms} ms, lifted at {v} px/s, {way}% of the way: {to}\n"
+            ),
+        );
+        let n = line.len();
+        self.push_log(&buf[..n]);
     }
 
     /// The app on the screen with nothing over it, for the image to keep its
@@ -604,12 +1296,21 @@ impl Shell {
             && !self.menu_open
             && !self.shade_open()
             && !self.volume_open()
+            && !self.radio_map_open()
             && self.lock.is_none()
             && self.standby.is_none()
             && self.notice().is_none();
         self.open_n
             .map(|(n, _)| n)
             .filter(|&n| clean && n != rp_app::system::PAGES)
+    }
+
+    /// Whether Music is the open app, whatever is over it (a menu, the
+    /// dimmed light): its lyrics and meters follow the song.
+    #[must_use]
+    pub fn music_in_front(&self) -> bool {
+        self.screen == Screen::Program
+            && self.open_n.is_some_and(|(n, _)| n == rp_app::system::MUSIC)
     }
 
     /// The desktop told what is open, for its Running Programs.
@@ -663,6 +1364,13 @@ impl Shell {
         self.switch.as_ref().map(|u| &u.stack)
     }
 
+    /// The cards' frame was drawn ([`Switcher::drawn`]).
+    pub fn switcher_drawn(&mut self) {
+        if let Some(u) = self.switch.as_mut() {
+            u.stack.drawn();
+        }
+    }
+
     /// The front card's app, for the title bar; empty with none up.
     pub(crate) fn switcher_title(&self) -> &'static str {
         self.switch
@@ -671,6 +1379,12 @@ impl Shell {
             .and_then(|&n| rp_app::system::APPS.get(usize::from(n)))
             .copied()
             .unwrap_or("")
+    }
+
+    /// The switcher put up or away as it is, nothing marked; the one there
+    /// was.
+    pub(crate) const fn put_switcher(&mut self, up: Option<Up>) -> Option<Up> {
+        core::mem::replace(&mut self.switch, up)
     }
 
     fn close_switcher(&mut self) {
@@ -684,7 +1398,18 @@ impl Shell {
             // something else came up over it
             self.close_switcher();
         }
-        let o = self.switch.as_mut()?.stack.tick(now);
+        let bars = self.bar_mix();
+        let slow = self.motion_allowed();
+        let stack = &mut self.switch.as_mut()?.stack;
+        let mut o = stack.tick(now);
+        // (Motion None: every step there is, in this one)
+        for _ in 0..if slow { 0 } else { 200 } {
+            if o != Out::Moved || !stack.moving() {
+                break;
+            }
+            o = stack.tick_by(16);
+        }
+        self.bars_moved(bars);
         // (still: the home's own clock goes on)
         (o != Out::Still).then(|| self.switcher_out(o))
     }
@@ -723,14 +1448,35 @@ impl Shell {
                 self.close_switcher();
                 Action::Redraw
             }
+            Out::Today => {
+                self.flicked = Some(self.switch.as_ref().map_or(0, |u| u.stack.thrown));
+                self.bars_go_on(self.switch);
+                self.close_switcher();
+                Action::Redraw
+            }
         }
+    }
+
+    /// A keyboard's Esc while it is up, as its Back softkey; `None`: it
+    /// isn't. A card already on its way ends first.
+    pub(crate) fn switcher_back(&mut self) -> Option<Action> {
+        if self.switch.as_ref()?.stack.busy() {
+            return Some(Action::Nothing);
+        }
+        let a = self.switcher_out(Out::Leave);
+        // the title bar names the app it goes back to
+        self.dirty(crate::TITLE);
+        Some(a)
     }
 
     /// A touch or key for the switcher while it is up; `None`: not its.
     pub(crate) fn switcher_input(&mut self, e: Input) -> Option<Action> {
         let now = self.now;
         let before = self.switcher_title();
+        let bars = self.bar_mix();
+        let at = self.pen_ms;
         let u = self.switch.as_mut()?;
+        u.stack.pen_ms = at;
         let soft = |x, y| {
             if SOFT_LEFT.contains_point(x, y) {
                 Some(Key::Home)
@@ -740,7 +1486,32 @@ impl Shell {
                 None
             }
         };
+        match e {
+            Input::PenDown { x, y } => {
+                let bar = y >= SOFTKEYS_TOP && !u.stack.joins(now);
+                u.bar = bar.then_some((at.unwrap_or(now), x, y));
+            }
+            Input::PenMove { x, y } | Input::PenUp { x, y } => {
+                if let Some((t, x0, y0)) = u.bar {
+                    let across = (i32::from(x) - i32::from(x0)).abs();
+                    let up = i32::from(y0) - i32::from(y);
+                    if across.max(up.abs()) >= TAP_PX {
+                        // its first clear direction, once
+                        u.bar = None;
+                        if up > across && !u.stack.busy() {
+                            u.soft = None;
+                            u.stack.again((t, y0), y, now);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
         let o = match e {
+            // (a stroke the panel lost for a moment goes on, wherever)
+            Input::PenDown { x, y } if u.soft.is_none() && u.stack.joins(now) => {
+                Some(u.stack.pen_down(x, y, now))
+            }
             // Start and the status bar keep their jobs: they put it away
             Input::PenDown { y, .. } if y < crate::TITLE.h => None,
             Input::PenDown { x, y } if soft(x, y).is_some() => {
@@ -771,6 +1542,13 @@ impl Shell {
             self.close_switcher();
             return None;
         };
+        self.bars_moved(bars);
+        if let Some(l) = self.switch.as_mut().and_then(|u| u.stack.lifted.take()) {
+            self.log_lifted(l, o);
+        }
+        if let Some(s) = self.switch.as_mut().and_then(|u| u.stack.stroke.take()) {
+            self.log_stroke(s);
+        }
         let a = self.switcher_out(o);
         if self.switch.is_some() && self.switcher_title() != before {
             self.dirty(crate::TITLE);
@@ -780,7 +1558,7 @@ impl Shell {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     extern crate std;
 
     use super::*;
@@ -805,6 +1583,8 @@ mod tests {
     fn run(s: &mut Switcher, mut t: u32) -> (u32, Out) {
         for _ in 0..200 {
             t += 16;
+            // (each frame drawn, as the loop does)
+            s.drawn();
             match s.tick(t) {
                 Out::Moved => {}
                 Out::Still => return (t, Out::Still),
@@ -822,6 +1602,53 @@ mod tests {
             s.pen_move(at(from.0, to.0), at(from.1, to.1), t + k as u32 * 10);
         }
         (t + ms, s.pen_up(to.0 as u16, to.1 as u16, t + ms))
+    }
+
+    /// No card leaps: neither as the stylus takes hold of the stack or of
+    /// one card, nor over a frame that came late, and a frame that never
+    /// comes doesn't hold them for good.
+    #[test]
+    fn no_card_leaps_as_the_stylus_takes_hold_or_a_frame_is_late() {
+        let place = |s: &Switcher| s.card(s.front()).unwrap().rect;
+        for (step, limit) in [((0, 1), 1.6), ((1, 0), 1.6)] {
+            let (mut s, t) = up(&[1, 2, 3, 4]);
+            s.spin = Spring::at(1.0);
+            s.pen_down(200, 300, t);
+            let mut was = place(&s);
+            for k in 1..=100 {
+                let (x, y) = (200 + step.0 * k, 300 + step.1 * k);
+                s.pen_move(x as u16, y as u16, t + k as u32 * 10);
+                let now = place(&s);
+                let leap = (now.0 - was.0).abs().max((now.1 - was.1).abs());
+                assert!(leap <= limit, "{step:?} at {k}: {leap} px");
+                was = now;
+            }
+            assert!(
+                (was.0 - 80.0 - 100.0 * step.0 as f32).abs() < 1.0,
+                "{was:?}"
+            );
+        }
+        let open = || Switcher::open(recent(&[1, 2]), true, 0).unwrap();
+        let (mut late, mut smooth) = (open(), open());
+        for t in (16..=48).step_by(16) {
+            smooth.tick(t);
+            smooth.drawn();
+        }
+        // the first frame 90 ms late, its passes 4 ms apart
+        for t in (4..=94).step_by(4) {
+            late.tick(t);
+        }
+        assert!(late.pull.x <= smooth.pull.x, "{late:?}");
+        late.drawn();
+        let was = late.pull.x;
+        late.tick(108);
+        assert!(late.pull.x > was);
+        let (mut s, mut t) = (open(), 0);
+        while s.moving() {
+            t += 16;
+            s.tick(t);
+            assert!(t < 2_000, "held for good");
+        }
     }
 
     #[test]
@@ -873,61 +1700,145 @@ mod tests {
     fn the_card_follows_the_stylus_pixel_for_pixel() {
         let (mut s, t) = up(&[1, 2, 3]);
         s.pen_down(200, 300, t);
-        s.pen_move(300, 300, t + 50);
-        assert!((s.card(0).unwrap().rect.0 - 180.0).abs() < 0.01);
+        s.pen_move(200, 400, t + 50);
+        let r = s.card(0).unwrap().rect;
+        assert!((r.1 - 236.0).abs() < 0.01 && r.0 == 80.0, "{r:?}");
+        for (to, left) in [(300, 180.0), (100, -20.0)] {
+            let (mut s, t) = up(&[1, 2, 3]);
+            s.pen_down(200, 400, t);
+            s.pen_move(to, 400, t + 50);
+            let r = s.card(0).unwrap().rect;
+            assert!((r.0 - left).abs() < 0.01 && r.1 == FRONT.2, "{r:?}");
+        }
+    }
+
+    #[test]
+    fn the_axis_is_chosen_once_and_a_slanted_scrub_closes_nothing() {
+        // as far across as down, then straight across: still a scrub
         let (mut s, t) = up(&[1, 2, 3]);
-        s.pen_down(200, 400, t);
-        s.pen_move(200, 310, t + 50);
-        assert!((s.card(0).unwrap().rect.1 - 46.0).abs() < 0.01);
+        s.pen_down(100, 200, t);
+        s.pen_move(140, 240, t + 20);
+        s.pen_move(400, 240, t + 60);
+        s.pen_up(400, 240, t + 70);
+        let (_, o) = run(&mut s, t + 70);
+        assert_eq!((o, s.apps().len()), (Out::Still, 3));
+        // across, then down: the card stays with the stylus's sideways way
+        let (mut s, t) = up(&[1, 2, 3]);
+        s.pen_down(100, 200, t);
+        s.pen_move(150, 210, t + 20);
+        s.pen_move(150, 500, t + 60);
+        assert_eq!(s.card(0).unwrap().rect.1, FRONT.2);
+        assert_eq!(s.spin.x, 0.0);
+    }
+
+    #[test]
+    fn a_hard_flick_runs_past_a_card_and_a_slow_drag_does_not() {
+        let (mut s, t) = up(&[1, 2, 3, 4, 5]);
+        let (t, _) = stroke(&mut s, t, (240, 200), (240, 450), 80);
+        run(&mut s, t);
+        assert_eq!(s.front(), 2);
+        assert_eq!(s.spin.x, 2.0, "between two cards");
+        let (mut s, t) = up(&[1, 2, 3, 4, 5]);
+        let (t, _) = stroke(&mut s, t, (240, 200), (240, 500), 1500);
+        run(&mut s, t);
+        assert_eq!(s.front(), 1);
+    }
+
+    #[test]
+    fn a_card_caught_coming_back_goes_on_from_there() {
+        let (mut s, t) = up(&[1, 2]);
+        s.pen_down(100, 300, t);
+        s.pen_move(200, 300, t + 50);
+        s.pen_up(200, 300, t + 400);
+        s.tick(t + 432);
+        s.tick(t + 492);
+        let left = s.card(0).unwrap().rect.0;
+        assert!(left > 81.0 && left < 180.0, "{left}");
+        // caught and scrubbed: it still finds its place
+        s.pen_down(240, 300, t + 492);
+        s.tick(t + 500);
+        assert_eq!(s.card(0).unwrap().rect.0, left, "held where caught");
+        s.pen_move(240, 340, t + 510);
+        assert!(s.moving());
+        for k in 1..60 {
+            s.tick(t + 510 + k * 16);
+        }
+        assert_eq!(s.card(0).unwrap().rect.0, 80.0);
     }
 
     #[test]
     fn a_drag_goes_through_the_stack_and_stops_at_its_ends() {
         let (mut s, t) = up(&[1, 2, 3]);
-        let (t, _) = stroke(&mut s, t, (100, 300), (400, 300), 200);
+        let (t, _) = stroke(&mut s, t, (240, 150), (240, 450), 200);
         let (t, o) = run(&mut s, t);
         assert_eq!(o, Out::Still);
         assert!(s.front() >= 1);
-        let (t, _) = stroke(&mut s, t, (60, 300), (470, 300), 60);
+        let (t, _) = stroke(&mut s, t, (240, 60), (240, 590), 60);
         let (t, _) = run(&mut s, t);
         assert_eq!(s.front(), 2);
         assert_eq!(s.spin.x, 2.0);
         for _ in 0..3 {
-            stroke(&mut s, t, (470, 300), (20, 300), 60);
+            stroke(&mut s, t, (240, 590), (240, 60), 60);
             run(&mut s, t + 60);
         }
         assert_eq!((s.front(), s.spin.x), (0, 0.0));
     }
 
     #[test]
-    fn flicked_up_it_closes_and_the_next_comes_forward_without_a_jump() {
-        let (mut s, t) = up(&[1, 2, 3]);
-        let (t, _) = stroke(&mut s, t, (240, 400), (240, 300), 60);
-        let behind = s.card(1).unwrap().rect;
-        let (t, o) = run(&mut s, t);
-        assert_eq!(o, Out::Close(1));
-        assert_eq!(s.apps(), [2, 3]);
-        assert_eq!(s.card(0).unwrap().rect, behind, "it jumped");
-        let (_, o) = run(&mut s, t);
-        assert_eq!(o, Out::Still);
-        assert_eq!(s.card(0).unwrap().rect.1, FRONT.2);
+    fn flicked_to_either_side_it_closes_there_and_the_next_comes_without_a_jump() {
+        for to in [140, 340] {
+            let (mut s, t) = up(&[1, 2, 3]);
+            let (mut t, _) = stroke(&mut s, t, (240, 400), (to, 400), 60);
+            let behind = s.card(1).unwrap().rect;
+            let mut last = s.card(0).unwrap().rect.0;
+            let o = loop {
+                t += 16;
+                s.drawn();
+                match s.tick(t) {
+                    Out::Moved => {
+                        let x = s.card(0).unwrap().rect.0;
+                        assert_eq!(x > last, to > 240, "the other way");
+                        last = x;
+                    }
+                    o => break o,
+                }
+            };
+            assert_eq!(o, Out::Close(1));
+            assert_eq!(s.apps(), [2, 3]);
+            assert_eq!(s.card(0).unwrap().rect, behind, "it jumped");
+            let (_, o) = run(&mut s, t);
+            assert_eq!(o, Out::Still);
+            assert_eq!(s.card(0).unwrap().rect.1, FRONT.2);
+        }
     }
 
     #[test]
-    fn lifted_a_little_and_held_it_falls_back() {
+    fn dragged_aside_and_flicked_back_it_stays() {
+        let (mut s, t) = up(&[1, 2]);
+        s.pen_down(100, 300, t);
+        for (k, x) in [200, 300, 260, 200, 130].into_iter().enumerate() {
+            s.pen_move(x, 300, t + 16 * (k as u32 + 1));
+        }
+        s.pen_up(110, 300, t + 96);
+        let (_, o) = run(&mut s, t + 96);
+        assert_eq!((o, s.apps().len()), (Out::Still, 2));
+    }
+
+    #[test]
+    fn dragged_aside_a_little_and_held_it_comes_back() {
         let (mut s, t) = up(&[1, 2]);
         s.pen_down(240, 400, t);
-        s.pen_move(240, 340, t + 50);
-        s.pen_up(240, 340, t + 400);
+        s.pen_move(300, 400, t + 50);
+        s.pen_up(300, 400, t + 400);
         let (_, o) = run(&mut s, t + 400);
         assert_eq!((o, s.apps().len()), (Out::Still, 2));
-        assert_eq!(s.card(0).unwrap().rect.1, FRONT.2);
+        assert_eq!(s.card(0).unwrap().rect.0, 80.0);
     }
 
     #[test]
     fn closing_the_oldest_then_the_last_leaves_none() {
         let (mut s, t) = up(&[1, 2]);
-        s.key(Key::Right, t);
+        s.key(Key::Down, t);
         let (t, _) = run(&mut s, t);
         assert_eq!(s.close(t), Out::Moved);
         assert_eq!(s.close(t), Out::Still, "one at a time");
@@ -946,12 +1857,16 @@ mod tests {
     #[test]
     fn the_d_pad_walks_opens_and_leaves() {
         let (mut s, t) = up(&[7, 8, 9]);
-        assert_eq!(s.key(Key::Left, t), Some(Out::Still), "at the front");
-        s.key(Key::Right, t);
-        s.key(Key::Right, t);
-        assert_eq!(s.key(Key::Right, t), Some(Out::Still), "at the back");
+        assert_eq!(s.key(Key::Up, t), Some(Out::Still), "at the front");
+        s.key(Key::Down, t);
+        s.key(Key::Down, t);
+        assert_eq!(s.key(Key::Down, t), Some(Out::Still), "at the back");
         let (t, _) = run(&mut s, t);
-        s.key(Key::Left, t);
+        for k in [Key::Left, Key::Right] {
+            assert_eq!(s.key(k, t), Some(Out::Still), "closes nothing");
+        }
+        assert_eq!((s.front(), s.apps().len()), (2, 3));
+        s.key(Key::Up, t);
         s.key(Key::Enter, t);
         let (_, o) = run(&mut s, t);
         assert_eq!(o, Out::Open(8));
@@ -971,7 +1886,304 @@ mod tests {
         let (t, _) = stroke(&mut s, t, (240, 300), (240, 300), 40);
         assert_eq!(run(&mut s, t).1, Out::Open(2));
         let (mut s, t) = up(&[1]);
-        assert_eq!(stroke(&mut s, t, (20, 570), (20, 570), 40).1, Out::Leave);
+        // (beside the cards: once it can't have been a part of a stroke)
+        let (t, o) = stroke(&mut s, t, (20, 570), (20, 570), 40);
+        assert_eq!(o, Out::Moved);
+        assert_eq!(run(&mut s, t).1, Out::Leave);
+    }
+
+    /// The recorded strokes through the touch filter as the shell gets them:
+    /// each press, its moves and its lift, with their times.
+    pub(crate) type Touch = std::vec::Vec<(u32, u16, u16)>;
+
+    pub(crate) fn recorded(text: &str) -> std::vec::Vec<Touch> {
+        use rp_touch_cal::{Calibration, Filter, Pen, Sample};
+        let map = |x, y| Calibration::X51V_DEFAULT.to_screen(x, y, (480, 640));
+        let (mut f, mut out) = (Filter::new(), std::vec::Vec::new());
+        let (mut last, mut told) = (None::<u32>, false);
+        let mut feed = |s: Option<Sample>, ms: u32| match f.sample(s, ms) {
+            Pen::Down(x, y) => out.push(std::vec![(ms, map(x, y).0, map(x, y).1)]),
+            Pen::Move(x, y) | Pen::Up(x, y) => {
+                let q = map(x, y);
+                out.last_mut().unwrap().push((ms, q.0, q.1));
+            }
+            Pen::Hold(..) | Pen::Nothing => {}
+        };
+        for line in text.lines() {
+            let v: std::vec::Vec<&str> = line.split_whitespace().collect();
+            let n = |i: usize| v[i].parse::<u16>().unwrap();
+            let ms: u32 = v[1].parse().unwrap();
+            let s = (v[2] != "-").then(|| Sample {
+                x: n(2),
+                y: n(3),
+                z1: n(4),
+            });
+            // (a touch lost before it was told left no line: a gap)
+            if let Some(t) = last.filter(|&t| s.is_some() && !told && ms - t > 30) {
+                feed(None, t + 1);
+                feed(None, t + 2);
+            }
+            told = match v[6] {
+                "D" | "M" | "H" => true,
+                "U" => false,
+                _ => told && s.is_some(),
+            };
+            last = s.map(|_| ms);
+            feed(s, ms);
+            if v[6] == "U" {
+                feed(None, ms + 1);
+            }
+        }
+        out
+    }
+
+    pub(crate) fn far(t: &[(u32, u16, u16)]) -> u16 {
+        let (_, x, y) = t[0];
+        t.iter()
+            .map(|p| p.1.abs_diff(x).max(p.2.abs_diff(y)))
+            .max()
+            .unwrap()
+    }
+
+    /// Whether a stroke of these touches, its first landing moved to the
+    /// middle of the front card of a stack at its second, is a tap: a card
+    /// opened or the stack left.
+    fn taps(touches: &[Touch]) -> bool {
+        let (mut s, t) = up(&[1, 2, 3, 4]);
+        s.spin = Spring::at(1.0);
+        let (t0, x0, y0) = touches[0][0];
+        let mut now = t;
+        let at = |v: u16, v0: u16, mid: i32| (i32::from(v) - i32::from(v0) + mid).max(0) as u16;
+        let mut out = false;
+        for touch in touches {
+            let end = touch.len() - 1;
+            for (k, &(ms, x, y)) in touch.iter().enumerate() {
+                let to = t + 1 + ms - t0;
+                while now + 16 < to {
+                    now += 16;
+                    out |= matches!(s.tick(now), Out::Open(_) | Out::Leave);
+                }
+                now = to;
+                let (x, y) = (at(x, x0, 240), at(y, y0, 330));
+                let o = match k {
+                    0 => s.pen_down(x, y, now),
+                    k if k == end => s.pen_up(x, y, now),
+                    _ => s.pen_move(x, y, now),
+                };
+                out |= o == Out::Leave;
+            }
+        }
+        out | matches!(run(&mut s, now).1, Out::Open(_) | Out::Leave)
+    }
+
+    /// (taps, read as swipes; broken swipes, read as taps; swipes cut short,
+    /// read as taps) of the recordings.
+    fn judged(tapping: &[&str], swiping: &[&str]) -> [usize; 6] {
+        let mut n = [0; 6];
+        for t in tapping.iter().flat_map(|f| recorded(f)) {
+            if far(&t) <= 40 {
+                n[0] += 1;
+                n[1] += usize::from(!taps(&[t]));
+            }
+        }
+        for all in swiping.iter().map(|f| recorded(f)) {
+            // a stroke broken by the panel: back within a tenth of a second
+            for g in all.chunk_by(|a, b| b[0].0 - a.last().unwrap().0 < 90) {
+                let whole = g.concat();
+                if g.len() > 1 && far(&whole) >= 28 {
+                    n[2] += 1;
+                    n[3] += usize::from(taps(g));
+                }
+            }
+            // each long one lifted early, still moving
+            for t in all.iter().filter(|t| far(t) > 60) {
+                for cut in [14, 18, 22, 26] {
+                    let k = (1..t.len()).find(|&k| far(&t[..=k]) >= cut).unwrap();
+                    let mut short = t[..=k].to_vec();
+                    let (ms, x, y) = t[k];
+                    short.push((ms + 5, x, y));
+                    if far(&short) < 28 {
+                        n[4] += 1;
+                        n[5] += usize::from(taps(&[short]));
+                    }
+                }
+            }
+        }
+        n
+    }
+
+    /// Kit 22: swipes through the cards opened one. The recorded strokes
+    /// both ways: before, 2 of the 282 taps were swipes, 7 of the 11 swipes
+    /// the panel broke were taps, and all 149 short quick ones.
+    #[test]
+    fn the_recorded_swipes_open_no_card_and_the_taps_still_do() {
+        macro_rules! data {
+            ($($f:literal),*) => {
+                [$(include_str!(concat!("../../../drivers/touch-cal/tests/data/", $f, ".txt"))),*]
+            };
+        }
+        let tapping = data!(
+            "owner-2026-10-13",
+            "owner-2026-10-13-free",
+            "owner-2026-10-13-session3",
+            "owner-2026-10-14-gpu2",
+            "owner-2026-10-14-gpu3",
+            "owner-2026-10-14-gpu4",
+            "owner-2026-10-14-merge",
+            "owner-2026-10-17-12k"
+        );
+        let swiping = data!("owner-2026-10-30-drags", "owner-2026-10-31-weather");
+        assert_eq!(judged(&tapping, &swiping), [282, 3, 11, 0, 149, 1]);
+    }
+
+    /// The panel loses the stylus as a swipe lands: the card that began to
+    /// open is taken back, and the cards go with the rest of it. Lost past
+    /// [`JOIN_MS`] it was a tap, and the card opens as soon as ever.
+    #[test]
+    fn a_swipe_the_panel_broke_opens_nothing() {
+        for (gap, joined) in [(8, true), (45, true), (JOIN_MS - 1, true), (JOIN_MS, false)] {
+            let (mut s, t) = up(&[1, 2, 3]);
+            s.pen_down(240, 200, t);
+            s.pen_up(240, 200, t + 17);
+            assert!(s.opening, "at once");
+            for k in (0..gap).step_by(16) {
+                assert_eq!(s.tick(t + 17 + k), Out::Moved);
+            }
+            let t = t + 17 + gap;
+            s.pen_down(240, 260, t);
+            assert_eq!(s.opening, !joined, "{gap}");
+            for k in 1..=30u16 {
+                s.pen_move(240, 260 + 10 * k, t + 10 * u32::from(k));
+            }
+            s.pen_up(240, 560, t + 300);
+            let (_, o) = run(&mut s, t + 300);
+            assert_eq!(o, if joined { Out::Still } else { Out::Open(1) }, "{gap}");
+            assert_eq!(s.front() > 0, joined);
+        }
+        // beside the cards: the stack stays; across: a card flying off is back
+        let (mut s, t) = up(&[1, 2, 3]);
+        s.pen_down(20, 570, t);
+        s.pen_up(20, 570, t + 10);
+        s.pen_down(20, 500, t + 40);
+        s.pen_up(20, 500, t + 60);
+        assert_eq!(run(&mut s, t + 60).1, Out::Still);
+        let (mut s, t) = up(&[1, 2, 3]);
+        let (t, _) = stroke(&mut s, t, (100, 300), (240, 300), 60);
+        assert!(s.closing);
+        s.pen_down(250, 300, t + 30);
+        assert!(!s.closing);
+        s.pen_move(105, 300, t + 400);
+        s.pen_up(105, 300, t + 600);
+        assert_eq!((run(&mut s, t + 600).1, s.apps().len()), (Out::Still, 3));
+    }
+
+    /// Short and still going as it lifts, a stroke goes on one card; short
+    /// and across it does nothing; come to rest it is a tap.
+    #[test]
+    fn a_short_quick_stroke_goes_on_one_card() {
+        for (to, ms, front, o) in [
+            ((240, 280), 40, 2, Out::Still),
+            ((240, 320), 40, 0, Out::Still),
+            ((262, 300), 40, 1, Out::Still),
+            ((240, 280), 400, 1, Out::Open(2)),
+        ] {
+            let (mut s, t) = up(&[1, 2, 3]);
+            s.spin = Spring::at(1.0);
+            // (down the glass goes back in the stack, up comes forward)
+            let to = (to.0, 600 - to.1);
+            s.pen_down(240, 300, t);
+            for k in 1..=4 {
+                let at = |a: i32, b: i32| (a + (b - a) * k / 4) as u16;
+                s.pen_move(at(240, to.0), at(300, to.1), t + 10 * k as u32);
+            }
+            s.pen_up(to.0 as u16, to.1 as u16, t + ms);
+            assert_eq!(run(&mut s, t + ms).1, o, "{to:?} {ms}");
+            assert_eq!(s.front(), front, "{to:?} {ms}");
+            assert_eq!(s.apps().len(), 3);
+        }
+    }
+
+    /// The end of a broken swipe over a softkey is still the swipe's; its
+    /// line in the log says how often it was lost; and strokes handed over
+    /// all at once after a slow frame have the speed they had.
+    #[test]
+    fn a_broken_swipe_ends_over_the_softkeys_and_says_so() {
+        let mut s = with_apps(&[0, 1, 2]);
+        let _ = s.open_switcher();
+        settle(&mut s);
+        let _ = logged(&mut s);
+        let pen = |s: &mut Shell, ms: u32, e: Input| {
+            s.pen_at(1_000_000 + ms);
+            s.input(e)
+        };
+        let x = SOFT_RIGHT.x + SOFT_RIGHT.w / 2;
+        pen(&mut s, 0, Input::PenDown { x, y: 300 });
+        pen(&mut s, 60, Input::PenMove { x, y: 420 });
+        pen(&mut s, 90, Input::PenUp { x, y: 480 });
+        pen(&mut s, 120, Input::PenDown { x, y: 610 });
+        pen(&mut s, 150, Input::PenUp { x, y: 630 });
+        let l = logged(&mut s);
+        assert!(l.contains("0,180 px in 90 ms"), "{l}");
+        assert!(l.contains("0,330 px in 150 ms"), "{l}");
+        assert!(l.contains("lost 1 times: through the cards"), "{l}");
+        assert!(!l.contains("lifted at 0 px/s"), "{l}");
+        settle(&mut s);
+        assert_eq!(s.switcher().unwrap().apps().len(), 3, "none closed");
+    }
+
+    /// The glow's ring meets the card's edges and covers what the whole
+    /// glow did, but for the middle under the card.
+    #[test]
+    fn the_glow_is_drawn_only_round_the_card() {
+        let (s, _) = up(&[1]);
+        let c = s.card(0).unwrap();
+        let area = |p: &[(i32, i32); 4]| i64::from(p[2].0 - p[0].0) * i64::from(p[2].1 - p[0].1);
+        let rim = c.rim(1.2, 16, 36.0);
+        let (whole, own) = (c.corners(1.2, 16, 36.0), c.corners(1.0, 16, 36.0));
+        let sum: i64 = rim.iter().map(|p| area(&p.0)).sum();
+        assert_eq!(sum, area(&whole) - area(&own));
+        // each piece shows the part of the picture that lay there before
+        let (w, h) = (
+            (whole[2].0 - whole[0].0) as f32,
+            (whole[2].1 - whole[0].1) as f32,
+        );
+        for (q, (l, t, r, b)) in rim {
+            for (at, x, y) in [(q[0], l, t), (q[2], r, b)] {
+                let was = (
+                    (at.0 - whole[0].0) as f32 / w,
+                    (at.1 - whole[0].1) as f32 / h,
+                );
+                assert!((was.0 - x).abs() < 0.001 && (was.1 - y).abs() < 0.001);
+            }
+        }
+    }
+
+    #[test]
+    fn the_glow_and_the_title_go_with_the_scrub_and_never_pop() {
+        let (mut s, t) = up(&[1, 2, 3]);
+        assert_eq!(s.glow(), 1.0);
+        s.pen_down(240, 150, t);
+        let (mut last, mut least) = (1.0f32, 1.0f32);
+        for k in 1..=116u16 {
+            s.pen_move(240, 150 + k * 4, t + u32::from(k) * 16);
+            let g = s.glow();
+            // (the slop is taken up in the first step)
+            assert!(k <= 7 || (g - last).abs() < 0.1, "{last} to {g}");
+            (last, least) = (g, least.min(g));
+        }
+        assert_eq!((least, s.front_app()), (0.0, Some(2)));
+        assert!(last > 0.99);
+        // aside, it goes with the card
+        let (mut s, t) = up(&[1, 2, 3]);
+        s.pen_down(100, 300, t);
+        s.pen_move(200, 300, t + 16);
+        assert_eq!(s.glow(), 1.0);
+        // opening, it is gone before the card fills the window
+        s.pen_up(100, 300, t + 500);
+        run(&mut s, t + 500);
+        s.enter(t + 5_000);
+        s.tick(t + 5_100);
+        assert!(s.pull.x > 0.0 && s.glow() == 0.0);
     }
 
     /// Apps `open` opened in turn and left, Today up.
@@ -988,7 +2200,7 @@ mod tests {
         s
     }
 
-    struct Plain;
+    pub(crate) struct Plain;
     impl rp_app::Program for Plain {
         fn title(&self) -> &'static str {
             "Plain"
@@ -1038,14 +2250,14 @@ mod tests {
         tap(&mut s, apps_key(false));
         assert!(s.switcher().is_some() && !s.shade_open());
         assert_eq!((s.title(), s.softkeys()), ("Notes", ("Back", "Close")));
-        // the D-pad: Down to the row, Enter; Right to Calendar, Enter
+        // the D-pad: Down to the row, Enter; Down to Calendar, Enter
         let mut s = with_apps(&[0, 3]);
         tap(&mut s, BAR);
         s.input(Input::Key(Key::Down));
         s.input(Input::Key(Key::Enter));
         assert!(s.switcher().is_some());
         settle(&mut s);
-        s.input(Input::Key(Key::Right));
+        s.input(Input::Key(Key::Down));
         assert_eq!(s.title(), "Calendar");
         settle(&mut s);
         s.input(Input::Key(Key::Enter));
@@ -1070,12 +2282,30 @@ mod tests {
     }
 
     #[test]
+    fn music_is_in_front_under_a_menu_and_the_dimmed_light_but_not_from_today() {
+        let mut s = with_apps(&[]);
+        assert!(!s.music_in_front(), "Today");
+        s.open_program_n(
+            rp_app::system::MUSIC,
+            std::boxed::Box::leak(std::boxed::Box::new(Plain)),
+        );
+        s.end_opening();
+        assert!(s.music_in_front());
+        s.enter_standby();
+        assert!(s.music_in_front(), "dimmed over it, its lyrics still roll");
+        s.leave_standby();
+        tap(&mut s, crate::START);
+        assert!(s.music_in_front(), "the Start menu over it");
+    }
+
+    #[test]
     fn the_app_s_picture_is_kept_only_from_a_screen_with_nothing_over_it() {
         let mut s = with_apps(&[]);
         assert_eq!(s.app_shown(), None);
         s.open_program_n(3, std::boxed::Box::leak(std::boxed::Box::new(Plain)));
         s.end_opening();
         assert_eq!(s.app_shown(), Some(3));
+        assert!(!s.music_in_front(), "another app");
         tap(&mut s, crate::shade::BAR);
         assert_eq!(s.app_shown(), None, "the pull-down over it");
         s.set_shade(false);
@@ -1204,6 +2434,371 @@ mod tests {
         assert_eq!(s.open_switcher(), Action::Nothing);
     }
 
+    /// An app up over two more, for the bar's stroke.
+    fn in_notes() -> Shell {
+        let mut s = with_apps(&[0, 1]);
+        s.open_program_n(3, std::boxed::Box::leak(std::boxed::Box::new(Plain)));
+        s.end_opening();
+        s
+    }
+
+    /// A stroke from `(x, y)` up by `up` rows, `px_s` rows a second, a move
+    /// each 10 ms; still held.
+    fn pull(s: &mut Shell, (x, y): (u16, u16), up: u16, px_s: u32) -> u16 {
+        s.input(Input::PenDown { x, y });
+        let step = (px_s / 100).max(1) as u16;
+        let mut at = 0;
+        while at < up {
+            at = (at + step).min(up);
+            s.now += 10;
+            s.input(Input::PenMove { x, y: y - at });
+            s.switcher_tick(s.now);
+        }
+        y - at
+    }
+
+    fn lift(s: &mut Shell, x: u16, y: u16) -> Action {
+        s.now += 10;
+        s.input(Input::PenUp { x, y })
+    }
+
+    fn logged(s: &mut Shell) -> std::string::String {
+        let mut t = std::string::String::new();
+        s.take_log(|l| t.push_str(core::str::from_utf8(l).unwrap()));
+        t
+    }
+
+    #[test]
+    fn a_stroke_up_the_bar_shrinks_the_app_with_the_stylus_pixel_for_pixel() {
+        for x in [80, 240, 400] {
+            let mut s = in_notes();
+            s.input(Input::PenDown { x, y: 630 });
+            s.input(Input::PenMove { x, y: 603 });
+            assert!(s.switcher().is_none(), "within a tap's wander");
+            s.now += 10;
+            s.input(Input::PenMove { x, y: 602 });
+            let card = |s: &Shell| s.switcher().unwrap().card(0).unwrap();
+            assert_eq!(card(&s).rect, (0.0, 36.0, 480.0, 564.0), "no jump");
+            assert_eq!((s.title(), s.softkeys()), ("Notes", ("Back", "Close")));
+            for up in [10u16, 44, 88] {
+                s.now += 200;
+                s.input(Input::PenMove { x, y: 602 - up });
+                s.switcher_tick(s.now);
+                let (_, t, _, h) = card(&s).rect;
+                assert!((t + h - f32::from(600 - up)).abs() < 0.01, "{up}: {t} {h}");
+            }
+            // past its place it follows a third as far
+            s.input(Input::PenMove { x, y: 602 - 188 });
+            let (_, t, _, h) = card(&s).rect;
+            assert!((t + h - (512.0 - 30.0)).abs() < 0.01);
+            // held still nothing asks for a frame, and let go it stays
+            assert!(!s.switcher().unwrap().moving());
+            s.now += 200;
+            assert_eq!(lift(&mut s, x, 602 - 188), Action::Redraw);
+            assert_eq!(settle(&mut s), Action::Nothing);
+            assert_eq!(card(&s).rect.1, FRONT.2);
+            assert!(logged(&mut s).contains("the open apps"));
+            // the next stroke scrubs
+            s.input(Input::PenDown { x: 240, y: 150 });
+            s.input(Input::PenMove { x: 240, y: 614 });
+            s.now += 200;
+            s.input(Input::PenUp { x: 240, y: 614 });
+            settle(&mut s);
+            assert_eq!(s.title(), "Contacts");
+        }
+    }
+
+    #[test]
+    fn music_s_card_slid_away_stops_its_song_and_another_s_does_not() {
+        let music = rp_app::system::MUSIC;
+        for (app, stops) in [(music, true), (0, false)] {
+            let mut s = with_apps(&[app]);
+            s.open_switcher();
+            settle(&mut s);
+            let _ = s.take_stop_music();
+            s.input(Input::PenDown { x: 240, y: 300 });
+            for x in [280, 340, 400] {
+                s.now += 20;
+                s.input(Input::PenMove { x, y: 300 });
+            }
+            s.now += 20;
+            s.input(Input::PenUp { x: 440, y: 300 });
+            settle(&mut s);
+            assert!(!s.is_warm(app), "closed");
+            assert_eq!(s.take_stop_music(), stops);
+        }
+        // and by Classic's list
+        let mut s = with_apps(&[music]);
+        s.stop_app(rp_app::desktop::STOP_ALL);
+        assert!(s.take_stop_music());
+    }
+
+    #[test]
+    fn any_stroke_up_the_bar_opens_the_open_apps_and_a_second_goes_to_today() {
+        // (rows, ms, a move reported between)
+        for (up, ms, moves) in [
+            (30u16, 20u32, false),
+            (30, 600, true),
+            (100, 150, false),
+            (140, 40, false),
+            (220, 150, false),
+            (220, 60, true),
+            (300, 900, true),
+        ] {
+            let mut s = in_notes();
+            let _ = logged(&mut s);
+            for x in [80, 240, 400] {
+                let again = s.switcher().is_some();
+                s.input(Input::PenDown { x, y: 620 });
+                if moves {
+                    s.now += ms / 2;
+                    s.input(Input::PenMove { x, y: 620 - up / 2 });
+                    s.switcher_tick(s.now);
+                }
+                s.now += ms - if moves { ms / 2 } else { 0 };
+                s.input(Input::PenUp { x, y: 620 - up });
+                assert_eq!(settle(&mut s), Action::Nothing);
+                let l = logged(&mut s);
+                if again {
+                    // from a softkey's place as from between them
+                    assert!(s.switcher().is_none(), "{up} rows in {ms}: {l}");
+                    assert_eq!(s.screen(), Screen::Today);
+                    assert!(l.contains("the bar again") && l.contains(": Today"), "{l}");
+                    assert!(s.take_flicked().expect("flicked") >= FLICK as u32);
+                    assert_eq!(s.take_flicked(), None, "once");
+                    assert!(s.is_warm(3), "still open");
+                    break;
+                }
+                assert!(s.switcher().is_some(), "{up} rows in {ms}: {l}");
+                assert_eq!(s.title(), "Notes", "the front card stays");
+                assert!(l.contains("the open apps"), "{l}");
+                s.now += 200;
+            }
+        }
+        // from between the softkeys, slowly, nothing is scrubbed
+        let mut s = in_notes();
+        let y = pull(&mut s, (80, 620), 200, 2_000);
+        lift(&mut s, 80, y);
+        settle(&mut s);
+        s.now += 200;
+        let y = pull(&mut s, (240, 625), 60, 100);
+        assert_eq!(s.title(), "Notes");
+        lift(&mut s, 240, y);
+        assert!(s.switcher().is_none() && s.screen() == Screen::Today);
+        // brought back down: the app again
+        let mut s = in_notes();
+        let y = pull(&mut s, (80, 620), 80, 400);
+        for d in [20, 40, 60] {
+            s.now += 20;
+            s.input(Input::PenMove { x: 80, y: y + d });
+        }
+        lift(&mut s, 80, y + 70);
+        assert_eq!(settle(&mut s), Action::OpenProgram(3));
+        assert!(logged(&mut s).contains("back into the app"));
+    }
+
+    #[test]
+    fn the_bar_s_other_strokes_stay_what_they_were() {
+        // a tap is the softkey's; sideways, slanted and down are nobody's
+        for to in [(200, 620), (130, 580), (82, 610)] {
+            let mut s = in_notes();
+            s.input(Input::PenDown { x: 80, y: 620 });
+            s.input(Input::PenMove { x: to.0, y: to.1 });
+            s.input(Input::PenMove { x: to.0, y: 300 });
+            assert_eq!(s.switcher().is_some(), to.0 == 82, "{to:?}");
+        }
+        // Today: the orb's drag is the ring's, the rest of the bar the stack
+        let mut s = with_apps(&[0, 3]);
+        pull(&mut s, (240, 620), 100, 500);
+        assert!(s.switcher().is_none() && s.carousel_view().is_some());
+        let mut s = with_apps(&[0, 3]);
+        let y = pull(&mut s, (100, 620), 100, 2_000);
+        lift(&mut s, 100, y - 20);
+        settle(&mut s);
+        assert!(s.switcher().is_some(), "opened from Today it stays");
+        // no app open: nothing on Today; from a screen of the shell's, Today
+        let mut s = with_apps(&[]);
+        pull(&mut s, (100, 620), 100, 500);
+        assert!(s.switcher().is_none());
+        s.open(Screen::Weather);
+        s.settle();
+        let y = pull(&mut s, (100, 620), 100, 500);
+        lift(&mut s, 100, y);
+        assert_eq!(s.screen(), Screen::Today);
+        // the Start menu keeps its touches
+        let mut s = in_notes();
+        tap(&mut s, crate::START);
+        pull(&mut s, (300, 620), 100, 500);
+        assert!(s.switcher().is_none());
+        // Classic's list, as the stroke lifts
+        let told = std::boxed::Box::leak(std::boxed::Box::default());
+        let mut s = with_apps(&[0, 3]);
+        s.set_desktop(Some(std::boxed::Box::leak(std::boxed::Box::new(Desk(
+            told,
+        )))));
+        told.borrow_mut().clear();
+        let y = pull(&mut s, (100, 620), 100, 500);
+        assert!(told.borrow().is_empty());
+        lift(&mut s, 100, y);
+        assert!(s.switcher().is_none());
+        assert_eq!(*told.borrow(), [3, 0]);
+    }
+
+    /// A stroke up from the bar that the open apps don't take says why in
+    /// the log; one they take, a tap and one further up the page say nothing.
+    #[test]
+    fn a_stroke_up_the_bar_not_taken_says_why() {
+        let went = |s: &mut Shell, from: (u16, u16), to: (u16, u16)| {
+            let _ = logged(s);
+            s.input(Input::PenDown {
+                x: from.0,
+                y: from.1,
+            });
+            s.now += 60;
+            s.input(Input::PenMove { x: to.0, y: to.1 });
+            s.now += 60;
+            s.input(Input::PenUp { x: to.0, y: to.1 });
+            let t = logged(s);
+            t.lines()
+                .find(|l| l.contains("not taken"))
+                .map(std::string::String::from)
+        };
+        let s = &mut in_notes();
+        assert_eq!(
+            went(s, (80, 590), (90, 400)).as_deref(),
+            Some(
+                "switcher: a stroke up not taken, it began over the bar: 80,590 to 90,400 in 120 ms"
+            )
+        );
+        let l = went(s, (80, 620), (200, 540)).unwrap();
+        assert!(l.contains("sideways"), "{l}");
+        assert_eq!(went(s, (80, 620), (82, 610)), None, "a tap");
+        assert_eq!(went(s, (80, 500), (82, 300)), None, "the page's own");
+        assert_eq!(went(&mut in_notes(), (80, 620), (82, 400)), None, "taken");
+        let l = went(&mut with_apps(&[]), (100, 620), (100, 400)).unwrap();
+        assert!(l.contains("no app is open"), "{l}");
+        let l = went(&mut with_apps(&[0]), (240, 620), (240, 400)).unwrap();
+        assert!(l.contains("the orb"), "{l}");
+    }
+
+    /// Kit 21 on the X51v drew all of Today, 42 ms, as the stack went.
+    #[test]
+    fn today_comes_back_from_its_kept_picture_after_the_stack_too() {
+        let mut s = with_apps(&[0, 1]);
+        s.keep_today_list(std::vec![0; crate::LIST_WORDS].leak());
+        crate::tests::drawn(&mut s);
+        crate::tests::drawn(&mut s);
+        let _ = (s.take_left_today(), s.take_from_kept());
+        for how in ["from Today", "from an app"] {
+            if how == "from an app" {
+                s.open_program_n(3, std::boxed::Box::leak(std::boxed::Box::new(Plain)));
+                s.end_opening();
+                crate::tests::drawn(&mut s);
+                assert!(s.take_left_today(), "{how}: kept");
+            }
+            s.open_switcher();
+            let f = crate::tests::drawn(&mut s);
+            assert_eq!(s.take_left_today(), how == "from Today", "{how}");
+            assert!(!s.take_from_kept(), "{how}: the stage isn't Today");
+            let all = Rect::new(0, 0, W, crate::H);
+            assert!(f.dirty().contains(&all), "{how}: {:?}", f.dirty());
+            settle(&mut s);
+            crate::tests::drawn(&mut s);
+            s.switcher_out(Out::Today);
+            let f = crate::tests::drawn(&mut s);
+            assert!(s.take_from_kept(), "{how}: from the kept picture");
+            let area = |r: &Rect| u32::from(r.w) * u32::from(r.h);
+            let marked: u32 = f.dirty().iter().map(area).sum();
+            assert!(marked < 480 * 64, "{how}: {:?}", f.dirty());
+        }
+    }
+
+    #[test]
+    fn alt_tab_goes_to_the_app_used_before_and_through_the_stack() {
+        use crate::hwkeys::Typed::SwitchApps;
+        let mut s = in_notes();
+        assert_eq!(s.typed(SwitchApps), Action::OpenProgram(1));
+        assert!(s.is_warm(3), "the one left is kept");
+        // no other open: Today, as before
+        let mut s = with_apps(&[]);
+        s.open_program_n(3, std::boxed::Box::leak(std::boxed::Box::new(Plain)));
+        s.end_opening();
+        s.typed(SwitchApps);
+        assert_eq!(s.screen(), Screen::Today);
+        let mut s = with_apps(&[0, 3]);
+        s.open_switcher();
+        settle(&mut s);
+        s.typed(SwitchApps);
+        assert_eq!(s.title(), "Calendar");
+    }
+
+    /// Locked, neither the bar's stroke nor Home held shows what is open.
+    #[test]
+    fn the_lock_keeps_the_open_apps_to_itself() {
+        let mut s = in_notes();
+        s.lock_up(crate::lock::Mode::Unlock);
+        s.input(Input::PenDown { x: 80, y: 620 });
+        s.input(Input::PenMove { x: 80, y: 400 });
+        assert!(s.switcher().is_none());
+        s.input(Input::PenUp { x: 80, y: 400 });
+        s.input(Input::Key(Key::Home));
+        s.input(Input::Held(Key::Home));
+        assert!(s.switcher().is_none() && s.lock_shown());
+    }
+
+    /// The swipe that wakes the standby clock over an app only wakes it; the
+    /// next one brings the open apps up.
+    #[test]
+    fn a_swipe_that_wakes_the_clock_brings_no_open_apps() {
+        let mut s = in_notes();
+        let swipe = |s: &mut Shell| {
+            s.input(Input::PenDown { x: 80, y: 620 });
+            for y in [600, 560, 500, 400] {
+                s.input(Input::PenMove { x: 80, y });
+            }
+            let seen = s.switcher().is_some();
+            s.input(Input::PenUp { x: 80, y: 400 });
+            seen || s.switcher().is_some()
+        };
+        s.enter_standby();
+        assert!(!swipe(&mut s) && !s.on_standby());
+        assert_eq!(s.screen(), Screen::Program);
+        assert!(swipe(&mut s), "awake, the same swipe does");
+    }
+
+    #[test]
+    fn home_held_brings_the_open_apps_over_today_and_the_ring_gives_way() {
+        let held = Input::Held(Key::Home);
+        let mut s = in_notes();
+        s.input(Input::Key(Key::Home));
+        assert_eq!(s.screen(), Screen::Today);
+        assert_eq!(s.input(held), Action::Redraw);
+        settle(&mut s);
+        assert_eq!(s.title(), "Notes");
+        // Home again leaves it, and held on it is there again
+        s.input(Input::Key(Key::Home));
+        assert!(s.switcher().is_none());
+        s.input(held);
+        assert!(s.switcher().is_some());
+        // on Today the press lifts the ring
+        let mut s = with_apps(&[0]);
+        s.input(Input::Key(Key::Home));
+        assert!(s.carousel_view().is_some());
+        s.input(held);
+        assert!(s.carousel_view().is_none() && s.switcher().is_some());
+        // no app open: the ring stays
+        let mut s = with_apps(&[]);
+        s.input(Input::Key(Key::Home));
+        assert_eq!(s.input(held), Action::Nothing);
+        assert!(s.carousel_view().is_some());
+        // the press that only woke it opens nothing, however long it is held
+        let mut s = with_apps(&[0]);
+        s.enter_standby();
+        s.input(Input::Key(Key::Home));
+        assert_eq!(s.input(held), Action::Nothing);
+        assert!(s.switcher().is_none());
+    }
+
     #[test]
     fn from_an_app_back_returns_to_it_and_home_leaves_for_today() {
         let up = || {
@@ -1213,7 +2808,7 @@ mod tests {
             assert_eq!(s.open_switcher(), Action::Redraw);
             assert_eq!(s.switcher().unwrap().card(0).unwrap().rect.2, 480.0);
             settle(&mut s);
-            s.input(Input::Key(Key::Right));
+            s.input(Input::Key(Key::Down));
             settle(&mut s);
             s
         };
@@ -1223,6 +2818,12 @@ mod tests {
         let mut s = up();
         s.input(Input::Key(Key::Home));
         assert!(s.switcher().is_none() && s.is_warm(3) && s.is_warm(0));
+        // a keyboard's Esc, as Back; not while a card is on its way
+        let mut s = up();
+        assert_eq!(s.switcher_back(), Some(Action::Redraw));
+        assert_eq!(s.switcher_back(), Some(Action::Nothing));
+        assert_eq!(settle(&mut s), Action::OpenProgram(3));
+        assert_eq!(s.switcher_back(), None);
         // Start's job stays Start's
         let mut s = up();
         tap(&mut s, crate::START);

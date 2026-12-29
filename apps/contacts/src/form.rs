@@ -536,6 +536,38 @@ pub fn day_typed(s: &[u8], us: bool) -> Option<Option<Day>> {
     d.field().map(|_| Some(d))
 }
 
+/// Key `c` typed after the `n` letters of a day in `b`; how many it holds
+/// then. The slashes put themselves in: the number pad has none, so a
+/// birthday could not be typed on the X51v at all (found by the parity
+/// walk, R689), and with them there `1210` is a whole birthday in four
+/// taps. Any other key the pad has ends the part early (`7`, `*` is `7/`).
+pub fn day_key(b: &mut [u8], mut n: usize, c: u8) -> usize {
+    let last = b[..n]
+        .iter()
+        .rev()
+        .take_while(|c| c.is_ascii_digit())
+        .count();
+    let parts = b[..n].iter().filter(|c| **c == b'/').count();
+    let room = if parts < 2 { 2 } else { 4 };
+    let mut put = |c: u8| {
+        if n < b.len() {
+            b[n] = c;
+            n += 1;
+        }
+    };
+    if c.is_ascii_digit() {
+        if last < room {
+            put(c);
+        } else if parts < 2 {
+            put(b'/');
+            put(c);
+        }
+    } else if last > 0 && parts < 2 {
+        put(b'/');
+    }
+    n
+}
+
 /// A day as typed back into the editor.
 #[must_use]
 pub fn day_text(d: Day, us: bool) -> ([u8; 10], usize) {
@@ -624,6 +656,27 @@ pub fn day_shown(d: Day, us: bool) -> ([u8; 24], usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_day_typed_on_the_number_pad_gets_its_slashes() {
+        for (keys, want) in [
+            (&b"12101815"[..], &b"12/10/1815"[..]),
+            (b"1210", b"12/10"),
+            (b"12/10/1815", b"12/10/1815"),
+            (b"7*8*05", b"7/8/05"),
+            (b"7 8", b"7/8"),
+            (b"12//10", b"12/10"),
+            (b"/12", b"12"),
+            (b"121018159", b"12/10/1815"),
+            (b"12/10/18/", b"12/10/18"),
+        ] {
+            let (mut b, mut n) = ([0u8; 12], 0);
+            for &k in keys {
+                n = day_key(&mut b, n, k);
+            }
+            assert_eq!(&b[..n], want);
+        }
+    }
 
     #[test]
     fn days_are_typed_the_region_s_way_and_checked() {

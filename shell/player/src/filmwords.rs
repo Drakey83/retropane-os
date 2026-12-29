@@ -14,7 +14,7 @@ use core::fmt::Write;
 
 use rp_video::call::Why;
 
-use crate::films::{Films, Known};
+use crate::films::{About, Films, Known};
 
 /// A word of the app to its player.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,8 +29,13 @@ pub enum Word {
     Bar(bool),
     /// How many of the film's lowest rows on the page are free.
     Room(u16),
+    /// How many of its lowest rows on the page something lies over.
+    Foot(u16),
     /// To this place (ms).
     Seek(u32),
+    /// The finger on its bar, at this place (ms); a [`Self::Seek`] once it
+    /// lifts.
+    Drag(u32),
     /// Played, or held up.
     Go(bool),
     /// What follows a film's end while the app is minimized: nothing (0),
@@ -38,6 +43,9 @@ pub enum Word {
     After(u8),
     /// Nothing: how it stands.
     State,
+    /// The same, for the ring's card: heard and not yet seen there, a film
+    /// is on its way.
+    Card,
 }
 
 fn number(w: &[u8]) -> Option<u32> {
@@ -65,10 +73,13 @@ impl Word {
             b"full" => Self::Full(n? != 0),
             b"bar" => Self::Bar(n? != 0),
             b"room" => Self::Room(n?.try_into().ok()?),
+            b"foot" => Self::Foot(n?.try_into().ok()?),
             b"seek" => Self::Seek(n?),
+            b"drag" => Self::Drag(n?),
             b"go" => Self::Go(n? != 0),
             b"after" => Self::After(n?.try_into().ok()?),
             b"state" => Self::State,
+            b"card" => Self::Card,
             _ => return None,
         })
     }
@@ -77,7 +88,7 @@ impl Word {
 /// Why a film can't be played, in words that fit a row.
 pub fn why(w: Why, out: &mut dyn Write) {
     let _ = match w {
-        Why::Kind => out.write_str("Not an AVI or MP4 film"),
+        Why::Kind => out.write_str("It isn't a film that can be read"),
         Why::Read => out.write_str("The card can't be read"),
         Why::Broken => out.write_str("The file is damaged"),
         Why::NoVideo => out.write_str("It has no picture, only sound"),
@@ -90,10 +101,8 @@ pub fn why(w: Why, out: &mut dyn Write) {
                 b"av01" => ("AV1", true),
                 b"vp80" | b"vp90" | b"vp09" => ("VP9", true),
                 b"wmv1" | b"wmv2" | b"wmv3" | b"wvc1" => ("Windows Media", false),
-                b"mpg1" | b"mpg2" | b"mpeg" => ("MPEG-2", false),
-                b"mjpg" => ("Motion JPEG", false),
+                b"mpg1" | b"mpg2" | b"mpeg" => ("MPEG", false),
                 b"cvid" => ("Cinepak", false),
-                b"h263" | b"s263" => ("H.263", false),
                 _ => ("", false),
             };
             if newer {
@@ -107,10 +116,12 @@ pub fn why(w: Why, out: &mut dyn Write) {
                 out.write_str("Its kind isn't played yet")
             }
         }
+        Why::Locked => out.write_str("It is copy-protected"),
         Why::Interlaced => out.write_str("Interlaced films aren't played yet"),
         Why::Advanced => out.write_str("Made with settings not played yet"),
         Why::Size => out.write_str("Its picture is too large"),
         Why::Unit => out.write_str("The video chip stopped"),
+        Why::Slow => out.write_str("It was too slow to open. Tap to try again"),
     };
 }
 
@@ -169,18 +180,55 @@ pub fn list(films: &Films, from: usize, looking: bool, out: &mut [u8]) -> usize 
     n
 }
 
-/// The ring's list of films: `row|name`, a line each, by the rows
-/// [`rp_app::system::Place::Film`] speaks of.
+/// Films on the ring's card: one large, three rows.
+pub const ON_CARD: usize = 4;
+
+/// The ring's card: how many films there are, whether that or their order
+/// is still to change (`busy`) and the list's version; then a line for each
+/// of the [`ON_CARD`] seen last ([`Films::recent`]):
+/// `row|number|picture|state|color|place|length|name`. The row is what
+/// [`rp_app::system::Place::Film`] speaks of, the number what
+/// `CARDFILMPIC` takes; `+` a picture is kept, `*` the large one too (its
+/// number after it: another picture, another number), `~` that one is on
+/// its way; `p` it plays, `n` it can't,
+/// `?` not looked at; seconds.
 #[must_use]
 #[optimize(size)]
-pub fn ring_list(films: &Films, out: &mut [u8]) -> usize {
-    let mut n = 0;
-    for (row, k) in (0..films.len()).filter_map(|r| Some((r, films.row(r)?))) {
-        let mut line = [0; 260];
+pub fn ring_list(films: &Films, busy: bool, out: &mut [u8]) -> usize {
+    let mut n = {
+        let mut w = rp_app::Bytes::new(out);
+        let _ = write!(w, "{} {} {}", films.len(), u8::from(busy), films.version);
+        w.len()
+    };
+    for (at, row) in (0..ON_CARD).map_while(|at| Some((at, films.recent(at)?))) {
+        let Some(k) = films.row(row) else { continue };
+        let large = films.large;
+        let has = if at == 0 && large.key != 0 && large.key == films.key(k) {
+            if large.whole { '*' } else { '~' }
+        } else if films.has_picture(k) {
+            '+'
+        } else {
+            '-'
+        };
+        let (state, a) = match films.known(k) {
+            Known::Plays(a) => ('p', a),
+            Known::No(_) => ('n', About::default()),
+            Known::NotYet => ('?', About::default()),
+        };
+        let mut line = [0; 320];
         let mut w = rp_app::Bytes::new(&mut line);
-        let _ = write!(w, "{row}|");
+        let _ = write!(w, "\n{row}|{k}|{has}");
+        if has == '*' {
+            let _ = write!(w, "{}", large.count);
+        }
+        let _ = write!(
+            w,
+            "|{state}|{}|{}|{}|",
+            a.tint,
+            a.place / 1000,
+            a.length / 1000
+        );
         name_in(&mut w, films.name(k));
-        let _ = w.write_str("\n");
         let m = w.len();
         let Some(to) = out.get_mut(n..n + m) else {
             break;
@@ -194,6 +242,43 @@ pub fn ring_list(films: &Films, out: &mut [u8]) -> usize {
 /// The full screen's bar as the display takes it: its place's columns and
 /// the panel's rows it covers ([`rp_app_videos`]'s `FULL_AT` and size).
 pub const BAR: (u16, u16, u16, u16) = (388, 12, 84, 616);
+
+/// The bar's rows, `wide` bytes each, fetched from `body` as many at once as
+/// `room` holds and handed to `put` with the first one's number. The film is
+/// held in `put` alone, never while the app paints: kit 21 asked row by row
+/// with the film held, 616 questions, 33 to 116 ms a second of film in full
+/// screen (the log, 2026-12-26).
+///
+/// # Errors
+/// No room for a row, or no film to put one on.
+pub fn bar_pieces(
+    wide: usize,
+    room: &mut [u8],
+    body: &mut dyn FnMut(usize, &mut [u8]) -> usize,
+    put: &mut dyn FnMut(usize, &[u8]) -> bool,
+) -> Result<(), &'static str> {
+    let rows = usize::from(BAR.3);
+    let many = (room.len() / wide.max(1)).min(rows);
+    if many == 0 {
+        return Err("no room");
+    }
+    let mut got = 0;
+    for first in (0..rows).step_by(many) {
+        let part = &mut room[..many.min(rows - first) * wide];
+        let mut k = 0;
+        while k < part.len() {
+            let n = body(got, &mut part[k..]);
+            if n == 0 {
+                return Ok(());
+            }
+            (k, got) = (k + n, got + n);
+        }
+        if !put(first, part) {
+            return Err("no film");
+        }
+    }
+    Ok(())
+}
 
 /// The columns of the bar a `CARDFILMBAR` brings.
 #[must_use]
@@ -240,6 +325,8 @@ pub struct Wants {
     pub bar: bool,
     /// The film's free rows on the page.
     pub room: u16,
+    /// And how many of them, its lowest, something on the page lies over.
+    pub foot: u16,
     /// What follows an end nobody sees ([`Word::After`]).
     pub after: u8,
 }
@@ -260,6 +347,7 @@ impl Wants {
         full: false,
         bar: false,
         room: PAGE_ROWS,
+        foot: 0,
         after: 0,
     };
 
@@ -281,22 +369,20 @@ impl Wants {
     }
 
     /// Which film the last one is, once the cards are walked and what is
-    /// kept of them is known: the one last up, else one left part way
-    /// through, else the first that may play.
+    /// kept of them is known: the one last up, before the last start too
+    /// ([`Films::recent`]), else one left part way through, else the first
+    /// that may play.
     pub fn settle(&mut self, films: &Films) {
         if !self.last || films.walks().is_some() || films.forgetful() {
             return;
         }
         self.last = false;
-        let rows = || (0..films.len()).filter_map(|r| films.row(r));
-        let begun = |&n: &usize| matches!(films.known(n), Known::Plays(a) if a.place > 0);
         let may = |&n: &usize| !matches!(films.known(n), Known::No(_));
         let n = self
             .seen
             .map(usize::from)
             .filter(|n| *n < films.len())
-            .or_else(|| rows().find(begun))
-            .or_else(|| rows().find(may));
+            .or_else(|| films.row(films.recent(0)?).filter(may));
         if let Some(n) = n.and_then(|n| u8::try_from(n).ok()) {
             self.open(n, false);
         }
@@ -395,7 +481,6 @@ impl Wants {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::films::About;
 
     #[test]
     fn every_word_the_app_says_is_read() {
@@ -405,10 +490,13 @@ mod tests {
             ("full 1", Word::Full(true)),
             ("bar 0", Word::Bar(false)),
             ("room 120", Word::Room(120)),
+            ("foot 10", Word::Foot(10)),
             ("seek 292000", Word::Seek(292_000)),
+            ("drag 292000", Word::Drag(292_000)),
             ("go 1", Word::Go(true)),
             ("after 2", Word::After(2)),
             ("state", Word::State),
+            ("card", Word::Card),
         ] {
             assert_eq!(Word::read(w.as_bytes()), Some(is));
         }
@@ -433,6 +521,7 @@ mod tests {
             Why::Coding(*b"abcd"),
             Why::Coding([0, 1, 2, 3]),
             Why::Interlaced,
+            Why::Locked,
             Why::Advanced,
             Why::Size,
             Why::Unit,
@@ -459,7 +548,7 @@ mod tests {
             size: (640, 480),
             each: 40_000,
             length: 90_000,
-            place: 0,
+            ..About::default()
         };
         let [a, b, c] = [0, 1, 2].map(|r| f.row(r).unwrap());
         f.know(a, Known::No(Why::Kind));
@@ -507,6 +596,7 @@ mod tests {
                 each: 41_708,
                 length: 760_000,
                 place: 0,
+                ..About::default()
             }),
         );
         f.know(f.row(2).unwrap(), Known::No(Why::Coding(*b"H264")));
@@ -528,9 +618,64 @@ mod tests {
         let n = list(f, 2, true, &mut out);
         let rest = std::str::from_utf8(&out[..n]).unwrap();
         assert!(rest.starts_with("3 1 ") && rest.ends_with(lines[3]));
-        let n = ring_list(f, &mut out);
-        let ring = std::str::from_utf8(&out[..n]).unwrap();
-        assert_eq!(ring.lines().count(), 3);
-        assert!(ring.starts_with("0|") && ring.contains("\n2|"));
+        // The ring's card: the one seen last first, what can't be played last.
+        let ring = |f: &Films, busy| {
+            let mut out = [0; 4096];
+            let n = ring_list(f, busy, &mut out);
+            std::string::String::from_utf8(out[..n].to_vec()).unwrap()
+        };
+        f.seen(f.row(1).unwrap());
+        let said = ring(f, false);
+        let rows: std::vec::Vec<&str> = said.lines().collect();
+        assert_eq!(rows[0], std::format!("3 0 {}", f.version));
+        let k = f.row(1).unwrap();
+        assert!(
+            rows[1].starts_with(&std::format!("1|{k}|-|p|0|0|760|")),
+            "{said}"
+        );
+        assert!(rows[2].contains("|-|?|0|0|0|") && rows[3].contains("|-|n|0|0|0|"));
+        assert_eq!(rows.len(), 4);
+        assert!(ring(f, true).starts_with("3 1 "));
+        // No room for a line: whole lines alone.
+        let n = ring_list(f, false, &mut out[..rows[0].len() + 3]);
+        assert_eq!(&out[..n], rows[0].as_bytes());
+    }
+
+    /// The whole bar in every room: each row where it belongs, few asks,
+    /// and the film never held while the app paints.
+    #[test]
+    fn the_bar_is_painted_with_the_film_free() {
+        use core::cell::Cell;
+        let rows = usize::from(BAR.3);
+        for (wide, room) in [(168, 16 * 1024), (40, 16 * 1024), (168, 170), (168, 168)] {
+            let all: Vec<u8> = (0..wide * rows).map(|k| (k % 251) as u8).collect();
+            let (held, asks) = (Cell::new(false), Cell::new(0));
+            let mut got = vec![0; all.len()];
+            let mut buf = vec![0; room];
+            let said = bar_pieces(
+                wide,
+                &mut buf,
+                &mut |at, out| {
+                    assert!(!held.get(), "painted with the film held");
+                    asks.set(asks.get() + 1);
+                    let n = out.len().min(all.len() - at);
+                    out[..n].copy_from_slice(&all[at..at + n]);
+                    n
+                },
+                &mut |first, part| {
+                    held.set(true);
+                    got[first * wide..][..part.len()].copy_from_slice(part);
+                    held.set(false);
+                    true
+                },
+            );
+            assert_eq!(said, Ok(()));
+            assert!(got == all, "{wide} in {room}");
+            assert_eq!(asks.get(), rows.div_ceil((room / wide).min(rows)));
+        }
+        let mut none = |_: usize, _: &mut [u8]| 0;
+        assert!(bar_pieces(168, &mut [0; 100], &mut none, &mut |_, _| true).is_err());
+        let mut some = |_: usize, out: &mut [u8]| out.len();
+        assert!(bar_pieces(168, &mut [0; 400], &mut some, &mut |_, _| false).is_err());
     }
 }

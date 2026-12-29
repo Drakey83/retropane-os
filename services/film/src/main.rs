@@ -14,10 +14,10 @@ mod program {
     use core::cell::RefCell;
 
     use rp_hal_user::app::{AppCell, AppSlot, ask};
-    use rp_mpeg4::Decoder;
     use rp_video::{
         call::{Block, OPENING_WORDS, Program, RING, Shared, mail, opening},
         clip,
+        parse::Decoder,
     };
 
     static MAIL: AppSlot<Block<{ mail::LEN }>> = AppSlot::new();

@@ -760,6 +760,40 @@ fn a_display_that_ignores_lists_gets_its_flips_written() {
     }
     let st = r.g.starts();
     assert_eq!((st.flips_posted, st.flips_refused), (0, 1));
+    let spun = r.g.two_d().line_wait_worst;
+    assert!(spun < 100, "slept to the lines, not spun: {spun} us");
+}
+
+#[test]
+fn a_refused_flip_seen_to_late_sleeps_to_the_flip_lines() {
+    // The loop comes back mid-screen to a posted flip the display never
+    // took (emu-today-tear, 2026-12-25: from line 403, 6,155 us spun).
+    let mut r = rig();
+    r.g.copies.reset();
+    r.g.two_d()
+        .post_flips(Some(rp_vram_map::FLIP_LIST.at as usize));
+    r.g.two_d().parts().0.regs.no_lists = true;
+    r.clock.set(at_line(&r, 100));
+    let (before, t0) = (r.shown().at, r.clock.0.get());
+    let mut step =
+        r.g.frame(&fill(Rect::new(0, 0, 480, 32), WHITE), &mut r.clock)
+            .unwrap();
+    while r.clock.0.get() - t0 <= 2 * REFRESH_US {
+        r.clock.set(r.clock.0.get() + 1_000);
+        if r.clock.0.get() - t0 <= 2 * REFRESH_US {
+            step = r.g.poll(&mut r.clock);
+        }
+    }
+    assert!(matches!(step, Step::Wait(_)));
+    r.clock.set(at_line(&r, 403));
+    while let Step::Wait(t) = r.g.poll(&mut r.clock) {
+        r.clock.set(t);
+    }
+    assert_ne!(r.shown().at, before);
+    assert_eq!(r.g.starts().flips_refused, 1);
+    let spun = r.g.two_d().line_wait_worst;
+    assert!(spun < 100, "from line 403: {spun} us spun");
+    assert_eq!(r.g.two_d().late_flips, 0);
 }
 
 #[test]
@@ -939,6 +973,47 @@ fn a_return_starts_from_the_kept_screen_for_its_keeper_only() {
     assert_eq!(r.on_screen(10, 300), GREY & 0xFF_FFFF);
 }
 
+/// R973: a ring face is taken from the page drawn for it a pass before. A
+/// screen kept between the two leaves the kept picture usable with another
+/// screen in it (Today left and come back to), and a new wallpaper leaves it
+/// unusable: the number tells both from the page still there.
+#[test]
+fn a_kept_screen_is_known_by_its_number() {
+    let mut r = rig();
+    let a = r.g.client(4096).unwrap();
+    let whole = Rect::new(0, 0, 480, 640);
+    r.frame(&scene_2d(false, Some(whole)));
+    r.frame(&scene_2d(false, None));
+    assert_eq!(r.g.kept_number(), None, "nothing kept yet");
+    let compose = |r: &mut Rig| {
+        let page = fill(whole, GREY);
+        let mut step = r.g.compose_kept(a, &page, &mut r.clock).unwrap();
+        while r.g.busy() {
+            if let Step::Wait(t) = step {
+                r.clock.set(t);
+            }
+            step = r.g.poll(&mut r.clock);
+        }
+        r.g.kept_number()
+    };
+    let page = compose(&mut r);
+    assert!(page.is_some());
+    // Today's own frames between leave it.
+    r.frame(&scene_2d(false, Some(Rect::new(0, 100, 480, 40))));
+    assert_eq!(r.g.kept_number(), page, "the same page still there");
+    // Today left: kept by the next frame drawn.
+    r.g.keep_screen(a).unwrap();
+    r.frame(&fill(whole, BLUE));
+    let today = r.g.kept_number();
+    assert!(today.is_some() && today != page, "usable, another screen");
+    let again = compose(&mut r);
+    assert!(again.is_some() && again != today && again != page);
+    // A new wallpaper: none usable, and the page drawn over it is another.
+    r.g.two_d().wallpaper_changed();
+    assert_eq!(r.g.kept_number(), None);
+    assert!(compose(&mut r).is_some_and(|n| Some(n) != again));
+}
+
 /// R589 (emu-happy 2026-12-06 and 2026-12-09: the ring opened from
 /// Agenda's orb, "the kept picture turned unusable: drawn whole", 307,200
 /// pixels converted): the screens' contents unknown (another engine's area
@@ -1003,7 +1078,10 @@ fn the_service_stays_small() {
     // the lent 3D state).
     // 1,784 since 2026-12-25: a posted flip's moment and two counts (R610),
     // and the looks that found the engine busy (V17), 16 bytes.
-    assert!(size <= 1784, "{size} bytes");
+    // 1,800 since 2026-12-26: the pool's border between its two ends and
+    // where it records what it is asked for (R1185), 16 bytes. 1,848 later
+    // that day: a card flying off in the picture that fades (R1197), 48.
+    assert!(size <= 1848, "{size} bytes");
 }
 
 #[test]
@@ -1282,6 +1360,66 @@ fn a_steady_scene_s_frames_put_their_carry_off_until_screen_1_is_needed() {
         };
         both_hold(&r, qx, green, "after the steady frames");
     }
+}
+
+/// R571: a steady scene's next frame set and its lists made beside the
+/// render before it: the 2700G's memory isn't written while the core reads
+/// it, only the start is left to do, and each frame shown is the one set
+/// in turn. A render that hangs loses nothing that was kept.
+#[test]
+fn a_steady_scene_s_next_frame_is_made_beside_its_last_one_s_render() {
+    let mut r = rig();
+    let (c, tex) = scene(&mut r);
+    copies_timed(&mut r);
+    assert!(!r.g.scene_beside(c), "not a steady scene");
+    r.g.scene_steady(c, true);
+    let f = moved(&mut r, c, tex, 4, WHITE);
+    assert_eq!(r.frame(&f), Step::Shown);
+    for k in 1..6 {
+        let f = scene_only(&mut r, c, tex, 4 + 2 * k);
+        assert_eq!(r.frame(&f), Step::Shown);
+    }
+    assert!(!r.g.scene_beside(c), "nothing rendering");
+    let (mut made, mut hung) = (0, 0);
+    let mut f = scene_only(&mut r, c, tex, 20);
+    for k in 0..12 {
+        let qx = 20 + 2 * k;
+        r.g.two_d().parts().0.regs.three.hang_next = k == 6;
+        let mut step = r.g.frame(&f, &mut r.clock).unwrap();
+        let mut set = false;
+        while let Step::Wait(t) = step {
+            if !set && r.g.job_kind() == 4 {
+                let before = r.mem.borrow().clone();
+                assert!(r.g.scene_beside(c));
+                f = scene_only(&mut r, c, tex, qx + 2);
+                r.g.scene_made(&mut r.clock);
+                assert!(*r.mem.borrow() == before, "frame {k}: written to");
+                assert!(
+                    matches!(r.g.set(c, 0, None), Err(crate::Error::Busy)),
+                    "set again once made"
+                );
+                set = true;
+            }
+            r.clock.set(t);
+            step = r.g.poll(&mut r.clock);
+        }
+        if set {
+            assert!(r.g.scene_kept(c), "frame {k}");
+            made += 1;
+        } else {
+            f = scene_only(&mut r, c, tex, qx + 2);
+        }
+        if k == 6 {
+            assert_eq!(step, Step::Recovered);
+            hung += 1;
+            continue;
+        }
+        assert_eq!(step, Step::Shown, "frame {k}");
+        let x = u32::from(AREA.0) + qx as u32 + 16;
+        assert_eq!(r.on_screen(x, 336), 0xFF_0000, "frame {k}: on screen");
+        assert_eq!(r.on_screen(x - 17, 336), BLUE & 0xFF_FFFF, "frame {k}");
+    }
+    assert!(made >= 8 && hung == 1, "{made} made beside a render");
 }
 
 /// R571: the steady band's slow side is 5/4 of the last frame once four
@@ -3497,7 +3635,7 @@ mod moving {
     /// frame's own compose draws only what was left.
     #[test]
     fn a_drag_s_rows_drawn_ahead_while_the_last_frame_renders_are_the_frames_composed_in_turn() {
-        assert_eq!(drag_ahead(false, false, false), [0, 0]);
+        assert_eq!(drag_ahead(false, false, false, &DRAG), [0, 0]);
     }
 
     /// R824: a render that hangs with the next frame made beside it: the
@@ -3505,7 +3643,7 @@ mod moving {
     /// again, and the next frame is whole.
     #[test]
     fn a_hang_with_the_next_frame_made_beside_it_costs_only_that_render() {
-        let made = drag_ahead(true, true, false);
+        let made = drag_ahead(true, true, false, &DRAG);
         assert!(made[1] > 4, "{made:?}");
     }
 
@@ -3514,11 +3652,11 @@ mod moving {
     #[test]
     fn a_frame_made_beside_a_render_past_its_room_is_made_again() {
         HELD.set(64);
-        let made = drag_ahead(true, false, false);
+        let made = drag_ahead(true, false, false, &DRAG);
         assert!(made[0] > 5 && made[1] == 0, "{made:?}");
         HELD.set(0);
         assert_eq!(
-            drag_ahead(true, false, false),
+            drag_ahead(true, false, false, &DRAG),
             [0, 0],
             "no room lent: never"
         );
@@ -3668,7 +3806,7 @@ mod moving {
     fn a_drag_s_rows_drawn_beside_a_render_chasing_the_scan_wait_for_its_end() {
         // R824: and nearly every whole frame is made beside the last one's
         // render, only its start left to do
-        let made = drag_ahead(true, false, false);
+        let made = drag_ahead(true, false, false, &DRAG);
         assert!(made[1] > 5 && made[0] == made[1], "{made:?}");
     }
 
@@ -3677,14 +3815,27 @@ mod moving {
     /// the last one's: it was then made after that, not beside it.
     #[test]
     fn a_frame_wanted_as_the_last_render_ends_is_made_beside_it_all_the_same() {
-        let made = drag_ahead(true, false, true);
+        let made = drag_ahead(true, false, true, &DRAG);
         assert!(made[1] > 5 && made[0] == made[1], "{made:?}");
     }
+
+    /// Radio's stations and Music's Songs, flicked hard: some fifty new rows
+    /// a frame at 30 fps. All are drawn beside the last render, so the frame
+    /// is ready as it ends and the list can get back to a frame a refresh.
+    #[test]
+    fn a_hard_flick_s_fifty_rows_a_frame_are_all_drawn_beside_the_last_render() {
+        let flick = [0, 51, 102, 153, 204, 255, 204, 153, 102, 51];
+        let made = drag_ahead(true, false, false, &flick);
+        assert!(made[1] > 5 && made[0] == made[1], "{made:?}");
+    }
+
+    /// A finger's drag: each frame scrolls in new rows.
+    const DRAG: [i32; 10] = [0, 18, 37, 55, 74, 90, 71, 52, 30, 9];
 
     /// The frames made beside a render, and those handed in so. `hang`: the
     /// fourth's render never ends. `late`: each frame wanted only as the
     /// last one's render is about to be looked at (a slow render's).
-    fn drag_ahead(chase: bool, hang: bool, late: bool) -> [u32; 2] {
+    fn drag_ahead(chase: bool, hang: bool, late: bool, offsets: &[i32]) -> [u32; 2] {
         let back = backdrop();
         let mut ahead = rig_moving(&back);
         let mut turn = rig_moving(&back);
@@ -3702,8 +3853,6 @@ mod moving {
             }
             f
         };
-        // a drag: each frame scrolls in new rows, as a finger moves it
-        let offsets = [0, 18, 37, 55, 74, 90, 71, 52, 30, 9];
         assert_eq!(ahead.frame_moving(&mut list(offsets[0], None)), Step::Shown);
         assert_eq!(turn.frame_moving(&mut list(offsets[0], None)), Step::Shown);
         // (one frame, built again for each, as the shell's)
@@ -4274,8 +4423,8 @@ mod moving {
         // made-up edge, one soft pixel a row, let the 2D engine's frost and
         // the 3D core's cut part by 10 pixels a corner of the real one, whose
         // edge fades over two or three: kit 21's `emu-game --swap`, R1172).
-        let real =
-            rp_shell::glass::Glass::at(None, [50, 50], 50).art(rp_shell::glass::Which::Panel, true);
+        let real = rp_shell::glass::Glass::over(None, [50, 50], 50, rp_shell::NO_SHADES)
+            .art(rp_shell::glass::Which::Panel, true);
         let corner = |fx: bool, fy: bool| -> &'static rp_draw::Image {
             let img = real.corners[usize::from(fx) + 2 * usize::from(fy)];
             assert_eq!((img.w, img.h), (12, 12));
@@ -5111,7 +5260,7 @@ mod moving {
             f.damage(Rect::new(0, 0, 480, 640));
             f.push(Cmd::Moving { r: WIN, offset: 0 });
             // the approved art: the run's had no transform (level 50, share 0)
-            let g = rp_shell::glass::Glass::at(None, [50, 50], 50);
+            let g = rp_shell::glass::Glass::over(None, [50, 50], 50, rp_shell::NO_SHADES);
             for (r, art) in [
                 (card, g.art(rp_shell::glass::Which::Panel, true)),
                 (key, g.art(rp_shell::glass::Which::Key, true)),
@@ -5392,7 +5541,10 @@ mod moving {
                 color: 0x3050_5866,
             });
         };
-        let cases: [(Over, bool); 9] = [
+        let key = rp_shell::glass::Glass::over(None, [50, 50], 50, rp_shell::NO_SHADES)
+            .art(rp_shell::glass::Which::Key, true);
+        assert!(key.frost);
+        let cases: [(Over, bool); 10] = [
             (&fill(0xFF50_5866), true),
             (&fill(0x3050_5866), true),
             (&fill(0xC050_5866), true),
@@ -5431,6 +5583,19 @@ mod moving {
                 },
                 true,
             ),
+            // The shell's own key, the pane's glass itself (R722): glass on
+            // glass, the pane shows through it moving as at rest.
+            (
+                &|g, r| {
+                    g.push(Cmd::Panel {
+                        r,
+                        art: key,
+                        cut: 0,
+                        left: 0,
+                    })
+                },
+                true,
+            ),
             // Across the glass's side: the plain backdrop, by the 2D path.
             (
                 &|g, r| {
@@ -5454,6 +5619,12 @@ mod moving {
                 composed,
                 "case {n}"
             );
+            if composed {
+                // what lies on a pane has the pane's lit pieces under it
+                let panes = glass_list(0, 108, 144).1.len();
+                let n_lit = compose::lit_pieces(&f, AREA, &mut out).unwrap();
+                assert!(n_lit <= 3 * panes, "case {n}: {n_lit} pieces");
+            }
             assert_eq!(r.frame_moving(&mut f), Step::Shown, "case {n}");
             let st = r.g.compose_stats().unwrap();
             let why = (!composed).then_some(compose::Why::Glass);
@@ -5691,6 +5862,52 @@ mod moving {
                 }
             }
         }
+    }
+
+    /// R487 (the pick B: what is laid on a pane is a tint of its glass): a
+    /// pane with a tinted line on it, over the list's foot, is still the
+    /// list's overlay, and its pixels are the 2D path's; a tint with no
+    /// pane of its own under it is not (the overlay has nothing of the
+    /// list to blend it with).
+    #[test]
+    fn a_tint_on_its_own_pane_over_a_list_is_its_overlay() {
+        let back = backdrop();
+        let mut r = rig_moving(&back);
+        let mut two = rig_moving(&back);
+        let key: &'static rp_draw::PanelArt =
+            std::boxed::Box::leak(std::boxed::Box::new(rp_draw::PanelArt {
+                frost: false,
+                ..*aero()
+            }));
+        let pane = Rect::new(40, 436, 400, 48);
+        let toast = |f: &mut Frame| {
+            f.push(Cmd::Panel {
+                r: pane,
+                art: key,
+                cut: 0,
+                left: 0,
+            });
+            f.tint(Rect::new(60, 460, 360, 1), 0x4CFF_FFFF);
+        };
+        for (n, offset) in [0, 13, 61].into_iter().enumerate() {
+            let mut f = list_with(offset, None, false, None);
+            toast(&mut f);
+            assert_eq!(r.frame_moving(&mut f), Step::Shown, "frame {n}");
+            let st = r.g.compose_stats().unwrap();
+            assert_eq!((st.frames, st.skipped), (n as u32 + 1, 0), "{st:?}");
+            let mut f2 = list_with(offset, None, false, None);
+            toast(&mut f2);
+            two.frame(&f2);
+            for y in 450..470 {
+                for x in 56..424 {
+                    let (a, b) = (r.on_screen(x, y), two.on_screen(x, y));
+                    assert!(near565(a, b), "frame {n} ({x}, {y}): {a:06x} {b:06x}");
+                }
+            }
+        }
+        let mut f = list_with(0, None, false, None);
+        f.tint(Rect::new(60, 460, 360, 1), 0x4CFF_FFFF);
+        assert_eq!(compose::eligible(&f), Err(compose::Why::Covered));
     }
 
     /// R821 (the X51v's today-0136: 143-204 ms as Start opened over an app):
@@ -5965,6 +6182,258 @@ fn the_looks_fade_is_one_alpha_a_refresh_written_in_the_blanking() {
     assert_eq!(r.glass(10, 10), WHITE & 0xFF_FFFF);
 }
 
+/// The step waiting landed: its writes on the flip lines.
+fn land(r: &mut Rig, g: &mut glide::Glide, alphas: (Option<u8>, Option<u8>)) {
+    for _ in 0..200 {
+        match r.g.glide_land(g, alphas, &mut r.clock) {
+            Some(t) => r.clock.set(t),
+            None => {
+                let line = r.g.scan_line();
+                assert!(rp_drv_mbx_display::flip_line(line), "landed on line {line}");
+                return;
+            }
+        }
+    }
+    panic!("never landed");
+}
+
+#[test]
+fn the_globe_flies_whole_over_the_floor_and_today_and_leaves_both_clean() {
+    // R860, the startup screen: the floor (blue) fades over Today (white)
+    // while a grey square goes from the floor into Start, a size a step.
+    let mut r = rig();
+    let whole = Rect::new(0, 0, 480, 640);
+    assert_eq!(r.frame(&fill(whole, BLUE)), Step::Shown);
+    let floor = r.shown();
+    // the floor's clean path, as `floor_up` keeps it
+    assert!(r.g.two_d().sprite_keep(
+        (
+            rp_vram_map::PARAMS.at as usize,
+            i32::from(glide::PATH.w) * 2
+        ),
+        floor.at as usize,
+        glide::PATH
+    ));
+    let rest = Rect::new(160, 225, 160, 160);
+    assert!(r.g.glide_in(rest).is_none(), "nothing fades yet");
+    r.g.fade_begin().unwrap();
+    assert_eq!(r.frame(&fill(whole, WHITE)), Step::Shown);
+    let today = r.shown();
+    assert_ne!(floor.at, today.at);
+    let mut g = r.g.glide_in(rest).unwrap();
+    let words = std::vec![GREY | 0xFF00_0000; 160 * 160];
+    let mut was = rest;
+    for k in 0..=17u16 {
+        let side = 160 - 8 * k;
+        let at = Rect::new(160 - 9 * k, 225 - 12 * k, side, side);
+        assert!(r.g.glide_step(&mut g, &words, at), "step {k}");
+        land(&mut r, &mut g, (Some(255 - 15 * k as u8), None));
+        for (pic, clean) in [(floor, BLUE), (today, WHITE)] {
+            let (x, y) = (u32::from(at.x), u32::from(at.y));
+            assert_eq!(r.px(pic, x, y), GREY, "step {k}: its corner");
+            let end = (u32::from(at.right()) - 1, u32::from(at.bottom()) - 1);
+            assert_eq!(r.px(pic, end.0, end.1), GREY, "its other");
+            if k > 0 {
+                let left = (u32::from(was.right()) - 1, u32::from(was.bottom()) - 1);
+                assert_eq!(r.px(pic, left.0, left.1), clean, "step {k}: behind it");
+            }
+        }
+        was = at;
+    }
+    assert!(!r.g.glide_step(&mut g, &words, rest), "never a jump");
+    r.g.glide_one(&mut g);
+    assert!(!r.video().0, "the floor's plane off");
+    r.g.glide_done();
+    // the frames after are right all over
+    assert_eq!(r.frame(&fill(whole, WHITE)), Step::Shown);
+    assert_eq!(r.on_screen(20, 25), WHITE & 0xFF_FFFF);
+}
+
+#[test]
+fn the_way_out_empties_start_only_as_the_globe_leaves_and_ends_black() {
+    // R860, the shutdown screen: Today (white) with a blue mark in Start.
+    let mut r = rig();
+    let whole = Rect::new(0, 0, 480, 640);
+    let start = Rect::new(10, 6, 24, 24);
+    let mut f = fill(whole, WHITE);
+    f.push(Cmd::Fill {
+        r: start,
+        color: BLUE,
+    });
+    assert_eq!(r.frame(&f), Step::Shown);
+    let today = r.shown();
+    let bare = fill(start, WHITE);
+    let mut g =
+        r.g.glide_out(start, &bare, &mut r.clock, |_, row| row.fill(0x001F))
+            .unwrap();
+    let floor = r.shown();
+    assert_ne!(floor.at, today.at);
+    assert!(r.video().0, "Today over the floor");
+    assert_eq!(r.px(today, 20, 15), BLUE, "its mark still there");
+    assert_eq!(r.px(floor, 400, 600), BLUE, "the floor under it");
+    assert_eq!(r.px(floor, 20, 15), BLUE, "the floor bare");
+    let words = std::vec![GREY | 0xFF00_0000; 160 * 160];
+    let at = Rect::new(30, 40, 32, 32);
+    assert!(r.g.glide_step(&mut g, &words, at));
+    land(&mut r, &mut g, (Some(200), None));
+    assert_eq!(r.px(today, 12, 8), WHITE, "Start empty");
+    assert_eq!(r.px(today, 40, 50), GREY);
+    assert_eq!(r.px(floor, 40, 50), GREY);
+    r.g.glide_one(&mut g);
+    assert!(!r.video().0);
+    let mirror = Rect::new(160, 385, 160, 160);
+    r.g.glide_mirror(&mut g, &words, mirror);
+    land(&mut r, &mut g, (None, Some(0)));
+    assert_eq!(r.px(floor, 200, 500), GREY);
+    r.g.glide_done();
+    r.g.glide_black();
+    for (x, y) in [(0, 0), (240, 305), (479, 639)] {
+        assert_eq!(r.on_screen(x, y), 0);
+    }
+}
+
+#[test]
+fn a_flick_to_today_moves_the_card_in_the_picture_that_fades() {
+    // R1197: Today's kept picture by an empty frame, the stack's last one
+    // fading over it for 300 ms, its card going up in it by the mock-up's
+    // spring and what it lay on put back, a step a refresh.
+    let mut r = rig();
+    let c = r.g.client(4 << 20).unwrap();
+    let whole = Rect::new(0, 0, 480, 640);
+    let card = Rect::new(72, 164, 336, 400);
+    assert_eq!(r.frame(&fill(whole, WHITE)), Step::Shown);
+    r.g.keep_screen(c).unwrap();
+    let mut stack = fill(whole, BLUE);
+    stack.push(Cmd::Fill {
+        r: card,
+        color: GREY,
+    });
+    assert_eq!(r.frame(&stack), Step::Shown);
+    let under = r.g.picture_texture(c, 6, 1, 400).unwrap();
+    // under it: the same blue, but its top 32 rows white, drawn in 3D
+    let mut quads = [Quad::rect(0, 0, 336, 32, Fill::Flat(WHITE))].into_iter();
+    r.g.draw_into(c, under, (336, 400), BLUE, &mut quads, &mut r.clock)
+        .unwrap();
+    assert!(!r.g.fade_fly(c, under, card, 36, 2_000), "no fade begun");
+    r.g.fade_begin().unwrap();
+    assert!(r.g.fade_fly(c, under, card, 36, 2_000) && r.g.flying());
+    let old = r.shown();
+    r.g.seed_next_frame(c).unwrap();
+    let mut empty = Frame::default();
+    empty.clear();
+    assert_eq!(r.frame(&empty), Step::Shown);
+    assert!(r.g.two_d().last.seeded);
+    assert_eq!(r.on_screen(200, 300), WHITE & 0xFF_FFFF, "Today");
+    let Some(fade::Fade::Fading(t0)) = r.g.fade else {
+        panic!("not fading");
+    };
+    let (mut steps, mut last) = (0, 0);
+    while let Some(t) = r.g.fade_poll(&mut r.clock) {
+        let up = u32::from(risen(r.clock.0.get() - t0, 2_000));
+        // the card's middle, and the first row it left
+        let foot = (564 - up).max(36);
+        if r.g.fade_steps() > 0 && foot > 80 {
+            let near =
+                |r: &Rig, y: u32, want: u32| (y - 3..=y + 3).any(|y| r.px(old, 200, y) == want);
+            assert!(near(&r, foot - 8, GREY), "{up} rows up");
+            assert!(up < 8 || near(&r, foot + 5, if foot < 192 { WHITE } else { BLUE }));
+            assert_eq!(r.px(old, 60, foot), BLUE, "beside it");
+            assert_eq!(r.px(old, 200, 20), BLUE, "above the window");
+        }
+        assert!(up >= last);
+        (steps, last) = (steps + 1, up);
+        r.clock.set(t);
+        assert!(steps < 60, "the fade never ended");
+    }
+    let took = r.clock.0.get() - t0;
+    assert!(
+        (FLY_US - 8_000..=FLY_US + 17_000).contains(&took),
+        "{took} us"
+    );
+    assert!(
+        r.g.fade_steps() >= 16,
+        "a step a refresh: {}",
+        r.g.fade_steps()
+    );
+    assert!(last > 280, "{last} rows");
+    assert!(!r.g.flying() && !r.video().0);
+    // the next frame is right though the old picture was drawn over
+    assert_eq!(r.frame(&fill(Rect::new(0, 0, 480, 32), GREY)), Step::Shown);
+    assert_eq!(r.on_screen(200, 300), WHITE & 0xFF_FFFF);
+    assert_eq!(r.on_screen(200, 10), GREY & 0xFF_FFFF);
+}
+
+#[test]
+fn the_bars_go_on_in_the_picture_that_fades_as_a_frame_would_draw_them() {
+    // R1197, after a short flick to Today: bars of glass drawn into the
+    // fading picture are the pixels a frame of their own shows; Today, the
+    // rest of the old picture and the frames after are as without them.
+    let whole = Rect::new(0, 0, 480, 640);
+    let bars = [Rect::new(0, 0, 480, 36), Rect::new(0, 600, 480, 40)];
+    let list = |k: u32| {
+        let mut f = Frame::default();
+        f.clear();
+        for r in bars {
+            f.damage(r);
+            f.push(Cmd::HGradient {
+                r,
+                left: 0x4C20_3040 + (k << 24),
+                right: 0x8CC0_C8D0,
+            });
+            f.push(Cmd::Tint {
+                r: Rect::new(240, r.y + 6, 1, 24),
+                color: 0xC0FF_FFFF,
+            });
+        }
+        f
+    };
+    // as a frame of its own
+    let mut r = rig();
+    assert_eq!(r.frame(&fill(whole, BLUE)), Step::Shown);
+    assert_eq!(r.frame(&list(9)), Step::Shown);
+    let at = r.shown();
+    let want: Vec<u32> = (0..640 * 480).map(|i| r.px(at, i % 480, i / 480)).collect();
+    // and in the fade
+    let mut r = rig();
+    let c = r.g.client(4 << 20).unwrap();
+    assert_eq!(r.frame(&fill(whole, WHITE)), Step::Shown);
+    r.g.keep_screen(c).unwrap();
+    assert_eq!(r.frame(&fill(whole, BLUE)), Step::Shown);
+    assert!(!r.g.fade_draw(&list(0)), "no fade");
+    let old = r.shown();
+    r.g.fade_begin().unwrap();
+    assert!(!r.g.fade_draw(&list(0)), "its frame not on yet");
+    r.g.seed_next_frame(c).unwrap();
+    let mut empty = Frame::default();
+    empty.clear();
+    assert_eq!(r.frame(&empty), Step::Shown);
+    let (new, kept) = (r.shown(), r.g.kept_number());
+    let (mut k, mut drawn) = (0, 0);
+    while let Some(t) = r.g.fade_poll(&mut r.clock) {
+        if k < 10 && r.g.two_d().poll() {
+            assert!(r.g.fade_draw(&list(k)));
+            (k, drawn) = (k + 1, drawn + 1);
+        }
+        r.clock.set(t);
+        assert_eq!(r.shown(), new, "never flipped");
+    }
+    assert_eq!(drawn, 10);
+    for (i, &w) in want.iter().enumerate() {
+        let (x, y) = (i as u32 % 480, i as u32 / 480);
+        assert_eq!(r.px(old, x, y), w, "({x}, {y})");
+        assert_eq!(r.on_screen(x, y), WHITE & 0xFF_FFFF, "Today");
+    }
+    assert_eq!(r.g.kept_number(), kept, "the kept picture is untouched");
+    // the frames after, in both pictures
+    for color in [GREY, BLUE] {
+        let tap = Rect::new(0, 100, 480, 32);
+        assert_eq!(r.frame(&fill(tap, color)), Step::Shown);
+        assert_eq!(r.on_screen(200, 10), WHITE & 0xFF_FFFF);
+        assert_eq!(r.on_screen(200, 620), WHITE & 0xFF_FFFF);
+        assert_eq!(r.on_screen(200, 110), color & 0xFF_FFFF);
+    }
+}
+
 #[test]
 fn a_frame_during_the_fade_ends_it_before_drawing_into_the_old_picture() {
     // A tap mid-fade answers at once: the next frame would draw into the
@@ -6228,6 +6697,51 @@ fn an_openings_first_flip_held_up_sleeps_to_the_next_refresh() {
         let spun = r.g.two_d().line_wait_worst;
         assert!(spun < 100, "late by {late}: spun {spun} us");
         assert_eq!(r.g.two_d().late_flips, 0);
+    }
+}
+
+#[test]
+fn an_openings_frame_is_shown_at_the_first_blanking_whichever_look_meets_it() {
+    // Finding 24 (today-0303): the loop looks at the frame in flight as a
+    // pass begins and at the fade further on. Woken by the fade's step, each
+    // pass's first look came too soon for the blanking and its second one
+    // met it, stepped the fade and left the frame held: up to 88 refreshes
+    // running, the fade long done, the arriving screen still 3 to 7% too
+    // large, then whole at once: Today, or an app, moved up to 1.5 s later.
+    use rp_draw::LayerOp;
+    for (op, name) in [
+        (
+            LayerOp::Depth {
+                p: 128,
+                back: false,
+            },
+            "a frame",
+        ),
+        (LayerOp::Land, "the landing"),
+    ] {
+        // (how long a pass sleeps says which look meets the blanking)
+        for nap in (600..1_600).step_by(100) {
+            let mut r = opened(0);
+            let first = layered(WHITE, LayerOp::Depth { p: 0, back: false });
+            assert_eq!(r.frame(&first), Step::Shown);
+            let after = |r: &Rig, us: u32| r.clock.set(r.clock.0.get().wrapping_add(us));
+            after(&r, 110_000);
+            let _ = r.g.frame(&layered(WHITE, op), &mut r.clock).unwrap();
+            let from = r.clock.0.get();
+            while r.g.busy() {
+                let _ = r.g.poll(&mut r.clock);
+                // (the pass between its two looks, then its sleep)
+                after(&r, 900);
+                let _ = r.g.depth_poll(&mut r.clock);
+                after(&r, nap);
+                let held = r.clock.0.get().wrapping_sub(from);
+                assert!(
+                    held < 40_000,
+                    "{name}, asleep {nap} us a pass: held {held} us"
+                );
+            }
+            assert_eq!(mixed(&mut r), []);
+        }
     }
 }
 

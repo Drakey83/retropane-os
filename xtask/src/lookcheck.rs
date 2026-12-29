@@ -33,14 +33,14 @@ pub const RECORDING_EMU: &str = "target/look-check-taps-emu.txt";
 pub const GAP_MS: u32 = 12_000;
 
 /// A tap's samples: one every 7 ms as the panel gives them while pressed.
-const SAMPLES: u32 = 12;
-const SAMPLE_MS: u32 = 7;
+pub(crate) const SAMPLES: u32 = 12;
+pub(crate) const SAMPLE_MS: u32 = 7;
 /// The pressure reading a light tap gives (the taps: 1,100-1,900).
-const Z1: u16 = 1_450;
+pub(crate) const Z1: u16 = 1_450;
 
 /// Raw readings (`rx`, `ry`) that `cal` maps to screen point (`x`, `y`):
 /// the inverse of its affine map, rounded.
-fn raw_for(cal: &Calibration, x: u16, y: u16) -> (u16, u16) {
+pub(crate) fn raw_for(cal: &Calibration, x: u16, y: u16) -> (u16, u16) {
     let one = f64::from(ONE);
     let (a, b, c) = (
         f64::from(cal.a) / one,
@@ -671,7 +671,7 @@ pub fn motion_recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<Ve
     }
     // R479: the task switcher over those programs, from the pull-down's row
     // (the X51v has the recorder's row above it): through the cards and
-    // back, a flick, one closed by a flick up, the one in front opened.
+    // back, a flick, one closed to the side, the one in front opened.
     // The model has no program open, so into the recording only.
     let mid = |r: rp_draw::Rect| (r.x + r.w / 2, r.y + r.h / 2);
     let bar = mid(rp_shell::shade::BAR);
@@ -679,18 +679,29 @@ pub fn motion_recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<Ve
     s.record_drag(bar, bar, 0, 2_500);
     s.record_drag(row, row, 0, 2_000);
     for (a, b, n, how) in [
-        ((100, 330), (400, 330), 60, "through the cards"),
-        ((400, 330), (100, 330), 60, "and back"),
-        ((140, 330), (340, 330), 12, "a flick through"),
-        ((240, 420), (240, 180), 16, "one flicked up and closed"),
+        ((240, 150), (240, 500), 60, "through the cards"),
+        ((240, 500), (240, 150), 60, "and back"),
+        ((240, 200), (240, 420), 12, "a flick through"),
+        ((140, 420), (400, 420), 16, "one flicked aside and closed"),
     ] {
         // (the switcher is over Today)
         s.record_drag_on(a, b, n, 2_000, "Today");
         said.push(format!("The task switcher: {how}"));
     }
     s.record_drag((240, 330), (240, 330), 0, 2_000);
-    s.record_drag(mid(back), mid(back), 0, 3_000);
-    said.push("The task switcher's front app opened, and back".into());
+    // R1197: up from the bar in that app: slowly into the open apps and
+    // opened again, a short way and back, and flicked to Today.
+    for (b, n, how) in [
+        ((80, 440), 60, "slowly into the open apps"),
+        ((240, 330), 0, "its card opened"),
+        ((80, 570), 40, "a short way and back"),
+        ((80, 420), 12, "flicked to Today"),
+    ] {
+        let a = if n == 0 { b } else { (80, 620) };
+        // (it ends over Today, as every stroke of the switcher)
+        s.record_drag_on(a, b, n, 2_500, "Today");
+        said.push(format!("Up from the bar: {how}"));
+    }
     s.tap(Target::Start, 2_500);
     let last = Shell::menu_entries(true, false) - 1; // Start's tools off, as on the card
     if s.tap(Target::Menu(last), 1_500) != Action::BackToLoader {
@@ -877,6 +888,92 @@ pub fn film_recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<Vec<
     std::fs::write(&out, &s.text).map_err(|e| format!("{}: {e}", out.display()))?;
     Ok(said)
 }
+
+/// Today judging its own refreshes (`cargo xtask tear-replay`, R610; the
+/// build's `RP_TODAY_TEAR`): its first tap waits while the image changes
+/// Today's look back and forth by itself, then programs are opened from
+/// Start and closed, twice each, then opened and pressed closed again
+/// 0.1 to 0.6 s after the tap, so some presses end an opening part-way.
+/// Then Start, Back to loader. About two and a half minutes.
+pub fn tear_recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<Vec<String>, String> {
+    let mut shell = Shell::new(rp_today::shell_fonts(), crate::emu::today_icons(), true);
+    if let Some(set) = set {
+        shell.settings_from_card(set);
+    }
+    // (as `motion_recording`'s: as the device runs it)
+    shell.give_pics(crate::emu::preview_pics());
+    shell.use_programs(true);
+    crate::emu::empty_organiser(&mut shell);
+    shell.start_tools(false);
+    let mut f = rp_draw::Frame::new();
+    shell.frame(&mut f);
+    let mut s = Script {
+        shell,
+        cal: Calibration::X51V_DEFAULT,
+        text: String::from(
+            "# R610 tear replay (cargo xtask tear-replay): made from the shell's layout, not recorded\n",
+        ),
+        at_ms: 0,
+        taps: 0,
+        clock: 0,
+    };
+    let mut said = Vec::new();
+    let mid = |r: rp_draw::Rect| (r.x + r.w / 2, r.y + r.h / 2);
+    let back = mid(s.shell.rect_of(Target::Back));
+    let rows: Vec<(u8, String)> = (0..Shell::menu_entries(true, false))
+        .map(|i| (i, s.shell.menu_label(i).to_string()))
+        .filter(|(_, l)| ["Calendar", "Contacts", "Notes"].contains(&l.as_str()))
+        .collect();
+    if rows.len() != 3 {
+        return Err(format!("tear-replay: Start has {rows:?} of the three"));
+    }
+    let open = |s: &mut Script, i: u8, wait: u32| -> Result<(), String> {
+        s.expect(Screen::Today, "Today before an opening")?;
+        s.tap(Target::Start, wait);
+        match s.tap(Target::Menu(i), 1_000) {
+            Action::OpenProgram(_) => Ok(()),
+            a => Err(format!("tear-replay: Start's row {i} gave {a:?}")),
+        }
+    };
+    let mut wait = TEAR_FIRST_MS;
+    for round in 0..2 {
+        for (i, _) in &rows {
+            open(&mut s, *i, wait)?;
+            wait = 2_000;
+            s.record_drag(back, back, 0, if round == 0 { 4_000 } else { 2_000 });
+        }
+        said.push(format!("{} programs opened and closed", rows.len()));
+    }
+    for (k, ms) in [100, 200, 300, 400, 500, 600, 150, 250, 350, 450]
+        .into_iter()
+        .enumerate()
+    {
+        open(&mut s, rows[k % rows.len()].0, wait)?;
+        s.record_drag(back, back, 0, ms);
+        // Pressed before the opening began, it landed on Today and the
+        // program is up: closed now (on Today the model says it does
+        // nothing).
+        s.at_ms += 1_500;
+        s.tap(Target::Back, 0);
+        s.expect(Screen::Today, "Back pressed on Today")?;
+    }
+    said.push("ten openings pressed closed again after 0.1 to 0.6 s".into());
+    s.tap(Target::Start, 2_500);
+    let last = Shell::menu_entries(true, false) - 1; // Start's tools off, as on the card
+    if s.tap(Target::Menu(last), 1_500) != Action::BackToLoader {
+        return Err("tear-replay: the Start menu's last entry isn't Back to loader".into());
+    }
+    said.push(format!("{} taps, {} s", s.taps, s.at_ms / 1000));
+    let out = root.join(out);
+    std::fs::write(&out, &s.text).map_err(|e| format!("{}: {e}", out.display()))?;
+    Ok(said)
+}
+
+/// The tear replay's first tap: past the image's start (~20 s) and the
+/// looks it changes by itself (22 to 37 s).
+pub const TEAR_FIRST_MS: u32 = 40_000;
+/// Where the tear replay's recording is written.
+pub const TEAR_RECORDING: &str = "target/tear-taps.txt";
 
 /// The fewest samples of a stroke the X51v's log names
 /// (`ls.replay_stroke.0 >= 40`).

@@ -13,6 +13,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+use rp_app::did;
 use rp_app::kit::{self, DIM, TEXT, tint};
 use rp_app::menu::{self, Menu, Setting};
 use rp_app::{Argb, Ctx, Event, Field, Frame, Key, MARGIN, Pic, Program, Rect, Reply, W, WIDE};
@@ -31,6 +32,18 @@ pub const EXPORT_KEY_FOR_PREVIEW: Rect = files::EXPORT_KEY;
 pub const MAX: usize = 96;
 /// The days a view's list covers, from a week before the chosen day.
 const WINDOW: i32 = 49;
+/// The most days the window's appointments fall on, all told: ten that
+/// repeat daily.
+const DAYS: usize = 512;
+
+/// One day an appointment falls on.
+#[derive(Clone, Copy, Debug)]
+struct OnDay {
+    day: i32,
+    start: u16,
+    /// Which one ([`Calendar::appts`]).
+    of: u16,
+}
 
 /// A short text kept with a list's entry (the store's own bytes can't be
 /// held across a change).
@@ -80,6 +93,49 @@ struct CalRow {
     /// The Birthdays calendar: its days are the contacts' own
     /// ([`rp_pim::birthdays`]), none of them records of its own.
     contacts: bool,
+}
+
+/// Where each hour of the Day view starts on the page.
+struct HourRows {
+    /// Each hour's top, and past the last the end's.
+    top: [u16; 25],
+    first: u16,
+    last: u16,
+}
+
+impl HourRows {
+    /// Hours `first` to `last` (24 at most) from `y` down to `bottom`:
+    /// even ones of 30 to 60 px where they fit; else the hours `busy`
+    /// says nothing of take 12 px and the others share the rest.
+    fn of(first: u16, last: u16, y: u16, bottom: u16, busy: impl Fn(u16) -> bool) -> Self {
+        let room = bottom - y;
+        let span = last - first;
+        let mut top = [y; 25];
+        let n = (first..last).filter(|&h| busy(h)).count() as u16;
+        let (full, bare) = if span * 30 <= room || n == 0 {
+            let per = (room / span).min(60);
+            (per, per)
+        } else {
+            let bare = 12.min(room / span);
+            (((room - (span - n) * bare) / n).min(60), bare)
+        };
+        for h in first..last {
+            let i = usize::from(h - first);
+            top[i + 1] = top[i] + if busy(h) { full } else { bare };
+        }
+        Self { top, first, last }
+    }
+
+    /// Minute `m`'s place: inside its hour's row, the ends held.
+    fn y(&self, m: u16) -> u16 {
+        let m = m.clamp(self.first * 60, self.last * 60);
+        let i = usize::from(m / 60 - self.first);
+        let from = self.top[i];
+        match self.top.get(i + 1) {
+            Some(&to) if !m.is_multiple_of(60) => from + (to - from) * (m % 60) / 60,
+            _ => from,
+        }
+    }
 }
 
 /// One appointment as a view shows it.
@@ -201,6 +257,7 @@ fn marks_draw(
     y: u16,
     c: Argb,
 ) -> u16 {
+    did::shown(did::w(29));
     let mut x = right;
     let on = [
         a.marks & MARK_PRIVATE != 0,
@@ -459,13 +516,14 @@ const RING_LINE: Rect = Rect::new(W / 2 - 40, E_ALERT - 8, W / 2 + 40 - MARGIN, 
 const PICK_WHEN: [&[u8]; 4] = [b"AT START", b"15 MIN", b"1 HOUR", b"1 DAY"];
 const E_DELETE: u16 = 520;
 /// The editor's rows for the D-pad: each one's top and height.
-const EDIT_ROWS: [(u16, u16); 9] = [
+const EDIT_ROWS: [(u16, u16); 10] = [
     (E_TITLE, 40),
     (E_PLACE, 40),
     (E_DAY, 40),
     (E_START, 40),
     (E_LEN, 40),
     (E_REPEAT + 14, 30),
+    (RING_LINE.y, RING_LINE.h),
     (E_ALERT + 14, 30),
     (E_CAL + 14, 30),
     (E_DELETE, 40),
@@ -629,7 +687,12 @@ pub struct Calendar {
     synced: u32,
     cals: [CalRow; 8],
     n_cals: usize,
+    /// The window's appointments, birthdays and tasks, one each however
+    /// often it repeats, and the days each falls on.
     appts: [Option<Appt>; MAX],
+    n_appts: usize,
+    days: [OnDay; DAYS],
+    n_days: usize,
     /// The store's change count and the window's first day the list was
     /// made at (P1: made when the records change, not each frame).
     seen: Option<(u32, i32)>,
@@ -641,6 +704,9 @@ pub struct Calendar {
     /// The quick-add line.
     line: [u8; 64],
     line_n: usize,
+    /// Why the line was not added, shown while it stands as it was typed
+    /// (its length then).
+    refused: (usize, &'static [u8]),
     /// Pictures painted once: today's ring and the chosen day's disc.
     ring: Option<Pic>,
     chosen: Option<Pic>,
@@ -653,6 +719,9 @@ pub struct Calendar {
     /// Motion under way (motion.rs): the week strip settling, or a zoom
     /// between month, week and day.
     motion: Option<Motion>,
+    /// When the motion last stepped (`Ctx::ms`); `None` before its first
+    /// step.
+    motion_at: Option<u32>,
     /// The week strip's offset while the pen drags it (px; 0 at rest).
     slide: i16,
     /// The pen on the week strip: where it went down, its last x, its
@@ -738,62 +807,9 @@ const CAT_CHIPS: usize = 8;
 const CHIP_H: u16 = 34;
 const CHIP_GAP: u16 = 8;
 
-/// An iCalendar event's fields for the store (a link's or a file's):
-/// its zone and its first alarm kept with it.
-struct EventFields<'a> {
-    e: &'a rp_pim::ics::Event,
-    st: [u8; 4],
-    mi: [u8; 4],
-    ca: [u8; 4],
-    one: [u8; 4],
-    rule: Option<[u8; 4]>,
-    alarm: Option<[u8; 4]>,
-    busy: Option<[u8; 4]>,
-}
-
-impl<'a> EventFields<'a> {
-    fn of(e: &'a rp_pim::ics::Event, cal: u32) -> Self {
-        let le = |v: u32| v.to_le_bytes();
-        Self {
-            e,
-            st: le(e.start),
-            mi: le(e.minutes.max(1)),
-            ca: le(cal),
-            one: le(1),
-            rule: e.rule.map(|r| le(r.pack(date::day_of(e.start)))),
-            alarm: e.alarm.map(le),
-            busy: e.busy.map(|b| le(u32::from(b))),
-        }
-    }
-
-    fn list(&self) -> [(u8, &[u8]); 16] {
-        let e = self.e;
-        [
-            (tag::TITLE, e.title.get()),
-            (tag::PLACE, e.place.get()),
-            (tag::NOTE, e.note.get()),
-            (tag::START, &self.st),
-            (tag::MINUTES, &self.mi),
-            (tag::CAL, &self.ca),
-            (tag::ALL_DAY, if e.all_day { &self.one } else { &[] }),
-            (tag::REPEAT, self.rule.as_ref().map_or(&[][..], |r| &r[..])),
-            (tag::ZONE, e.zone.get()),
-            (tag::REMIND, self.alarm.as_ref().map_or(&[][..], |r| &r[..])),
-            // What Windows Mobile and Outlook keep and no screen here shows
-            // yet: written back on export (wm-compat.md rule 1).
-            (tag::UID, e.uid.get()),
-            (tag::CATEGORIES, e.categories.get()),
-            (tag::PRIVATE, if e.private { &self.one } else { &[] }),
-            (tag::BUSY, self.busy.as_ref().map_or(&[][..], |b| &b[..])),
-            (tag::KEEP, e.keep.get()),
-            (tag::LEFT_OUT, e.left_out.bytes()),
-        ]
-    }
-}
-
 /// Motion the user started (design-language.md "Motion": started only by
-/// the user's own act, [`motion::FRAMES`] frames, each inside the 33 ms
-/// rule).
+/// the user's own act, [`motion::FRAMES`] steps, one a refresh, timed by
+/// the clock: [`motion::steps`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Motion {
     /// The week strip from `from` px to `to` px (`to` a whole strip: the
@@ -1092,6 +1108,13 @@ impl<const N: usize> Buf<N> {
     /// Day `day`'s date, short month, in the region's order: "Jan 1" in
     /// the US, "1 Jan" elsewhere (R377: every date the calendar writes
     /// goes through here, so none is written one way only).
+    /// A temperature, below zero with its minus.
+    fn deg(&mut self, v: i32) -> &mut Self {
+        if v < 0 {
+            self.s(b"-");
+        }
+        self.num(v.unsigned_abs())
+    }
     fn date(&mut self, day: i32, us: bool) -> &mut Self {
         let d = date::date_of(day);
         let month = &MONTHS[usize::from(d.month - 1)][..3];
@@ -1187,18 +1210,23 @@ macro_rules! calendar_start {
             cals: $rows,
             n_cals: $n_cals,
             appts: @each None,
+            n_appts: 0,
+            days: @each OnDay { day: 0, start: 0, of: 0 },
+            n_days: 0,
             seen: None,
             bdays_seen: None,
             view: View::Home,
             day: $today,
             line: [0; 64],
             line_n: 0,
+            refused: (0, b""),
             ring: None,
             chosen: None,
             painted: false,
             gauge: None,
             under: View::Home,
             motion: None,
+            motion_at: None,
             slide: 0,
             drag: None,
             strip_at: None,
@@ -1216,6 +1244,15 @@ macro_rules! calendar_start {
             lunar_months: [None; 3],
         })
     };
+}
+
+/// Why the store did not take a typed appointment, for the user.
+const fn not_added(e: rp_pim::store::Error) -> &'static [u8] {
+    match e {
+        rp_pim::store::Error::Full => b"Not added: no room, remove some first",
+        rp_pim::store::Error::Loading => b"Not added yet: still reading the card",
+        _ => b"Not added: try again",
+    }
 }
 
 impl Calendar {
@@ -1300,7 +1337,8 @@ impl Calendar {
             self.n_cals = n_cals;
         }
         self.appts = [None; MAX];
-        let mut k = 0;
+        self.n_appts = 0;
+        self.n_days = 0;
         for r in store.all(Kind::Appointment) {
             let start = r.num(tag::START).unwrap_or(0);
             let first = date::day_of(start);
@@ -1373,24 +1411,21 @@ impl Calendar {
                 d >= from && d < from + WINDOW
             };
             match rule {
-                None if inside(first) && k < MAX => {
-                    self.appts[k] = Some(make(first));
-                    k += 1;
-                }
+                None if inside(first) => self.keep(make(first), true),
                 None => {}
                 Some(rule) => {
                     // A day either side: a zone's day can be the device's
                     // day before or after.
+                    let mut new = true;
                     for day in (from - 1).max(first)..from + WINDOW + 1 {
                         // (A day the appointment leaves out is no
                         // occurrence: R525.)
-                        if k < MAX
-                            && rule.occurs(first, day)
+                        if rule.occurs(first, day)
                             && !rp_pim::left_out::left_out(r.text(tag::LEFT_OUT), day)
                             && inside(day)
                         {
-                            self.appts[k] = Some(make(day));
-                            k += 1;
+                            self.keep(make(day), new);
+                            new = false;
                         }
                     }
                 }
@@ -1403,15 +1438,12 @@ impl Calendar {
             .iter()
             .position(|c| c.contacts && !c.hidden)
         {
-            let appts = &mut self.appts;
             rp_pim::birthdays::all(store, from, WINDOW, |e| {
                 let Some(r) = store.get(e.id) else { return };
-                if k >= MAX {
-                    return;
-                }
                 let mut t = [0u8; 40];
                 let n = rp_pim::birthdays::title(&r, &e, &mut t);
-                appts[k] = Some(Appt {
+                did::shown(did::w(31));
+                let row = Appt {
                     day: e.day,
                     start: 0,
                     len: 0,
@@ -1422,8 +1454,8 @@ impl Calendar {
                     marks: 0,
                     task: false,
                     id: e.id,
-                });
-                k += 1;
+                };
+                self.keep(row, true);
             });
         }
         // Tasks on their due days (calendar-rule0.md, tasks-rule0.md: the
@@ -1444,17 +1476,15 @@ impl Calendar {
             let rule = r
                 .num(tag::REPEAT)
                 .and_then(|v| rp_pim::repeat::Rule::unpack(v, due));
+            let mut new = true;
             for day in due.max(from)..from + WINDOW {
-                if k >= MAX {
-                    break;
-                }
                 if day != due && !rule.is_some_and(|x| x.occurs(due, day)) {
                     if rule.is_none() {
                         break;
                     }
                     continue;
                 }
-                self.appts[k] = Some(Appt {
+                let row = Appt {
                     day,
                     start: 0,
                     len: 0,
@@ -1465,10 +1495,39 @@ impl Calendar {
                     marks: 0,
                     task: true,
                     id: r.id,
-                });
-                k += 1;
+                };
+                self.keep(row, new);
+                did::shown(did::w(32));
+                new = false;
             }
         }
+    }
+
+    /// One day of an appointment kept for the views: `new` the first time
+    /// it comes, its words held once and its other days pointing at them.
+    /// (Each day held its own words: two that repeat daily filled the
+    /// window, and whatever came after them was in no view.)
+    fn keep(&mut self, a: Appt, new: bool) {
+        if new {
+            if self.n_appts >= MAX {
+                return;
+            }
+            self.appts[self.n_appts] = Some(a);
+            self.n_appts += 1;
+        }
+        // (None yet: its first day found no room.)
+        let Some(of) = self.n_appts.checked_sub(1) else {
+            return;
+        };
+        if self.appts[of].is_none_or(|x| x.id != a.id) || self.n_days >= DAYS {
+            return;
+        }
+        self.days[self.n_days] = OnDay {
+            day: a.day,
+            start: a.start,
+            of: of as u16,
+        };
+        self.n_days += 1;
     }
 
     /// The Birthdays calendar's record made the first time a contact has a
@@ -1566,8 +1625,8 @@ impl Calendar {
         for d in rp_pim::left_out::days(r.text(tag::LEFT_OUT)) {
             out.leave_out(d);
         }
-        if out.leave_out(own) {
-            let _ = store.change(id, &[(tag::LEFT_OUT, out.bytes())]);
+        if out.leave_out(own) && store.change(id, &[(tag::LEFT_OUT, out.bytes())]).is_ok() {
+            did::did(did::w(18));
         }
     }
 
@@ -1835,6 +1894,21 @@ impl Calendar {
             self.seen = None;
             self.day = e.day;
             self.line_n = 0;
+            let new = e.id.is_none();
+            for (row, on) in [
+                (did::w(9), new),
+                (did::b(9), true),
+                (did::w(10), rule.is_some()),
+                (did::w(11), alert_n > 0 && e.alerts_changed),
+                (did::w(12), cn > 0 && e.cats_changed),
+                (did::w(13), e.busy != 2),
+                (did::w(14), e.private),
+                (did::w(15), e.note_changed && e.note_n > 0),
+            ] {
+                if on {
+                    did::kept(row);
+                }
+            }
         }
         ok
     }
@@ -1892,7 +1966,11 @@ impl Calendar {
             }
             None => 3,
         };
-        e.title_n > 0 && store.put(Kind::Task, None, &fields[..n]).is_ok()
+        let ok = e.title_n > 0 && store.put(Kind::Task, None, &fields[..n]).is_ok();
+        if ok {
+            did::did(did::b(16));
+        }
+        ok
     }
 
     /// The calendars an appointment can be put in (the editor's chips,
@@ -2093,7 +2171,7 @@ impl Calendar {
             };
             kit::gel(f, cx, kit::chip(row, alerts.len(), k), word, on);
         }
-        if e.row == Some(6) {
+        if e.row == Some(7) {
             f.push(rp_app::Cmd::Outline {
                 r: kit::chip(row, alerts.len(), usize::from(e.alert_at)),
                 color: TEXT,
@@ -2162,7 +2240,14 @@ impl Calendar {
             );
         }
         if let Some(&(top, h)) = e.row.and_then(|r| EDIT_ROWS.get(usize::from(r))) {
-            kit::focus_ring(f, Rect::new(MARGIN, top, WIDE, h));
+            kit::focus_ring(
+                f,
+                if e.row == Some(6) {
+                    RING_LINE
+                } else {
+                    Rect::new(MARGIN, top, WIDE, h)
+                },
+            );
         }
     }
 
@@ -2305,19 +2390,24 @@ impl Calendar {
         }
         if M_NOTE.contains_point(x, y) {
             e.typing = Some(EditText::Note);
+            did::did(did::w(15));
         } else if M_CATS.contains_point(x, y) {
             e.typing = Some(EditText::Cats);
+            did::did(did::w(12));
         } else if M_STATUS.contains_point(x, y) {
+            did::did(did::w(13));
             e.busy = (0..STATUS_NAMES.len())
                 .find(|&k| kit::chip(M_STATUS, STATUS_NAMES.len(), k).contains_point(x, y))
                 .unwrap_or(2) as u8;
         } else if M_PRIVATE.contains_point(x, y) {
             e.private = !e.private;
+            did::did(did::w(14));
         } else if e.id.is_some() && M_COPY.contains_point(x, y) {
             // Windows Mobile's Copy and Paste in one: the editor becomes a
             // new appointment with everything this one has (its note and
             // categories too), on the first page to step its day; Done
             // adds it, the original left as it was.
+            did::did(did::w(19));
             e.id = None;
             e.more = false;
             e.note_changed = true;
@@ -2352,6 +2442,7 @@ impl Calendar {
                 } else {
                     e.busy.saturating_sub(1)
                 };
+                did::did(did::w(13));
             }
             (Key::Enter, Some(r)) => {
                 let t = rows[usize::from(r)];
@@ -2383,7 +2474,7 @@ impl Calendar {
         let Some(e) = self.edit.as_mut() else {
             return Reply::Nothing;
         };
-        let last = 8;
+        let last = 9;
         let to = match (k, e.row) {
             (Key::Down, None) => 0,
             (Key::Up, None) => last,
@@ -2394,6 +2485,16 @@ impl Calendar {
                 let (top, h) = EDIT_ROWS[usize::from(r)];
                 let right = k != Key::Left;
                 if r == 6 {
+                    // How it rings: the centre opens the picker (R689: only
+                    // the stylus could).
+                    let (x, y) = (RING_LINE.x + RING_LINE.w / 2, top + h / 2);
+                    return if k == Key::Enter {
+                        self.edit_tap(cx, x, y)
+                    } else {
+                        Reply::Nothing
+                    };
+                }
+                if r == 7 {
                     let row = Rect::new(MARGIN, E_ALERT + 14, WIDE, 30);
                     if k == Key::Enter {
                         let c = kit::chip(row, 6, usize::from(e.alert_at));
@@ -2411,7 +2512,7 @@ impl Calendar {
                     0 | 1 | 3 if k == Key::Enter => W / 2,
                     // The last row: Make a task on the left, More... at the
                     // centre, Delete on the right (a new one's: More...).
-                    8 => {
+                    9 => {
                         let (made, delete) = edit_keys(e.read_only);
                         let mk = more_key(e.id.is_some(), e.read_only);
                         match (k, delete) {
@@ -2428,7 +2529,7 @@ impl Calendar {
                             W / 4
                         }
                     }
-                    5..=7 if k != Key::Enter => {
+                    5 | 8 if k != Key::Enter => {
                         let (n, at) = match r {
                             5 => (5, usize::from(e.repeat)),
                             _ => (
@@ -2489,6 +2590,7 @@ impl Calendar {
         let (made, delete) = edit_keys(e.read_only);
         if !e.read_only && RING_LINE.contains_point(x, y) {
             self.alert_pick = true;
+            self.focus.clear();
             return Reply::Redraw;
         }
         if e.id.is_some() && made.contains_point(x, y) && e.confirm_delete && e.asks_day() {
@@ -2549,6 +2651,7 @@ impl Calendar {
             };
         } else if hit(E_REPEAT + 14, 30) {
             e.repeat = chip(5) as u8;
+            did::did(did::w(10));
         } else if hit(E_ALERT + 14, 30) {
             let k = chip(6);
             e.alert_at = k as u8;
@@ -2557,6 +2660,7 @@ impl Calendar {
                 self.pad = Some((1, rp_app::timepad::TimePad::before(lead)));
             } else {
                 e.toggle_alert(k);
+                did::did(did::w(11));
             }
         } else if hit(E_CAL + 14, 30) && n_cals > 0 {
             e.cal = ix[chip(n_cals)];
@@ -2568,8 +2672,9 @@ impl Calendar {
                 if let (Some(id), Some(cell)) = (id, cx.pim)
                     && let Ok(mut g) = cell.try_borrow_mut()
                     && let Some(store) = g.as_mut()
+                    && store.remove(id).is_ok()
                 {
-                    let _ = store.remove(id);
+                    did::did(did::w(18));
                 }
                 self.seen = None;
             } else {
@@ -2733,6 +2838,7 @@ impl Calendar {
             self.only[self.n_only] = name;
             self.n_only += 1;
         }
+        did::did(did::w(22));
         self.seen = None;
         self.only_gen = self.only_gen.wrapping_add(1);
     }
@@ -3091,6 +3197,7 @@ impl Calendar {
             },
             Event::PenUp { x, y } => match self.year_day_at(x, y, us) {
                 Some((_, Some(d))) => {
+                    did::did(did::w(5));
                     self.day = d;
                     self.view = View::Day;
                     self.focus.clear();
@@ -3114,6 +3221,7 @@ impl Calendar {
         let keep = u16::from(date::date_of(self.day).day) - 1;
         self.day = first + i32::from(keep.min(days - 1));
         self.view = View::Month;
+        did::did(did::w(5));
         self.focus.clear();
         Reply::Redraw
     }
@@ -3148,6 +3256,7 @@ impl Calendar {
         if l.leap {
             b.s(b"L");
         }
+        did::shown(did::w(6));
         b.num(u32::from(l.month)).s(b"/").num(u32::from(l.day));
         b
     }
@@ -3167,6 +3276,7 @@ impl Calendar {
             &one
         };
         if store.change(id, &[(tag::HIDDEN, hidden)]).is_ok() {
+            did::did(did::b(10));
             self.seen = None;
         }
     }
@@ -3277,7 +3387,7 @@ impl Calendar {
         // Each event put as the reader hands it over (no array of them on
         // the stack), at most PARSED a link.
         rp_pim::ics::ics_each(body, |e| {
-            let fields = EventFields::of(e, cal);
+            let fields = rp_pim::ics::Fields::of(e, cal);
             if store.put(Kind::Appointment, None, &fields.list()).is_ok() {
                 put += 1;
                 put < PARSED as u32
@@ -3351,13 +3461,17 @@ impl Calendar {
         let Some(store) = guard.as_mut() else {
             return false;
         };
-        let ok = store.put(Kind::Appointment, None, &fields).is_ok();
+        let put = store.put(Kind::Appointment, None, &fields);
+        let ok = put.is_ok();
+        self.refused = (self.line_n, put.err().map_or(b"", not_added));
         self.said = if ok {
             "added"
         } else {
             "not added: the store refused it (full, or still reading the card)"
         };
         if ok {
+            did::did(did::b(8));
+            did::kept(did::w(9));
             self.day = day;
             self.seen = None;
             self.line_n = 0;
@@ -3371,18 +3485,23 @@ impl Calendar {
         match e {
             Event::Key(Key::SoftLeft | Key::SoftRight | Key::App) => {
                 self.alert_pick = false;
+                self.focus.clear();
                 Reply::Redraw
             }
-            Event::PenUp { x, y } => {
-                let Some(t) = self.pick_at.at(x, y) else {
-                    return Reply::Nothing;
+            _ => {
+                let t = match self.pick_at.event(e, &mut self.focus) {
+                    Ok(t) => t,
+                    Err(r) => return r,
                 };
                 let Some(ed) = self.edit.as_mut() else {
                     return Reply::Nothing;
                 };
                 match t {
                     menu::AlertTap::When(k) => ed.toggle_alert(usize::from(k) + 1),
-                    menu::AlertTap::Ring(r) => ed.ring = r,
+                    menu::AlertTap::Ring(r) => {
+                        ed.ring = r;
+                        did::did(did::b(13));
+                    }
                     menu::AlertTap::Tone(k) => {
                         ed.tone = k;
                         self.sound = Some(k);
@@ -3390,7 +3509,6 @@ impl Calendar {
                 }
                 Reply::Redraw
             }
-            _ => Reply::Nothing,
         }
     }
 
@@ -3399,7 +3517,10 @@ impl Calendar {
         use menu::Pick;
         self.focus.clear();
         match p {
-            Pick::Action(0) => self.day = cx.now.day,
+            Pick::Action(0) => {
+                self.day = cx.now.day;
+                did::did(did::w(7));
+            }
             Pick::Action(1) => self.view = View::Calendars,
             Pick::Action(2) => {
                 self.view = View::Find;
@@ -3467,7 +3588,17 @@ impl Calendar {
         if SETTINGS[k].tone {
             self.sound = Some(self.prefs[k]);
         }
-        let _ = menu::save(cx, b"Calendar", &self.prefs);
+        if menu::save(cx, b"Calendar", &self.prefs) {
+            did::did(match k {
+                0..=2 => did::w(28),
+                3 => did::w(23),
+                4 => did::w(24),
+                5 => did::w(26),
+                6 => did::w(27),
+                7 => did::w(25),
+                _ => did::w(6),
+            });
+        }
         Reply::Redraw
     }
 
@@ -3526,9 +3657,15 @@ impl Calendar {
             id: 0,
         }; 16];
         let mut n = 0;
-        for a in self.appts.iter().flatten() {
-            if a.day == day && n < out.len() {
-                out[n] = *a;
+        for d in self.days[..self.n_days].iter().filter(|d| d.day == day) {
+            if n < out.len()
+                && let Some(a) = self.appts[usize::from(d.of)]
+            {
+                out[n] = Appt {
+                    day,
+                    start: d.start,
+                    ..a
+                };
                 n += 1;
             }
         }
@@ -3797,6 +3934,9 @@ impl Calendar {
         if week(self.day) == before || !matches!(self.view, View::Day | View::Agenda) {
             return Reply::Redraw;
         }
+        if !cx.moves(rp_app::system::Cause::Hand) {
+            return Reply::Redraw;
+        }
         self.motion = Some(Motion::Slide {
             from: if by < 0 {
                 -motion::STRIP_W
@@ -3816,6 +3956,22 @@ impl Calendar {
         let from = self.view;
         self.view = to;
         self.focus.clear();
+        match to {
+            View::Agenda => did::did(did::w(1)),
+            View::Day => did::did(did::w(2)),
+            View::Week => {
+                did::did(did::w(3));
+                if self.prefs[P_FIVE] == 1 {
+                    did::did(did::w(25));
+                }
+            }
+            View::Month => did::did(did::w(4)),
+            _ => {}
+        }
+        if !cx.moves(rp_app::system::Cause::Hand) {
+            self.land();
+            return Reply::Redraw;
+        }
         match (motion::level(from), motion::level(to)) {
             // Month and Week unfold into one another, from the first
             // frame (R532: no capture, nothing scaled).
@@ -3879,25 +4035,31 @@ impl Calendar {
         f.push(rp_app::Cmd::Layers { op });
     }
 
-    /// A motion's next frame, or its landing.
-    fn step_motion(&mut self) -> Reply {
+    /// A motion's next frame at `ms`, or its landing: the last one is
+    /// always shown, however late.
+    fn step_motion(&mut self, ms: u32) -> Reply {
+        let by = motion::steps(self.motion_at.replace(ms), ms);
         match self.motion {
             Some(Motion::Slide { from, to, k }) if k < motion::FRAMES => {
-                self.motion = Some(Motion::Slide { from, to, k: k + 1 });
+                let k = (k + by).min(motion::FRAMES);
+                self.motion = Some(Motion::Slide { from, to, k });
                 Reply::Animate
             }
-            // (A zoom's frame past the last lands the captured view.)
+            // (A zoom's frame past the last lands the captured view; its
+            // two captures are frames of their own, however long they took.)
             Some(Motion::Zoom { from, to, cell, k }) if k <= motion::FRAMES + 1 => {
-                self.motion = Some(Motion::Zoom {
-                    from,
-                    to,
-                    cell,
-                    k: k + 1,
-                });
+                let last = motion::FRAMES + 1;
+                let k = if k < 2 || k == last {
+                    k + 1
+                } else {
+                    (k + by).min(last)
+                };
+                self.motion = Some(Motion::Zoom { from, to, cell, k });
                 Reply::Animate
             }
             Some(Motion::Unfold { deeper, k }) if k < motion::FRAMES => {
-                self.motion = Some(Motion::Unfold { deeper, k: k + 1 });
+                let k = (k + by).min(motion::FRAMES);
+                self.motion = Some(Motion::Unfold { deeper, k });
                 Reply::Animate
             }
             Some(_) => {
@@ -3911,6 +4073,7 @@ impl Calendar {
     /// A motion under way put at its end (its last frame, or any input
     /// while it moves: the pen never waits for a motion).
     fn land(&mut self) {
+        self.motion_at = None;
         if let Some(Motion::Slide { to, .. }) = self.motion.take() {
             self.day += 7 * motion::weeks(to);
         }
@@ -3919,9 +4082,9 @@ impl Calendar {
 
     /// The pen and the ticks for motion, before anything else sees them:
     /// `Some` when they were the motion's.
-    fn motion_event(&mut self, e: Event) -> Option<Reply> {
+    fn motion_event(&mut self, e: Event, cx: &Ctx) -> Option<Reply> {
         if e == Event::Tick {
-            return self.motion.map(|_| self.step_motion());
+            return self.motion.map(|_| self.step_motion(cx.ms));
         }
         if self.motion.is_some() {
             self.land();
@@ -3969,6 +4132,10 @@ impl Calendar {
                     to: motion::settle(dx, step),
                     k: 1,
                 });
+                if !cx.moves(rp_app::system::Cause::Hand) {
+                    self.land();
+                    return Some(Reply::Redraw);
+                }
                 Some(Reply::Animate)
             }
             _ => None,
@@ -4123,6 +4290,7 @@ impl Calendar {
         // The weather: the day's icon and its high and low at the right.
         let mut room = card.w - 132;
         if let Some(w) = Self::weather(cx, self.day) {
+            did::shown(did::b(3));
             if let Some(p) = w.icon {
                 f.push(rp_app::Cmd::Pic {
                     x: card.right() - 52,
@@ -4131,9 +4299,9 @@ impl Calendar {
                 });
             }
             let mut wx = Buf::<16>::new();
-            wx.num(w.high.unsigned_abs().into())
+            wx.deg(w.high.into())
                 .s(b"\x7F/")
-                .num(w.low.unsigned_abs().into())
+                .deg(w.low.into())
                 .s(b"\x7F");
             kit::right(f, card.right() - 12, card.y + 64, label, DIM, wx.get());
             room -= 64;
@@ -4344,9 +4512,9 @@ impl Calendar {
                 kit::text(f, MARGIN + 4, y + 17, cx.fonts.label, c, l.get());
                 if let Some(w) = Self::weather(cx, day) {
                     let mut t = Buf::<16>::new();
-                    t.num(w.high.unsigned_abs().into())
+                    t.deg(w.high.into())
                         .s(b"\x7F / ")
-                        .num(w.low.unsigned_abs().into())
+                        .deg(w.low.into())
                         .s(b"\x7F");
                     kit::right(f, W - MARGIN - 4, y + 18, cx.fonts.ui, DIM, t.get());
                     if let Some(icon) = w.icon {
@@ -4440,9 +4608,21 @@ impl Calendar {
     fn day_view(&mut self, f: &mut Frame, cx: &Ctx, top: u16) {
         let (list, n) = self.on(self.day);
         let mut y = top;
-        // All-day items in a strip.
-        for a in list[..n].iter().filter(|a| a.len == 0) {
-            let r = Rect::new(MARGIN + 52, y, WIDE - 52, 30);
+        // All-day items in a strip: four rows at most, side by side past
+        // that (a row each ran off the page from the fifteenth).
+        let strip = || list[..n].iter().filter(|a| a.len == 0);
+        let n_strip = strip().count() as u16;
+        let across = n_strip.div_ceil(4).max(1);
+        let each = (WIDE - 52) / across;
+        for (k, a) in strip().enumerate() {
+            let k = k as u16;
+            let gap = if across > 1 { 4 } else { 0 };
+            let r = Rect::new(
+                MARGIN + 52 + k % across * each,
+                y + k / across * 34,
+                each - gap,
+                30,
+            );
             if !a.task {
                 self.hits.add(r, Hit::Appt(a.id, a.day));
             }
@@ -4450,52 +4630,53 @@ impl Calendar {
             kit::fitted(
                 f,
                 r.x + 12,
-                y + 21,
+                r.y + 21,
                 cx.fonts.ui,
                 TEXT,
                 a.title.get(),
                 r.w - 20,
             );
-            y += 34;
         }
+        y += n_strip.div_ceil(across) * 34;
         let timed = || list[..n].iter().filter(|a| a.len != 0);
-        let first_h = timed().map(|a| a.start / 60).min().unwrap_or(8);
+        let first_h = timed().map(|a| a.start / 60).min().unwrap_or(8).min(20);
         let last_h = timed()
             .map(|a| (a.start + a.len).div_ceil(60))
             .max()
             .unwrap_or(18)
-            .max(first_h + 4);
-        // The day's span fits the screen down to 30 px an hour; past that
-        // the rest folds into "Free until later" (a long day scrolls).
-        let span = last_h - first_h;
-        let per = ((BOTTOM - y) / span).clamp(30, 60);
-        let hours = ((BOTTOM - y) / per).min(span);
-        for h in 0..hours {
-            let hy = y + h * per;
-            kit::right(
-                f,
-                MARGIN + 46,
-                hy + 6,
-                cx.fonts.label,
-                DIM,
-                rp_app::clock::hour(first_h + h, cx.clock12).get(),
-            );
+            .clamp(first_h + 4, 24);
+        // The whole day on the page: even hours down to 30 px, and on a
+        // longer day the hours with nothing in them fold to a sliver, so
+        // the ones that hold something keep their room.
+        let rows = HourRows::of(first_h, last_h, y, BOTTOM, |h| {
+            timed().any(|a| a.start < (h + 1) * 60 && a.start + a.len > h * 60)
+        });
+        let mut labeled = 0;
+        for h in first_h..last_h {
+            let (hy, per) = (rows.y(h * 60), rows.y((h + 1) * 60) - rows.y(h * 60));
+            if hy >= labeled {
+                kit::right(
+                    f,
+                    MARGIN + 46,
+                    hy + 6,
+                    cx.fonts.label,
+                    DIM,
+                    rp_app::clock::hour(h, cx.clock12).get(),
+                );
+                labeled = hy + 18;
+            }
             f.push(rp_app::Cmd::Tint {
                 r: Rect::new(MARGIN + 52, hy, WIDE - 52, 1),
                 color: kit::alpha(TEXT, 0x30),
             });
             // Its half hour, fainter (Windows Mobile's half-hour slots).
-            if self.prefs[P_HALF] == 1 {
+            if self.prefs[P_HALF] == 1 && per >= 24 {
+                did::shown(did::w(26));
                 f.push(rp_app::Cmd::Tint {
                     r: Rect::new(MARGIN + 52, hy + per / 2, WIDE - 52, 1),
                     color: kit::alpha(TEXT, 0x18),
                 });
             }
-        }
-        let end = first_h + hours;
-        if last_h > end {
-            let r = Rect::new(MARGIN + 52, y + hours * per - 30, WIDE - 52, 28);
-            kit::text(f, r.x + 8, r.y + 20, cx.fonts.ui, DIM, b"Free until later");
         }
         // Blocks sized to their length; overlaps side by side.
         let items = timed();
@@ -4508,9 +4689,6 @@ impl Calendar {
         };
         for (i, a) in all.iter().enumerate() {
             let Some(a) = a else { continue };
-            if a.start / 60 >= end {
-                continue;
-            }
             let lanes = all
                 .iter()
                 .flatten()
@@ -4523,8 +4701,9 @@ impl Calendar {
                 .count() as u16;
             let x0 = MARGIN + 56;
             let wide = (WIDE - 60) / lanes.max(1);
-            let by = y + (a.start - first_h * 60) * per / 60;
-            let bh = (a.len * per / 60).max(28).min(BOTTOM - by);
+            // (The last minutes of the day: a whole block, up from its end.)
+            let by = rows.y(a.start).min(BOTTOM - 28);
+            let bh = rows.y(a.start + a.len).saturating_sub(by).max(28);
             let r = Rect::new(x0 + lane * wide, by + 1, wide - 4, bh - 2);
             if !a.task {
                 self.hits.add(r, Hit::Appt(a.id, a.day));
@@ -4560,8 +4739,8 @@ impl Calendar {
         // The now line.
         if self.day == cx.now.day {
             let m = cx.now.minute;
-            if m >= first_h * 60 && m < end * 60 {
-                let ny = y + (m - first_h * 60) * per / 60;
+            if m >= first_h * 60 && m < last_h * 60 {
+                let ny = rows.y(m);
                 f.push(rp_app::Cmd::Fill {
                     r: Rect::new(MARGIN + 48, ny, WIDE - 48, 2),
                     color: tint::CALENDAR,
@@ -4617,13 +4796,17 @@ impl Calendar {
     fn day_bars(&self, f: &mut Frame, day: i32, x: u16, cy: u16, a: u8) {
         let (list, n) = self.on(day);
         for (k, ap) in list[..n.min(3)].iter().enumerate() {
-            f.push(rp_app::Cmd::Fill {
-                r: Rect::new(x + 8, cy + 25 + k as u16 * 6, 46, 4),
-                color: if a == 255 {
-                    self.colour(ap)
-                } else {
-                    kit::alpha(self.colour(ap), a)
-                },
+            let (r, color) = (
+                Rect::new(x + 8, cy + 25 + k as u16 * 6, 46, 4),
+                self.colour(ap),
+            );
+            // Fading (Month into Week) it lies over the week's lines: a
+            // see-through fill showed the wallpaper through them (R755).
+            f.push(if a == 255 {
+                rp_app::Cmd::Fill { r, color }
+            } else {
+                let color = kit::alpha(color, a);
+                rp_app::Cmd::Tint { r, color }
             });
         }
     }
@@ -4694,6 +4877,7 @@ impl Calendar {
                 if c == 0 && self.prefs[P_NUMBERS] == 1 {
                     let monday = day + i32::from(self.sunday(cx));
                     let mut w = Buf::<4>::new();
+                    did::shown(did::w(27));
                     w.num(u32::from(iso_week(monday)));
                     kit::right(f, x + 58, cy + 15, cx.fonts.label, tint::CALENDAR, w.get());
                 }
@@ -5170,7 +5354,14 @@ impl Calendar {
         kit::text(f, card.x + 20, card.y + 58, cx.fonts.ui, TEXT, when.get());
         let mut cal = Buf::<48>::new();
         cal.s(self.cals[0].name.get()).s(b" \x80 alert at its time");
-        kit::text(f, card.x + 20, card.y + 82, cx.fonts.ui, DIM, cal.get());
+        let refused =
+            self.line_n > 0 && self.refused.0 == self.line_n && !self.refused.1.is_empty();
+        let (words, color) = if refused {
+            (self.refused.1, kit::LATE)
+        } else {
+            (cal.get(), DIM)
+        };
+        kit::text(f, card.x + 20, card.y + 82, cx.fonts.ui, color, words);
         let more = Rect::new(24, 322, W - 48, 44);
         kit::panel(f, cx, more);
         kit::text(
@@ -5287,6 +5478,7 @@ impl Program for Calendar {
                     e.ring,
                     e.tone,
                 );
+                self.focus.ring(f, self.pick_at.targets());
             }
             return;
         }
@@ -5392,13 +5584,14 @@ impl Program for Calendar {
     }
 
     fn quick(&self) -> bool {
-        self.motion.is_none()
-            && (self.agenda_scroll.moving()
-                || self.cal_scroll.moving()
-                || self.io.zone_scroll.moving())
+        self.motion.is_some()
+            || self.agenda_scroll.moving()
+            || self.cal_scroll.moving()
+            || self.io.zone_scroll.moving()
     }
 
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
+        let _by = did::by(&e);
         if TABS.contains(&self.view) && self.motion.is_none() && self.pad.is_none() {
             match self.menu.event(e) {
                 menu::Answer::Not => {}
@@ -5503,7 +5696,7 @@ impl Program for Calendar {
             };
         }
         // The week strip's drag and the motions' frames (motion.rs).
-        if let Some(r) = self.motion_event(e) {
+        if let Some(r) = self.motion_event(e, cx) {
             return r;
         }
         // The stylus takes over from the D-pad (the centre key's tap is
@@ -5685,6 +5878,7 @@ impl Program for Calendar {
             return Reply::Redraw;
         }
         if e == Event::Key(Key::App) {
+            did::did(did::b(22));
             let i = TABS.iter().position(|v| *v == self.view);
             return self.go(TABS[i.map_or(0, |i| (i + 1) % TABS.len())], cx);
         }
@@ -5744,6 +5938,7 @@ impl Program for Calendar {
                         })
                         .map(|t| t.1);
                     if let Some(id) = hit {
+                        did::did(did::b(18));
                         self.find_typing = false;
                         self.open_edit(cx, Some(id));
                         return Reply::Redraw;
@@ -6166,14 +6361,9 @@ impl Calendar {
             .chain(io)
     }
 
-    /// The search (Windows Mobile's Calendar has none; a phone's lists
-    /// matches by day): every appointment kept whose title or place holds
-    /// what is typed, soonest first, read from the store's records (not
-    /// from the window of days the views hold), the match in the system
-    /// accent; a row opens its appointment.
-    #[inline(never)]
     /// The search's Go key: that day in Day, the line cleared.
     fn go_to_day(&mut self, d: i32) -> Reply {
+        did::did(did::w(8));
         self.day = d;
         self.view = View::Day;
         self.find_typing = false;
@@ -6184,6 +6374,12 @@ impl Calendar {
         Reply::Redraw
     }
 
+    /// The search (Windows Mobile's Calendar has none; a phone's lists
+    /// matches by day): every appointment kept whose title or place holds
+    /// what is typed, soonest first, read from the store's records (not
+    /// from the window of days the views hold), the match in the system
+    /// accent; a row opens its appointment.
+    #[inline(never)]
     fn find_view(&mut self, f: &mut Frame, cx: &Ctx) {
         self.n_find = 0;
         kit::large_title(

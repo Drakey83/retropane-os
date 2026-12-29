@@ -629,6 +629,51 @@ pub const SIG_DECIMS: [SigDecim; 14] = [
 /// right for flat green alone, recorded so, and the driver says it.
 pub const SIG_RGB9: bool =
     matches!(option_env!("RP_BLEND_SIGS"), Some(v) if v.as_bytes()[0] == b'B');
+/// P10r (`RP_BLEND_SIGS=C`, variant `phase`; unattended, about 30 s): what
+/// the scaler's control words do, copied from Linux and "not understood"
+/// (docs/drivers/display.toml: `display.svctrl`, `display.svctrl-filter`,
+/// `display.vscoeff`). *Linux and the textbook* set both of `SVCTRL`'s
+/// phases and `SHCTRL`'s first one to one value at every scale. *Ours:* a
+/// film's own format with a brightness that climbs one step a source pixel,
+/// read back through one-pixel holes ([`rp_drv_mbx_display::sig::Basis`]):
+/// each output pixel then says, to 1/20 of a pixel, which source place it
+/// shows. Down under six `SVCTRL` values and across under three first
+/// phases, at two enlargements, 2x and a shrink. Then one bright source
+/// line under Linux's table and under the one computed for the chip
+/// ([`rp_drv_mbx_display::filter::UP`]): the weights themselves come back.
+/// *Why it wins:* a picture half a source pixel off its place looks merely
+/// soft; this says by how much and which bits move it. *Stop rule:* one
+/// run. The phases follow the words: the driver centres every scale and
+/// takes the computed table. They don't: Linux's value is shown to do
+/// nothing, and is recorded so.
+pub const SIG_PHASE: bool =
+    matches!(option_env!("RP_BLEND_SIGS"), Some(v) if v.as_bytes()[0] == b'C');
+/// P10r's scales: the source's size, the output's.
+pub const PHASE_SCALES: [((u16, u16), (u16, u16)); 4] = [
+    ((240, 320), (480, 640)),
+    ((320, 400), (480, 600)),
+    ((360, 480), (480, 640)),
+    ((480, 640), (360, 480)),
+];
+/// P10r's `SVCTRL` values: Linux's, none, twice it, each half alone, half it.
+pub const PHASE_SVCTRL: [u32; 6] = [0x0400_0400, 0, 0x0800_0800, 0x400, 0x0400_0000, 0x0200_0200];
+/// P10r's first phases across (5.11): the driver's 4.0, a quarter pixel less
+/// and more.
+pub const PHASE_FIRST: [u32; 3] = [4 << 11, (4 << 11) - 0x200, (4 << 11) + 0x200];
+/// P10r's climb: this much brightness (luma) a source pixel.
+pub const PHASE_CLIMB: usize = 21;
+/// P10r's luma at source place `at` for a climb that starts at `from`.
+#[must_use]
+pub const fn phase_luma(at: usize, from: usize) -> u8 {
+    let up = at.saturating_sub(from) * PHASE_CLIMB;
+    (16 + if up > 219 { 219 } else { up }) as u8
+}
+/// The source place, in hundredths of a pixel, that a grey of `level` (the
+/// screen's 0-255) shows on that climb.
+#[must_use]
+pub const fn phase_place(level: u32, from: usize) -> u32 {
+    from as u32 * 100 + level * 219 * 100 / 255 / PHASE_CLIMB as u32
+}
 /// P10q's green at source column `x`: 16 a pixel (`0xC0` at 12, `0xD0`
 /// at 13), wrapping every 16 columns.
 #[must_use]
@@ -2696,8 +2741,16 @@ mod image {
     /// P10i ([`super::SIGS`]): one whole refresh's signature after a
     /// change (the refresh the change fell in is passed over); 0 = not
     /// read.
+    ///
+    /// The display reads `vram`, which the compiler can't see: a pixel
+    /// opened here, looked at and closed again was never written at all
+    /// (visit 1 on the X51v, 2026-12-26: every hole stayed shut, 0 of 8 read;
+    /// the machine code had the closing write alone). Passing `vram`
+    /// through the barrier makes every write before a look a real one.
     #[inline(never)]
-    fn snap<B: RegisterBus>(d: &mut Display<B>) -> u32 {
+    fn snap<B: RegisterBus>(d: &mut Display<B>, vram: &mut [u8]) -> u32 {
+        core::hint::black_box(&mut *vram);
+        rp_hal_pxa27x::cpu::drain_write_buffer();
         const FRAME: u32 = 16_600 * 13 / 4;
         let _ = rp_drv_mbx_display::sig::next(d.regs(), rt::ticks, FRAME);
         rp_drv_mbx_display::sig::next(d.regs(), rt::ticks, FRAME).unwrap_or(0)
@@ -2712,7 +2765,7 @@ mod image {
         let mut out = [0u32; 256];
         for v in 0..256u32 {
             put(vram, v);
-            out[v as usize] = snap(d);
+            out[v as usize] = snap(d, vram);
             if v % 16 == 15 {
                 rt::check_in();
             }
@@ -2911,7 +2964,7 @@ mod image {
         let mut alpha = [0u32; 256];
         for a in 0..16u32 {
             fill16(vram, (a << 12 | 0xFFF) as u16);
-            alpha[a as usize] = snap(d);
+            alpha[a as usize] = snap(d, vram);
         }
         let _ = writeln!(
             RunLog,
@@ -3057,6 +3110,187 @@ mod image {
         }
     }
 
+    /// P10r ([`super::SIG_PHASE`]).
+    #[inline(never)]
+    fn sig_phase<B: RegisterBus>(d: &mut Display<B>, vram: &mut [u8]) -> bool {
+        use rp_drv_mbx_display::filter::{Filter, UP};
+        use rp_drv_mbx_display::layers::{VideoFormat, VideoPlane};
+        use rp_drv_mbx_display::sig::Basis;
+        use rp_drv_mbx_display::{PixelFormat, Plane};
+        const W: usize = blendtest::W;
+        const H: usize = blendtest::H;
+        const SRC_AT: usize = 0x50_0000;
+        const FULL_AT: usize = 0x48_0000;
+        const N: usize = 8;
+        const PX: (usize, usize) = super::SIG_PROBE;
+        label(
+            vram,
+            [
+                "RP-BLEND PHASE (P10R)",
+                "STEP 1 OF 1: WHICH SOURCE PLACE SHOWS",
+                "UNATTENDED, ABOUT 30 SECONDS",
+            ],
+        );
+        for px in vram[LABEL_AT + LABEL_BAND * W * 2..LABEL_AT + H * W * 2].chunks_exact_mut(2) {
+            px.copy_from_slice(&0xF000u16.to_le_bytes());
+        }
+        d.set_graphics(
+            &Plane {
+                format: PixelFormat::Argb4444,
+                width: W as u16,
+                height: H as u16,
+                offset: LABEL_AT,
+                stride: W * 2,
+            },
+            blendtest::GRAPHICS,
+        );
+        // Eight holes down a diagonal, each with its own basis.
+        let hole = |vram: &mut [u8], k: usize, open: bool| {
+            let at = LABEL_AT + ((PX.1 + k) * W + PX.0 + k) * 2;
+            let c: u16 = if open { 0 } else { 0xF000 };
+            vram[at..at + 2].copy_from_slice(&c.to_le_bytes());
+        };
+        let full32 = VideoPlane::new(VideoFormat::Argb8888, 64, 64, FULL_AT);
+        d.show_video(&full32, blendtest::VIDEO);
+        let place = layers::Scale {
+            y: 128,
+            ..layers::Scale::NONE
+        };
+        for (off, v) in full32.registers_scaled(blendtest::VIDEO, false, place) {
+            d.regs().write32(off, v);
+        }
+        let mut bases = [None; N];
+        for (k, basis) in bases.iter_mut().enumerate() {
+            hole(vram, k, true);
+            let mut sigs = [0u32; 25];
+            for (i, out) in sigs.iter_mut().enumerate() {
+                let c = (0xFF00_0000 | super::SIG_BASIS[i]).to_le_bytes();
+                for px in vram[FULL_AT..FULL_AT + 64 * 64 * 4].chunks_exact_mut(4) {
+                    px.copy_from_slice(&c);
+                }
+                *out = snap(d, vram);
+            }
+            hole(vram, k, false);
+            *basis = Basis::new(&sigs);
+            if basis.is_none() {
+                // Nothing after this could be read: stop, and say what came.
+                let _ = writeln!(
+                    RunLog,
+                    "P10R STOPPED: hole {k} of {N} does not read its colours; black {:08X}, one bit each {:08X?}",
+                    sigs[0],
+                    &sigs[1..]
+                );
+                d.hide_video();
+                return false;
+            }
+            rt::check_in();
+        }
+        let _ = writeln!(
+            RunLog,
+            "P10R {} of {N} holes read their colours; each line: the source place in hundredths of a pixel at output pixels {}.. (across) or {}.. (down)",
+            bases.iter().flatten().count(),
+            PX.0,
+            PX.1
+        );
+        for (n, &((sw, sh), (ow, oh))) in super::PHASE_SCALES.iter().enumerate() {
+            let src = VideoPlane::new(VideoFormat::Uyvy, sw, sh, SRC_AT);
+            let scale = layers::Scale {
+                out_w: ow,
+                out_h: oh,
+                taps: 4,
+                ur_c: true,
+                ..layers::Scale::NONE
+            };
+            // The climb begins two pixels before the first hole's place.
+            let from = [
+                (PX.0 * usize::from(sw) / usize::from(ow)).saturating_sub(2),
+                (PX.1 * usize::from(sh) / usize::from(oh)).saturating_sub(2),
+            ];
+            let ours = UP[usize::from(n == 2)].1;
+            for card in 0..4 {
+                let down = card & 1;
+                for y in 0..usize::from(sh) {
+                    for x in 0..usize::from(sw) {
+                        let at = if down == 1 { y } else { x };
+                        let l = if card < 2 {
+                            super::phase_luma(at, from[down])
+                        } else if at == from[down] + 4 {
+                            235
+                        } else {
+                            16
+                        };
+                        let to = SRC_AT + y * src.stride + x * 2;
+                        vram[to..to + 2].copy_from_slice(&[128, l]);
+                    }
+                    if y % 64 == 0 {
+                        rt::check_in();
+                    }
+                }
+                let settings = match card {
+                    0 => super::PHASE_FIRST.len(),
+                    1 => super::PHASE_SVCTRL.len(),
+                    _ => 2,
+                };
+                for set in 0..settings {
+                    let table = if card >= 2 && set == 1 {
+                        ours
+                    } else {
+                        Filter::MBXFB
+                    };
+                    d.show_video(&src, blendtest::VIDEO);
+                    for (off, v) in table.words() {
+                        d.regs().write32(off, v);
+                    }
+                    for (off, v) in src.registers_scaled(blendtest::VIDEO, false, scale) {
+                        d.regs().write32(off, v);
+                    }
+                    let r = d.regs();
+                    let word = if card == 0 {
+                        let v = r.read32(layers::reg::SHCTRL) & 0xFFFF;
+                        r.write32(layers::reg::SHCTRL, super::PHASE_FIRST[set] << 16 | v);
+                        r.read32(layers::reg::SHCTRL)
+                    } else {
+                        if card == 1 {
+                            r.write32(layers::reg::SVCTRL, super::PHASE_SVCTRL[set]);
+                        }
+                        r.read32(layers::reg::SVCTRL)
+                    };
+                    let _ = write!(
+                        RunLog,
+                        "P10R {sw}x{sh} to {ow}x{oh} {} {} {word:08X}:",
+                        if down == 1 { "down" } else { "across" },
+                        match (card < 2, set) {
+                            (true, _) => "place",
+                            (false, 0) => "weights Linux",
+                            (false, _) => "weights ours",
+                        }
+                    );
+                    for (k, basis) in bases.iter().enumerate() {
+                        hole(vram, k, true);
+                        let sig = snap(d, vram);
+                        hole(vram, k, false);
+                        match basis.as_ref().and_then(|b| b.colour(sig)) {
+                            Some(c) if card < 2 => {
+                                let at = super::phase_place(c >> 8 & 0xFF, from[down]);
+                                let _ = write!(RunLog, " {}.{:02}", at / 100, at % 100);
+                            }
+                            Some(c) => {
+                                let _ = write!(RunLog, " {}", c >> 8 & 0xFF);
+                            }
+                            None => {
+                                let _ = write!(RunLog, " ?{sig:08X}");
+                            }
+                        }
+                    }
+                    let _ = writeln!(RunLog);
+                    rt::check_in();
+                }
+            }
+        }
+        d.hide_video();
+        true
+    }
+
     /// P10q ([`super::SIG_RGB9`]).
     fn sig_rgb9<B: RegisterBus>(d: &mut Display<B>, vram: &mut [u8]) {
         use rp_drv_mbx_display::filter::{FIT_2X_H, FIT_2X_V, Filter};
@@ -3139,7 +3373,7 @@ mod image {
                 for px in vram[FULL_AT..FULL_AT + 64 * 64 * 4].chunks_exact_mut(4) {
                     px.copy_from_slice(&c);
                 }
-                *out = snap(d);
+                *out = snap(d, vram);
             }
             sig_raw(format_args!("{x},{y}b0"), &basis);
             let mut under = [0u32; 8];
@@ -3176,12 +3410,12 @@ mod image {
                             r.read32(layers::reg::SHCTRL)
                         );
                     }
-                    let _ = snap(d);
+                    let _ = snap(d, vram);
                     let _ = rp_drv_mbx_display::ack_events(
                         d.regs(),
                         rp_drv_mbx_display::event::UNDER_OVERRUN,
                     );
-                    out[n] = snap(d);
+                    out[n] = snap(d, vram);
                     under[t * 4 + n] = d.regs().read32(rp_drv_mbx_display::reg::DINTRS)
                         & rp_drv_mbx_display::event::UNDER_OVERRUN;
                 }
@@ -3190,7 +3424,7 @@ mod image {
             // Steady: the last setting eight times more.
             let mut steady = [0u32; 8];
             for s in &mut steady {
-                *s = snap(d);
+                *s = snap(d, vram);
             }
             sig_raw(format_args!("{x},{y}st"), &steady);
             sig_raw(format_args!("{x},{y}un"), &under);
@@ -3275,7 +3509,7 @@ mod image {
                 for px in vram[FULL_AT..FULL_AT + 64 * 64 * 4].chunks_exact_mut(4) {
                     px.copy_from_slice(&c);
                 }
-                *out = snap(d);
+                *out = snap(d, vram);
             }
             sig_raw(format_args!("{x},{y}b0"), &basis);
             let mut under = [0u32; 28];
@@ -3334,12 +3568,12 @@ mod image {
                             r.read32(layers::reg::SHCTRL)
                         );
                     }
-                    let _ = snap(d);
+                    let _ = snap(d, vram);
                     let _ = rp_drv_mbx_display::ack_events(
                         d.regs(),
                         rp_drv_mbx_display::event::UNDER_OVERRUN,
                     );
-                    out[n] = snap(d);
+                    out[n] = snap(d, vram);
                     under[c * 14 + n] = d.regs().read32(rp_drv_mbx_display::reg::DINTRS)
                         & rp_drv_mbx_display::event::UNDER_OVERRUN;
                 }
@@ -3423,7 +3657,7 @@ mod image {
                 for px in vram[FULL_AT..FULL_AT + 64 * 64 * 4].chunks_exact_mut(4) {
                     px.copy_from_slice(&c);
                 }
-                *out = snap(d);
+                *out = snap(d, vram);
             }
             sig_raw(format_args!("{x},{y}b0"), &basis);
             let mut under = [0u32; 16];
@@ -3461,12 +3695,12 @@ mod image {
                     r.write32(layers::reg::SPOCTRL, v & !0xFFFF | 0x400);
                     let hc = r.read32(layers::reg::SHCTRL);
                     r.write32(layers::reg::SHCTRL, hc & !0x7FFF | 0x400);
-                    let _ = snap(d);
+                    let _ = snap(d, vram);
                     let _ = rp_drv_mbx_display::ack_events(
                         d.regs(),
                         rp_drv_mbx_display::event::UNDER_OVERRUN,
                     );
-                    out[n] = snap(d);
+                    out[n] = snap(d, vram);
                     under[c * 8 + n] = d.regs().read32(rp_drv_mbx_display::reg::DINTRS)
                         & rp_drv_mbx_display::event::UNDER_OVERRUN;
                 }
@@ -3542,7 +3776,7 @@ mod image {
                 for px in vram[FULL_AT..FULL_AT + 64 * 64 * 4].chunks_exact_mut(4) {
                     px.copy_from_slice(&c);
                 }
-                *out = snap(d);
+                *out = snap(d, vram);
             }
             sig_raw(format_args!("{x},{y}b0"), &basis);
             let mut out = [0u32; 14];
@@ -3587,12 +3821,12 @@ mod image {
                         r.read32(layers::reg::SHCTRL)
                     );
                 }
-                let _ = snap(d);
+                let _ = snap(d, vram);
                 let _ = rp_drv_mbx_display::ack_events(
                     d.regs(),
                     rp_drv_mbx_display::event::UNDER_OVERRUN,
                 );
-                out[n] = snap(d);
+                out[n] = snap(d, vram);
                 under[n] = d.regs().read32(rp_drv_mbx_display::reg::DINTRS)
                     & rp_drv_mbx_display::event::UNDER_OVERRUN;
             }
@@ -3706,18 +3940,18 @@ mod image {
                 for px in vram[FULL_AT..FULL_AT + 64 * 64 * 4].chunks_exact_mut(4) {
                     px.copy_from_slice(&c);
                 }
-                *out = snap(d);
+                *out = snap(d, vram);
             }
             sig_raw(format_args!("{x},{y}b0"), &basis);
             let mut under = [0u32; 7];
             for (n, vs) in [(0usize, 1u32 << 22), (1, 0)] {
                 flat(vram, 0x1863);
                 let spo = set(d, vs, 0x800, 0x400, 4);
-                let _ = snap(d);
+                let _ = snap(d, vram);
                 let mut out = [0u32; 32];
                 for (i, o) in out.iter_mut().enumerate() {
                     flat(vram, super::SIG_PROBE_565[i]);
-                    *o = snap(d);
+                    *o = snap(d, vram);
                 }
                 under[n] = d.regs().read32(DINTRS);
                 sig_raw(format_args!("{x},{y}f{}", 3 - n), &out);
@@ -3735,8 +3969,8 @@ mod image {
             let mut out = [0u32; 5];
             for (n, &(across, down, taps)) in super::SIG_CARD_SETS.iter().enumerate() {
                 let _ = set(d, 1 << 22, across, down, taps);
-                let _ = snap(d);
-                out[n] = snap(d);
+                let _ = snap(d, vram);
+                out[n] = snap(d, vram);
                 under[2 + n] = d.regs().read32(DINTRS);
             }
             sig_raw(format_args!("{x},{y}cd"), &out);
@@ -3755,11 +3989,11 @@ mod image {
         );
         card(vram);
         let _ = set(d, 1 << 22, 0x800, 0x400, 4);
-        let _ = snap(d);
+        let _ = snap(d, vram);
         let mut held = [0u32; 16];
         for (i, o) in held.iter_mut().enumerate() {
             rt::delay_us(350_000);
-            *o = snap(d);
+            *o = snap(d, vram);
             if i % 4 == 3 {
                 rt::check_in();
             }
@@ -3828,7 +4062,7 @@ mod image {
                 for px in vram[FULL_AT..FULL_AT + 64 * 64 * 4].chunks_exact_mut(4) {
                     px.copy_from_slice(&c);
                 }
-                *out = snap(d);
+                *out = snap(d, vram);
             }
             sig_raw(format_args!("{x},{y}b0"), &basis);
             for (n, &(ow, oh, taps, vs, spo, spo_off, across, start, zero)) in
@@ -3880,7 +4114,7 @@ mod image {
                     for px in vram[SRC_AT..SRC_AT + 32 * 32 * 2].chunks_exact_mut(2) {
                         px.copy_from_slice(&c);
                     }
-                    *o = snap(d);
+                    *o = snap(d, vram);
                 }
                 sig_raw(format_args!("{x},{y}c{n:02}"), &out);
             }
@@ -3959,7 +4193,7 @@ mod image {
             let mut basis = [0u32; 25];
             for (i, out) in basis.iter_mut().enumerate() {
                 fill32(vram, FULL_AT, 64 * 64 * 4, super::SIG_BASIS[i]);
-                *out = snap(d);
+                *out = snap(d, vram);
             }
             sig_raw(format_args!("{x},{y}b0"), &basis);
             for (tag, wide, taps) in [(b'w', true, 4u8), (b'r', false, 4), (b'r', false, 2)] {
@@ -3990,7 +4224,7 @@ mod image {
                     } else {
                         fill16(vram, SRC_AT, 32 * 32 * 2, super::SIG_PROBE_565[i]);
                     }
-                    *o = snap(d);
+                    *o = snap(d, vram);
                 }
                 sig_raw(format_args!("{x},{y}{}{taps}", tag as char), &out);
             }
@@ -4065,7 +4299,7 @@ mod image {
         let mut basis = [0u32; 32];
         for (i, out) in basis.iter_mut().enumerate() {
             fill32(vram, FULL_AT, 64 * 64 * 4, super::SIG_BASIS[i]);
-            *out = snap(d);
+            *out = snap(d, vram);
         }
         let _ = writeln!(
             RunLog,
@@ -4123,7 +4357,7 @@ mod image {
                 let mut out = [0u32; 32];
                 for (i, o) in out.iter_mut().enumerate() {
                     fill32(vram, SRC_AT, 32 * 32 * 4, super::SIG_BASIS[i]);
-                    *o = snap(d);
+                    *o = snap(d, vram);
                 }
                 sig_raw(name, &out);
             } else {
@@ -4229,7 +4463,7 @@ mod image {
                     r.write32(layers::reg::SPOCTRL, v & !0xFFFF | down);
                     let hc = r.read32(layers::reg::SHCTRL);
                     r.write32(layers::reg::SHCTRL, hc & !0x7FFF | across);
-                    let flat = [snap(d), snap(d), snap(d)];
+                    let flat = [snap(d, vram), snap(d, vram), snap(d, vram)];
                     // Rows: from `edge` down, each row's first 16 pixels
                     // are the other colour.
                     let mut edge = ROWS;
@@ -4248,11 +4482,11 @@ mod image {
                     };
                     let (mut lo, mut hi) = (0usize, ROWS);
                     rows_to(vram, 0);
-                    let top_shows = !flat.contains(&snap(d));
+                    let top_shows = !flat.contains(&snap(d, vram));
                     while top_shows && hi - lo > 1 {
                         let mid = (lo + hi) / 2;
                         rows_to(vram, mid);
-                        if flat.contains(&snap(d)) {
+                        if flat.contains(&snap(d, vram)) {
                             hi = mid;
                         } else {
                             lo = mid;
@@ -4264,7 +4498,7 @@ mod image {
                     let mut seen = [0u32; 8];
                     let mut steady = 0;
                     for k in 0..8 {
-                        seen[k] = snap(d);
+                        seen[k] = snap(d, vram);
                         steady += u32::from(!seen[..k].contains(&seen[k]));
                     }
                     rows_to(vram, ROWS);
@@ -4290,11 +4524,11 @@ mod image {
                     };
                     let (mut lo, mut hi) = (0usize, COLS / 2);
                     cols_to(vram, 0);
-                    let left_shows = !flat.contains(&snap(d));
+                    let left_shows = !flat.contains(&snap(d, vram));
                     while left_shows && hi - lo > 1 {
                         let mid = (lo + hi) / 2;
                         cols_to(vram, mid * 2);
-                        if flat.contains(&snap(d)) {
+                        if flat.contains(&snap(d, vram)) {
                             hi = mid;
                         } else {
                             lo = mid;
@@ -5002,7 +5236,20 @@ mod image {
             rp_image::finish()
         }
         if super::SIGS {
-            if super::SIG_RGB9 {
+            if super::SIG_PHASE {
+                // Nothing measured is a failure, never a quiet end.
+                let read = sig_phase(&mut d, vram);
+                let _ = writeln!(
+                    RunLog,
+                    "{}PHASE: {}",
+                    super::MARKER,
+                    if read {
+                        "DONE - every hole read its colours"
+                    } else {
+                        "FAIL - nothing measured"
+                    }
+                );
+            } else if super::SIG_RGB9 {
                 sig_rgb9(&mut d, vram);
             } else if super::SIG_RGB8 {
                 sig_rgb8(&mut d, vram);
@@ -5340,6 +5587,29 @@ mod tests {
                 }
             }
             assert_eq!(seen.len(), 34, "{per}");
+        }
+    }
+
+    /// P10r's climb stays inside its range over the eight holes at every
+    /// scale and reads back as the place it was drawn for.
+    #[test]
+    fn the_phase_cards_climb_reads_back() {
+        use super::{PHASE_SCALES, SIG_PROBE, phase_luma, phase_place};
+        for ((sw, sh), (ow, oh)) in PHASE_SCALES {
+            for (first, s, o) in [(SIG_PROBE.0, sw, ow), (SIG_PROBE.1, sh, oh)] {
+                let (s, o) = (usize::from(s), usize::from(o));
+                let from = first * s / o - 2;
+                for k in 0..8 {
+                    let at = (first + k) * s / o;
+                    let l = u32::from(phase_luma(at + 1, from));
+                    assert!(l < 235 || s > o, "{s}:{o} hole {k} off the climb");
+                    if l < 235 {
+                        let level = ((l - 16) * 255 + 109) / 219;
+                        let back = phase_place(level, from);
+                        assert!(back.abs_diff(100 * (at as u32 + 1)) <= 3, "{back}");
+                    }
+                }
+            }
         }
     }
 

@@ -1189,6 +1189,10 @@ const LOOK_DEFAULT: usize = 3;
 /// steps are `rp_port::gfx`'s, shared with LegacySync's PC player (R620),
 /// which draws a recording's game frames through the same curve.
 pub use rp_port::gfx::{PICTURE_STEPS, picture_table};
+/// R682: whether the game said its last frame is play it is left at
+/// (`rp-left:`), and where in the 2700G's memory its pictures are once the
+/// chip is given back ([`rp_port::left`]).
+pub static LEFT: rt::Global<(bool, Option<usize>)> = rt::Global::new((false, None));
 /// The step's table, once the game has asked for one ([`picture_table`]).
 static PICTURE: rt::Global<Option<[u8; 17]>> = rt::Global::new(None);
 
@@ -4916,6 +4920,35 @@ impl Screen for Chip {
                     None => "the PLL did not lock",
                 },
                 if underrun_take(regs) { "set" } else { "clear" }
+            ));
+        }
+        // R682: the frame seen through the table the game set, before that
+        // goes back; its pictures where its textures were, clear of the
+        // plane's place after it.
+        if LEFT.with(|l| core::mem::replace(&mut l.0, false)) {
+            let t0 = rt::ticks();
+            let tone = o.curve.as_ref().map(|_| {
+                core::array::from_fn(|k| {
+                    regs.read32(rp_drv_mbx_display::reg::GFXGAM0 + 4 * k) as u8
+                })
+            });
+            let screen = H as usize * STRIDE;
+            let plane = o.moved.as_ref().map_or(0, |p| p.offset);
+            let at = if plane < TEX_AT as usize + rp_port::left::BYTES
+                && plane + screen > TEX_AT as usize
+            {
+                plane + screen
+            } else {
+                TEX_AT as usize
+            };
+            let (frame, rest) = o.vram.split_at_mut(screen);
+            let made = rest
+                .get_mut(at - screen..)
+                .is_some_and(|room| rp_port::left::pictures(frame, tone.as_ref(), room));
+            LEFT.with(|l| l.1 = made.then_some(at));
+            (self.log)(format_args!(
+                "rp-gfx: R682: the game's last frame made its picture: {made} ({} ms)",
+                rt::ticks().wrapping_sub(t0) / (rt::TICK_HZ / 1000)
             ));
         }
         if let Some((_, _, table, gs)) = o.curve {

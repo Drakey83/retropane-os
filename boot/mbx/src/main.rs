@@ -19,6 +19,18 @@
 //! 5. three bars and a frame, all GPU-drawn, kept on screen until a button
 //!    is pressed (for a photo).
 //!
+//! Built with `RP_MBX_RATES` (R1151, docs/drivers/2d.toml) it only times 20
+//! full-screen fills and 20 copies, the counts `rp-wmbench` times under
+//! Windows Mobile, at Windows Mobile's 2700G clock and then at the OS's
+//! (149.50 / 2, the 7 / 3 / 1 bus), and returns by itself.
+//!
+//! Built with `RP_MBX_SCROLL` (R1151, docs/drivers/display.toml `tears`) it
+//! only scrolls the whole screen for 5 s at each clock, the copy the OS shows
+//! every picture with, and counts the refreshes that showed parts of two
+//! pictures by the display's own checksum of what it sent
+//! (`rp_drv_mbx_display::sig`): no eye, no hand. Windows Mobile's half is
+//! tools/wmbench/rp-wmtears.c: the same pictures, judged the same way.
+//!
 //! Every wait has a timeout; on a failure the image logs it and returns.
 
 #![cfg_attr(target_os = "none", no_std, no_main)]
@@ -31,11 +43,39 @@ pub const MARKER: &str = "RETROPANE-MBX-2D";
 /// from every plane RetroPane uses.
 pub const FENCE: usize = 0x00FF_F000;
 
+/// The torn-picture test's scroll: this many pictures, each this many rows
+/// further down one tall picture.
+pub const SCROLL_PICTURES: usize = 32;
+/// See [`SCROLL_PICTURES`].
+pub const SCROLL_STEP: usize = 8;
+
+/// The tall picture's pixel (RGB565): 8 x 8 blocks, no row of blocks like
+/// another, so no mix of two pictures is a third. `rp-wmtears.c` draws it too.
+#[must_use]
+pub const fn scroll_pixel(x: usize, y: usize) -> u16 {
+    let n = ((y / 8 * 60 + x / 8) as u32).wrapping_mul(0x9E37_79B1);
+    ((n ^ n >> 15) & 0xFFFF) as u16
+}
+
+/// The picture the scroll's `n`th step shows: down through all of them and
+/// back up, so each step is [`SCROLL_STEP`] rows.
+#[must_use]
+pub const fn scroll_row(n: u32) -> usize {
+    let round = 2 * (SCROLL_PICTURES as u32 - 1);
+    let k = n % round;
+    (if k < SCROLL_PICTURES as u32 {
+        k
+    } else {
+        round - k
+    }) as usize
+}
+
 #[cfg(target_os = "none")]
 mod image {
     use core::fmt::Write;
 
-    use rp_drv_mbx_display::{Display, fill_rect_rgb565};
+    use rp_drv_mbx_display::sig::{self, Pictures, RefreshJudge, Watch};
+    use rp_drv_mbx_display::{Display, clock, fill_rect_rgb565, flip_start, scan_line};
     use rp_drv_pxa_keypad::{Keypad, Pressed};
     use rp_drv_pxa_uart::PxaUart;
     use rp_hal_api::{DmaEngine, RegisterBus};
@@ -45,7 +85,7 @@ mod image {
 
     use rp_drv_blit2d::{self as cmd, Engine, MBX, Stuck, reg};
 
-    use super::{FENCE, MARKER};
+    use super::{FENCE, MARKER, SCROLL_PICTURES, SCROLL_STEP, scroll_pixel, scroll_row};
 
     use rp_image::crash;
 
@@ -83,6 +123,16 @@ mod image {
         e.reset(rt::delay_us);
         let st = e.status();
         log!("  status 0x{st:08x} ({} bytes free)", cmd::free_bytes(st));
+
+        if RATES {
+            rates(e, vram, (a, s));
+            rp_image::finish()
+        }
+
+        if SCROLL {
+            scroll(e, vram, (a, s));
+            rp_image::finish()
+        }
 
         // 2. A fence alone.
         let _ = store32_volatile(vram, FENCE, 0);
@@ -232,6 +282,210 @@ mod image {
         }
         hold_until_button(keypad);
         rp_image::finish()
+    }
+
+    /// `RP_MBX_RATES` at build time: [`rates`] alone.
+    const RATES: bool = option_env!("RP_MBX_RATES").is_some();
+
+    fn set_cs3(c: clock::Cs3) {
+        let _ = rp_hal_pxa27x::diag::set_cs3_vlio(c.0, c.1, c.2);
+    }
+
+    /// The crash path's put-back: Windows Mobile's clock and bus timing.
+    fn put_back() {
+        if let Some((mut regs, _)) = rp_hal_x51v::devices::emergency_mbx() {
+            let _ = clock::put_back(&mut regs, rt::delay_us, set_cs3);
+        }
+    }
+
+    /// Windows Mobile's fill and copy test at its 2700G clock and at ours.
+    #[inline(never)]
+    fn rates(mut e: Engine<Mmio>, vram: &mut [u8], screen: (usize, usize)) {
+        rp_image::on_crash(put_back);
+        time_2d(&mut e, vram, screen, "Windows Mobile's clock");
+        if clock::step(&mut e.regs, clock::Rung::TOP, rt::delay_us, set_cs3).is_some() {
+            set_cs3(clock::CS3_OURS);
+            time_2d(&mut e, vram, screen, "the OS's clock");
+        } else {
+            log!("the clock step failed");
+        }
+        let _ = clock::put_back(&mut e.regs, rt::delay_us, set_cs3);
+        log!("{MARKER}: rates done");
+    }
+
+    /// 20 full-screen fills, then 20 copies from off-screen memory, each
+    /// set to its end.
+    fn time_2d(e: &mut Engine<Mmio>, vram: &mut [u8], (a, s): (usize, usize), at: &str) {
+        const N: u32 = 20;
+        for what in ["fill", "copy"] {
+            let t0 = rt::ticks();
+            for i in 0..N {
+                let sent = if what == "fill" {
+                    let c = if i % 2 == 0 { 0xFFFF } else { 0 };
+                    let w = rp_image::need(
+                        cmd::fill(cmd::Format::RGB565, a, s, (0, 0, 480, 640), c),
+                        "a 2D rectangle",
+                    );
+                    e.submit(&w).is_ok()
+                } else {
+                    let (w, n) = rp_image::need(
+                        cmd::copy(
+                            cmd::Format::RGB565,
+                            (a, s),
+                            (SCREEN_COPY, s),
+                            (0, 0),
+                            (0, 0, 480, 640),
+                            0,
+                        ),
+                        "a 2D rectangle",
+                    );
+                    e.submit(&w[..n]).is_ok()
+                };
+                if !sent {
+                    fail(format_args!("FIFO full"));
+                }
+            }
+            match e.finish(vram, 1_000_000) {
+                Ok(_) => log!(
+                    "RATE {what} {} ns each, {N} full screens at {at}",
+                    us_since(t0) * (1_000 / N)
+                ),
+                Err(why) => fail(format_args!("{why}")),
+            }
+        }
+    }
+
+    /// `RP_MBX_SCROLL` at build time: [`scroll`] alone.
+    const SCROLL: bool = option_env!("RP_MBX_SCROLL").is_some();
+    /// How long each scroll runs.
+    const SCROLL_MS: u32 = 5_000;
+    /// A refresh in OSCR0 ticks, a little long (56.5 Hz: 17.7 ms).
+    const REFRESH: u32 = 18_000 * 13 / 4;
+
+    /// The torn-picture test at Windows Mobile's 2700G clock and at ours.
+    #[inline(never)]
+    fn scroll(mut e: Engine<Mmio>, vram: &mut [u8], (a, s): (usize, usize)) {
+        rp_image::on_crash(put_back);
+        for y in 0..640 + SCROLL_STEP * SCROLL_PICTURES {
+            for x in (0..480).step_by(2) {
+                let px = scroll_pixel(x, y);
+                let _ = store32_volatile(
+                    vram,
+                    SCREEN_COPY + y * s + 2 * x,
+                    u32::from(px) | u32::from(px) << 16,
+                );
+            }
+            if y % 64 == 0 {
+                rt::check_in();
+            }
+        }
+        cpu::drain_write_buffer();
+        let mut done = scroll_at(&mut e, vram, (a, s), "Windows Mobile's clock");
+        if clock::step(&mut e.regs, clock::Rung::TOP, rt::delay_us, set_cs3).is_some() {
+            set_cs3(clock::CS3_OURS);
+            done &= scroll_at(&mut e, vram, (a, s), "the OS's clock");
+        } else {
+            done = false;
+            log!("the clock step failed");
+        }
+        let _ = clock::put_back(&mut e.regs, rt::delay_us, set_cs3);
+        log!(
+            "{MARKER}: scroll {}",
+            if done { "done" } else { "NOT DONE" }
+        );
+    }
+
+    type Seen = Pictures<SCROLL_PICTURES>;
+
+    /// The scroll's picture `k` onto the screen as the blanking begins, as
+    /// the OS shows every picture (ADR-0034), finished; every refresh judged
+    /// on the way.
+    fn scroll_to(
+        e: &mut Engine<Mmio>,
+        vram: &mut [u8],
+        (a, s): (usize, usize),
+        k: usize,
+        mut judge: Option<(&mut Watch, &mut Seen)>,
+    ) -> bool {
+        let mut look = |regs: &mut Mmio| {
+            if let Some((watch, seen)) = judge.as_mut()
+                && let Some(sig) = watch.tick(regs, rt::ticks())
+            {
+                seen.judge(sig);
+            }
+        };
+        let (w, n) = rp_image::need(
+            cmd::copy(
+                cmd::Format::RGB565,
+                (a, s),
+                (SCREEN_COPY + SCROLL_STEP * k * s, s),
+                (0, 0),
+                (0, 0, 480, 640),
+                0,
+            ),
+            "a 2D rectangle",
+        );
+        let t0 = rt::ticks();
+        while !flip_start(scan_line(&mut e.regs)) {
+            look(&mut e.regs);
+            // A second, not three refreshes: a PC busy with other work
+            // holds the emulator up that long. The pictures shown in the
+            // 5 s say whether a wait was slow.
+            if us_since(t0) > 1_000_000 {
+                log!("TEARS no blanking for 1 s: line {}", scan_line(&mut e.regs));
+                return false;
+            }
+        }
+        look(&mut e.regs);
+        let done = e.submit(&w[..n]).is_ok() && e.finish(vram, 1_000_000).is_ok();
+        if !done {
+            log!("TEARS the copy wasn't done in 1 s");
+        }
+        // The next refresh is under way: the last one's checksum is out.
+        look(&mut e.regs);
+        done
+    }
+
+    /// Each picture's checksum standing still, then the scroll.
+    fn scroll_at(e: &mut Engine<Mmio>, vram: &mut [u8], screen: (usize, usize), at: &str) -> bool {
+        let mut sigs = [0u32; SCROLL_PICTURES];
+        for (k, out) in sigs.iter_mut().enumerate() {
+            rt::check_in();
+            if !scroll_to(e, vram, screen, k, None) {
+                log!("TEARS picture {k} not shown at {at}");
+                return false;
+            }
+            *out = sig::settled(&mut e.regs, rt::ticks, REFRESH).unwrap_or(0);
+        }
+        let mut seen = Pictures::new(sigs);
+        let told = seen.told_apart();
+        let now = rt::ticks();
+        let line = scan_line(&mut e.regs);
+        let mut watch = Watch::new(RefreshJudge::new(0, 0), line, now, REFRESH * 3 / 2);
+        let mut shown = 0u32;
+        let t0 = rt::ticks();
+        while us_since(t0) < SCROLL_MS * 1_000 {
+            rt::check_in();
+            let judge = Some((&mut watch, &mut seen));
+            if !scroll_to(e, vram, screen, scroll_row(shown + 1), judge) {
+                log!("TEARS the scroll stopped after {shown} pictures at {at}");
+                return false;
+            }
+            shown += 1;
+        }
+        log!(
+            "TEARS {} torn of {} refreshes, {shown} pictures shown in {} ms, {} refreshes not looked at, the checksums {} at {at}",
+            seen.torn,
+            seen.refreshes,
+            us_since(t0) / 1_000,
+            watch.missed,
+            if told {
+                "all different"
+            } else {
+                "NOT TOLD APART"
+            }
+        );
+        true
     }
 
     /// Off-screen test tile: 64 × 64 RGB565 at 8 MiB into local memory.
@@ -1072,3 +1326,30 @@ mod image {
 
 #[cfg(not(target_os = "none"))]
 fn main() {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_scroll_goes_one_step_at_a_time_through_every_picture() {
+        let mut met = [false; SCROLL_PICTURES];
+        for n in 0..200 {
+            let (a, b) = (scroll_row(n), scroll_row(n + 1));
+            assert_eq!(a.abs_diff(b), 1, "step {n}");
+            met[a] = true;
+        }
+        assert!(met.iter().all(|&m| m));
+    }
+
+    #[test]
+    fn no_two_rows_of_blocks_are_alike() {
+        let rows = (640 + SCROLL_STEP * SCROLL_PICTURES) / 8;
+        let row = |r: usize| (0..60).map(move |c| scroll_pixel(c * 8, r * 8));
+        for a in 0..rows {
+            for b in 0..a {
+                assert!(!row(a).eq(row(b)), "rows {a} and {b}");
+            }
+        }
+    }
+}

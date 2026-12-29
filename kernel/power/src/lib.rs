@@ -15,6 +15,8 @@
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
+pub mod rest;
+
 /// A clock and voltage level, slowest last. The board maps each to an
 /// operating point and a voltage code (ADR-0031: `Full` = the 624 MHz PLL
 /// at code `111`, `Background` = 208 MHz at `100`, `Low` = 104 MHz at

@@ -10,6 +10,11 @@ publish.workspace = true
 [dependencies]
 rp-app = { path = "../api" }
 rp-pim = { path = "../../shell/pim" }
+# The wallpapers' small pictures, for the puzzle (R1146).
+rp-lz4 = { path = "../../lib/lz4" }
+rp-hal-mem = { path = "../../hal/mem" }
+# The ring's spring: one feel for everything that makes room (R1146).
+rp-ring = { path = "../../drivers/ring" }
 
 # The program's runtime (entry, panic) only in the device build.
 [target.'cfg(target_os = "none")'.dependencies]

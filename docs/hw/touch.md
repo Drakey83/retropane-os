@@ -81,6 +81,13 @@ from ~195 at the top to ~3207 at the bottom (the earlier 99..2741 came
 from corner taps that weren't at the edges), the Y channel ~3696 at the
 left to ~330 at the right, with a slight skew.
 
+**Kept since 2026-12-25 (R1151; not run on the X51v yet).** Until then the
+OS never kept an alignment: every start, and every game, went back to
+`Calibration::X51V_DEFAULT`, one the panel, where Windows Mobile keeps its
+own in the registry. Now `RetroPane/touch/align.bin` holds it (32 bytes,
+checked; one that would move a corner more than 80 px is refused), read 2 s
+after start and by the game runner.
+
 **Tap to press (R, replay of the recordings, 2026-10-14).** The GPU Today
 screen's log split a tap's 35.5 ms (median, runs 3-4) as landing to the
 filter's verdict 22.2 ms, CPU 0.8 ms, engine to flip 7.1 ms. From the `R`
@@ -227,6 +234,18 @@ ms** (median), landing to verdict 8.9 ms, touch to flush 13.3 ms (worst
 already in) 10.6 ms, 17.9 ms and 30.4 ms. The 16-bit screen didn't slow
 touch; logging every sample did.
 
+## Dell's filter, whole (`touch.dll` `0x023a3108`, read 2026-12-25)
+
+One reading every 2 ms (every 4 ms near the screen's edge while a program is
+running normally). The first after a landing is thrown away; the rest go into
+a ring of 11, and what programs get is **the average of the last ten, one
+reading late**. A jump of more than 100 counts between two readings (800 near
+the edge) drops the sample; the ring filling without agreement starts it
+over. Lifting repeats the last position given. So Dell's pen trails the real
+one by about 11 ms while it moves and 20 ms or more at a landing. Ours
+(`rp_touch_cal::Filter`) decides from the readings' agreement instead of a
+fixed average (figures above).
+
 ## TSC2046 protocol (D)
 
 SPI mode 0. A conversion takes 24 clocks; with 8-bit frames that's three transfers:
@@ -334,3 +353,46 @@ driven while nothing is clocked is only shown by a real pen; the driver
 compares its first readings with whole ones and goes back to the whole
 way if they differ, and the run log's line "the pen's readings (R813)"
 says which it did.
+
+## How often Windows Mobile reads the pen (2026-12-25)
+
+- Dell's `touch.dll` (`0x23A3518`) sets a one-shot timer after each reading:
+  13,000 ticks of 3.25 MHz, **4 ms**, while the pen is down and settled, and
+  6,500 ticks, 2 ms, otherwise (confirmed, code).
+- A program under Windows Mobile received **234 positions a second** in a
+  3 s drag (confirmed, `local/rp-wm-drivers-20261225.txt`): 4.27 ms each, the
+  4 ms and the reading itself.
+- A second run gave 225 a second, the longest wait 9.97 ms; a pen held still
+  strays 2 px (90th percentile), and a press reaches a program after 40.5 ms
+  (47.3 in the first run), 67 ms at the lower right cross in both rounds
+  (confirmed, `local/rp-wm-redo-20261225.txt`; why there isn't known).
+- It hands on the reading before the newest one (`0x23A3108`), so its
+  position is a reading old (confirmed, code).
+- RetroPane read every 5 ms, 200 a second at most, until R1151: **3 ms in a
+  drag**, 5 ms for the landing, a hold and the lift. Not yet measured on the
+  X51v. On the recorded strokes, sampled again on the PC: 325 positions a
+  second, the same touches (503 in five tries to 492 at 5 ms, whose own tries
+  run from 94 to 102), the ends ~2 px apart; 2 ms broke more.
+
+## The D-pad's centre under Windows Mobile (2026-12-25)
+
+`keybddr.dll` (`0x22086EC`) replaces key code `0x86` by up to four codes sent
+together (confirmed, code); a program saw two key messages for every press,
+11 to 22 and 22 to 44 (confirmed, the same log). A test must count one code.
+
+## How long the panel loses a stylus still on it (2026-12-27)
+
+From the recorded strokes of 2026-10-13 to 31 and kit 22's run log on the
+X51v, replayed through the touch filter (measured):
+
+- A swipe is broken for 3 to 63 ms, twice for 81 and 84 ms, then goes on
+  further along: 25 swipes, some in six parts.
+- The quickest second tap on purpose lands 95 ms after the first lifted, most
+  after 110 to 190 ms, within 18 px of it.
+- So a landing under 90 ms after a lift is the same stroke. The open apps
+  join it (`JOIN_MS`, `shell/core/src/switcher.rs`).
+- None of 234 recorded taps was shorter than 22 ms; the parts of a broken
+  swipe that look like taps are 8 to 30 ms, or follow another part. Every
+  page and app joins by that (`shell/core/src/strokes.rs`, R1239): of the 17
+  parts taken for taps in the two swipe recordings 2 are left, and none of
+  the 280 taps in the eight tap recordings waits. Notes' ink joins nothing.

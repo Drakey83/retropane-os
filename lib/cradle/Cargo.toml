@@ -1,0 +1,11 @@
+[package]
+name = "rp-cradle"
+description = "The serial cradle link to the PC (R740): a byte stream carried whole over a serial line, at the fastest speed both ends manage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

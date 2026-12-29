@@ -1,0 +1,54 @@
+# Board chip (CPLD): Dell's figures and ours. Format: docs/drivers/README.md
+title = "Board chip (CPLD)"
+dell = ["shared by Dell's drivers"]
+code = [
+    "drivers/cpld/",
+]
+
+[[measure]]
+id = "read"
+what = "One register read"
+unit = "ns"
+better = "lower"
+noise = 5
+test = "rp-cpldbus, 6,000 reads at each bus timing, Dell's setting first"
+
+[[measure.dell]]
+value = 327
+date = "2026-10-24"
+run = "docs/reports/runs/2026-10-24-cpldbus-reads.md"
+log = "local/rp-cpldbus-reads.txt"
+quote = "A0 Windows Mobile's timing: 106 clocks, 327 ns a read"
+
+[[measure.ours]]
+value = 215
+date = "2026-10-24"
+run = "docs/reports/runs/2026-10-24-cpldbus-reads.md"
+log = "local/rp-cpldbus-reads.txt"
+quote = "A9 RDF 6 RDN 15 RRR 7: MSC2 7FF47F6C, 82 clocks, 215 ns a read (327 at Windows Mobile's), 0 wrong of 6000"
+
+[[measure.ours]]
+value = 256
+date = "2026-12-28"
+run = "docs/reports/runs/2026-12-28-drivers-os-1.md"
+log = "local/rp-drivers-os-20261228.txt"
+whole_os = true
+quote = "group: board chip read: 256 ns over 10000 reads"
+
+[[copied]]
+id = "bus.cs4"
+what = "The chip's bus timing: ours is RDF 6"
+path = "hal/x51v/src/devices.rs"
+tag = "iv-A3 R8, Windows Mobile's MSC2 read by the probe (probe-2026-10-11.md)"
+verdict = "beaten"
+run = "docs/reports/runs/2026-10-24-cpldbus-reads.md"
+log = "local/rp-cpldbus-reads.txt"
+quote = "A9 RDF 6 RDN 15 RRR 7: MSC2 7FF47F6C, 82 clocks, 215 ns a read (327 at Windows Mobile's), 0 wrong of 6000"
+
+[[copied]]
+id = "cpld.panel-id"
+what = "1 ms before the panel's ID is read"
+path = "drivers/cpld/src/lib.rs"
+tag = "iv-A5, Dell's display driver and AxDroid (a 1 ms sleep)"
+verdict = "owed"
+note = "plan: the ID read 0, 10, 50, 100, 300 and 1,000 us after its enable, 100 times each, on the bit the OS already sets at every start (R1336)"

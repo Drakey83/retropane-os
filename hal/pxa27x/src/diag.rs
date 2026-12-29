@@ -531,6 +531,104 @@ mod target {
         true
     }
 
+    /// The GPIO controller's registers by offset (docs/hw/clocks.md).
+    fn gpio(off: usize) -> *mut u32 {
+        crate::devmap::va(0x40E0_0000 + off) as *mut u32
+    }
+
+    /// Pin `pin`'s level (`GPLR`; pins below 96).
+    #[must_use]
+    pub fn pin_level(pin: u8) -> bool {
+        // SAFETY: a level register: reading it changes nothing.
+        let v = unsafe { gpio(usize::from(pin / 32) * 4).read_volatile() };
+        v & 1 << (pin % 32) != 0
+    }
+
+    /// Whether pin `pin` (below 96) is an output with no alternate function.
+    #[must_use]
+    pub fn pin_is_plain_output(pin: u8) -> bool {
+        // SAFETY: the direction and function registers: reading them changes
+        // nothing.
+        let (dir, func) = unsafe {
+            (
+                gpio(0x0C + usize::from(pin / 32) * 4).read_volatile(),
+                gpio(0x54 + usize::from(pin / 16) * 4).read_volatile(),
+            )
+        };
+        dir & 1 << (pin % 32) != 0 && func >> (2 * (pin % 16)) & 3 == 0
+    }
+
+    /// GPIO3 and GPIO4, the X51v's core voltage pins, to these levels: for
+    /// `rp_hal_x51v::lowvolt` alone (ADR-0031). The highs first and the lows
+    /// after, each pin once, through the set and clear registers: no
+    /// read-modify-write to race another pin's owner.
+    pub fn put_core_volt_pins(g3: bool, g4: bool) {
+        let high = u32::from(g3) << 3 | u32::from(g4) << 4;
+        // SAFETY: GPSR0 and GPCR0 are write-only, a bit a pin, and zero bits
+        // do nothing; only these two pins are named, and the caller has
+        // checked they are its plain outputs and what the clock needs.
+        unsafe {
+            gpio(0x18).write_volatile(high);
+            gpio(0x24).write_volatile(!high & 0b11 << 3);
+        }
+    }
+
+    /// GPIO38, the third of them, high or low: as [`put_core_volt_pins`],
+    /// and for the same caller alone.
+    pub fn put_core_volt_pin38(high: bool) {
+        // SAFETY: GPSR1 and GPCR1 are write-only, a bit a pin, and zero bits
+        // do nothing; only this pin is named, and the caller has checked it
+        // is a plain output and what the clock needs.
+        unsafe { gpio(if high { 0x1C } else { 0x28 }).write_volatile(1 << 6) };
+    }
+
+    /// The 2700G's whole window (its memory and its registers) closed to the
+    /// processor, or open again: a check's build closes it while the chip
+    /// sleeps (R659), so a touch then stops the program with its address in
+    /// the log, in the emulator too, whose chip answers asleep; the X51v's
+    /// freezes without a word. Closed is a section's type bits cleared: the
+    /// rest of the entry stays, so nothing has to be kept for opening it.
+    /// One table serves every thread. Kernel map only (`false`: not done).
+    #[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+    pub fn close_2700g(closed: bool) -> bool {
+        const WINDOW: usize = 0x0C00_0000;
+        const MIBS: usize = 64;
+        if !crate::devmap::kernel_map() {
+            return false;
+        }
+        let ttb: u32;
+        // SAFETY: reading TTB has no side effects.
+        unsafe {
+            core::arch::asm!("mrc p15, 0, {}, c2, c0, 0", out(reg) ttb, options(nostack, nomem))
+        };
+        let table = (ttb & !0x3FFF) as usize;
+        // (in on-chip memory it is reached through its window, in RAM where
+        // it lies)
+        let table = if table >> 20 == SRAM_BASE as usize >> 20 {
+            crate::devmap::va(table)
+        } else {
+            table
+        };
+        crate::cpu::drain_write_buffer();
+        let first = (table + 4 * (crate::devmap::va(WINDOW) >> 20)) as *mut u32;
+        for i in 0..MIBS {
+            // SAFETY: the live table's entries for the 2700G's window alone
+            // (`devmap::KERNEL_WINDOWS`), each written whole; no code, stack
+            // or data of the OS lies there.
+            unsafe {
+                let e = first.add(i).read_volatile();
+                match (closed, e & 3) {
+                    (true, 0b10) => first.add(i).write_volatile(e & !3),
+                    (false, 0) if e != 0 => first.add(i).write_volatile(e | 0b10),
+                    _ => {}
+                }
+            }
+        }
+        crate::cpu::clean_range(first as u32, 4 * MIBS as u32);
+        crate::cpu::invalidate_tlb_all();
+        true
+    }
+
     /// CS3 as a 32-bit non-burst SRAM chip select at its longest timing
     /// (RT3 `000`, RBW3 32 bits, RDF and RDN code 15 = 30 clocks, RRR 7)
     /// instead of VLIO, for a survey of the 2700G's space (ADR-0040 step
@@ -1149,8 +1247,9 @@ pub use game::{hot_code_off_sram, hot_code_on_sram, msc2, set_cs3_vlio, set_cs4_
 
 #[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
 pub use target::{
-    CoSurvey, coprocessor_survey, coprocessors, hot_code_off_sram, hot_code_on_sram, move_l1_table,
-    move_l1_table_at, msc1, msc2, put_msc1, set_cs2_half, set_cs3_sram, set_cs3_timing,
+    CoSurvey, close_2700g, coprocessor_survey, coprocessors, hot_code_off_sram, hot_code_on_sram,
+    move_l1_table, move_l1_table_at, msc1, msc2, pin_is_plain_output, pin_level,
+    put_core_volt_pin38, put_core_volt_pins, put_msc1, set_cs2_half, set_cs3_sram, set_cs3_timing,
     set_cs3_vlio, set_cs4_vlio, set_section_memory, snapshot, take_sram, take_sram_range,
     take_sram_words, with_device_window, with_window,
 };

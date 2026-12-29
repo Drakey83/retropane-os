@@ -399,6 +399,8 @@ pub struct Settings {
     pub appearance: Appearance,
     /// The living sky behind the weather card (2026-11-01).
     pub living_sky: bool,
+    /// Its clouds the small ones it had first, not the large (R1274).
+    pub small_clouds: bool,
     /// Auto's schedule (look sheet item 8, B, the pick 2026-12-01): by the
     /// sun at the place shown (false), or at set times (true,
     /// [`Self::light_from`] to [`Self::dark_from`]).
@@ -440,6 +442,7 @@ impl Settings {
         // 2026-10-30, after the X51v run.
         appearance: Appearance::Auto,
         living_sky: true,
+        small_clouds: false,
         set_times: false,
         light_from: LIGHT_FROM,
         dark_from: DARK_FROM,

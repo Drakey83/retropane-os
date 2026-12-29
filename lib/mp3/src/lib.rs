@@ -21,9 +21,11 @@
 //!   buffers (the reservoir 2 KiB), for the XScale with no FPU.
 
 #![cfg_attr(not(test), no_std)]
+#![cfg_attr(target_os = "none", feature(optimize_attribute))]
 #![forbid(unsafe_code)]
 
 pub mod id3;
+pub mod layer2;
 #[rustfmt::skip]
 mod dsp_tables;
 #[rustfmt::skip]

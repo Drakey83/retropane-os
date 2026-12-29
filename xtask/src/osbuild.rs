@@ -331,8 +331,15 @@ pub fn build(root: &Path) -> Result<(), String> {
         )?;
         tree(&xash, "", &mut hl)?;
         let bytes = std::fs::read(&pe).map_err(|e| format!("{}: {e}", pe.display()))?;
-        let stem = String::from_utf8_lossy(&rp_today::program::GAMES[0].stem).into_owned();
+        let game = &rp_today::program::GAMES[0];
+        let stem = String::from_utf8_lossy(&game.stem).into_owned();
         files.extend(crate::usb::parts(&stem, &bytes));
+        // its title picture for the Games card, from the files (R682)
+        if let (Some(at), Some(path)) = (crate::emu::hl_folder(), game.picture.last())
+            && let Some(picture) = crate::hlprep::title(&at.join("valve"))?
+        {
+            files.push(((*path).to_string(), picture));
+        }
     }
     for (path, at) in &hl {
         files.push((
@@ -520,11 +527,13 @@ pub fn writable(card: &Path, limit: std::time::Duration) -> Result<(), String> {
 /// 2026-11-25) and compares the card with the build ([`check`]). Only the
 /// build's own paths are written; nothing else on the card is touched.
 /// The X51v's loader checks the OS image against the manifest again
-/// before it starts it (O2).
+/// before it starts it (O2). `without`: what the last kit carried and this
+/// one leaves out on purpose ([`lost`]).
 ///
 /// # Errors
-/// No build, a copy that failed, the flush refused, or a file that differs.
-pub fn stage(root: &Path, card: &Path) -> Result<(), String> {
+/// No build, a thing the last kit carried left out unsaid, a copy that
+/// failed, the flush refused, or a file that differs.
+pub fn stage(root: &Path, card: &Path, without: &[String]) -> Result<(), String> {
     if let Err(first) = writable(card, std::time::Duration::from_secs(20)) {
         // A card left read-only by the kit before (`drive ro`, the radio kit
         // of 2026-12-24 cost the user a stage): only a card that is there
@@ -558,6 +567,22 @@ pub fn stage(root: &Path, card: &Path) -> Result<(), String> {
                 "the OS build has no {stem}* files: `{from}` is missing or empty; restore it and run `cargo xtask os-build` again before staging a kit"
             ));
         }
+    }
+    // R1148: nothing the card's own kit has goes missing unsaid
+    match std::fs::read_to_string(card.join(MANIFEST)) {
+        Ok(m) => match parse(&m) {
+            Ok(last) => {
+                let gone = lost(&last, &entries, without);
+                if !gone.is_empty() {
+                    return Err(refusal(&gone));
+                }
+            }
+            Err(e) => eprintln!("    the last kit's list doesn't read, nothing compared: {e}"),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("    no kit on the card yet: nothing to compare with");
+        }
+        Err(e) => return Err(format!("{}: {e}", card.join(MANIFEST).display())),
     }
     let mut bytes = 0u64;
     for path in entries.iter().map(|e| e.path.as_str()).chain([MANIFEST]) {
@@ -617,6 +642,96 @@ pub fn stage(root: &Path, card: &Path) -> Result<(), String> {
         card.display()
     );
     check(root, card)
+}
+
+/// R1091: the OS image the last `os-build` made, for `cargo xtask load kit`:
+/// sent as it is, no second build while the user waits. Refused unless it is
+/// the very image that build's manifest names (an `os-build` stopped halfway
+/// leaves a newer image beside the older list).
+///
+/// # Errors
+/// No build, or the two of different builds.
+pub fn image(root: &Path) -> Result<PathBuf, String> {
+    let again = "run `cargo xtask os-build --stage <card drive>` first";
+    let list = dir(root).join(MANIFEST);
+    let m = std::fs::read_to_string(&list)
+        .map_err(|e| format!("no kit here ({}: {e}): {again}", list.display()))?;
+    let bin = root.join("target/os/rp-today.bin");
+    let bytes = std::fs::read(&bin).map_err(|e| format!("{}: {e}: {again}", bin.display()))?;
+    let hex = rp_crypto::hex(&rp_crypto::Sha256::digest(&bytes));
+    if parse(&m)?
+        .iter()
+        .any(|e| e.path == OS_IMAGE && e.sha256.as_bytes() == hex.as_slice())
+    {
+        Ok(bin)
+    } else {
+        Err(format!(
+            "{} isn't the image in the kit's own list: {again}",
+            bin.display()
+        ))
+    }
+}
+
+/// `--stage`'s words after the drive: each `--without <thing>`'s thing.
+///
+/// # Errors
+/// Any other word (said before the long build, not after it).
+pub fn without(words: &[String]) -> Result<Vec<String>, String> {
+    words
+        .chunks(2)
+        .map(|w| match w {
+            [f, t] if f == "--without" && !t.starts_with("--") => Ok(t.clone()),
+            _ => Err(format!("os-build --stage: {w:?} isn't `--without <thing>`")),
+        })
+        .collect()
+}
+
+/// The thing a card file is part of: a folder's name, or the stem a pack's
+/// parts share (`GMHLFA.PAK`, `GMHLFB.PAK`: `GMHLF`, [`crate::usb::parts`]).
+fn thing(path: &str) -> &str {
+    if let Some((folder, _)) = path.split_once('/') {
+        return folder;
+    }
+    path.strip_suffix(".PAK")
+        .and_then(|s| s.get(..s.len().checked_sub(1)?))
+        .unwrap_or(path)
+}
+
+/// R1148: what the last kit's manifest (`last`) carried that this build
+/// (`now`) has none of, less what `without` names.
+///
+/// Iterate: an installer's checklist is kept by hand and goes stale; ours
+/// is the card's own manifest, so each kit is held to the one before it and
+/// a thing newly added is guarded from its first kit on.
+fn lost(last: &[Entry], now: &[Entry], without: &[String]) -> Vec<String> {
+    let of = |e: &[Entry]| -> std::collections::BTreeSet<String> {
+        e.iter().map(|e| thing(&e.path).to_string()).collect()
+    };
+    of(last)
+        .difference(&of(now))
+        .filter(|t| !without.contains(t))
+        .cloned()
+        .collect()
+}
+
+/// Why a kit that lost `gone` isn't staged, and what to do.
+fn refusal(gone: &[String]) -> String {
+    let game = String::from_utf8_lossy(&rp_today::program::GAMES[0].stem).into_owned();
+    let mut s = format!(
+        "this build has none of what the last kit on the card carried: {}; nothing was copied.",
+        gone.join(", ")
+    );
+    if gone
+        .iter()
+        .any(|t| *t == game || t == crate::xashkit::FOLDER)
+    {
+        s.push_str(" Half-Life: run `cargo xtask xash-os` with RETROPANE_HL_FILES set.");
+    }
+    s.push_str(" To leave them out on purpose, add");
+    for t in gone {
+        let _ = write!(s, " --without {t}");
+    }
+    s
 }
 
 /// The card's boot files (HaRET, its script, the loader and the drive's
@@ -877,6 +992,58 @@ mod tests {
             parse(&format!("{good}{h} 3 a/b c\n")).unwrap()[3].path,
             "a/b c"
         );
+    }
+
+    /// R1091: the kit's image is sent as it was made, and only while it is
+    /// the one its list names.
+    #[test]
+    fn the_kits_image_is_the_one_its_list_names() {
+        let root = std::env::temp_dir().join(format!("rp-kit-image-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(image(&root).unwrap_err().contains("no kit here"));
+        let list = dir(&root).join(MANIFEST);
+        std::fs::create_dir_all(list.parent().unwrap()).unwrap();
+        std::fs::write(&list, manifest(&[(OS_IMAGE.into(), vec![1, 2, 3])])).unwrap();
+        let bin = root.join("target/os/rp-today.bin");
+        std::fs::write(&bin, [1, 2, 3]).unwrap();
+        assert_eq!(image(&root).unwrap(), bin);
+        std::fs::write(&bin, [1, 2, 4]).unwrap();
+        assert!(image(&root).unwrap_err().contains("kit's own list"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// R1148 (kit 20's first build had no Half-Life, and only its last line
+    /// said so): a thing the card's kit has and the build hasn't is named; a
+    /// pack in fewer parts, a changed folder and a thing named are not.
+    #[test]
+    fn a_kit_that_lost_something_the_last_one_had_is_named() {
+        let kit = |paths: &[&str]| -> Vec<Entry> {
+            let files: Vec<_> = paths.iter().map(|p| (p.to_string(), vec![1])).collect();
+            parse(&manifest(&files)).unwrap()
+        };
+        let last = kit(&[
+            OS_IMAGE,
+            "GMHLFA.PAK",
+            "GMHLFB.PAK",
+            "GMHLFC.PAK",
+            "rp-xash/engine.rpm",
+            "RPIC0A.PAK",
+        ]);
+        let bare = kit(&[OS_IMAGE, "RPIC0A.PAK", "APVIDA.PAK"]);
+        assert_eq!(lost(&last, &bare, &[]), ["GMHLF", "rp-xash"]);
+        let why = refusal(&lost(&last, &bare, &[]));
+        assert!(why.contains("xash-os"), "{why}");
+        assert!(why.ends_with("--without GMHLF --without rp-xash"), "{why}");
+        let named = ["GMHLF".to_string(), "rp-xash".to_string()];
+        assert!(lost(&last, &bare, &named).is_empty());
+        assert_eq!(lost(&last, &bare, &named[..1]), ["rp-xash"]);
+        let words: Vec<String> = ["--without", "GMHLF", "--without", "rp-xash"]
+            .map(String::from)
+            .into();
+        assert_eq!(without(&words).unwrap(), named);
+        assert!(without(&words[..3]).is_err() && without(&words[1..2]).is_err());
+        let whole = kit(&[OS_IMAGE, "GMHLFA.PAK", "rp-xash/new.rpm", "RPIC0A.PAK"]);
+        assert!(lost(&last, &whole, &[]).is_empty());
     }
 
     #[test]

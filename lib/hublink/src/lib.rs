@@ -15,6 +15,11 @@
 
 pub mod live;
 pub mod near;
+pub mod raw;
+pub mod screen;
+
+/// [`Do::Able`]: its screen ([`Kind::Screen`]).
+pub const ABLE_SCREEN: u8 = 2;
 
 /// What a piece carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +41,9 @@ pub enum Kind {
     /// What the PC holds of the recording last offered (`rec`): its
     /// count of bytes, four, little-endian; the size offered: all of it.
     Have,
+    /// The X51v's screen wanted ([`screen`]), or not any more: one byte.
+    /// Said only to an X51v that said it is able ([`Do::Able`]).
+    Screen,
 }
 
 impl Kind {
@@ -49,6 +57,7 @@ impl Kind {
             Self::Want => b'W',
             Self::Log => b'G',
             Self::Have => b'H',
+            Self::Screen => b'V',
         }
     }
 
@@ -62,6 +71,7 @@ impl Kind {
             b'W' => Self::Want,
             b'G' => Self::Log,
             b'H' => Self::Have,
+            b'V' => Self::Screen,
             _ => return None,
         })
     }
@@ -220,6 +230,10 @@ pub enum Do<'a> {
         /// They, as text.
         data: &'a str,
     },
+    /// What this X51v can be asked for unasked, said at each connection, a
+    /// bit each ([`ABLE_SCREEN`]; 1 is kept for its files, R828). An older LegacySync refuses the
+    /// line by its number, and nothing waits for that.
+    Able(u8),
     /// A screen recording on the X51v's card offered (R842): its name
     /// with each space as `%20`, its size. Answered by [`Kind::Have`].
     Rec {
@@ -301,6 +315,7 @@ impl<'a> Do<'a> {
             Self::Seek(ms) => (" seek", [""; 2], Some(ms)),
             Self::Shuffle(on) => (" shuffle", [""; 2], Some(on.into())),
             Self::Repeat(how) => (" repeat", [""; 2], Some(how.into())),
+            Self::Able(what) => (" able", [""; 2], Some(what.into())),
             Self::Queue(u) => (" queue", [u, ""], None),
             Self::Add { uri, to } => (" add", [uri, to], None),
             Self::Tail { from, data } => (" tail", [data, ""], Some(from)),
@@ -358,6 +373,7 @@ impl<'a> Do<'a> {
             "seek" => Self::Seek(word()?.parse().ok()?),
             "shuffle" => Self::Shuffle(on(word())?),
             "repeat" => Self::Repeat(word()?.parse().ok().filter(|&r: &u8| r < 3)?),
+            "able" => Self::Able(word()?.parse().ok()?),
             "queue" => Self::Queue(word()?),
             "add" => Self::Add {
                 uri: word()?,

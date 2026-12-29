@@ -200,6 +200,82 @@ def filter_kind(img, va):
     return "reads none"
 
 
+def step_of_r11(img, va):
+    """What a function takes off r11 in its first instructions; None: not."""
+    for k in range(4):
+        op = img.word(va + 4 * k) or 0
+        if op & 0xFFFFF000 == 0xE24BB000:
+            return op & 0xFFF
+    return None
+
+
+def count_cxx(img, start, prolog, size, data, starts, c):
+    """The C++ handler's data, tried as the PC's published layout: the
+    words of FuncInfo, and each table it points at."""
+    end, r11 = start + size, frame(img, start, prolog)
+    info = [img.word(data + 4 * k) for k in range(9)]
+    if None in info[:7]:
+        c["C++ info: outside the image"] += 1
+        return
+    magic, states, unwind, tries, blocks, ips, ip_map = info[:7]
+    c[f"C++ info: first word {magic:#x}"] += 1
+    if magic >> 8 != 0x199305 or states > 4096 or tries > 256 or ips > 4096:
+        c["C++ info: a count that makes no sense"] += 1
+        return
+    signed = lambda v: v - 2**32 if v >> 31 else v
+    entry = lambda at, k, n: [img.word(at + 4 * (n * k + i)) for i in range(n)]
+
+    def code(kind, va):
+        """A block of the function's: how it is entered."""
+        c[f"C++ {kind}: {'has' if va in starts else 'has NO'} entry in .pdata"] += 1
+        c[f"C++ {kind}: {'inside' if start <= va < end else 'outside'} its function"] += 1
+        c[f"C++ {kind}: reads " + ", ".join(f"r{k}" for k in entry_reads(img, va))] += 1
+        step = step_of_r11(img, va)
+        if step is not None:
+            c[f"C++ {kind}: its step of r11 {'is' if r11 == -step else 'IS NOT'} its parent's"] += 1
+
+    for k in range(states):
+        to, action = entry(unwind, k, 2)
+        good = to is not None and action is not None and -1 <= signed(to) < k + 1
+        c[f"C++ unwind entry (2 words): {'good' if good else 'BAD'}"] += 1
+        if good and action:
+            c[f"C++ unwind action: {'in' if img.inside(action) else 'OUTSIDE'} the image"] += 1
+            code("unwind action", action)
+    last = None
+    for k in range(ips):
+        at, state = entry(ip_map, k, 2)
+        good = at is not None and state is not None and -1 <= signed(state) < states
+        inside = good and start <= at <= end
+        c[f"C++ address map entry (2 words): {'good' if good else 'BAD'}"] += 1
+        c[f"C++ address map entry: {'inside' if inside else 'outside'} its function"] += good
+        if good and last is not None:
+            c[f"C++ address map: {'rising' if at >= last else 'NOT rising'}"] += 1
+        last = at
+    for k in range(tries):
+        low, high, top, n, at = entry(blocks, k, 5)
+        good = None not in (low, high, top, n, at) and low <= high < states and top < states
+        good = good and 0 < n < 64
+        if good:
+            c[f"C++ try block: its catches' states {'after' if top >= high else 'before'} its own"] += 1
+        c[f"C++ try block (5 words): {'good' if good else 'BAD'}"] += 1
+        if not good:
+            continue
+        for words in (4, 5):
+            ok = all(
+                None not in (e := entry(at, j, words))
+                and e[0] < 256
+                and (e[1] == 0 or img.inside(e[1]))
+                and e[3] in starts
+                for j in range(n)
+            )
+            if n > 1:
+                c[f"C++ catches, 2 or more, as {words} words each: {'fit' if ok else 'no'}"] += 1
+        flags, kind, _, block = entry(at, 0, 4)
+        c[f"C++ catch: {'everything' if kind == 0 else 'a type'}, flags {flags:#x}"] += 1
+        if block and img.inside(block):
+            code("catch", block)
+
+
 def count(img, c):
     functions = list(img.functions())
     if not functions:
@@ -222,6 +298,8 @@ def count(img, c):
         if img.word(handler) == 0xE59FC000 and img.word(handler + 4) == 0xE59CF000:
             what = img.imports.get(img.word(handler + 8), ("a thunk not in the import list", ""))
         c[f"handler: {what[0]} {what[1]}".rstrip()] += 1
+        if what in (("coredll.dll", 1550), ("coredll.dll", "__CxxFrameHandler")):
+            count_cxx(img, start, prolog, length * (4 if arm else 2), data, set(starts), c)
         if what not in (("coredll.dll", 87), ("coredll.dll", "__C_specific_handler")):
             continue
         n, end = img.word(data), start + length * (4 if arm else 2)

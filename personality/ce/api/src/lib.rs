@@ -38,6 +38,12 @@ pub enum Dll {
     Gx,
     /// `mmtimer.dll`: multimedia timers.
     Mmtimer,
+    /// `libgles_cl.dll`: OpenGL ES 1.0 Common-Lite and EGL.
+    Gles,
+    /// `ws2.dll`: sockets.
+    Ws2,
+    /// `winsock.dll`: the older sockets.
+    Winsock,
 }
 
 /// `gx.dll`'s functions: programs import them by name, so they have no
@@ -65,15 +71,54 @@ const MMTIMER: &[(&str, u16)] = &[
     ("timeSetEvent", 0),
 ];
 
+/// The sockets' of `ws2.dll` and `winsock.dll`, by name: those the old
+/// programs looked at import.
+const SOCKETS: &[(&str, u16)] = &[
+    ("WSACleanup", 0),
+    ("WSAGetLastError", 0),
+    ("WSAIoctl", 0),
+    ("WSARecvFrom", 0),
+    ("WSASendTo", 0),
+    ("WSAStartup", 0),
+    ("__WSAFDIsSet", 0),
+    ("accept", 0),
+    ("bind", 0),
+    ("closesocket", 0),
+    ("connect", 0),
+    ("getaddrinfo", 0),
+    ("gethostbyaddr", 0),
+    ("gethostbyname", 0),
+    ("gethostname", 0),
+    ("htonl", 0),
+    ("htons", 0),
+    ("inet_addr", 0),
+    ("inet_ntoa", 0),
+    ("ioctlsocket", 0),
+    ("listen", 0),
+    ("ntohl", 0),
+    ("ntohs", 0),
+    ("recv", 0),
+    ("recvfrom", 0),
+    ("select", 0),
+    ("send", 0),
+    ("sendto", 0),
+    ("setsockopt", 0),
+    ("shutdown", 0),
+    ("socket", 0),
+];
+
 impl Dll {
     /// Every library here.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 9] = [
         Self::Coredll,
         Self::Aygshell,
         Self::Commctrl,
         Self::Ceshell,
         Self::Gx,
         Self::Mmtimer,
+        Self::Gles,
+        Self::Ws2,
+        Self::Winsock,
     ];
 
     /// Its file name, lower case.
@@ -86,6 +131,9 @@ impl Dll {
             Self::Ceshell => "ceshell.dll",
             Self::Gx => "gx.dll",
             Self::Mmtimer => "mmtimer.dll",
+            Self::Gles => "libgles_cl.dll",
+            Self::Ws2 => "ws2.dll",
+            Self::Winsock => "winsock.dll",
         }
     }
 
@@ -114,6 +162,8 @@ impl Dll {
             Self::Ceshell => numbers::CESHELL,
             Self::Gx => GX,
             Self::Mmtimer => MMTIMER,
+            Self::Gles => numbers::LIBGLES_CL,
+            Self::Ws2 | Self::Winsock => SOCKETS,
         }
     }
 
@@ -317,7 +367,7 @@ mod tests {
     #[test]
     fn the_published_numbers_are_whole() {
         let counts = Dll::ALL.map(|d| d.functions().len());
-        assert_eq!(counts, [1867, 425, 67, 77, 10, 6]);
+        assert_eq!(counts, [1867, 425, 67, 77, 10, 6, 102, 31, 31]);
         // Numbers the project's own scan of the ROM shows too
         // (docs/research/api-backlog.md).
         for (name, number) in [
@@ -397,6 +447,7 @@ mod tests {
             (&b"COREDLL.dll"[..], Some(Dll::Coredll)),
             (b"coredll", Some(Dll::Coredll)),
             (b"Gx.DLL", Some(Dll::Gx)),
+            (b"libGLES_CL.dll", Some(Dll::Gles)),
             (b"libGLES_CM.dll", None),
             (b"ImmVibe.dll", None),
             (b".dll", None),

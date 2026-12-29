@@ -22,8 +22,11 @@ rp-fat = { path = "../../kernel/fat" }
 rp-video = { path = "../../services/video" }
 rp-drv-mved = { path = "../../drivers/mved" }
 rp-pim = { path = "../pim" }
+rp-inflate = { path = "../../lib/inflate" }
 # our own decoders (R758)
 rp-mp3 = { path = "../../lib/mp3" }
+rp-ac3 = { path = "../../lib/ac3" }
+rp-asf = { path = "../../lib/asf" }
 # The decoders' calls (os-slim F5): their program on the X51v, in place on
 # the PC.
 rp-decode-call = { path = "../../lib/decode-call" }
@@ -36,6 +39,8 @@ rp-opus = { path = "../../lib/opus" }
 rp-voice = { path = "../../lib/voice" }
 
 [dev-dependencies]
+rp-inflate = { path = "../../lib/inflate", features = ["pack"] }
+rp-wma = { path = "../../lib/wma" }
 rp-fat = { path = "../../kernel/fat", features = ["std"] }
 
 [target.'cfg(target_os = "none")'.dependencies]

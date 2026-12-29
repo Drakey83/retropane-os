@@ -4,19 +4,11 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
-/// H1: a stream's bytes asked for this often with none to send (ms),
-/// while bytes come (R1033, today-0247: polled every 8 ms with nothing
-/// coming, 9,000 asks held the dock's one link from pause, covers and
-/// pages, and the loop from the dial: 15 fps under the finger).
-const PIPE_POLL_MS: u64 = 8;
-/// The gap doubles with each empty answer up to this (ms): a page or a
-/// cover after its ask still comes within a few polls.
-const PIPE_POLL_MAX_MS: u64 = 128;
+/// The PC's own millisecond count as the port last heard it (docs/hw/udc.md).
+const UDCFNR: usize = 0x14;
 
-/// H1: when the pipe's stream was last asked.
-static PIPE_POLLED: rt::Global<u64> = rt::Global::new(0);
-/// H1: the poll's gap now (ms).
-static PIPE_GAP: rt::Global<u64> = rt::Global::new(PIPE_POLL_MS);
+/// H1: when the pipe's stream is asked for its bytes.
+static PIPE_PACE: rt::Global<rp_player::dock::Pace> = rt::Global::new(rp_player::dock::Pace::new());
 
 /// The dock's dev relay: the port polled each pass; the shell's next
 /// question sent when none is waiting, its answer read into the RAM pool
@@ -39,6 +31,13 @@ pub(super) fn relay_pass(
     spans_shown: &mut [Option<(u16, u16)>; rp_today::rain::BANDS],
     card: &mut Option<(crate::image::Card, u32)>,
 ) {
+    if wakes::dock_gone(now_ms) {
+        // the check's played dock is gone: nothing asked, nothing waited for
+        if let Some(n) = ls.net.as_mut() {
+            n.reset();
+        }
+        return;
+    }
     // (R892) a forecast answer kept on the card at a pass nothing moves
     // (113-128 ms a write on the X51v, today-0170s: inside a movement it
     // held the frame), or after 5 s whatever moves; its bytes stay in the
@@ -63,15 +62,23 @@ pub(super) fn relay_pass(
             );
             shell.net_retry();
             n.reset();
+            // (and what the port held is gone with it)
+            n.late = rp_today::link::Late::new();
+        }
+        let frame = n.udc.read_reg(UDCFNR);
+        n.cable.look(frame, now_ms);
+        let here = n.pc_here(now_ms);
+        if !(here && n.udc.host_open()) {
+            n.heard.closed();
         }
         // The link's ping (R406): nothing in flight and the relay not
         // heard for a while. Unanswered, the link is down within
         // `link::PING_TIMEOUT_MS` and the open program is told at once.
         if !n.waiting
             && ls.forecast_owed.is_none()
-            && n.udc.configured()
+            && here
             && n.udc.host_open()
-            && n.heard.ping_due(now_ms)
+            && n.heard.ping_due(now_ms, shell.on_battery())
         {
             let line = rp_today::link::PING;
             n.out[..line.len()].copy_from_slice(line);
@@ -79,13 +86,33 @@ pub(super) fn relay_pass(
             n.out_at = 0;
             n.waiting = true;
             n.ping = true;
+            n.late.pinged(n.heard.up(now_ms, false));
             n.asked_ms = now_ms;
         }
+        // Both cards on the PC (ADR-0037): the relay asked once, when heard,
+        // whether it knows the OS's port with the cards beside it.
         if !n.waiting
             && ls.forecast_owed.is_none()
             && n.udc.configured()
             && n.udc.host_open()
             && n.heard(now_ms)
+            // (never while an older question's answer is still to come)
+            && !n.late.on()
+            && pccards::ask()
+        {
+            n.out[..pccards::ASK.len()].copy_from_slice(pccards::ASK);
+            n.out_n = pccards::ASK.len();
+            n.out_at = 0;
+            n.waiting = true;
+            n.cards = true;
+            n.asked_ms = now_ms;
+        }
+        if !n.waiting
+            && ls.forecast_owed.is_none()
+            && here
+            && n.udc.host_open()
+            && n.heard(now_ms)
+            && !n.late.on()
             && let Some(q) = shell.next_ask()
         {
             let line = q.line();
@@ -116,14 +143,10 @@ pub(super) fn relay_pass(
         // stream's asked for every few ms with none to send)
         let up = n.udc.configured() && n.udc.host_open() && n.heard(now_ms);
         crate::osradio::docked(up);
-        if up && !n.waiting && ls.forecast_owed.is_none() {
-            let poll = now_ms.wrapping_sub(PIPE_POLLED.with(|p| *p)) >= PIPE_GAP.with(|g| *g);
+        if up && !n.waiting && !n.late.on() && ls.forecast_owed.is_none() {
+            let poll = PIPE_PACE.with(|p| p.due(now_ms));
             if let Some(k) = crate::osradio::pipe_ask(&mut n.out, poll) {
-                if !poll {
-                    // (bytes of ours went: its answer polled for at once)
-                    PIPE_GAP.with(|g| *g = PIPE_POLL_MS);
-                }
-                PIPE_POLLED.with(|p| *p = now_ms);
+                PIPE_PACE.with(|p| p.asked(now_ms, !poll));
                 n.out_n = k;
                 n.out_at = 0;
                 n.waiting = true;
@@ -174,6 +197,18 @@ pub(super) fn relay_pass(
             }
             heard_at = rt::ticks();
             for &b in &chunk[..k] {
+                // An answer given up on, come after all: passed over, to
+                // the ping's behind it.
+                if n.late.on() {
+                    n.home |= n.cmd.feed(b);
+                    if let Some(time) = n.late.feed(b) {
+                        n.heard.answered(now_ms);
+                        ls.pc_time = ls.pc_time.or(Some(time));
+                        let _ = rp_logln!(RunLog, "net: the PC caught up at {now_ms} ms");
+                        n.reset();
+                    }
+                    continue;
+                }
                 // Between answers only the PC's own command line
                 // counts (a loader command from the PC on the same
                 // port, say, is dropped).
@@ -196,9 +231,23 @@ pub(super) fn relay_pass(
                             // whatever it said (an older relay
                             // refuses the word, and is there too).
                             if n.ping {
+                                n.late.ponged();
                                 // With the PC's time (R564).
                                 ls.pc_time =
                                     ls.pc_time.or(rp_today::clock::from_ping(&n.header[..n.hn]));
+                                n.reset();
+                                continue;
+                            }
+                            // (a ping's given up on, come after all: this
+                            // question's is still to come)
+                            if rp_today::clock::from_ping(&n.header[..n.hn]).is_some() {
+                                n.late.ponged();
+                                n.hn = 0;
+                                continue;
+                            }
+                            n.late.answered();
+                            if n.cards {
+                                pccards::answered(n.header[..n.hn].starts_with(b"RPNET 200"));
                                 n.reset();
                                 continue;
                             }
@@ -241,15 +290,7 @@ pub(super) fn relay_pass(
             crate::osradio::pipe_answered(true, &ls.net_buf[..l]);
             // R1098: a station with more waiting is asked again at once
             let behind = crate::osradio::pipe_behind();
-            PIPE_GAP.with(|g| {
-                *g = if behind {
-                    0
-                } else if l > 0 {
-                    PIPE_POLL_MS
-                } else {
-                    (*g * 2).min(PIPE_POLL_MAX_MS)
-                };
-            });
+            PIPE_PACE.with(|p| p.answered(l, behind));
             n.reset();
         }
         if let Some(l) = n.len
@@ -435,18 +476,23 @@ pub(super) fn relay_pass(
         // outage, by the link's line below).
         if n.waiting && n.ping && now_ms.wrapping_sub(n.asked_ms) > rp_today::link::PING_TIMEOUT_MS
         {
-            n.heard.lost();
+            n.heard.lost(now_ms);
             n.reset();
         }
         // No answer in time: the shell decides what still matters.
         if n.waiting && now_ms.wrapping_sub(n.asked_ms) > NET_TIMEOUT_MS {
             let _ = rp_logln!(RunLog, "net: no answer in {NET_TIMEOUT_MS} ms");
-            if n.pipe {
+            if n.cards {
+                // (the OS's own question, never the shell's: the plain port,
+                // asked again when the relay has been away)
+                pccards::answered(false);
+            } else if n.pipe {
                 crate::osradio::pipe_answered(false, &[]);
             } else {
                 shell.net_answer(false, &[]);
             }
             n.reset();
+            n.late.begin();
         }
     }
 }

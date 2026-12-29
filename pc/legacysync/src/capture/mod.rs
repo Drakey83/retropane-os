@@ -12,10 +12,17 @@
 pub mod avi;
 #[cfg(windows)]
 pub mod crop;
+pub mod cursor;
+pub mod film;
 pub mod jpeg;
+pub mod kept;
+pub mod live;
+pub mod maps;
 #[cfg(windows)]
 pub mod mp4;
 pub mod ring;
+pub mod smaller;
+pub mod video;
 
 use std::collections::BTreeMap;
 
@@ -120,6 +127,89 @@ fn make_room(
 pub fn new_pics() -> &'static Pics<'static> {
     let block = Box::leak(vec![0u32; Pics::words(PIC_CLASSES)].into_boxed_slice());
     Box::leak(Box::new(Pics::new(block, PIC_CLASSES)))
+}
+
+/// Replays done on one thread for this program's life, with one picture
+/// store (R897: LegacySync's window made one for each video, 69 MB, and
+/// held every one until it closed).
+struct Replayer<T>(std::sync::Mutex<Option<std::sync::mpsc::Sender<Job<T>>>>);
+
+/// A recording to replay, the wallpaper given for it, and where what comes
+/// of it goes.
+type Job<T> = (
+    Vec<u8>,
+    Option<Vec<u8>>,
+    std::sync::mpsc::Sender<Result<T, String>>,
+);
+
+/// What a [`Replayer`] does with a recording.
+type Work<T> = fn(&[u8], Option<&[u8]>, &'static Pics<'static>) -> Result<T, String>;
+
+impl<T: Send + 'static> Replayer<T> {
+    const fn new() -> Self {
+        Self(std::sync::Mutex::new(None))
+    }
+
+    fn run(&self, file: Vec<u8>, wall: Option<Vec<u8>>, work: Work<T>) -> Result<T, String> {
+        let failed = || "the screens' replay failed".to_string();
+        let (back, done) = std::sync::mpsc::channel();
+        {
+            let mut to = self.0.lock().map_err(|_| failed())?;
+            let job = (file, wall, back);
+            let left = match to.as_ref() {
+                Some(t) => t.send(job).err().map(|e| e.0),
+                None => Some(job),
+            };
+            // none yet, or the last one panicked in a recording
+            if let Some(job) = left {
+                let (tx, jobs) = std::sync::mpsc::channel::<Job<T>>();
+                std::thread::spawn(move || {
+                    crate::recordings::unthrottled();
+                    let pics = new_pics();
+                    for (file, wall, back) in jobs {
+                        let _ = back.send(work(&file, wall.as_deref(), pics));
+                    }
+                });
+                tx.send(job).map_err(|_| failed())?;
+                *to = Some(tx);
+            }
+        }
+        done.recv().map_err(|_| failed())?
+    }
+}
+
+/// [`screens`] of `file`, on the thread that replays recordings.
+///
+/// # Errors
+/// The recording can't be read, or its replay failed.
+pub fn replayed(file: Vec<u8>) -> Result<Screens, String> {
+    static ONE: Replayer<Screens> = Replayer::new();
+    ONE.run(file, None, screens)
+}
+
+/// The film's window of each screen, and when.
+type Windows = Vec<(u64, std::sync::Arc<Vec<u8>>)>;
+
+/// `file`'s page with the film's window white: a second replay beside the
+/// first, on a thread and with a store of its own.
+fn whites(file: &[u8], wall: Option<&[u8]>) -> Result<Windows, String> {
+    static ONE: Replayer<Windows> = Replayer::new();
+    ONE.run(
+        file.to_vec(),
+        wall.map(<[u8]>::to_vec),
+        |file, wall, pics| {
+            let mut seen: Windows = Vec::new();
+            play_as(file, wall, pics, true, &mut |t, px| {
+                let w = film::window(&px);
+                let w = match seen.last() {
+                    Some(l) if *l.1 == w => l.1.clone(),
+                    _ => std::sync::Arc::new(w),
+                };
+                seen.push((t, w));
+            })
+            .map(|_| seen)
+        },
+    )
 }
 
 /// Screen width and height.
@@ -255,6 +345,17 @@ pub struct Replay {
     rain: Vec<Option<Vec<u32>>>,
 }
 
+/// R897: the renderer is leaked (it asks for memory held for good, as the
+/// image's is), so the 2700G's 16 MB it was lent is let go here: nothing
+/// draws in it again.
+impl Drop for Replay {
+    fn drop(&mut self) {
+        if let Ok(mut m) = self.mem.try_borrow_mut() {
+            *m = Vec::new();
+        }
+    }
+}
+
 impl Replay {
     /// A renderer showing the wallpaper `wall` (the image's own file), its
     /// pictures from `pics`.
@@ -322,6 +423,31 @@ impl Replay {
         rp_today::frost_look(self.g.two_d(), &mut self.scratch, look);
     }
 
+    /// The contrast dial moved ([`event::DIAL`]): the wallpaper made again
+    /// through its curve, as the X51v makes it (the recording holds the
+    /// wallpaper's file, before any curve), under the radar's map if up.
+    /// The glass takes the dial from each frame.
+    pub fn dial(&mut self, data: &[u8]) {
+        let (step, original) = match *data {
+            [step, original] => (step, original == 1),
+            _ => (rp_draw::look::DEFAULT_STEP, false),
+        };
+        let Some(wall) = self.wall.as_deref() else {
+            return;
+        };
+        if !self.scratch.set_picture(step, original) {
+            return;
+        }
+        let two_d = self.g.two_d();
+        let _ = rp_today::show_backdrop(two_d, wall, None, None, &mut self.scratch, 0);
+        if let Some((map, _, window)) = self.radar_map.as_ref() {
+            let s = &mut self.scratch;
+            let _ = rp_today::show_backdrop(two_d, wall, Some(map), *window, s, 0);
+            rp_today::show_radar(two_d, map, None);
+            rp_today::show_window(two_d, *window);
+        }
+    }
+
     /// R898: the radar's map into the wallpaper ([`event::RADAR`]): from
     /// the card's own map file, the look's water while it is missing;
     /// empty `data`, the wallpaper back.
@@ -352,7 +478,7 @@ impl Replay {
         let window = backdrop_of(&data[10..]);
         let mut map = vec![maplayers::water(look); maplayers::W * maplayers::H];
         if data[0] != 0xFF
-            && let Some(layers) = layers_from_card(key)
+            && let Some(layers) = layers_of(key)
         {
             maplayers::colour(&layers, look, &mut map);
         }
@@ -509,6 +635,40 @@ impl Replay {
         if was.is_some() && self.scene.is_none() {
             self.g.two_d().invalidate_all();
         }
+    }
+
+    /// What an event outside the frames does to the screen; whether what is
+    /// shown changed by it. `None`: not one of those (the fade, where a
+    /// frame goes, the faces' pixels and the sound are the caller's).
+    fn told(&mut self, kind: u8, data: &[u8]) -> Option<bool> {
+        let card = usize::from(data.first().copied().unwrap_or(u8::MAX));
+        match kind {
+            event::LOOK => self.look(card == 1, data.get(1).copied().unwrap_or(50)),
+            event::BACKDROP => self.backdrop(backdrop_of(data)),
+            event::RADAR => self.radar(data),
+            event::DIAL => self.dial(data),
+            event::PLACES => self.ring.stand(data),
+            event::RAIN => self.rain(data),
+            event::KEEP => self.keep(),
+            event::SEED => self.seed(),
+            event::FACES_DROPPED => self.ring.drop_faces(),
+            event::FACE_GONE => self.ring.gone(card),
+            event::FACE => {
+                let at = self.front();
+                self.ring.take(card, &self.mem, at);
+            }
+            event::RING => self.ring.frame(data),
+            event::CARDS => self.ring.cards(data),
+            // The layer moves without a frame: the screen shown changes all
+            // the same.
+            event::LAYER => self.layer(data),
+            event::SCENE => self.scene(data),
+            _ => return None,
+        }
+        Some(matches!(
+            kind,
+            event::RING | event::CARDS | event::LAYER | event::SCENE
+        ))
     }
 
     /// The screen shown now: its first byte in the 2700G's memory.
@@ -792,7 +952,7 @@ fn map_from_card(a: u32, lat: u32, lon: u32, w: u16, h: u16) -> Option<Vec<u32>>
         lon: lon.cast_signed(),
         zoom,
     };
-    let layers = layers_from_card(key)?;
+    let layers = layers_of(key)?;
     let look = if light {
         maplayers::Look::Paper
     } else {
@@ -803,18 +963,27 @@ fn map_from_card(a: u32, lat: u32, lon: u32, w: u16, h: u16) -> Option<Vec<u32>>
     Some(out)
 }
 
-/// The radar view's unpacked layers kept on the card for `key` (R898).
-fn layers_from_card(key: rp_weather::mapcard::Key) -> Option<Vec<u8>> {
-    use rp_weather::{mapcard, maplayers};
-    let path = key.path();
-    let card = CARD.lock().ok()?.clone()?;
-    let file = std::fs::read(card.join(std::str::from_utf8(&path).ok()?)).ok()?;
-    let head = mapcard::check(file.get(..mapcard::HEAD)?, key).ok()?;
-    let map = file.get(mapcard::HEAD..mapcard::HEAD + head.len)?;
-    mapcard::check_map(&head, map).ok()?;
-    let mut layers = vec![0u8; maplayers::BYTES];
-    maplayers::unpack(map, &mut layers).ok()?;
-    Some(layers)
+thread_local! {
+    /// The maps the recording this thread replays holds itself ([`play`]).
+    static MAPS: std::cell::RefCell<Option<rp_capture::map::Maps>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The unpacked layers of `key`'s map: the recording's own, else the
+/// card's or the PC's copy of it; none of them, and the video says so.
+fn layers_of(key: rp_weather::mapcard::Key) -> Option<Vec<u8>> {
+    let own = MAPS.with_borrow(|m| {
+        let packed = m.as_ref()?.get((key.lat, key.lon, key.zoom))?;
+        maps::layers(packed)
+    });
+    let found = own.or_else(|| {
+        let card = CARD.lock().ok()?.clone();
+        crate::recordings::map_layers(&crate::recordings::cards(card.as_deref(), false), key)
+    });
+    if found.is_none() {
+        film::lack(film::Lack::Map(key));
+    }
+    found
 }
 
 /// R894 (2026-12-19): the video being made, as LegacySync's window
@@ -869,6 +1038,17 @@ pub fn play(
     pics: &'static Pics<'static>,
     each: &mut dyn FnMut(u64, Vec<u8>),
 ) -> Result<u64, String> {
+    play_as(file, wall, pics, false, each)
+}
+
+/// [`play`]; `white`: the film's window drawn white ([`film`]).
+fn play_as(
+    file: &[u8],
+    wall: Option<&[u8]>,
+    pics: &'static Pics<'static>,
+    white: bool,
+    each: &mut dyn FnMut(u64, Vec<u8>),
+) -> Result<u64, String> {
     let bad = |e| format!("the recording: {e:?}");
     // The wallpaper first: the screen starts on it.
     let mut first = Player::new(file).map_err(bad)?;
@@ -908,6 +1088,8 @@ pub fn play(
         .as_deref()
         .or(wall)
         .ok_or("the recording holds no wallpaper and none was given")?;
+    let held = maps::held(file)?;
+    MAPS.set(Some(held));
     // The carousel's held faces read ahead (R576): a face's pixels may
     // come after the frames that show it.
     let mut parts = Vec::new();
@@ -949,6 +1131,7 @@ pub fn play(
     let last: std::cell::RefCell<BTreeMap<u32, u64>> = std::cell::RefCell::default();
     let mut p = Player::new(file).map_err(bad)?;
     p.maker = Some(Box::new(map_from_card));
+    p.white = white.then_some(film::PAGE);
     let mut frame = Frame::new();
     let mut end = 0;
     // Where the next frame goes, if not the screen (its event's kind and
@@ -963,7 +1146,10 @@ pub fn play(
     // and its time.
     let mut fade: Option<Fade> = None;
     loop {
-        progress(1 + (p.at() as u64 * 599 / file.len().max(1) as u64) as u32);
+        // (the film's pass runs beside the one that is told of)
+        if !white {
+            progress(1 + (p.at() as u64 * 599 / file.len().max(1) as u64) as u32);
+        }
         let item = match p.read() {
             Ok(Some(i)) => i,
             Ok(None) => break,
@@ -1022,56 +1208,20 @@ pub fn play(
                         under: None,
                     });
                 }
-                event::LOOK => {
-                    screen.look(data.first() == Some(&1), data.get(1).copied().unwrap_or(50))
-                }
-                event::BACKDROP => screen.backdrop(backdrop_of(data)),
-                event::RADAR => screen.radar(data),
-                event::RAIN => screen.rain(data),
-                event::KEEP => screen.keep(),
-                event::SEED => screen.seed(),
                 event::KEPT_NEXT | event::PAGE_BAND => target = Some((kind, data.to_vec())),
-                event::FACES_DROPPED => screen.ring.drop_faces(),
-                event::FACE_GONE => screen
-                    .ring
-                    .gone(usize::from(data.first().copied().unwrap_or(u8::MAX))),
-                event::FACE => {
-                    let at = screen.front();
-                    screen.ring.take(
-                        usize::from(data.first().copied().unwrap_or(u8::MAX)),
-                        &screen.mem,
-                        at,
-                    );
-                }
                 event::FACE_HELD => {
                     if let Some(d) = data.get(..3) {
                         let id = u16::from_le_bytes([d[1], d[2]]);
                         screen.ring.held(usize::from(d[0]), held.get(&id));
                     }
                 }
-                event::RING | event::CARDS => {
-                    fade = None;
-                    if kind == event::RING {
-                        screen.ring.frame(data);
-                    } else {
-                        screen.ring.cards(data);
+                _ => {
+                    if screen.told(kind, data) == Some(true) {
+                        fade = None;
+                        each(t, screen.shown());
+                        end = t;
                     }
-                    each(t, screen.shown());
-                    end = t;
                 }
-                event::LAYER | event::SCENE => {
-                    fade = None;
-                    if kind == event::LAYER {
-                        screen.layer(data);
-                    } else {
-                        screen.scene(data);
-                    }
-                    // The layer moves without a frame: the screen shown
-                    // changes all the same.
-                    each(t, screen.shown());
-                    end = t;
-                }
-                _ => {}
             },
             Item::Frame { t } => {
                 // Its pictures not defined yet, taken from further on: every
@@ -1475,24 +1625,25 @@ fn timeline(
 pub enum Format {
     /// Motion-JPEG `.avi` at this JPEG quality: no encoder needed.
     Avi(u8),
-    /// H.264 and AAC `.mp4` by Windows' Media Foundation, at this many
-    /// bits a second: about a tenth of the `.avi`.
-    Mp4(u32),
+    /// H.264 and AAC `.mp4` ([`video::Video`]): under a tenth of the
+    /// `.avi`.
+    Mp4(video::Kind),
 }
 
-/// H.264's rate for the X51v's 480 x 640 screen at 30 fps: the menus'
-/// small text sharp (Media Foundation's encoder, High profile).
-pub const MP4_BITRATE: u32 = 4_000_000;
-
 impl Format {
-    /// By the file's name: `.mp4` the `.mp4`, else the `.avi` at `quality`.
+    /// By the file's name: `.mp4` the `.mp4` (every frame kept to the bit
+    /// at `quality` 100), else the `.avi` at `quality`.
     #[must_use]
     pub fn for_path(path: &std::path::Path, quality: u8) -> Self {
         if path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("mp4"))
         {
-            Format::Mp4(MP4_BITRATE)
+            Format::Mp4(if quality >= 100 {
+                video::Kind::Exact
+            } else {
+                video::Kind::First
+            })
         } else {
             Format::Avi(quality)
         }
@@ -1502,20 +1653,14 @@ impl Format {
 /// The writer a [`Format`] makes.
 enum Out {
     Avi(avi::Avi, u8),
-    #[cfg(windows)]
-    Mp4(mp4::Mp4),
+    Mp4(video::Video),
 }
 
 impl Out {
     fn new(format: Format, fps: u32) -> Result<Self, String> {
         match format {
             Format::Avi(q) => Ok(Out::Avi(avi::Avi::new(W as u32, H as u32, fps), q)),
-            #[cfg(windows)]
-            Format::Mp4(rate) => Ok(Out::Mp4(mp4::Mp4::new(W as u32, H as u32, fps, rate)?)),
-            #[cfg(not(windows))]
-            Format::Mp4(_) => Err(
-                "an .mp4 is made by Windows' Media Foundation: make the .avi on this system".into(),
-            ),
+            Format::Mp4(kind) => Ok(Out::Mp4(video::Video::new(W as u32, H as u32, fps, kind)?)),
         }
     }
 
@@ -1525,7 +1670,6 @@ impl Out {
                 a.with_sound(rate, channels);
                 Ok(())
             }
-            #[cfg(windows)]
             Out::Mp4(m) => m.with_sound(rate, channels),
         }
     }
@@ -1536,15 +1680,16 @@ impl Out {
                 a.frame(&jpeg::encode(rgb, W, H, *q));
                 Ok(())
             }
-            #[cfg(windows)]
             Out::Mp4(m) => m.frame(rgb),
         }
     }
 
-    fn repeat(&mut self) {
+    fn repeat(&mut self) -> Result<(), String> {
         match self {
-            Out::Avi(a, _) => a.repeat(),
-            #[cfg(windows)]
+            Out::Avi(a, _) => {
+                a.repeat();
+                Ok(())
+            }
             Out::Mp4(m) => m.repeat(),
         }
     }
@@ -1552,7 +1697,6 @@ impl Out {
     fn sound(&mut self, s: &[i16]) {
         match self {
             Out::Avi(a, _) => a.sound(s),
-            #[cfg(windows)]
             Out::Mp4(m) => m.sound(s),
         }
     }
@@ -1560,7 +1704,6 @@ impl Out {
     fn finish(self) -> Result<Vec<u8>, String> {
         match self {
             Out::Avi(a, _) => Ok(a.finish()),
-            #[cfg(windows)]
             Out::Mp4(m) => m.finish(),
         }
     }
@@ -1875,8 +2018,11 @@ fn music_spans(
 /// the games' play (2026-12-19: the two one after the other, 24.8 s and
 /// 38.8 s of a 5-minute recording's 77).
 pub struct Screens {
-    shots: Vec<(u64, Vec<u8>)>,
+    shots: kept::Kept,
     end: u64,
+    /// The film's window through what was drawn over it ([`film::Glass`]);
+    /// empty: no film was seen on the page.
+    glass: film::Glass,
 }
 
 /// [`Screens`] of `file`.
@@ -1888,16 +2034,48 @@ pub fn screens(
     wall: Option<&[u8]>,
     pics: &'static Pics<'static>,
 ) -> Result<Screens, String> {
-    let mut shots: Vec<(u64, Vec<u8>)> = Vec::new();
+    let mut shots = kept::Kept::new();
     let t0 = std::time::Instant::now();
-    let end = play(file, wall, pics, &mut |t, s| shots.push((t, s)))?;
+    let on_page = film::changes(file)?
+        .iter()
+        .any(|c| c.state != 0 && !c.full() && c.place[2] > 0);
+    let (end, white) = std::thread::scope(|s| {
+        // the page again with the film's window white, on a core of its own
+        let white = on_page.then(|| s.spawn(|| whites(file, wall)));
+        let end = play(file, wall, pics, &mut |t, s| shots.push(t, &s));
+        (end, white.map(|w| w.join()))
+    });
+    let end = end?;
+    let glass = match white {
+        Some(Ok(Ok(w))) if w.iter().map(|s| s.0).eq(shots.times()) => glass_of(&shots, &w)?,
+        Some(_) => {
+            return Err("the film's page didn't replay the same twice".into());
+        }
+        None => Vec::new(),
+    };
     eprintln!(
-        "legacysync: the recording's {} screens replayed in {:.1} s ({} s of it)",
+        "legacysync: the recording's {} screens replayed in {:.1} s ({} s of it), kept in {} KB (R1082: {} KB whole)",
         shots.len(),
         t0.elapsed().as_secs_f32(),
-        end / 1000
+        end / 1000,
+        shots.bytes() / 1024,
+        shots.len() * W * H * 3 / 1024
     );
-    Ok(Screens { shots, end })
+    Ok(Screens { shots, end, glass })
+}
+
+/// Each screen's glass over the film, from the page's two replays.
+fn glass_of(shots: &kept::Kept, white: &Windows) -> Result<film::Glass, String> {
+    let mut out: film::Glass = Vec::with_capacity(shots.len());
+    let mut reel = shots.reel();
+    for (i, (_, w)) in white.iter().enumerate() {
+        let g = film::through(&film::window(reel.at(i)?), w);
+        out.push(match out.last() {
+            Some(Some(l)) if **l == g => Some(l.clone()),
+            _ => Some(std::sync::Arc::new(g)),
+        });
+    }
+    Ok(out)
 }
 
 /// The video of `file` from its replayed `screens`, its games played in.
@@ -1912,17 +2090,29 @@ pub fn video_from<'a>(
     game: &mut dyn FnMut(&str) -> Option<GameSpan<'a>>,
     songs: Songs<'_>,
 ) -> Result<Vec<u8>, String> {
-    let Screens { mut shots, end } = screens;
+    let Screens { shots, end, glass } = screens;
+    let told = film::changes(file)?;
+    let card = CARD.lock().ok().and_then(|c| c.clone());
+    let mut films = film::Films::new(
+        told,
+        &|c| crate::recordings::film_file(&crate::recordings::cards(card.as_deref(), c.cf()), c),
+        fps,
+    );
+    let pointer = cursor::moves(file)?;
+    let rec_end = end;
     // R898: the recording's first screens black (it starts once a frame's
     // pictures are whole): the first screen shown in their place, so the
     // video, and Windows' thumbnail of it, opens on the X51v's screen
     let dark = |rgb: &[u8]| rgb.iter().step_by(97).all(|&b| b < 24);
-    if let Some(first) = shots.iter().position(|s| !dark(&s.1)) {
-        let shown = shots[first].1.clone();
-        for s in &mut shots[..first] {
-            s.1.clone_from(&shown);
-        }
+    let mut look = shots.reel();
+    let mut lead = 0;
+    while lead < shots.len() && dark(look.at(lead)?) {
+        lead += 1;
     }
+    drop(look);
+    // (none lit: as they were)
+    let lead = if lead == shots.len() { 0 } else { lead };
+    let mut reel = shots.reel();
     let t1 = std::time::Instant::now();
     let named = games(file)?;
     let mut spans: Vec<Option<GameSpan<'a>>> = named
@@ -1949,7 +2139,7 @@ pub fn video_from<'a>(
         .iter()
         .map(|s| s.as_ref().map_or(0, |s| s.frames))
         .collect();
-    let times: Vec<u64> = shots.iter().map(|s| s.0).collect();
+    let times = shots.times();
     let starts: Vec<u64> = named.iter().map(|g| g.0).collect();
     let (line, end) = timeline(&times, end, &starts, &counts, fps);
     let mut avi = Out::new(format, fps)?;
@@ -1963,11 +2153,12 @@ pub fn video_from<'a>(
         .collect();
     let rate = game_sounds.iter().flatten().map(|s| s.rate).next();
     let changes = music(file)?;
-    let rate =
-        rate.or((!chimes.is_empty() || !changes.is_empty()).then(|| rp_audio::LINK_RATE.hz()));
+    let rate = rate.or((!chimes.is_empty() || !changes.is_empty() || films.any())
+        .then(|| rp_audio::LINK_RATE.hz()));
     let radio = stations(file)?;
     let sound = rate.map(|r| {
-        let songs = music_spans(&changes, &radio, end, songs, r);
+        let mut songs = music_spans(&changes, &radio, end, songs, r);
+        songs.extend(films.sounds(rec_end, r));
         (
             r,
             track(&line, &times, &game_sounds, &chimes, &songs, r, frames, fps),
@@ -1987,6 +2178,7 @@ pub fn video_from<'a>(
     };
     let mut k = 0;
     let mut last: Option<Pick> = None;
+    let mut pointed = None;
     let mut shown_px: Option<Vec<u8>> = None;
     for n in 0..frames {
         progress(600 + (n * 400 / frames.max(1)) as u32);
@@ -1994,17 +2186,37 @@ pub fn video_from<'a>(
         while k + 1 < line.len() && line[k + 1].0 <= t {
             k += 1;
         }
-        let Some(&(_, shown)) = line.get(k) else {
+        let Some(&(from, shown)) = line.get(k) else {
             break;
         };
+        // the recording's own time, whether a film is on the glass then,
+        // and where the mouse's pointer is over it all
+        let now = match shown {
+            Pick::Os(i) => Some((i, times[i] + t.saturating_sub(from))),
+            Pick::Game(..) => None,
+        };
+        let film = now.filter(|&(_, t)| films.shown(t));
+        let points = now.and_then(|(_, t)| cursor::at(&pointer, t));
+        if film.is_some() || points != pointed {
+            last = None;
+        }
+        pointed = points;
         // A screen held: the frame before held (AVI's empty frame).
         if last == Some(shown) {
-            avi.repeat();
+            avi.repeat()?;
             avi.sound(sound_of(n, shown));
             continue;
         }
-        let rgb = match shown {
-            Pick::Os(i) => std::borrow::Cow::Borrowed(&shots[i].1[..]),
+        let mut rgb = match shown {
+            Pick::Os(i) => match film {
+                Some((_, t)) => {
+                    let mut px = reel.at(i.max(lead))?.to_vec();
+                    let glass = glass.get(i).and_then(Option::as_ref);
+                    films.put(t, &mut px, glass.map(|g| &g[..]));
+                    std::borrow::Cow::Owned(px)
+                }
+                None => std::borrow::Cow::Borrowed(reel.at(i.max(lead))?),
+            },
             Pick::Game(g, f) => {
                 let span = spans[g].as_mut().ok_or("a game's span lost")?;
                 let rgb = (span.frame)(f)?;
@@ -2017,11 +2229,15 @@ pub fn video_from<'a>(
                 std::borrow::Cow::Owned(rgb)
             }
         };
-        last = Some(shown);
+        if let Some(p) = points {
+            cursor::draw(rgb.to_mut(), p);
+        }
+        // (a film moves under a screen that stands)
+        last = film.is_none().then_some(shown);
         // Another screen with the same pixels (os-0012: 115 of its 637
         // pictures the one before again): held too.
         if shown_px.as_deref() == Some(&rgb[..]) {
-            avi.repeat();
+            avi.repeat()?;
             avi.sound(sound_of(n, shown));
             continue;
         }
@@ -2044,6 +2260,25 @@ mod tests {
     use rp_capture::{Recorder, Sink, Space, event};
 
     use super::*;
+
+    /// R897: the 2700G's memory goes with its replay.
+    #[test]
+    fn a_replays_memory_goes_with_it() {
+        let r = Replay::new(&vec![0; rp_today::WALLPAPER_BYTES], new_pics());
+        let mem = r.mem.clone();
+        assert_eq!(mem.borrow().len(), 16 << 20);
+        drop(r);
+        assert_eq!(mem.borrow().capacity(), 0);
+    }
+
+    /// R897: a recording that can't be read is said, and the next is still
+    /// replayed.
+    #[test]
+    fn a_bad_recording_never_stops_the_replayer() {
+        for _ in 0..2 {
+            assert!(super::replayed(vec![1, 2, 3]).is_err());
+        }
+    }
 
     /// os-0041's recording ran a class out ("no room for a 88 x 220
     /// picture": no video at all): a full class gives up the picture drawn
@@ -2131,6 +2366,35 @@ mod tests {
         let mut shown = Vec::new();
         play(&file.0, None, new_pics(), &mut |_, s| shown.push(s)).unwrap();
         shown
+    }
+
+    /// R1244: the wallpaper follows the contrast dial in a video, and is
+    /// the default's again, to the pixel, when the dial comes back.
+    #[test]
+    fn the_wallpaper_follows_the_contrast_dial_and_comes_back() {
+        let wall: Vec<u8> = (0..rp_today::WALLPAPER_BYTES)
+            .map(|i| if i < W * H { (i % W / 2) as u8 } else { 128 })
+            .collect();
+        let mut file = File(Vec::new());
+        let mut space = Space::new();
+        let mut rec = Recorder::new(space.room(), b"t", 0, &mut file).unwrap();
+        rec.event(0, event::WALLPAPER, &wall, &mut file);
+        let words = |_, _: &mut dyn FnMut(&[u32])| true;
+        let mut f = rp_draw::Frame::new();
+        for (t, dial) in [None, Some((9, false)), Some((9, true)), None]
+            .into_iter()
+            .enumerate()
+        {
+            f.set_dial(dial);
+            f.damage(rp_draw::Rect::new(0, 0, 480, 640));
+            rec.frame(t as u64, &f, 0..0, &words, &mut file);
+        }
+        rec.end(9, &mut file);
+        let mut shown = Vec::new();
+        play(&file.0, None, new_pics(), &mut |_, s| shown.push(s)).unwrap();
+        assert_eq!(shown.len(), 4);
+        assert!(shown[0] != shown[1] && shown[1] != shown[2] && shown[2] != shown[0]);
+        assert!(shown[3] == shown[0], "the default's picture again");
     }
 
     /// The replay's store makes every slot its classes list (the store's
@@ -2456,5 +2720,58 @@ mod tests {
         let raw = replayed(&[(event::WALLPAPER, &planes)]);
         assert!(!raw.is_empty());
         assert_eq!(replayed(&pieces), raw);
+    }
+
+    /// Finding 31: the radar's map was in the video only while the X51v's
+    /// card was on the PC. The recording holds the map itself now: the video
+    /// shows it with no card, in pieces that come after the radar opened;
+    /// without them it says what it waits for.
+    #[test]
+    fn the_radar_s_map_is_in_the_video_with_no_card() {
+        use rp_weather::maplayers::{BYTES, H as MH, Look, W as MW, colour, pack, unpack};
+        let key = (34_684i32, 33_037i32, 7u8);
+        let layers: Vec<u8> = (0..BYTES)
+            .map(|i| if i % MW > MW / 2 { 255 } else { 0 })
+            .collect();
+        let packed = pack(&layers);
+        let mut back = vec![0; BYTES];
+        unpack(&packed, &mut back).unwrap();
+        assert!(back == layers);
+        let mut map = vec![0; MW * MH];
+        colour(&layers, Look::Night, &mut map);
+        assert!(map.iter().any(|&p| p != map[0]), "land and water");
+        let planes = vec![0x80u8; rp_today::WALLPAPER_BYTES];
+        let mut radar = vec![2u8];
+        radar.extend(key.0.to_le_bytes());
+        radar.extend(key.1.to_le_bytes());
+        radar.push(key.2);
+        let pieces: Vec<Vec<u8>> = packed
+            .chunks(packed.len().div_ceil(3))
+            .scan(0, |at, p| {
+                let mut d = rp_capture::map::head(key, packed.len(), *at).to_vec();
+                d.extend(p);
+                *at += p.len();
+                Some(d)
+            })
+            .collect();
+        let mut all: Vec<(u8, &[u8])> = vec![(event::WALLPAPER, &planes), (event::RADAR, &radar)];
+        let _one = film::one_video();
+        let _ = film::take_lacks();
+        let water = replayed(&all);
+        let lacks = film::take_lacks();
+        let k = rp_weather::mapcard::Key {
+            lat: key.0,
+            lon: key.1,
+            zoom: key.2,
+        };
+        assert!(lacks.contains(&film::Lack::Map(k)), "{lacks:?}");
+        all.extend(pieces.iter().map(|p| (event::MAP, &p[..])));
+        let whole = replayed(&all);
+        let (w, m) = (water.last().unwrap(), whole.last().unwrap());
+        let differ = w.chunks(3).zip(m.chunks(3)).filter(|(a, b)| a != b).count();
+        assert!(differ > MW * MH / 4, "{differ} pixels of the map");
+        // (a piece lost: the water again, never half a map)
+        all.remove(3);
+        assert!(replayed(&all).last() == Some(w));
     }
 }

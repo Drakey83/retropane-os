@@ -75,12 +75,17 @@ pub(crate) const NOW: usize = KEYS + 2 * RING_ROWS;
 const CLASSES: usize = NOW + 2 * RING_ROWS;
 /// Rows drawn while a render samples the ring, kept in the program's RAM
 /// until it ends ([`Graphics::rows_ahead`]): their keys, class bits and
-/// pixels. Two strips: what a fast drag scrolls in a frame.
-const STAGE_ROWS: usize = 2 * STRIP_ROWS;
+/// pixels. Four strips: what a hard flick scrolls in two refreshes. With
+/// two, a flick that once took two refreshes a frame moved ~51 rows in each
+/// (Radio's stations, today-0272; Music's Songs), the 19 past the 32 kept
+/// were drawn with the core idle after its render, and so every frame after
+/// it took two as well: it never got back to one refresh, where 26 rows a
+/// frame fit.
+const STAGE_ROWS: usize = 4 * STRIP_ROWS;
 const STAGE_KEYS: usize = CLASSES + 8 * RING_ROWS;
 const STAGE_CLASSES: usize = STAGE_KEYS + 2 * STAGE_ROWS;
 const STAGE_PX: usize = STAGE_CLASSES + 8 * STAGE_ROWS;
-/// Words of RAM the compose takes ([`Graphics::lend_rows`]): ~116 KB,
+/// Words of RAM the compose takes ([`Graphics::lend_rows`]): ~178 KB,
 /// SDRAM the program lends (its RAM pool), not its zeroed RAM. Four
 /// masks a row (R592: the fourth, a 32-pixel band's one colour, for the
 /// wide layout).
@@ -545,9 +550,19 @@ pub fn eligible(frame: &Frame) -> Result<(Rect, i32, Rect), Why> {
     // the window's floor: the overlay draws them so, opaque, where there
     // is a floor; over the wallpaper itself, the 2D path.
     let floor = frame.floor().is_some();
+    // A tint blends with what is there, which the overlay has only where its
+    // own pane is under it (a toast's row on its glass, R487).
+    let mut pane = Rect::default();
     let mut over_ok = true;
-    frame.over_cmds(area, &mut |c, _| {
+    frame.over_cmds(area, &mut |c, cut| {
+        if let Cmd::Panel { r, .. } = *c {
+            pane = r.intersect(&cut);
+        }
         over_ok &= match c {
+            Cmd::Tint { r, .. } => {
+                let r = r.intersect(&cut);
+                floor && r.intersect(&pane) == r
+            }
             Cmd::Text { .. } | Cmd::Image { .. } | Cmd::Pic { .. } | Cmd::Cover { .. } => true,
             Cmd::Fill { .. } | Cmd::HGradient { .. } | Cmd::Panel { .. } => floor,
             _ => false,
@@ -958,7 +973,7 @@ impl Piece {
 }
 
 /// The lit backdrop's pieces for `frame`'s list in `area` (R536): for
-/// each Aero panel of the list (`PanelArt::frost`) the panel's shape as
+/// each Aero panel of the list (`PanelArt::frost`) not on another the panel's shape as
 /// three quads (its top rows cut at the corners, its body, its bottom
 /// rows), clipped to the area's rows, into `out`. `Err(Why::Glass)` if a
 /// panel crosses the area's sides (the 2D path draws the rest of the
@@ -1028,7 +1043,11 @@ pub fn lit_pieces_why(
                 && art.frost
                 && r.w >= 2 * art.radius + 2
                 && r.h >= 2 * art.radius + 2
-                && !r.intersect(&area).is_empty() =>
+                && !r.intersect(&area).is_empty()
+                // (glass wholly on glass, a key on its card (R722): the
+                // card's own pieces are lit under it already, and three
+                // more each took Tasks' REPEAT page past the slots)
+                && !rp_draw::on_glass(frame, c, r) =>
             {
                 if left > 0 || r.x < area.x || r.right() > area.right() {
                     return Err(GlassWhy::Side(r));

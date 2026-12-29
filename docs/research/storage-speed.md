@@ -358,6 +358,12 @@ RetroPane: reads 5.2 MB/s at 64 KiB DMA commands (1.7x WM), writes 1.9
 MB/s PIO (2.3x), 2.9 MB/s with DMA writes (3.5x); file level, `put` 1.7
 MB/s (2x WM's writes).
 
+**Corrected 2026-12-25: these multiples don't hold.** Windows Mobile's
+later baseline on the same X51v (2026-10-23, `rp-wm-baseline-stock.txt`)
+reads the same 4 MB file at 4,805-5,068 KB/s and writes it at 372-1,911,
+and ours are raw commands with no file system. SD is "never compared"
+until one test runs on both (docs/drivers/sd.toml).
+
 # Alternatives considered
 
 | Idea | Verdict | Why |
@@ -636,7 +642,7 @@ not for the PC's copy over USB (full speed caps that near 1 MB/s).
 | CF RESET held 100 ms (`drivers/cf`) | WM | the specification asks 10 us; a change to 1 ms is ready to make but **not made** (outside "report only"; needs approval) |
 | CPLD power step 10 ms, off 308 ms, on 100 ms (loader) | WM | board-specific, no specification value; the 10 ms step may be the slot's supply ramp before its bus buffers turn on (back-powering a card through its pins is the risk): not shortened without a scope. Open |
 | SD 19.5 MHz | hardware | confirmed the top (B3) |
-| SD DMA writes off | ours (caution) | measured safe, then soaked on the device (430 MB, 0 errors, 2026-10-16): switch on |
+| SD DMA writes off | ours (caution) | measured safe, then soaked on the device (430 MB, 0 errors, 2026-10-16): switch on. **On in the loader; in the OS only since 2026-12-27** |
 
 Totals: 8 values looked at; 2 confirmed as hardware facts, 2 settled as
 not worth changing, 4 open (CF timing, CF reset hold, CF power waits, SD

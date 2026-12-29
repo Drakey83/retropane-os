@@ -22,6 +22,7 @@
 #![forbid(unsafe_code)]
 
 pub mod ima;
+pub mod old;
 
 pub use ima::{BLOCK, SAMPLES};
 

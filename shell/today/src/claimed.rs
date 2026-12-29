@@ -30,11 +30,19 @@ pub enum Of {
     Pictures,
     /// A file coming by Bluetooth.
     Share,
+    /// The forecast kept for the next start.
+    Forecast,
 }
 
 impl Of {
     /// Every one, for [`sweep`].
-    const ALL: [Self; 4] = [Self::Radio, Self::Map, Self::Pictures, Self::Share];
+    const ALL: [Self; 5] = [
+        Self::Radio,
+        Self::Map,
+        Self::Pictures,
+        Self::Share,
+        Self::Forecast,
+    ];
 
     /// The name its space is held under.
     #[must_use]
@@ -44,6 +52,7 @@ impl Of {
             Self::Map => "RPSYS/MAP.TMP",
             Self::Pictures => "RPSYS/PICTURES.TMP",
             Self::Share => "RPSYS/SHARE.TMP",
+            Self::Forecast => "RPSYS/FORECAST.TMP",
         }
     }
 }
@@ -203,11 +212,16 @@ pub(crate) mod tests {
     use std::{format, vec};
 
     /// Each writer's own file, as the image names it, and a length.
-    const WRITERS: [(Of, &str, usize); 4] = [
+    const WRITERS: [(Of, &str, usize); 5] = [
         (Of::Radio, "RetroPane/Radio/popular.rpd", 90_001),
         (Of::Map, "RPMAPS/0A0B0C0D.RPM", 70_000),
         (Of::Pictures, "RPICSNAP.BIN", 81_920),
         (Of::Share, "Bluetooth/A photo from a phone.jpg", 60_123),
+        (
+            Of::Forecast,
+            rp_weather::fcard::PATH,
+            crate::fcard::FILE_MAX,
+        ),
     ];
 
     /// [`SWEPT`] is one for the program: tests that sweep wait their turn.

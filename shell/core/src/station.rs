@@ -23,6 +23,9 @@ use super::{DIM, GLASS_LEFT, GLASS_RIGHT, Shell, TEXT};
 pub(crate) const LIVE: Argb = rp_draw::look::theme(0xFF5E_E07A);
 /// Lightning's amber.
 pub(crate) const BOLT: Argb = rp_draw::look::theme(0xFFF2_B45A);
+/// The same on clearer dark glass, where a streak of light behind the word
+/// takes the amber's contrast (R901, R157).
+pub(crate) const BOLT_CLEAR: Argb = rp_draw::look::theme(0xFFFF_EC98);
 
 /// The dials painted at start, in [`DIALS`]'s order.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -62,12 +65,12 @@ pub const DIAL_WORDS: usize = {
 };
 
 /// The compass ring's box and radius (its centre is the box's).
-const RING: u16 = 96;
-const RING_R: i32 = 44;
+pub(crate) const RING: u16 = 96;
+pub(crate) const RING_R: i32 = 44;
 /// The gauges' box; their centre on the bottom edge, radius and width.
-const GAUGE_W: u16 = 120;
-const GAUGE_H: u16 = 64;
-const GAUGE_R: i32 = 52;
+pub(crate) const GAUGE_W: u16 = 120;
+pub(crate) const GAUGE_H: u16 = 64;
+pub(crate) const GAUGE_R: i32 = 52;
 const GAUGE_HALF: i32 = 4;
 /// The sun's arc: a half-circle on the horizon.
 const ARC_W: u16 = 140;
@@ -257,7 +260,7 @@ impl Shell {
     }
 
     /// Dial `d` at `(x, y)` (its box's corner), if painted.
-    fn dial(&self, f: &mut Frame, d: Dial, x: i32, y: i32) {
+    pub(crate) fn dial(&self, f: &mut Frame, d: Dial, x: i32, y: i32) {
         if let Some(img) = self.dials.get(d)
             && x >= 0
             && y >= 0
@@ -271,7 +274,7 @@ impl Shell {
     }
 
     /// A marker centred on `(cx, cy)`.
-    fn marker(&self, f: &mut Frame, d: Dial, cx: i32, cy: i32) {
+    pub(crate) fn marker(&self, f: &mut Frame, d: Dial, cx: i32, cy: i32) {
         let s = i32::from(if d == Dial::SunDot { SUN_DOT } else { DOT });
         self.dial(f, d, cx - s / 2, cy - s / 2);
     }
@@ -463,14 +466,7 @@ impl Shell {
                 uy + i32::from(GAUGE_H) + dy,
             );
         }
-        let uv_word: &[u8] = match n.uv {
-            Some(0..=2) => b"low",
-            Some(3..=5) => b"moderate",
-            Some(6..=7) => b"high",
-            Some(8..=10) => b"very high",
-            Some(_) => b"extreme",
-            None => b"",
-        };
+        let uv_word = uv_word(n.uv);
         let uv = n.uv.map_or(dash, |u| Line::new().num(i32::from(u)));
         centre_in(
             f,
@@ -658,6 +654,18 @@ pub(crate) fn km_line(km: u16, us: bool) -> Line {
     Line::new()
         .num(d as i32)
         .push(if us { b" mi" } else { b" km" })
+}
+
+/// The UV index in a word.
+pub(crate) const fn uv_word(uv: Option<u8>) -> &'static [u8] {
+    match uv {
+        Some(0..=2) => b"low",
+        Some(3..=5) => b"moderate",
+        Some(6..=7) => b"high",
+        Some(8..=10) => b"very high",
+        Some(_) => b"extreme",
+        None => b"",
+    }
 }
 
 /// The pressure's trend in a word.

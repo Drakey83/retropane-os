@@ -14,13 +14,24 @@ decides an area of code.
 | drivers/mbx-render/ | 0023, 0030 |
 | drivers/gfx/ | 0021, 0022 |
 | drivers/draw/ | 0021, 0022 |
-| drivers/vram-map/ | 0027, 0034 |
+| drivers/vram-map/ | 0011, 0027, 0034 |
 | drivers/mbx3d/ | 0024, 0026, 0035 |
 | drivers/mbx3d-render/ | 0024, 0026, 0035 |
 | drivers/mved/ | 0025 |
+| lib/mpeg2/ | 0042 |
+| lib/mjpeg/ | 0042 |
+| lib/msmpeg4/ | 0042 |
+| lib/ac3/ | 0042 |
+| lib/wma/ | 0042 |
+| lib/asf/ | 0042 |
+| lib/flv/ | 0042 |
+| lib/mkv/ | 0042 |
 | lib/mpeg4/ | 0025, 0042 |
 | services/video/ | 0042 |
 | services/film/ | 0042 |
+| shell/player/src/coverart.rs | 0044 |
+| shell/today/src/facecard.rs | 0044 |
+| shell/today/src/image/cards.rs | 0044 |
 | apps/videos/ | 0042 |
 | drivers/pxa-udc/ | 0012, 0013, 0014, 0037 |
 | drivers/usb-msc/ | 0014 |
@@ -42,6 +53,7 @@ decides an area of code.
 | personality/ce/host/ | 0043 |
 | personality/ce/testprog/ | 0043 |
 | personality/ce/api/ | 0043 |
+| personality/ce/gles/ | 0043 |
 | hal/ce/ | 0043 |
 | ports/xash/ | 0039 |
 | ports/runner/ | 0039 |

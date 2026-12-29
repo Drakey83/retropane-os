@@ -307,11 +307,11 @@ pub(super) fn window_pass(
 /// the loop, a card write first (R884/R892: the Wi-Fi switch's kept
 /// setting, the settings' save and a forecast's file, each written inside a
 /// movement, held its frame 113-211 ms on the X51v). One test for all of
-/// them, out of line.
+/// them, out of line. On a battery running out nothing waits (ADR-0031).
 #[inline(never)]
 #[cfg_attr(target_os = "none", optimize(size))]
 pub(super) fn at_rest(shell: &Shell) -> bool {
-    !shell.needs_frame() && !shell.animating()
+    (!shell.needs_frame() && !shell.animating()) || runout::saving()
 }
 
 pub(super) fn over_app(shell: &Shell, shown: Option<rp_app::aurora::Backdrop>) -> bool {
@@ -319,6 +319,35 @@ pub(super) fn over_app(shell: &Shell, shown: Option<rp_app::aurora::Backdrop>) -
         && !shell.needs_frame()
         && !shell.animating()
         && shell.backdrop_ahead().is_some_and(|b| Some(b) != shown)
+}
+
+/// A page of Today's part way made ahead, in no list of pages yet, gives
+/// its picture back to whatever needs the room now, and is made again when
+/// Today is back (R1237): with only finished pages asked, Contacts' list
+/// went by the slow path for want of it, and a film got 5 frames for 6.
+/// `true` if one did.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+pub(super) fn part_made_lent(
+    gfx: &mut rp_graphics::Graphics<'static, rp_hal_pxa27x::Mmio, Vram>,
+    pc: rp_graphics::ClientId,
+    ls: &mut Loop<'static>,
+) -> bool {
+    let Some((job, i, t0, light)) = ls.page_job.take() else {
+        return false;
+    };
+    while matches!(gfx.poll(&mut ls.gclock), Step::Wait(_)) {}
+    if gfx.free_picture(pc, job.h).is_err() {
+        ls.page_job = Some((job, i, t0, light));
+        return false;
+    }
+    ls.pages_lent |= 1 << i;
+    ls.pages_check = true;
+    let _ = rp_logln!(
+        RunLog,
+        "page {i}: part way made, its picture given back for the room"
+    );
+    true
 }
 
 /// A list refused for room ([`rp_graphics::compose::Why::room`]) has
@@ -346,6 +375,7 @@ fn list_room(
         while matches!(gfx.poll(&mut ls.gclock), Step::Wait(_)) {}
         let round: &[usize] = if ls.list_rounds == 0 { &[1] } else { &[0, 2] };
         ls.list_rounds += 1;
+        let _ = part_made_lent(gfx, pc, ls);
         for &i in round {
             if let Some((h, k)) = pages[i].take() {
                 if gfx.free_picture(pc, h).is_ok() {
@@ -388,7 +418,6 @@ pub(super) fn frame_pass(
     pages: &mut [Option<(rp_graphics::Handle, u32)>; 3],
     burst_cpu: &mut Latency,
     cpu: &mut rp_gfx::render::CpuRenderer<'_>,
-    pics_missed: u32,
     pending: &mut Option<u32>,
     showing: &mut Option<u32>,
 ) {
@@ -630,6 +659,30 @@ pub(super) fn frame_pass(
                 rp_capture::event::FADE,
                 &[u8::from(!was)],
             );
+        }
+        // R860: Today's first frame comes under the startup screen's floor.
+        if draw && ls.splash && ls.frames == 0 && !splash::before_today(gfx) {
+            ls.splash = false;
+            shell.start_bare(false);
+        }
+        // R1197: a flick up from the bar: Today fades in over the stack's
+        // last picture, on the display's own mixer (a register a refresh).
+        if draw && shell.take_flicked().is_some() {
+            let faded = gfx.fade_begin().is_ok();
+            let _ = rp_logln!(
+                RunLog,
+                "switcher: Today {} at {now_ms} ms, drawn first",
+                if faded { "fading in" } else { "at once" }
+            );
+            if faded {
+                rec_event(
+                    &mut *ls.recording,
+                    card,
+                    now_ms,
+                    rp_capture::event::FADE,
+                    &[u8::from(shell.light())],
+                );
+            }
         }
         // A moving list's area changed in this frame, while a
         // recording runs: the 3D compose cuts it from the frame's
@@ -1042,6 +1095,10 @@ pub(super) fn frame_pass(
             .roll
             .drawn(now_ms as u32, shell.app_seen(), paced, us, letters);
         let apart = sky_only || rolled;
+        // (the finger's own frames are graded apart: a page that draws by
+        // itself joins every drag on it into its own stretch)
+        let driven = ls.list_moved || (pen_down && ls.burst_moves != ls.drag_moves);
+        let mut drag_period = None;
         ls.burst = match ls.burst {
             b if apart => b,
             Some((first, last)) if now_ms - last <= BURST_GAP_MS => {
@@ -1050,6 +1107,7 @@ pub(super) fn frame_pass(
                 match rp_today::logpace::period_us(finger, ls.burst_ticks, asked, t0) {
                     Some(us) => {
                         let us = us / steps;
+                        drag_period = Some(us);
                         ls.burst_period.add(us);
                         if REPLAY_REALTIME && us > 50_000 {
                             let k = usize::from(ls.late_n);
@@ -1066,6 +1124,7 @@ pub(super) fn frame_pass(
             }
             _ => {
                 ls.burst_kind = 0;
+                ls.own.begin();
                 ls.burst_down = 0;
                 ls.late_n = 0;
                 // (the moves and holds since the last movement
@@ -1088,6 +1147,17 @@ pub(super) fn frame_pass(
         };
         ls.want_ticks = None;
         ls.mark_worst = (0, 0);
+        if !apart && driven {
+            ls.drag.frame(now_ms as u32, drag_period, us);
+        }
+        ls.drag_moves = ls.burst_moves;
+        if sky_only && !pen_down {
+            // The screen moved here too: what else changes beside the sky is
+            // timed from the last frame shown, not from its own last one
+            // (today-0273: the clock's place changing in every third frame
+            // of a sky at 30 read as a movement at 10 fps).
+            ls.burst_ticks = t0;
+        }
         if !apart {
             ls.burst_ticks = t0;
             ls.burst_pen = pen_down;
@@ -1111,6 +1181,7 @@ pub(super) fn frame_pass(
                 } else {
                     0
                 };
+            ls.own.frame(shell.page_moves());
             ls.burst_bg_px += u64::from(s.background_px);
             ls.burst_rows += s.rows_written;
             ls.burst_reused += s.rows_reused;
@@ -1211,11 +1282,12 @@ pub(super) fn frame_pass(
                 if let Some((pic, why)) = last {
                     let _ = rp_logln!(
                         RunLog,
-                        "pictures not drawn by {by}: {n} in frame {} at {now_ms} ms, the last picture {:#x} ({} x {}): {why:?}; {pics_missed} so far",
+                        "pictures not drawn by {by}: {n} in frame {} at {now_ms} ms, the last picture {:#x} ({} x {}): {why:?}; {} so far",
                         ls.frames + 1,
                         pic.key(),
                         pic.w,
-                        pic.h
+                        pic.h,
+                        ls.pics_missed
                     );
                 }
             }
@@ -1314,6 +1386,37 @@ fn glide_line(t0: u64, all: &rp_today::logpace::Spent, wait: &rp_today::logpace:
     let _ = rp_logln!(RunLog, "");
 }
 
+/// Where the loop's time went since the last battery reading (R659), by the
+/// same parts as an opening's line: kit 22.1 was awake 8 to 10% of a still
+/// screen's time, at 624 and at 208 MHz alike, and nothing said on what.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+pub(super) fn rest_line(ls: &Loop<'static>) {
+    use rp_today::logpace::{Spent, ticks_us};
+    static LAST: rt::Global<Spent> = rt::Global::new(Spent {
+        all: 0,
+        parts: [0; 32],
+        threads: [0; 2],
+    });
+    let s = LAST.with(|l| ls.glide.since(l));
+    let _ = rp_log!(
+        RunLog,
+        "power: the loop by its parts, us (0 asleep) of {}:",
+        ticks_us(s.all)
+    );
+    for (k, t) in s.longest::<9>() {
+        if t > 0 {
+            let _ = rp_log!(RunLog, " {k}: {}", ticks_us(t));
+        }
+    }
+    let _ = rp_logln!(
+        RunLog,
+        ", the film's thread {} and the sound's {} inside them",
+        ticks_us(s.threads[0]),
+        ticks_us(s.threads[1])
+    );
+}
+
 /// K9: checkpoint `id` of the loop's pass (0 its start): a stretch of over
 /// 3 ms since the last checkpoint goes into the trace as 10 + `id`, timed
 /// at its start (the next entry is its end), so a long stall names the
@@ -1400,6 +1503,37 @@ fn filling_line(
     fill.0 = 0;
 }
 
+/// What the 2700G's pool was asked for, for the log (R1185, ADR-0011's
+/// amendment of 2026-12-26: kit 20's history had to be worked out from nine
+/// readings).
+pub(super) static POOL_TAPE: rp_vram_map::tape::Tape = rp_vram_map::tape::Tape::new();
+
+/// The pool's takes (`+address,bytes`), gives (`-`) and refusals (`!largest
+/// piece,bytes asked`) since the last line, in hex: 16 a line, one a pass at
+/// rest once a line is full, all that is left as the shell ends.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+pub(super) fn pool_lines(room: (u32, u32), end: bool) {
+    /// A line's events.
+    const LINE: u32 = 16;
+    if !end && POOL_TAPE.waiting() < LINE {
+        return;
+    }
+    while let Some(line) = POOL_TAPE.line(LINE) {
+        let _ = rp_logln!(RunLog, "pool: {line}");
+        if !end {
+            return;
+        }
+    }
+    let (refused, low) = POOL_TAPE.worst();
+    let _ = rp_logln!(
+        RunLog,
+        "pool: at the end {} bytes free, the largest piece {}; the smallest that has been {low}, {refused} refused",
+        room.0,
+        room.1
+    );
+}
+
 pub(super) fn burst_log(
     ls: &mut Loop<'static>,
     gfx: &rp_graphics::Graphics<'static, rp_hal_pxa27x::Mmio, Vram>,
@@ -1411,6 +1545,33 @@ pub(super) fn burst_log(
     if ls.roll.due() {
         roll_lines(&ls.roll);
     }
+    // A drag over inside a page's own drawing (one that ends with its
+    // movement, the finger's, is that movement's line below).
+    let whole = ls
+        .burst
+        .is_some_and(|(_, last)| now_ms - last > BURST_GAP_MS)
+        && ls.burst_down * 2 > burst_cpu.summary().0;
+    if let Some(d) = ls.drag.over(now_ms as u32, BURST_GAP_MS as u32)
+        && (!REPLAY || REPLAY_REALTIME)
+        && !whole
+        && (d.missed() || REPLAY_REALTIME && d.periods >= 4)
+    {
+        let _ = rp_logln!(
+            RunLog,
+            "movement at {} ms (finger): {} frames in {} ms, period median {} us of {}, worst {} us; {} frames under 30 fps; CPU mean {} us; the page drawing by itself too",
+            d.first,
+            d.frames,
+            d.ms,
+            d.median,
+            d.periods,
+            d.worst,
+            d.under_30,
+            d.cpu
+        );
+    }
+    if ls.burst.is_none() {
+        pool_lines(gfx.pool_room(), false);
+    }
     // A movement over (no frame for a while): its one summary line.
     if let Some((first, last)) = ls.burst
         && now_ms - last > BURST_GAP_MS
@@ -1419,7 +1580,7 @@ pub(super) fn burst_log(
     {
         ls.burst = None;
         let (n, cpu_med, cpu_worst) = burst_cpu.summary();
-        let (periods, per_med, _) = ls.burst_period.summary();
+        let (periods, per_med, per_worst) = ls.burst_period.summary();
         // Only the movements worth reading: under their target
         // (interaction.md, Motion: 60 fps when the finger drives it,
         // 30 the floor for the rest; 2026-12-06) over five frames or
@@ -1428,11 +1589,37 @@ pub(super) fn burst_log(
         // at the end. `cargo xtask cardlog` grades every line
         // (R562).
         let (kind, target) = burst_kind_name(ls.burst_kind, ls.burst_down * 2 > n);
-        let slow = periods >= 4 && per_med > target;
+        // What a page moves by itself (R1111: it had counted as nothing
+        // moving), or beside the sky or a notice.
+        let page = match kind {
+            "repaint" | "unattended" => ls.own.of(n),
+            _ => None,
+        };
+        let (kind, target) = page.map_or((kind, target), |_| ("page", 33_333));
+        let mut slow = periods >= 4 && per_med > target;
         if kind == "repaint" {
             ls.repaints += 1;
         } else if n > 1 && !slow {
             ls.movements_quiet += 1;
+            // (three refreshes: the panel shows nothing between)
+            if per_worst > rp_today::logpace::REFRESH_US * 5 / 2 {
+                ls.dips.0 += 1;
+                if per_worst > ls.dips.1 {
+                    (ls.dips.1, ls.dips.2) = (per_worst, first as u32);
+                }
+            }
+        }
+        let (_, eng_med, eng_worst) = ls.burst_engine.summary();
+        if page.is_some() {
+            slow = ls.own.over(
+                slow,
+                rp_today::own::Numbers {
+                    at: first as u32,
+                    n,
+                    period: [per_med, per_worst],
+                    engine: [eng_med, eng_worst],
+                },
+            );
         }
         // the motion replay names every movement, met or not, whatever its
         // kind: a movement fixed shows its own line on the X51v, never only
@@ -1464,12 +1651,11 @@ pub(super) fn burst_log(
         if n > 1 && (slow || named || long_repaint) {
             let c = cost::now();
             let per = |k: usize| u64::from(c[k].wrapping_sub(ls.burst_cost[k]) / 13 * 4 / n.max(1));
-            let (_, eng_med, eng_worst) = ls.burst_engine.summary();
-            let (_, per_med, per_worst) = ls.burst_period.summary();
             movement_lines(&MovementLine {
                 first: first as u64,
                 ms: (last - first) as u64,
                 kind,
+                page: page.map_or([""; 2], |p| [" ", p]),
                 frames: u64::from(n),
                 cost: core::array::from_fn(per),
                 moves: u64::from(ls.burst_moves),

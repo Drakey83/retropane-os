@@ -65,6 +65,10 @@ pub enum Down {
 /// Joined and nothing at all heard from the access point for this long
 /// (not even a beacon, ten a second): it is asked (ms).
 pub const QUIET_MS: u64 = 2_000;
+/// Joined and nothing heard from it for this long: its next beacon is let
+/// through ([`Session::beacon_due`]), before [`QUIET_MS`] would ask (ms).
+/// At every fifth beacon, half a second, one still comes in time.
+pub const LOOK_MS: u64 = 1_400;
 /// Between asks (a null-data frame, which its radio acknowledges by
 /// itself), ms.
 pub const ASK_MS: u64 = 250;
@@ -379,6 +383,14 @@ impl<'a> Session<'a> {
     #[must_use]
     pub fn up(&self) -> bool {
         matches!(self.phase, Phase::Up { .. })
+    }
+
+    /// Whether the access point has been silent long enough that one of its
+    /// beacons is wanted, to know it is there and how strong
+    /// ([`crate::radio::Beacons`]).
+    #[must_use]
+    pub fn beacon_due(&self, now: u64) -> bool {
+        now.saturating_sub(self.heard_at) >= LOOK_MS
     }
 
     /// Why it ended, if it has.

@@ -41,14 +41,17 @@
 
 pub mod chain;
 pub mod chime;
+pub mod cuts;
 pub mod mixer;
+pub mod phones;
 pub mod radio;
 pub mod resample;
 pub mod role;
 pub mod tone;
+pub mod wide;
 
 use rp_drv_pxa_i2s::{PxaI2s, Rate, StreamError, Streamed, stream};
-pub use rp_drv_wm8750::{Mic, Output};
+pub use rp_drv_wm8750::{Mic, Output, Sound};
 use rp_drv_wm8750::{SampleRate, Wm8750};
 use rp_hal_api::{DmaRing, I2cBus, I2cError, RegisterBus};
 
@@ -65,14 +68,13 @@ pub const RESTART_GUARD_MS: u32 = 700;
 /// 1 ms and 300 ms alike. Measured again in S1.
 // inherited: iv-A6 imitation-audit Audio, Dell wavedev.dll (1 ms after codec power)
 pub const POWER_SETTLE_US: u32 = 1_000;
-/// After I2S starts (the codec's master clock), before the first I2C
-/// write. Copied from Dell's driver (1 ms; imitation audit).
-// inherited: iv-A6 imitation-audit Audio, Dell wavedev.dll (1 ms after I2S on)
-pub const CLOCK_SETTLE_US: u32 = 1_000;
-/// After the speaker amplifier comes on. Copied from Dell's driver (70 ms;
-/// imitation audit): its real settle is judged by ear in S1.
+/// After the speaker amplifier comes on, VMID charged already. Dell's
+/// driver waits 70 ms. The user listened on the X51v on 2026-12-26 at 5%
+/// volume (`docs/reports/runs/2026-12-26-rp-tone-listen.md`): no pop with
+/// 70, 20 or 5 ms after VMID, nor with 20 or 5 ms from standby; pops when
+/// the amplifier came on together with VMID, which is never done here.
 // inherited: iv-A6 imitation-audit Audio, Dell wavedev.dll (70 ms amplifier settle)
-pub const AMP_SETTLE_US: u32 = 70_000;
+pub const AMP_SETTLE_US: u32 = 5_000;
 /// The jack line (GPIO83) is valid only once the codec's VMID has charged;
 /// the codec's set-up charges it on its fast divider and waits
 /// ([`rp_drv_wm8750::VMID_CHARGE_US`], Dell's 75 ms) before it returns, so
@@ -277,7 +279,7 @@ pub struct Audio<B, I, L> {
     amp: bool,
     /// The amplifier switched on for a jack's re-route to the speaker, not
     /// yet settled: since when (`now_ms`); the route follows at a later
-    /// [`Audio::poll_jack`] (R884: its 70 ms settle had held the loop).
+    /// [`Audio::poll_jack`] (R884: its settle, 70 ms then, had held the loop).
     amp_since: Option<u32>,
     /// I2S is running (up, or asleep: the codec off, the link on).
     link_on: bool,
@@ -286,6 +288,10 @@ pub struct Audio<B, I, L> {
     /// The microphone listened to (ADR-0032 S5): the codec never sleeps
     /// while it is.
     listening: Option<Mic>,
+    /// The chip's bass, treble and 3D sound, given again at each power-up.
+    sound: Sound,
+    /// What the samples come in short of (dB), given again too.
+    taken: u8,
 }
 
 impl<B: Board, I: I2cBus, L: Link> Audio<B, I, L> {
@@ -309,6 +315,29 @@ impl<B: Board, I: I2cBus, L: Link> Audio<B, I, L> {
             link_on: false,
             quiet: Quiet::default(),
             listening: None,
+            sound: Sound::default(),
+            taken: 0,
+        }
+    }
+
+    /// The chip's own bass, treble and 3D sound, heard on wired headphones
+    /// ([`phones`] does a Bluetooth headset's), at once if up, and kept
+    /// through its sleep.
+    pub fn set_sound(&mut self, s: Sound) -> Result<(), I2cError> {
+        let was = core::mem::replace(&mut self.sound, s);
+        match &mut self.codec {
+            Codec::Up(c) if was != s => c.set_sound(s),
+            _ => Ok(()),
+        }
+    }
+
+    /// What the samples from now on come in short of, for a boost past the
+    /// chip's own room ([`Sound::past_room`], [`phones::take`]).
+    pub fn set_taken(&mut self, db: u8) -> Result<(), I2cError> {
+        self.taken = db;
+        match &mut self.codec {
+            Codec::Up(c) => c.set_taken(db),
+            _ => Ok(()),
         }
     }
 
@@ -515,7 +544,8 @@ impl<B: Board, I: I2cBus, L: Link> Audio<B, I, L> {
                 return Err(AudioError::LinkRefused);
             }
             self.link_on = true;
-            self.board.delay_us(CLOCK_SETTLE_US);
+            // no wait: the codec takes its first word with its clock just
+            // started (Dell waits 1 ms; rp-tone on the X51v, 2026-12-26)
         }
         // Muted until the route is known: nothing reaches the wrong output.
         match Wm8750::start_at(bus, 0, CODEC_RATE) {
@@ -570,6 +600,12 @@ impl<B: Board, I: I2cBus, L: Link> Audio<B, I, L> {
     ) -> Result<Powered, AudioError> {
         let set = codec
             .route(output)
+            // while the level is still 0: a boost never ahead of its room
+            .and_then(|()| match self.sound {
+                s if s == Sound::default() => Ok(()),
+                s => codec.set_sound(s),
+            })
+            .and_then(|()| codec.set_taken(self.taken))
             .and_then(|()| codec.set_level(self.level));
         let address = codec.address();
         self.codec = Codec::Up(codec);
@@ -731,7 +767,8 @@ impl<B: Board, I: I2cBus, L: Link> Audio<B, I, L> {
                 self.amp_since = Some(now);
             }
             if let Some(t) = self.amp_since {
-                if now.wrapping_sub(t) < AMP_SETTLE_US / 1_000 {
+                // the clock's own millisecond on top, as [`Self::due_in`]
+                if now.wrapping_sub(t) <= AMP_SETTLE_US.div_ceil(1_000) {
                     self.jack_pending = Some(since);
                     return None;
                 }

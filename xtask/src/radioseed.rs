@@ -13,6 +13,7 @@ use rp_player::radiodir::{
     self as dir, Catalog, GENRES, HEAD, ISO, Kind, List, NAME, PER_GENRE, PER_PLACE, PLACES,
     POPULAR, Reader, Writer,
 };
+use rp_player::{radionew, radiorom};
 use std::path::Path;
 
 /// One part's answer, read on this PC (the mirrors in turn).
@@ -133,15 +134,28 @@ fn fetch_path(path: &str, secs: u32) -> Result<Vec<u8>, String> {
     Err(last)
 }
 
+/// Every station the directory has, as it answers.
+fn every() -> Result<Vec<u8>, String> {
+    fetch_path("/json/stations?hidebroken=true&limit=200000", 600)
+}
+
 /// R1055 stage B: the whole catalog's file (see [`dir::CATALOG`]) from the
 /// directory's every station: each one the X51v plays as its list line,
 /// the most voted first, its name's, first tags' and country's words
 /// indexed.
-fn catalog(day: u32) -> Result<Vec<u8>, String> {
-    let body = fetch_path("/json/stations?hidebroken=true&limit=200000", 600)?;
+///
+/// `body`: the directory's answer ([`every`]).
+pub fn catalog_of(day: u32, body: &[u8]) -> Result<Vec<u8>, String> {
     let mut st: Vec<(u32, Vec<u8>, Vec<[u8; dir::KEY]>)> = Vec::new();
+    // the newest change it holds: the X51v asks from there. (The last of
+    // `stations/changed?reverse=true`, asked for before, is the oldest one
+    // the directory remembers: eleven months of changes.)
+    let mut seen = [b'0'; 19];
     let mut r = Reader::new();
-    r.feed(&body, &mut |r| {
+    r.feed(body, &mut |r| {
+        if let Some(m) = radionew::moment(r.get(dir::CHANGED)) {
+            seen = seen.max(m);
+        }
         let mut lb = [0u8; dir::LINE_MAX];
         let Some((n, _)) = dir::line(r, Kind::Popular, &mut lb) else {
             return;
@@ -164,16 +178,6 @@ fn catalog(day: u32) -> Result<Vec<u8>, String> {
         return Err("the directory gave no stations".into());
     }
     st.sort_by_key(|s| std::cmp::Reverse(s.0));
-    // the last change it holds: the next update asks from there
-    let changed = fetch_path("/json/stations/changed?limit=1&reverse=true", 60).unwrap_or_default();
-    let mut change = [b'0'; 36];
-    let tag = b"\"changeuuid\":\"";
-    if let Some(i) = changed.windows(tag.len()).position(|w| w == tag) {
-        let v = &changed[i + tag.len()..];
-        if v.len() >= 36 {
-            change.copy_from_slice(&v[..36]);
-        }
-    }
     let mut lines = Vec::new();
     let mut entries: Vec<([u8; dir::KEY], u32)> = Vec::new();
     for (_, line, keys) in &st {
@@ -184,6 +188,8 @@ fn catalog(day: u32) -> Result<Vec<u8>, String> {
     entries.sort();
     let lines_at = 512u32;
     let index_at = lines_at + lines.len() as u32;
+    let mut marks: Vec<u32> = st.iter().map(|s| radionew::mark(&s.1)).collect();
+    marks.sort_unstable();
     let c = Catalog {
         day,
         total: st.len() as u32,
@@ -191,7 +197,9 @@ fn catalog(day: u32) -> Result<Vec<u8>, String> {
         lines_len: lines.len() as u32,
         index_at,
         index_n: entries.len() as u32,
-        change,
+        seen,
+        marks_at: index_at + (entries.len() * dir::ENTRY) as u32,
+        marks_n: marks.len() as u32,
     };
     let mut file = c.write().to_vec();
     file.extend_from_slice(&lines);
@@ -199,6 +207,7 @@ fn catalog(day: u32) -> Result<Vec<u8>, String> {
         file.extend_from_slice(&k);
         file.extend_from_slice(&o.to_le_bytes());
     }
+    file.extend(marks.iter().flat_map(|m| m.to_le_bytes()));
     Ok(file)
 }
 
@@ -239,31 +248,55 @@ pub fn stage(card: &Path) {
             ),
         }
     }
-    let to = card.join(dir::CATALOG);
-    let kept = std::fs::read(&to)
+    let (all, set) = (card.join(dir::CATALOG), card.join(radiorom::PATH));
+    let all_kept = std::fs::read(&all)
         .ok()
         .and_then(|b| Catalog::read(&b))
-        .filter(|c| c.total > 0 && c.day + 1 > day);
-    if kept.is_some() {
-        eprintln!("    radio: {} on the card is today's: kept", dir::CATALOG);
+        .is_some_and(|c| c.total > 0 && c.marks_n > 0 && c.day + 1 > day);
+    let set_kept = std::fs::read(&set)
+        .ok()
+        .and_then(|b| radiorom::Head::read(&b))
+        .is_some_and(|h| h.total > 0 && h.day + 1 > day);
+    if all_kept && set_kept {
+        eprintln!("    radio: every station on the card is today's: kept");
         return;
     }
-    match catalog(day) {
-        Ok(b) => {
-            let ok = std::fs::write(&to, &b).is_ok();
-            let c = Catalog::read(&b).expect("just written");
-            eprintln!(
-                "    radio: {} {} ({} stations, {} index words, {} KB: searched offline, R1055)",
-                dir::CATALOG,
-                if ok { "written" } else { "NOT written" },
-                c.total,
-                c.index_n,
-                b.len() >> 10
-            );
-        }
+    // (asked for once, for both)
+    let body = match every() {
+        Ok(b) => b,
         Err(e) => {
-            eprintln!("    radio: the catalog not read on this PC ({e}): the X51v searches online");
+            eprintln!(
+                "    radio: the stations not read on this PC ({e}): the X51v searches online"
+            );
+            return;
         }
+    };
+    let put = |to: &Path, name: &str, made: Result<Vec<u8>, String>| match made {
+        Ok(b) => eprintln!(
+            "    radio: {name} {} ({} KB)",
+            if std::fs::write(to, &b).is_ok() {
+                "written"
+            } else {
+                "NOT written"
+            },
+            b.len() >> 10
+        ),
+        Err(e) => eprintln!("    radio: {name} not made: {e}"),
+    };
+    // R1121: the installed set's, searched with no network and no card
+    if !set_kept {
+        put(
+            &set,
+            radiorom::PATH,
+            crate::radiorom::pack(day, &body).map(|(b, z)| {
+                eprintln!("    the station list packed: {z}");
+                b
+            }),
+        );
+    }
+    // R1055: the card's own, which takes the day's changes
+    if !all_kept {
+        put(&all, dir::CATALOG, catalog_of(day, &body));
     }
 }
 
@@ -293,6 +326,58 @@ mod tests {
         file.truncate(len);
         let h = dir::Head::read(&file[..HEAD]).unwrap();
         assert_eq!((h.day, h.total), (20_000, 1));
+    }
+
+    /// The changes since an older answer of the directory, as the X51v
+    /// reads them (network: run by hand, `RP_SEED_BODY=<an older
+    /// stations?hidebroken=true answer> cargo test -p xtask radioseed --
+    /// --ignored --nocapture`).
+    #[test]
+    #[ignore = "reads the internet"]
+    fn the_real_directorys_changes_since_an_older_answer() {
+        use rp_player::radionew::{Changes, Ids, Next, Update};
+        let Ok(old) = std::env::var("RP_SEED_BODY") else {
+            return;
+        };
+        let file = catalog_of(1, &std::fs::read(old).unwrap()).unwrap();
+        let c = Catalog::read(&file).unwrap();
+        let (mut reads, mut u) = (0, Update::new());
+        let mut read = |at: u32, out: &mut [u8]| {
+            reads += 1;
+            out.copy_from_slice(&file[at as usize..at as usize + out.len()]);
+            out.len()
+        };
+        let body =
+            fetch_path("/json/stations/lastchange?hidebroken=true&limit=10000", 300).unwrap();
+        let h = Changes::none(&c).unwrap();
+        let (ids, mut room) = (Ids::new(), vec![0u8; 32 * 1024]);
+        let (mut r, mut at, mut next) = (Reader::new(), 0, Next::More);
+        for piece in body.chunks(1024) {
+            r.feed(piece, &mut |r| {
+                if next == Next::More {
+                    next = u.station(r, &c, &h, &ids, &mut read, &mut room);
+                }
+            });
+            at += piece.len();
+            if next != Next::More {
+                break;
+            }
+        }
+        let mut len = 0;
+        let new = u.file(&h, &mut |_, _| 0, &room, &mut |_, b| {
+            len += b.len();
+            true
+        });
+        eprintln!(
+            "catalog {} stations, {} bytes, seen {}; {} looked at in {at} bytes and {reads} reads, {} news, {len} bytes, full {}, {next:?}",
+            c.total,
+            file.len(),
+            String::from_utf8_lossy(&c.seen),
+            u.looked,
+            u.news(),
+            u.full,
+        );
+        assert!(new.is_some() && next != Next::Failed);
     }
 
     /// The real directory read into a folder (network: run by hand,

@@ -92,7 +92,7 @@ const ORDER: [Ask; 14] = [
     Ask::Hub,
 ];
 
-const fn bit(a: Ask) -> u16 {
+pub(crate) const fn bit(a: Ask) -> u16 {
     1 << a as u8
 }
 
@@ -220,6 +220,17 @@ pub(crate) fn degrees(v: i32) -> Line {
     l.num(frac as i32)
 }
 
+/// A radar view as the relay takes it: " zoom x y ox oy".
+fn view_words(v: &rp_weather::tiles::View) -> Line {
+    let mut l = Line::new()
+        .push(b" ")
+        .num(i32::from(rp_weather::tiles::ZOOM));
+    for n in [v.tx as i32, v.ty as i32, v.ox as i32, v.oy as i32] {
+        l = l.push(b" ").num(n);
+    }
+    l
+}
+
 impl Shell {
     /// Wants `a` asked (once, however often wanted).
     pub(crate) fn want(&mut self, a: Ask) {
@@ -267,7 +278,7 @@ impl Shell {
         // The radar's questions first while it is open (run today-0055:
         // its frames waited 4.4 s behind the station's history, which
         // nothing on screen waits for).
-        let radar = self.screen == Screen::Weather && self.tab == super::weather_app::RADAR;
+        let radar = self.radar_up();
         let a = [Ask::Frames, Ask::Tile]
             .into_iter()
             .filter(|_| radar)
@@ -345,7 +356,12 @@ impl Shell {
                 q.push(b"HISTORY");
                 self.push_key(&mut q);
             }
-            Ask::Frames => q.push(b"FRAMES"),
+            // The view goes with it: the relay picks the rain's source by
+            // whose radars cover it (R159).
+            Ask::Frames => {
+                q.push(b"FRAMES");
+                q.push(view_words(&self.radar_view()).as_bytes());
+            }
             Ask::Alerts => {
                 let p = self.wset.place();
                 q.push(b"ALERTS ");
@@ -391,19 +407,7 @@ impl Shell {
                 let (f, _) = self.radar_tile?;
                 self.asked_map = false;
                 q.push(Line::new().push(b"RAIN ").num(i32::from(f)).as_bytes());
-                let (tx, ty) = (v.tx, v.ty);
-                let z = Line::new()
-                    .push(b" ")
-                    .num(i32::from(rp_weather::tiles::ZOOM))
-                    .push(b" ")
-                    .num(tx as i32)
-                    .push(b" ")
-                    .num(ty as i32)
-                    .push(b" ")
-                    .num(v.ox as i32)
-                    .push(b" ")
-                    .num(v.oy as i32);
-                q.push(z.as_bytes());
+                q.push(view_words(&v).as_bytes());
                 q.tile = Some((Some(f), 0, v));
             }
         }
@@ -509,6 +513,7 @@ impl Shell {
             return;
         }
         self.hub_asked = false;
+        self.prog_map_no_relay();
         if self.offline_told || self.asking.is_some() {
             return;
         }
@@ -627,7 +632,8 @@ impl Shell {
                     self.dirty_matches();
                 }
                 Ask::Clip => self.show_notice("Nothing to paste"),
-                Ask::Forecast | Ask::Tempest => self.station_live &= a != Ask::Tempest,
+                Ask::Forecast => self.forecast_missed(),
+                Ask::Tempest => self.station_live = false,
                 // No stored settings: the defaults' forecast.
                 Ask::Load => self.want_forecast(),
                 Ask::Save => {}
@@ -691,7 +697,7 @@ impl Shell {
                 } else if self.prog_field.is_some() {
                     self.pc_clip_typed(body);
                     self.restate();
-                } else if self.has_keyboard() {
+                } else if self.field_screen() {
                     // A place: the first line.
                     let line = body
                         .split(|b| *b == b'\n' || *b == b'\r')
@@ -785,6 +791,7 @@ impl Shell {
             self.fetched_at = Some(self.now);
             self.came_at = Some(self.now);
             self.keep_answer(provider, body);
+            self.say_stand_in();
             // The alerts for the place, with each forecast.
             self.want(Ask::Alerts);
         }
@@ -1083,23 +1090,82 @@ impl Shell {
     /// forecast only at the station's place, the internet provider (Open-
     /// Meteo) for every other (2026-10-31: Seattle picked from the menu
     /// still showed the station's weather).
-    pub(crate) fn provider_here(&self) -> Provider {
+    fn provider_chosen(&self) -> Provider {
         match self.wset.provider {
             Provider::Tempest if self.station_known() && !self.at_station() => Provider::OpenMeteo,
             p => p,
         }
     }
 
-    /// RainViewer's frame list ("t1 t2... tn", oldest first; the last
-    /// [`rp_weather::radar::PAST`] kept). P7, by key: a refresh for the same
-    /// place keeps the map and every frame whose time it still lists
-    /// (RainViewer adds one every ten minutes: 9 tiles asked, not 117); the
-    /// device moves its kept frames to their new places
-    /// ([`Self::take_radar_moves`]).
+    /// [`Self::provider_chosen`], or Open-Meteo while it stands in.
+    pub(crate) fn provider_here(&self) -> Provider {
+        if self.stood_in() {
+            Provider::OpenMeteo
+        } else {
+            self.provider_chosen()
+        }
+    }
+
+    /// Open-Meteo stands in for the forecast chosen, at this place.
+    pub(crate) fn stood_in(&self) -> bool {
+        let at = self.wset.place();
+        self.stand_in.is_some_and(|(p, lat, lon, _)| {
+            (p, lat, lon) == (self.provider_chosen(), at.lat, at.lon)
+        })
+    }
+
+    /// The forecast chosen, for the PC's pictures.
+    #[cfg(not(target_os = "none"))]
+    pub fn choose_forecast(&mut self, p: Provider) {
+        self.wset.provider = p;
+        self.want(Ask::Forecast);
+    }
+
+    /// A forecast that didn't come. MET Norway's or the US weather
+    /// service's (not reached, or no contact for MET Norway in the relay, or
+    /// a place it doesn't cover): Open-Meteo's is asked for in its place, and
+    /// said once it comes ([`Self::say_stand_in`]). Neither came: the one
+    /// chosen is asked first again next time.
+    fn forecast_missed(&mut self) {
+        let p = self.provider_chosen();
+        let stood = self.stood_in();
+        self.stand_in = None;
+        if !stood && matches!(p, Provider::MetNo | Provider::Nws) {
+            let at = self.wset.place();
+            self.stand_in = Some((p, at.lat, at.lon, false));
+            self.want(Ask::Forecast);
+        }
+    }
+
+    /// Whose forecast this is, said once when it isn't the one chosen's.
+    fn say_stand_in(&mut self) {
+        if !self.stood_in() {
+            return;
+        }
+        if let Some((p, _, _, said @ false)) = &mut self.stand_in {
+            *said = true;
+            let what = if *p == Provider::Nws {
+                "Open-Meteo: the NWS didn't answer"
+            } else {
+                "Open-Meteo: MET Norway didn't answer"
+            };
+            self.show_notice(what);
+        }
+    }
+
+    /// The rain's frame list ("t1 t2... tn", oldest first; the last
+    /// [`rp_weather::radar::PAST`] kept), "MRMS" before it when it is the US weather
+    /// service's (R159), else RainViewer's. P7, by key: a refresh for the same place
+    /// keeps the map and every frame whose time it still lists (RainViewer adds one every
+    /// ten minutes: 9 tiles asked, not 117); the device moves its kept frames to their
+    /// new places ([`Self::take_radar_moves`]).
     #[inline(never)]
-    fn frames_answer(&mut self, body: &[u8]) {
+    pub(crate) fn frames_answer(&mut self, body: &[u8]) {
         use rp_weather::radar::PAST;
         self.radar_offline = false;
+        // (a frame kept from the other source is not this one's)
+        let us = body.starts_with(b"MRMS ");
+        let same = core::mem::replace(&mut self.radar_us, us) == us;
         let (old, old_n) = (self.radar_times, usize::from(self.radar_n));
         let mut times = [0u32; PAST];
         let mut n = 0;
@@ -1124,7 +1190,7 @@ impl Shell {
         self.radar_n = n as u8;
         let mut moves = [u8::MAX; PAST];
         let mut have = 0u16;
-        if core::mem::take(&mut self.radar_refresh) && self.radar_map {
+        if core::mem::take(&mut self.radar_refresh) && self.radar_map && same {
             for (i, m) in moves.iter_mut().enumerate().take(n) {
                 if let Some(j) = (0..old_n).find(|&j| old[j] == times[i])
                     && self.radar_have & 1 << j != 0
@@ -1152,8 +1218,8 @@ impl Shell {
 
     /// Asks for the next frame's tiles, the newest missing first; the
     /// loop starts once none is.
-    fn next_radar_frame(&mut self) {
-        let done = self.radar_have | self.radar_lost;
+    pub(crate) fn next_radar_frame(&mut self) {
+        let done = self.radar_have | self.radar_lost | !self.radar_wanted();
         let missing = (0..self.radar_n).rev().find(|&f| done & 1 << f == 0);
         self.radar_tile = missing.map(|f| (f, 0));
         if self.map_from_dock() || self.radar_tile.is_some() || self.map_to_check().is_some() {
@@ -1207,12 +1273,32 @@ impl Shell {
     #[must_use]
     pub fn radar_map_wanted(&self) -> Option<rp_weather::mapcard::Key> {
         let p = self.wset.place();
-        (self.screen == Screen::Weather
-            && self.tab == super::weather_app::RADAR
+        (self.radar_up()
             && self.radar_for == Some((p.lat, p.lon))
             && !self.radar_map
             && self.radar_card == CardMap::Unknown)
             .then(|| self.radar_key())
+    }
+
+    /// The place whose map the device may make ready before Radar is opened
+    /// (R1198): Weather up on another of its pages, no map of the place in,
+    /// no program's map wanted. Asks nothing of the dock.
+    #[must_use]
+    pub fn radar_ahead(&self) -> Option<rp_weather::mapcard::Key> {
+        let p = self.wset.place();
+        let has = self.radar_map && self.radar_map_for == Some((p.lat, p.lon));
+        (self.screen == Screen::Weather
+            && self.tab != super::weather_app::RADAR
+            && !has
+            && self.prog_map_key().is_none())
+        .then(|| self.radar_key())
+    }
+
+    /// Whether Radar asked for the place's map and was told it is on the
+    /// card: it waits for [`Self::radar_map_in`].
+    #[must_use]
+    pub fn radar_told(&self) -> bool {
+        matches!(self.radar_card, CardMap::Kept(_)) && !self.radar_map
     }
 
     /// The radar map's key for the place shown (its place and zoom).
@@ -1441,12 +1527,13 @@ impl Shell {
     /// ten minutes, the radar is as it was left, at once.
     #[must_use]
     pub fn radar_idle(&self, game: bool) -> bool {
-        let shown = self.screen == Screen::Weather && self.tab == super::weather_app::RADAR;
+        // (the widget's hour is the game's memory too)
+        let shown = self.radar_tab() || self.radar_up() && !game;
         let asked = [Ask::Frames, Ask::Tile, Ask::ProgMap]
             .iter()
             .any(|&a| self.asking == Some(a));
         let stale = self.radar_for.is_none() || self.now.wrapping_sub(self.radar_asked) > 600_000;
-        !shown && !asked && self.prog_map_key().is_none() && (stale || game)
+        !shown && !asked && self.prog_map_key().is_none() && (stale || game || self.radar_by_widget)
     }
 
     /// The radar's memory given back ([`Self::radar_idle`]): its map, frames
@@ -1489,8 +1576,7 @@ impl Shell {
         // The radar open on a place it hasn't been asked for: its frames
         // (then its tiles), again every ten minutes.
         let p = self.wset.place();
-        if self.screen == Screen::Weather
-            && self.tab == super::weather_app::RADAR
+        if self.radar_up()
             && (self.radar_for != Some((p.lat, p.lon))
                 || (self.radar_map && self.now.wrapping_sub(self.radar_asked) > 600_000))
             && !self.wants(Ask::Frames)
@@ -1518,6 +1604,10 @@ impl Shell {
             self.radar_asked = self.now;
             self.want(Ask::Frames);
         }
+        // Radar's page opened on what the widget fetched: the rest.
+        if self.radar_tab() && core::mem::take(&mut self.radar_by_widget) && self.radar_n > 0 {
+            self.next_radar_frame();
+        }
         let every = u32::from(self.wset.refresh_minutes()) * 60_000;
         // At the later of the setting and the provider's good until
         // (R155: never before the answer can have changed).
@@ -1535,6 +1625,8 @@ impl Shell {
 
     /// Refresh, by the softkey or a pull past the top.
     pub(crate) fn refresh(&mut self) {
+        // (the forecast chosen gets another try)
+        self.stand_in = None;
         self.want(Ask::Forecast);
         self.show_notice("Refreshing");
     }

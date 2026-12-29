@@ -5,8 +5,9 @@
 //!
 //! Rule 0. Windows Mobile typed UTF-16 units and compared by the locale's
 //! sort tables (hundreds of KB); Unicode's own way decomposes both sides
-//! with tables of its size. The letters our fonts draw are 249: a byte
-//! each in a table folds them, on the fly, with nothing copied, and the
+//! with tables of its size. Of the letters our fonts draw, Latin's fold by a
+//! byte each in a table, Greek's and Cyrillic's by where they stand
+//! ([`small`], no table: R1019), on the fly, with nothing copied, and the
 //! copies each app had of typing, Delete and "ignoring case" are this one.
 
 use core::cmp::Ordering;
@@ -41,6 +42,28 @@ fn plain(c: u32) -> Option<([u8; 2], usize)> {
         0 => None,
         1..32 => Some((PAIRS[usize::from(p) - 1], 2)),
         _ => Some(([p, 0], 1)),
+    }
+}
+
+/// The small letter a Greek or Cyrillic `c` is found and filed as, its
+/// accent off (Ё and ё are е, Ά is α, ς is σ; й, ї and ў are letters of
+/// their own); anything else itself.
+const fn small(c: u32) -> u32 {
+    match c {
+        0x386 | 0x3AC => 0x3B1,
+        0x388 | 0x3AD => 0x3B5,
+        0x389 | 0x3AE => 0x3B7,
+        0x38A | 0x390 | 0x3AA | 0x3AF | 0x3CA => 0x3B9,
+        0x38C | 0x3CC => 0x3BF,
+        0x38E | 0x3AB | 0x3B0 | 0x3CB | 0x3CD => 0x3C5,
+        0x38F | 0x3CE => 0x3C9,
+        0x3C2 => 0x3C3,
+        0x400 | 0x401 | 0x450 | 0x451 => 0x435,
+        0x40D | 0x45D => 0x438,
+        0x391..=0x3A9 | 0x410..=0x42F => c + 0x20,
+        0x402..=0x40F => c + 0x50,
+        0x490 => 0x491,
+        _ => c,
     }
 }
 
@@ -87,7 +110,14 @@ impl Iterator for Folded<'_> {
                 self.out[..2].copy_from_slice(&p);
                 self.n = m;
             } else {
-                self.out[..n].copy_from_slice(&rest[..n]);
+                let s = small(c);
+                if s == c {
+                    self.out[..n].copy_from_slice(&rest[..n]);
+                } else {
+                    // (two bytes, as every letter of these alphabets is)
+                    self.out[..2]
+                        .copy_from_slice(&[0xC0 | (s >> 6) as u8, 0x80 | (s & 0x3F) as u8]);
+                }
                 self.n = n;
             }
         }
@@ -150,6 +180,15 @@ pub fn upper(c: char) -> char {
         | 0x1E80..=0x1E85
         | 0x1EF2..=0x1EF3 => u & !1,
         0x139..=0x148 | 0x179..=0x17E => (u - 1) | 1,
+        // Greek's and Cyrillic's (R1019)
+        0x3AC => 0x386,
+        0x3AD..=0x3AF => u - 0x25,
+        0x3C2 => 0x3A3,
+        0x3CC => 0x38C,
+        0x3CD | 0x3CE => u - 0x3F,
+        0x3B1..=0x3C9 | 0x3CA | 0x3CB | 0x430..=0x44F => u - 0x20,
+        0x450..=0x45F => u - 0x50,
+        0x491 => 0x490,
         _ => u,
     };
     char::from_u32(up).unwrap_or(c)
@@ -262,8 +301,8 @@ mod tests {
         );
         assert_eq!(fold("Ștefan Țară Ŵyn Ẁ Ỳ İı"), "stefan tara wyn w y ii");
         assert_eq!(
-            fold("5 × 2 ÷ 1 € Ω"),
-            "5 × 2 ÷ 1 € Ω",
+            fold("5 × 2 ÷ 1 € 東"),
+            "5 × 2 ÷ 1 € 東",
             "signs and other scripts stay"
         );
         for c in (0xC0..=0x17Fu32).filter(|c| !matches!(c, 0xD7 | 0xF7)) {
@@ -272,6 +311,33 @@ mod tests {
                 s.bytes().all(|b| b.is_ascii_lowercase()) && !s.is_empty(),
                 "{c:x} {s}"
             );
+        }
+    }
+
+    /// R1019: Greek and Cyrillic, their capitals and accents the same to a
+    /// search; every small letter's capital is Unicode's own.
+    #[test]
+    fn greek_and_cyrillic_are_found_filed_and_made_capitals() {
+        assert_eq!(fold("ЁЛКА Їжак Ґава Ђаво Йод"), "елка їжак ґава ђаво йод");
+        assert_eq!(fold("ΘΆΛΑΣΣΑ Μάνος Ϊΰ"), "θαλασσα μανοσ ιυ");
+        assert_eq!(at("Кино - Группа крови", "ГРУППА"), Some("Группа".into()));
+        assert_eq!(at("Ёлка", "елк"), Some("Ёлк".into()));
+        assert_eq!(at("Μάνος", "μανοσ"), Some("Μάνος".into()));
+        assert_eq!(order("ёж".as_bytes(), "жук".as_bytes()), Ordering::Less);
+        for c in (0x386..=0x3CEu32)
+            .chain(0x400..=0x45F)
+            .chain([0x490, 0x491])
+        {
+            let Some(ch) = char::from_u32(c).filter(|c| c.is_alphabetic()) else {
+                continue;
+            };
+            let up = ch.to_uppercase();
+            if up.len() == 1 {
+                assert_eq!(upper(ch), up.clone().next().unwrap(), "{ch}");
+            }
+            let both = fold(&String::from(upper(ch)));
+            assert_eq!(fold(&String::from(ch)), both, "{ch} and its capital");
+            assert_eq!(both.chars().count(), 1, "{ch}");
         }
     }
 

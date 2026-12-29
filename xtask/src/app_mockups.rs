@@ -300,6 +300,22 @@ fn backdrop_mocks() -> Vec<Mock> {
             open(s, page);
         }),
     });
+    // Headphones (R740, the pick B): off, and one of the own.
+    for (name, own) in [("settings-phones", false), ("settings-phones-own", true)] {
+        all.push(Mock {
+            name,
+            what: "Settings > Sounds & notifications > Headphones: the curve, the ready-made sounds, bass, treble, 3D sound",
+            prepare: Box::new(move |s| {
+                let mut sys = s.system();
+                if own {
+                    sys.sounds.phones = sys.sounds.phones.set(0, 4).set(1, 2).set(2, 4);
+                }
+                let page =
+                    rp_app_settings::Settings::at(TODAY, sys, rp_app_settings::Page::Headphones);
+                open(s, page);
+            }),
+        });
+    }
     // R770 and R772: the Music layouts built under the delegation, for
     // the sheet (keep, or the other ways the rows name).
     {
@@ -455,6 +471,33 @@ fn backdrop_mocks() -> Vec<Mock> {
                 open(s, p);
             }),
         });
+        // R1090 (pick B): a silent station passed, and three in a row
+        for (name, missed, needle, says) in [
+            (
+                "music-radio-skipped",
+                &b"Yumi Co. Radio"[..],
+                1705,
+                &b"P 255 9 0\nR p Chillwave Caprice\tNight Drive - Neon Arcade\nQ 0 \n"[..],
+            ),
+            ("music-radio-gave-up", b"", 1704, b"S 0 0\nR f 4 0\nQ 0 \n"),
+        ] {
+            all.push(Mock {
+                name,
+                what: "R1090 (B): the dial after a station with no answer",
+                prepare: Box::new(move |s| {
+                    let mut p = rp_app_music::MusicApp::new(rp_app::system::System::DEFAULT);
+                    p.show_music_tuner(DIAL, needle, &[NIGHT]);
+                    let on = if missed.is_empty() {
+                        YUMI
+                    } else {
+                        b"http://b.example/6\tChillwave Caprice\tVaporwave, Russia\t320K AAC+\tradio:z"
+                    };
+                    p.show_music_tuned_playing(on, says);
+                    p.show_music_missed(missed);
+                    open(s, p);
+                }),
+            });
+        }
         // R1024 (the pick 1, 2026-12-23): Radio the last foot tab, on Now
         // Playing and on the library's bar, the deck drawn whole
         for (name, what, tab) in [
@@ -513,6 +556,17 @@ fn backdrop_mocks() -> Vec<Mock> {
             [01:00.8]a line so long that the large letters could never hold it\n\
             [01:03]two\n[01:20]after a long wait\n[01:24]three\n";
         all.push(Mock {
+            name: "music-lyrics-time",
+            what: "R1078: the Lyrics page's corner open, the words half a second later",
+            prepare: Box::new(|s| {
+                let mut p = rp_app_music::MusicApp::new(rp_app::system::System::DEFAULT);
+                p.show_music_app(rp_app_music::Tab::Now, LIB, PLAYER);
+                p.show_music_lyrics(b"Blue Hour\nNorthwind\nHarbor Lights\n0 - -\n", LRC, true);
+                p.show_music_words(1);
+                open_music(s, p);
+            }),
+        });
+        all.push(Mock {
             name: "music-lyrics-hard",
             what: "R1062: the Lyrics page, close and long lines, a wait",
             prepare: Box::new(|s| {
@@ -536,6 +590,38 @@ fn backdrop_mocks() -> Vec<Mock> {
             }),
         });
     }
+    // R1182: the real lock, an alarm ringing over it (the pick A).
+    all.push(Mock {
+        name: "lock-alarm",
+        what: "Locked with a PIN, an alarm ringing: its card over the lock",
+        prepare: Box::new(|s| {
+            use rp_pim::store::{Kind, tag};
+            sample_tasks(s);
+            let clock = |hour, minute| rp_shell::Time {
+                hour,
+                minute,
+                weekday: 0,
+                day: 1,
+                month: 1,
+            };
+            s.set_year(2024);
+            s.set_time(clock(6, 59));
+            let at = (rp_pim::date::start_of(TODAY) + 7 * 60) as u32;
+            let p = s.pim().unwrap();
+            let fields: [(u8, &[u8]); 4] = [
+                (tag::TITLE, b"Wake up"),
+                (tag::START, &at.to_le_bytes()),
+                (tag::REMIND, &0u32.to_le_bytes()),
+                (tag::RING, &[1]),
+            ];
+            p.put(Kind::Appointment, None, &fields).unwrap();
+            s.pim_loaded();
+            s.tick(1_000);
+            s.preview_lock();
+            s.set_time(clock(7, 0));
+            s.tick(1_100);
+        }),
+    });
     // R784: the lock, three ways for the sheet.
     for (name, what, which) in [
         (
@@ -602,6 +688,7 @@ fn backdrop_mocks() -> Vec<Mock> {
         ("standby-face-night", "a clear night", 0, true, 48),
         ("standby-face-rain", "rain", 63, false, 55),
         ("standby-face-snow", "snow", 73, false, 28),
+        ("standby-face-empty", "empty", 2, false, 72),
     ] {
         all.push(Mock {
             name,
@@ -609,13 +696,14 @@ fn backdrop_mocks() -> Vec<Mock> {
                 "partly cloudy" => "The standby screen, a minute idle on battery: the light at 5%, the sky's outline glyph (partly cloudy) and the temperature over the clock",
                 "a clear night" => "The standby screen's glyph for a clear night",
                 "rain" => "The standby screen's glyph for rain",
+                "empty" => "The battery empty off the dock: the face at once, as built",
                 _ => "The standby screen's glyph for snow",
             },
             prepare: Box::new(move |s| {
                 s.set_battery(rp_shell::Battery {
                     mv: 3_850,
                     docked: false,
-                    level: 64,
+                    level: if what == "empty" { 0 } else { 64 },
                 });
                 // a forecast come for the place (not the built-in sample)
                 let mut wx = rp_weather::sample();
@@ -865,7 +953,9 @@ fn keyboard_screens() -> Vec<Mock> {
     use rp_shell::Input;
     let mut all = Vec::new();
     for size in KeySize::ALL {
-        for show in ["idle", "held", "words", "signs", "more", "number"] {
+        for show in [
+            "idle", "held", "words", "signs", "more", "number", "greek", "russian",
+        ] {
             if show == "more" && size != KeySize::Large {
                 continue;
             }
@@ -876,7 +966,9 @@ fn keyboard_screens() -> Vec<Mock> {
                 prepare: Box::new(move |s| {
                     sample_people(s);
                     let sys = s.system().with(Change::Keys(size)).expect("a size");
-                    s.set_system(sys);
+                    // (R1282: both alphabets on, as the longest keyboard)
+                    let on = u8::from(matches!(show, "greek" | "russian")) * 3;
+                    s.set_system(sys.with(Change::Alphabets(on)).expect("alphabets"));
                     let at = if show == "number" {
                         EditField::Mobile
                     } else {
@@ -904,6 +996,13 @@ fn keyboard_screens() -> Vec<Mock> {
                             tap(440, low);
                             tap(440, low);
                             tap(50, second);
+                        }
+                        // its key, beside the space bar
+                        "greek" => tap(if size == KeySize::Small { 88 } else { 160 }, foot),
+                        "russian" => {
+                            for _ in 0..2 {
+                                tap(if size == KeySize::Small { 88 } else { 160 }, foot);
+                            }
                         }
                         "signs" => tap(36, foot),
                         "more" => {
@@ -938,6 +1037,65 @@ pub(crate) fn open<P: rp_app::Program + 'static>(shell: &mut rp_shell::Shell, c:
     // too, or every preview showed both radios off.
     shell.set_radios(sample_radios());
     shell.open_program(Box::leak(Box::new(c)));
+}
+
+/// The map over the calendar's page, as the picture has it.
+fn map_behind(s: &mut rp_shell::Shell) {
+    s.set_battery(rp_shell::Battery {
+        mv: 4_100,
+        docked: true,
+        level: 100,
+    });
+    open(
+        s,
+        crate::app_frame_mockups::Frame1::new(crate::app_frame_mockups::App::Calendar, false),
+    );
+}
+
+/// The radios and the paired devices of the picture, or (`on` false) with
+/// none of them connected.
+fn map_radios(s: &mut rp_shell::Shell, on: bool) {
+    use rp_app::radio::{BtNow, Kind, Note, Now, WifiInfo, WifiNow};
+    let word = |w: &[u8]| {
+        let mut n = [0u8; 32];
+        n[..w.len()].copy_from_slice(w);
+        (n, w.len() as u8)
+    };
+    let (name, len) = word(b"A50");
+    let pc: &[u8] = if on { b"DESKTOP-PC" } else { b"" };
+    s.set_radio_pc(rp_app::Text::of(pc));
+    s.set_radios(if on {
+        Now {
+            bt: BtNow::Connected { name, len },
+            ..sample_radios()
+        }
+    } else {
+        Now {
+            wifi: WifiNow::Off,
+            bt: BtNow::On,
+        }
+    });
+    for (id, w, kind, connected) in [
+        (0x80, &b"A50"[..], Kind::Headset, on),
+        (0x81, b"PS4 pad", Kind::Controller, false),
+    ] {
+        let (name, len) = word(w);
+        s.radio_note(Note::Found {
+            id,
+            name,
+            len,
+            kind,
+            paired: true,
+            connected,
+        });
+    }
+    if on {
+        s.radio_note(Note::BtSignal { percent: 70 });
+        s.radio_note(Note::WifiInfo(WifiInfo {
+            dbm: -57,
+            ..WifiInfo::default()
+        }));
+    }
 }
 
 /// The OS's radios in the previews: Wi-Fi joined to the samples' "Home",
@@ -1047,21 +1205,67 @@ pub fn sample_people(s: &mut rp_shell::Shell) {
 /// Grace's map page: the shell asked for her place's map (as the image's
 /// loop asks), then given the relay's layers from `RP_PREVIEW_MAP`.
 fn map_page(s: &mut rp_shell::Shell) {
+    map_page_of(s, "RP_PREVIEW_MAP", None);
+}
+
+/// The map page with the layers in the file `var` names, and with street
+/// data's credit and "Keep this area" key (R477's proposals).
+pub fn map_page_of(
+    s: &mut rp_shell::Shell,
+    var: &str,
+    streets: Option<rp_app_contacts::map::Area>,
+) {
     sample_people(s);
     let mut c = contacts(rp_app_contacts::View::List);
     // 2100 Clarendon Blvd, Arlington: where Photon puts it.
     c.mock_map(0, (38_887_100, -77_094_700), None);
+    if let Some(area) = streets {
+        c.mock_streets(area);
+    }
     open(s, c);
-    let Some(key) = s.prog_map_wanted() else {
+    let _ = s.prog_map_wanted();
+    let Some(key) = s.prog_map_key() else {
         return;
     };
-    let Some(file) = std::env::var("RP_PREVIEW_MAP")
-        .ok()
-        .and_then(|p| std::fs::read(p).ok())
-    else {
+    let Ok(path) = std::env::var(var) else {
         return;
     };
     let mut layers = vec![0u8; rp_weather::maplayers::BYTES];
+    // A folder of street tiles (`z_x_y.pbf`), `RP_PREVIEW_VIEW="zoom left
+    // top"`: drawn as the X51v draws them, names and all.
+    if std::path::Path::new(&path).is_dir() {
+        let v: Vec<i32> = std::env::var("RP_PREVIEW_VIEW")
+            .unwrap_or_default()
+            .split_whitespace()
+            .filter_map(|n| n.parse().ok())
+            .collect();
+        let &[zoom, left, top] = &v[..] else { return };
+        let zoom = zoom as u8;
+        let view = rp_shell::street_view::View { zoom, left, top };
+        let z = rp_weather::streetmap::At::tiles_of(zoom);
+        let tiles: std::collections::HashMap<_, _> = view
+            .tiles()
+            .filter_map(|(x, y, _)| {
+                let f = std::fs::read(format!("{path}/{z}_{x}_{y}.pbf")).ok()?;
+                Some(((x, y), f))
+            })
+            .collect();
+        let t0 = std::time::Instant::now();
+        let mut strip = vec![0; rp_shell::street_view::STRIP];
+        let names = rp_shell::street_view::draw(
+            view,
+            |x, y| tiles.get(&(x, y)).map(Vec::as_slice),
+            &rp_today::fonts::LABEL,
+            &mut layers,
+            &mut strip,
+        );
+        println!("streets: {names} names, drawn in {:?}", t0.elapsed());
+        s.prog_map_layers(key, &layers);
+        return;
+    }
+    let Ok(file) = std::fs::read(&path) else {
+        return;
+    };
     if rp_weather::maplayers::unpack(&file, &mut layers).is_ok() {
         s.prog_map_layers(key, &layers);
     }
@@ -1575,6 +1779,7 @@ pub(crate) fn mock_ctx() -> rp_app::Ctx<'static, 'static> {
         panel: rp_shell::panel::art(rp_shell::glass::Glass::APPROVED, false),
         pressed: rp_shell::panel::pressed(rp_shell::glass::Glass::APPROVED, false),
         key: rp_shell::panel::art(rp_shell::glass::Glass::APPROVED, false),
+        blank: rp_shell::panel::art(rp_shell::glass::Glass::APPROVED, false),
         key_down: rp_shell::panel::art(rp_shell::glass::Glass::APPROVED, false),
         on: rp_shell::panel::art(rp_shell::glass::Glass::APPROVED, false),
     }));
@@ -1595,6 +1800,7 @@ pub(crate) fn mock_ctx() -> rp_app::Ctx<'static, 'static> {
         pim: None,
         ms: 0,
         levels: None,
+        motion: rp_app::system::Motion::Full,
     }
 }
 
@@ -1656,8 +1862,12 @@ pub fn mocks() -> Vec<Mock> {
     }
     // R180: the Classic desktop's concepts (crate::classic_mockups).
     all.extend(crate::classic_mockups::mocks());
+    all.extend(crate::picks_mockups::mocks());
+    all.extend(crate::kit23_mockups::mocks());
     // R493: the Games page's looks (crate::games_mockups).
     all.extend(crate::games_mockups::mocks());
+    // R1146: the widgets the picked picture didn't draw.
+    all.extend(crate::widget_mockups::mocks());
     // R708: the music player's looks (crate::music_mockups).
     all.extend(crate::music_mockups::mocks());
     // The carousel's new pages (crate::ring_pages_mockups).
@@ -1846,7 +2056,7 @@ impl rp_app::Program for MusicWithDeck {
 }
 
 /// [`MusicWithDeck`] opened.
-fn open_music(s: &mut rp_shell::Shell, app: rp_app_music::MusicApp) {
+pub(crate) fn open_music(s: &mut rp_shell::Shell, app: rp_app_music::MusicApp) {
     open(s, MusicWithDeck { app, given: false });
 }
 
@@ -2311,65 +2521,172 @@ fn base_apps() -> Vec<Mock> {
                 s.set_volume_open(true);
             }),
         },
+        // R843, the pick F (2026-12-25): the real sheet, in the states
+        // of the picture, then with nothing on.
         Mock {
-            name: "r843-radios-a-own",
-            what: "Bluetooth and Wi-Fi one tap away (R843), A: the bar's Bluetooth mark opens a sheet of its own: each radio's switch, the headset's CONNECT, the network, and each one's settings",
+            name: "r843-map",
+            what: "Bluetooth and Wi-Fi one tap away (R843, the pick F), built: the X51v in the middle, a lit line to all it is connected to, a tap connects or drops one",
             prepare: Box::new(|s| {
-                open(s, crate::volume_mockups::Behind);
-                s.set_radios(sample_radios());
-                s.set_radio_sheet_preview(Some(rp_shell::radio_sheet::Layout::Own));
+                map_behind(s);
+                map_radios(s, true);
+                // (drawn once: the map hangs from the mark as it was drawn)
+                s.frame(&mut rp_draw::Frame::new());
+                s.set_radio_map(true);
             }),
         },
         Mock {
-            name: "r843-radios-b-with-volume",
-            what: "Bluetooth and Wi-Fi one tap away (R843), B: the speaker's sheet (your pick C) with the radios under the sound: the switches, the headset's CONNECT, the network",
+            name: "r843-map-idle",
+            what: "The Bluetooth and Wi-Fi map (R843) with nothing connected: dim lines, what a tap does under each",
             prepare: Box::new(|s| {
-                open(s, crate::volume_mockups::Behind);
-                s.set_radios(sample_radios());
-                s.set_volume_state(60, true, true);
-                s.set_volume_open(true);
-                s.set_radio_sheet_preview(Some(rp_shell::radio_sheet::Layout::WithVolume));
+                map_behind(s);
+                map_radios(s, false);
+                // (drawn once: the map hangs from the mark as it was drawn)
+                s.frame(&mut rp_draw::Frame::new());
+                s.set_radio_map(true);
             }),
         },
         Mock {
-            name: "r843-radios-c-strip",
-            what: "Bluetooth and Wi-Fi one tap away (R843), C: a strip of three keys under the bar (Wi-Fi and its network, Bluetooth, the headset); a long press opens that one's settings",
-            prepare: Box::new(|s| {
-                open(s, crate::volume_mockups::Behind);
-                s.set_radios(sample_radios());
-                s.set_radio_sheet_preview(Some(rp_shell::radio_sheet::Layout::Strip));
-            }),
-        },
-        // R843: Bluetooth and Wi-Fi one tap away, designed again
-        // (quick_mockups.rs, docs/design/wireless-quick.md).
-        Mock {
-            name: "r843-quick-d-tiles",
-            what: "Bluetooth and Wi-Fi one tap away (R843), D: two glass tiles with the signal rings, tap the ring for on or off and the tile for its list, your headset under them",
+            name: "r1145-vpn-a-route-on",
+            what: "LegacySync's VPN switch on the X51v (R1145), A: the X51v, the way and the PC drawn, the switch under them, every way out; on",
             prepare: Box::new(|s| {
                 open(
                     s,
-                    crate::quick_mockups::Quick::new(crate::quick_mockups::Layout::Tiles),
+                    crate::vpn_mockups::Vpn::new(
+                        crate::vpn_mockups::Choice::Route,
+                        crate::vpn_mockups::State::On,
+                    ),
                 );
             }),
         },
         Mock {
-            name: "r843-quick-e-list",
-            what: "Bluetooth and Wi-Fi one tap away (R843), E: one glass list hung from the mark: your devices and networks, one tap connects",
+            name: "r1145-vpn-a-route-off",
+            what: "LegacySync's VPN switch on the X51v (R1145), A: the X51v, the way and the PC drawn, the switch under them, every way out; off",
             prepare: Box::new(|s| {
                 open(
                     s,
-                    crate::quick_mockups::Quick::new(crate::quick_mockups::Layout::List),
+                    crate::vpn_mockups::Vpn::new(
+                        crate::vpn_mockups::Choice::Route,
+                        crate::vpn_mockups::State::Off,
+                    ),
                 );
             }),
         },
         Mock {
-            name: "r843-quick-f-map",
-            what: "Bluetooth and Wi-Fi one tap away (R843), F: the X51v in the middle, a lit line to all it is connected to, tap one to connect it",
+            name: "r1145-vpn-a-route-stopped",
+            what: "LegacySync's VPN switch on the X51v (R1145), A: the X51v, the way and the PC drawn, the switch under them, every way out; stopped",
             prepare: Box::new(|s| {
                 open(
                     s,
-                    crate::quick_mockups::Quick::new(crate::quick_mockups::Layout::Map),
+                    crate::vpn_mockups::Vpn::new(
+                        crate::vpn_mockups::Choice::Route,
+                        crate::vpn_mockups::State::Stopped,
+                    ),
                 );
+            }),
+        },
+        Mock {
+            name: "r1145-vpn-b-key-on",
+            what: "LegacySync's VPN switch on the X51v (R1145), B: one large round key, every way out; on",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::vpn_mockups::Vpn::new(
+                        crate::vpn_mockups::Choice::Key,
+                        crate::vpn_mockups::State::On,
+                    ),
+                );
+            }),
+        },
+        Mock {
+            name: "r1145-vpn-b-key-off",
+            what: "LegacySync's VPN switch on the X51v (R1145), B: one large round key, every way out; off",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::vpn_mockups::Vpn::new(
+                        crate::vpn_mockups::Choice::Key,
+                        crate::vpn_mockups::State::Off,
+                    ),
+                );
+            }),
+        },
+        Mock {
+            name: "r1145-vpn-b-key-stopped",
+            what: "LegacySync's VPN switch on the X51v (R1145), B: one large round key, every way out; stopped",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::vpn_mockups::Vpn::new(
+                        crate::vpn_mockups::Choice::Key,
+                        crate::vpn_mockups::State::Stopped,
+                    ),
+                );
+            }),
+        },
+        Mock {
+            name: "r1145-vpn-c-first-on",
+            what: "LegacySync's VPN switch on the X51v (R1145), C: the switch a row on the first page; on",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::vpn_mockups::Vpn::new(
+                        crate::vpn_mockups::Choice::First,
+                        crate::vpn_mockups::State::On,
+                    ),
+                );
+            }),
+        },
+        Mock {
+            name: "r1145-vpn-c-first-off",
+            what: "LegacySync's VPN switch on the X51v (R1145), C: the switch a row on the first page; off",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::vpn_mockups::Vpn::new(
+                        crate::vpn_mockups::Choice::First,
+                        crate::vpn_mockups::State::Off,
+                    ),
+                );
+            }),
+        },
+        Mock {
+            name: "r1145-vpn-c-first-stopped",
+            what: "LegacySync's VPN switch on the X51v (R1145), C: the switch a row on the first page; stopped",
+            prepare: Box::new(|s| {
+                open(
+                    s,
+                    crate::vpn_mockups::Vpn::new(
+                        crate::vpn_mockups::Choice::First,
+                        crate::vpn_mockups::State::Stopped,
+                    ),
+                );
+            }),
+        },
+        Mock {
+            name: "sync-app",
+            what: "R940 as built: LegacySync's app itself, the PC there, to compare with r940-sync-a-link",
+            prepare: Box::new(|s| {
+                let said = crate::sync_mockups::there(s.today_days());
+                open(s, rp_app_legacysync::LegacySync::told(said));
+            }),
+        },
+        Mock {
+            name: "sync-app-away",
+            what: "R940 as built: LegacySync's app itself, the PC not found, to compare with r940-sync-a-link-away",
+            prepare: Box::new(|s| {
+                let said = crate::sync_mockups::away(s.today_days());
+                open(s, rp_app_legacysync::LegacySync::told(said));
+            }),
+        },
+        Mock {
+            name: "sync-app-first",
+            what: "R940 as built: LegacySync's app before any PC was met (no picture had this)",
+            prepare: Box::new(|s| {
+                let said = rp_app::synced::Synced {
+                    stage: rp_app::synced::Stage::NoPc,
+                    ..Default::default()
+                };
+                open(s, rp_app_legacysync::LegacySync::told(said));
             }),
         },
         // R940: LegacySync's app on the X51v, drawn again in the app frame
@@ -2722,7 +3039,7 @@ fn base_apps() -> Vec<Mock> {
             prepare: Box::new(|s| {
                 open(s, contacts(rp_app_contacts::View::List));
                 tap_more(s);
-                let r = rp_app::menu::Menu::row(3, 3);
+                let r = rp_app::menu::Menu::row(4, 4);
                 tap_at(s, r);
             }),
         },
@@ -2986,11 +3303,73 @@ fn base_apps() -> Vec<Mock> {
             }),
         },
         Mock {
+            name: "v2-contacts-several",
+            what: "Contacts: several chosen at once (R692, design pick A): their pictures the check, Cancel and Delete with the count",
+            prepare: Box::new(|s| {
+                sample_people(s);
+                let mut c = contacts(rp_app_contacts::View::List);
+                c.preview_several(&[b"Dijkstra", b"Hopper"], false);
+                open(s, c);
+            }),
+        },
+        Mock {
+            name: "v2-contacts-several-sure",
+            what: "Contacts: two chosen, Delete pressed once: it asks once more",
+            prepare: Box::new(|s| {
+                sample_people(s);
+                let mut c = contacts(rp_app_contacts::View::List);
+                c.preview_several(&[b"Dijkstra", b"Hopper"], false);
+                open(s, c);
+                s.frame(&mut rp_draw::Frame::new());
+                tap_at(s, rp_app::Rect::new(320, 600, 160, 40));
+            }),
+        },
+        Mock {
+            name: "v2-contacts-several-names",
+            what: "Contacts, names only: two chosen, the check left of the name",
+            prepare: Box::new(|s| {
+                sample_people(s);
+                let mut c = contacts(rp_app_contacts::View::List);
+                c.preview_several(&[b"Dijkstra", b"Hopper"], true);
+                open(s, c);
+            }),
+        },
+        Mock {
+            name: "v2-notes-several",
+            what: "Notes, its Pinned tab: both chosen (R692), the check in the large sheet's corner and in the small one's PIN's place",
+            prepare: Box::new(|s| {
+                let n = notes(s, rp_app_notes::View::Home);
+                open(s, n);
+                tap_at(s, rp_app::Rect::new(140, 562, 88, 32));
+                tap_more(s);
+                tap_at(s, rp_app::menu::Menu::row(4, 3));
+                tap_at(s, rp_app::Rect::new(40, 190, 40, 40));
+                tap_at(s, rp_app::Rect::new(40, 345, 40, 40));
+            }),
+        },
+        Mock {
+            name: "v2-contacts-several-menu",
+            what: "Contacts: the three-dot menu's Select several (R692)",
+            prepare: Box::new(|s| {
+                sample_people(s);
+                open(s, contacts(rp_app_contacts::View::List));
+                tap_more(s);
+            }),
+        },
+        Mock {
             name: "v2-contacts-picture",
             what: "Contacts: a person's picture chosen from a grid of the card's and the PC's (R397 design A, as built), the third tried in the disc",
             prepare: Box::new(|s| {
                 sample_people(s);
-                open(s, crate::picture_mockups::RealGrid::new());
+                open(s, crate::picture_mockups::RealGrid::new(0));
+            }),
+        },
+        Mock {
+            name: "v2-contacts-picture-down",
+            what: "Contacts: the same grid scrolled (R478, the pick B): the rows cut at its edges fade, the bar beside it",
+            prepare: Box::new(|s| {
+                sample_people(s);
+                open(s, crate::picture_mockups::RealGrid::new(54));
             }),
         },
         Mock {
@@ -3986,7 +4365,14 @@ mod title_lines {
                     && baseline == rp_app::kit::BAND_TOP + 64
                     && x == rp_app::MARGIN
                 {
-                    let t = std::string::String::from_utf8_lossy(f.text_of(text)).into_owned();
+                    // (the fonts' bytes aren't UTF-8: 0x80, the dot between two
+                    // words was lost to a lossy reading, and no line with it
+                    // could be told apart)
+                    let said = f.text_of(text);
+                    let t = std::str::from_utf8(said).map_or_else(
+                        |_| said.iter().map(|&b| char::from(b)).collect(),
+                        std::string::String::from,
+                    );
                     seen.entry(t).or_insert_with(|| m.name.to_string());
                 }
             }
@@ -3998,7 +4384,7 @@ mod title_lines {
     /// mode chosen, a date, a place, nothing due. Each reviewed (Claude's
     /// call); a line not here and with no digit is taken for a tagline
     /// and fails.
-    const LIVE: [&str; 17] = [
+    const LIVE: [&str; 27] = [
         "Basic",
         "Scientific",
         "Units",
@@ -4007,10 +4393,17 @@ mod title_lines {
         "Dates",
         "Nothing today",
         "On Home, Bluetooth on",
+        "on Home",
+        "Half-Life, not played yet",
+        "None on your cards yet",
         "Monday, January 1",
         "Dentist, Thursday 10:30 AM",
         "Seattle \u{b7} updated 12:00 PM",
         "Seattle \u{b7} rain from noon to 5 PM",
+        // the day page: the place and that day's own weather (R476);
+        // the dot is the fonts' own code
+        "Seattle \u{80} heavy rain",
+        "Seattle \u{80} partly cloudy",
         // a station's state on Music's Now (as a song's "Playing 3 of 12")
         "Connecting",
         "Playing live",
@@ -4018,15 +4411,24 @@ mod title_lines {
         "Stopped",
         // the lyrics page's: its song's album and artist (R1062)
         "Blue Hour - Northwind",
+        // LegacySync's, before any PC was met (R940)
+        "No PC yet",
+        // the VPN's state on Wireless (R1145): off, by which PC, or why not
+        "VPN off",
+        "VPN on, through DESKTOP-PC",
+        "VPN stopped, DESKTOP-PC not found",
+        "VPN stopped, internet is blocked",
     ];
     /// The old sheets' "before" mock-ups, drawn by the mock-up itself (not
-    /// shipped): R586's Settings places and the Classic switch's sheet.
-    const SHEETS: [&str; 5] = [
+    /// shipped): R586's Settings places, the Classic switch's sheet and the
+    /// VPN's three layouts.
+    const SHEETS: [&str; 6] = [
         "r586-",
         "classic-s0",
         "r412-settings-page",
         "r412-built",
         "v2-",
+        "r1145-",
     ];
 
     #[test]
@@ -4350,10 +4752,9 @@ impl rp_app::Program for LockMock {
                 let sheet = Rect::new(32, 70, 416, 500);
                 kit::panel(f, cx, sheet);
                 let ini = kit::initials(Self::NAME);
-                if let Some(d) = cx
-                    .pics
-                    .and_then(|p| kit::gloss_disc(p, 64, kit::colour_of(b"blue")))
-                {
+                if let Some(d) = cx.pics.and_then(|p| {
+                    kit::gloss_disc(p, 64, kit::person_disc(cx, kit::colour_of(b"blue")))
+                }) {
                     kit::dot(f, Some(d), 240 - 32, 92);
                 }
                 kit::centred(
@@ -4361,7 +4762,7 @@ impl rp_app::Program for LockMock {
                     Rect::new(208, 92, 64, 64),
                     134,
                     cx.fonts.title,
-                    kit::TEXT,
+                    kit::person_ink(cx),
                     ini.get(),
                 );
                 kit::centred(f, sheet, 186, cx.fonts.title, kit::TEXT, Self::NAME);

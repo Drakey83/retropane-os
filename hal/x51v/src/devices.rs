@@ -107,6 +107,10 @@ pub fn emergency_mbx() -> Option<(Mmio, &'static mut [u8])> {
 }
 
 static mut FILM_TAKEN: bool = false;
+/// Whether [`splash_mbx`] gave its handle out.
+static mut SPLASH_TAKEN: bool = false;
+/// Whether [`question_mbx`] gave its handle out.
+static mut QUESTION_TAKEN: bool = false;
 
 /// The 2700G's local memory by copies alone, beside its owner's slice
 /// ([`film_mbx`]): no reference into it is ever made here.
@@ -134,6 +138,19 @@ impl MbxCopies {
                     // SAFETY: as above, a byte.
                     *b = unsafe { ((self.base + from + i) as *const u8).read_volatile() };
                 }
+            }
+        }
+    }
+
+    /// `words` from `at` on, looked at once; nothing where they don't all
+    /// lie in the memory.
+    pub fn write_all(&mut self, at: usize, words: &[u32]) {
+        let end = MBX_VRAM_SIZE as usize;
+        if at.is_multiple_of(4) && at <= end && words.len() <= (end - at) / 4 {
+            for (k, &v) in words.iter().enumerate() {
+                // SAFETY: as in `write`, every word inside the memory
+                // (checked above).
+                unsafe { ((self.base + at + 4 * k) as *mut u32).write_volatile(v) }
             }
         }
     }
@@ -172,6 +189,53 @@ pub fn film_mbx() -> Option<(Mmio, MbxCopies)> {
     let regs = NonNull::new((cs3 + MBX_REG_OFFSET as usize) as *mut u32)?;
     // SAFETY: the register window `take_mbx` handed out, mapped for good;
     // see above for why the two handles don't disturb each other.
+    let regs = unsafe { Mmio::new(regs, MBX_REG_SIZE as usize) };
+    Some((regs, MbxCopies { base: cs3 }))
+}
+
+/// The 2700G's registers for the startup screen's thread (R860), once,
+/// after [`take_mbx`]: it writes the video plane's opacity and its stream's
+/// switch, and reads the scan line, while the start leaves that plane alone.
+#[must_use]
+pub fn splash_mbx() -> Option<Mmio> {
+    // SAFETY: plain reads and a write of two flags; single core, called from
+    // the start-up before its thread runs.
+    unsafe {
+        if !core::ptr::addr_of!(MBX_TAKEN).read()
+            || core::ptr::addr_of_mut!(SPLASH_TAKEN).replace(true)
+        {
+            return None;
+        }
+    }
+    let cs3 = va(region("cs3_2700g")?.base as usize);
+    let regs = NonNull::new((cs3 + MBX_REG_OFFSET as usize) as *mut u32)?;
+    // SAFETY: the register window `take_mbx` handed out, mapped for good;
+    // every access is one volatile load or store on a single core, and the
+    // two owners write different registers.
+    Some(unsafe { Mmio::new(regs, MBX_REG_SIZE as usize) })
+}
+
+/// The 2700G for the question over a game that stopped answering (R482),
+/// once, after [`take_mbx`]: its registers and its memory by copies. The
+/// shell's own owner is frozen with the shell's RAM whenever this is used,
+/// and the game's writes are other registers and other memory
+/// (`rp_graphics::question::AT`).
+#[must_use]
+pub fn question_mbx() -> Option<(Mmio, MbxCopies)> {
+    // SAFETY: plain reads and a write of two flags; single core, called from
+    // the start-up or the loop, never from two threads.
+    unsafe {
+        if !core::ptr::addr_of!(MBX_TAKEN).read()
+            || core::ptr::addr_of_mut!(QUESTION_TAKEN).replace(true)
+        {
+            return None;
+        }
+    }
+    let cs3 = va(region("cs3_2700g")?.base as usize);
+    let regs = NonNull::new((cs3 + MBX_REG_OFFSET as usize) as *mut u32)?;
+    // SAFETY: the register window `take_mbx` handed out, mapped for good;
+    // every access is one volatile load or store on a single core, and its
+    // owner is frozen while this one is used.
     let regs = unsafe { Mmio::new(regs, MBX_REG_SIZE as usize) };
     Some((regs, MbxCopies { base: cs3 }))
 }
@@ -216,7 +280,7 @@ pub const CPLD_TABLE_WORDS: usize = 10;
 
 /// `MSC2` as Windows Mobile leaves it: CS4 (the CPLD) `0x7FFC`, the slowest
 /// VLIO timing the PXA27x has (probe 2026-10-11).
-// inherited: iv-A3 R8, Windows Mobile's MSC2 read by the probe (probe-2026-10-11.md)
+// Only recognised, never set: ours below replaces it (docs/drivers/cpld.toml).
 pub const CPLD_TIMING_WM: (u32, u32, u32) = (15, 15, 7);
 
 /// RetroPane's CS4 timing for the CPLD (the ruling, 2026-10-24, reminder
@@ -270,6 +334,61 @@ pub fn take_cpld() -> Option<(Mmio, &'static mut [u32; CPLD_TABLE_WORDS])> {
     Some((regs, table))
 }
 
+static mut FLASH_TAKEN: bool = false;
+
+/// Hands out the built-in flash's registers once: the DiskOnChip's 8 KiB
+/// window at the start of chip select 0 (docs/hw/flash.md). For
+/// `rp-drv-docg3`, which can only read it.
+pub fn take_flash() -> Option<Flash> {
+    // SAFETY: single core, IRQs masked by `_start` and not re-enabled yet.
+    if unsafe { core::ptr::addr_of_mut!(FLASH_TAKEN).replace(true) } {
+        return None;
+    }
+    let base = NonNull::new(va(region("cs0_flash")?.base as usize + FLASH_FROM) as *mut u32)?;
+    // SAFETY: CS0 is a device window of the bring-up map (`va` panics where
+    // it isn't one); the chip decodes 8 KiB; the flag guarantees one owner.
+    let regs = unsafe { Mmio::new(base, 0x2000 - FLASH_FROM) };
+    Some(Flash {
+        regs,
+        guard: crate::flashguard::Guard::new(),
+    })
+}
+
+/// Where the flash's data area begins. The window itself begins at physical
+/// 0, a null pointer to Rust, and nothing below this is used.
+const FLASH_FROM: usize = 0x0800;
+
+/// The built-in flash's registers, offsets from the start of its window.
+/// Only a read's writes get to the chip ([`crate::flashguard`]).
+#[derive(Debug)]
+pub struct Flash {
+    regs: Mmio,
+    guard: crate::flashguard::Guard,
+}
+
+impl Flash {
+    /// Whether a write was refused: nothing has reached the chip since.
+    #[must_use]
+    pub const fn shut(&self) -> bool {
+        self.guard.shut()
+    }
+}
+
+impl rp_hal_api::RegisterBus16 for Flash {
+    fn read16(&mut self, offset: usize) -> u16 {
+        if self.guard.shut() {
+            return 0;
+        }
+        self.regs.read16(offset.wrapping_sub(FLASH_FROM))
+    }
+
+    fn write16(&mut self, offset: usize, value: u16) {
+        if self.guard.lets(offset, value) {
+            self.regs.write16(offset.wrapping_sub(FLASH_FROM), value);
+        }
+    }
+}
+
 /// The command line the starter passed in its ATAG list (`r2` at the
 /// first instruction, `rt::handoff`), copied into `out`: its length, or
 /// why there is none (R193, `crate::atags`). Meaningful at the loader's
@@ -288,15 +407,8 @@ pub fn boot_cmdline(out: &mut [u8; crate::atags::LINE]) -> Result<usize, crate::
 /// its attribute and common memory windows in the socket's region.
 const CF_ATTR: usize = 0x0800_0000;
 const CF_COMMON: usize = 0x0C00_0000;
-/// Memory controller (docs/hw/cf.md): `MECR`, and socket 1's timings.
-const MECR: usize = 0x14;
-const MCMEM1: usize = 0x2C;
-const MCATT1: usize = 0x34;
-const MCIO1: usize = 0x3C;
-/// Windows Mobile's common-memory timing for the socket, what [`take_cf`]
-/// sets (`MCMEM1`; docs/research/storage-speed.md A1).
-// inherited: iv-A4 R7, Windows Mobile's MCMEM1 read by the probe (storage-speed.md A1)
-pub const CF_MEM_TIMING_WM: u32 = 0x0002_0508;
+pub use crate::cfsocket::CF_MEM_TIMING_WM;
+use crate::cfsocket::{MCMEM1, MECR};
 
 /// The physical address of the CompactFlash socket's common memory (what
 /// a DMA engine reads the card's data window from).
@@ -324,12 +436,7 @@ pub fn take_cf() -> Option<(Mmio, Mmio)> {
         return None;
     }
     let mc = va(region("memory_ctrl")?.base as usize) as *mut u32;
-    for (reg, value) in [
-        (MCMEM1, CF_MEM_TIMING_WM),
-        (MCATT1, 0x0002_0E08),
-        (MCIO1, 0x0002_0510),
-        (MECR, 0x0000_0003),
-    ] {
+    for (reg, value) in crate::cfsocket::AT_START {
         // SAFETY: memory controller registers (PXA27x memory map,
         // identity-mapped device memory); these four are the PC Card
         // socket's and are only written here, under the flag above.
@@ -929,6 +1036,10 @@ pub fn quit_asked() -> bool {
     false
 }
 
+/// Whether the program's last save is whole on the card: nobody to tell in
+/// a bare image (`udevices`).
+pub fn saved(_whole: bool) {}
+
 /// Ends this run: back to the resident loader if it started it (which then
 /// sends the run log to the PC); otherwise returns, and the caller halts.
 #[inline(never)]
@@ -970,6 +1081,10 @@ fn log_stack() {
 /// The hand-back itself, if a loader started this run.
 fn leave() {
     if loader_present() {
+        // Never the loader at a lowered core voltage (ADR-0031): the last
+        // place every way out passes.
+        rp_hal_pxa27x::clocks::full_volts();
+        rp_hal_pxa27x::rt::owner_present_over();
         // SAFETY: the run log's flags word (valid: checked just above).
         unsafe { log_word(2).write_volatile(log_word(2).read_volatile() | 2) };
         rp_hal_pxa27x::handoff::launch(LOADER_BASE as u32);
@@ -1197,6 +1312,9 @@ pub struct OsRam {
     /// A run lent until given back ([`OsRam::lend_block`]), `0..0` when
     /// none is out.
     block: (usize, usize),
+    /// Pages out as thread stacks ([`Self::lend_stack`]), each one's number
+    /// and 1, or 0.
+    stacks: [usize; STACKS],
     /// Runs of the lent pages their owner gave back for a while
     /// ([`OsRam::loan`]): the token's to hand out until
     /// [`OsRam::reclaim`]; `0..0` for a free slot.
@@ -1204,8 +1322,10 @@ pub struct OsRam {
 }
 
 /// Runs of the lent pages that may be given back at once (the shell's
-/// radar memory: its rain, map layers and two views, os-slim R3).
-pub const LOANS: usize = 4;
+/// radar memory: its rain, map layers and two views, os-slim R3; the cards
+/// on the PC's tables; the room the startup's globe is made in, R1189;
+/// the radio lists' and the station list's rooms, R1121).
+pub const LOANS: usize = 8;
 
 /// A run of the lent pages given back to the token ([`OsRam::loan`]):
 /// the one way to have it again ([`OsRam::reclaim`]). Not `Clone`.
@@ -1268,9 +1388,14 @@ pub fn take_os_ram() -> Option<OsRam> {
         frozen: false,
         kernel: (0, 0),
         block: (0, 0),
+        stacks: [0; STACKS],
         loans: [(0, 0); LOANS],
     })
 }
+
+/// Thread stacks [`OsRam::lend_stack`] has out at once: an old program's
+/// eight threads less the two whose stacks the kernel keeps.
+pub const STACKS: usize = 6;
 
 impl OsRam {
     /// Lends the first `pages` pages for good (once): the shell's RAM, as
@@ -1413,6 +1538,35 @@ impl OsRam {
         }
     }
 
+    /// Lends page `p` until [`Self::stack_back`]: the kernel stack of one of
+    /// an old program's threads (ADR-0043 rule 9), a page the kernel's
+    /// allocator gave it. Refused by [`Self::page`] and [`Self::run`] while
+    /// out. `None` where [`Self::lend_block`] would refuse it, or with
+    /// [`STACKS`] out.
+    pub fn lend_stack(&mut self, p: usize) -> Option<&'static mut [u32]> {
+        let slot = self.stacks.iter().position(|&s| s == 0)?;
+        // (every rule of `run`: no page that is anyone's)
+        self.run(p, 1)?;
+        self.stacks[slot] = p + 1;
+        // SAFETY: a page `run` would lend, so nobody else's reference is
+        // out, and refused to everyone from now on by the slot, until
+        // `stack_back` consumes this one reference.
+        Some(unsafe { core::slice::from_raw_parts_mut((OS_RAM_BASE + p * 4096) as *mut u32, 1024) })
+    }
+
+    /// A stack back, its thread ended: its page, the token's to hand out
+    /// again; or the words themselves if they were never lent here.
+    pub fn stack_back(&mut self, words: &'static mut [u32]) -> Result<usize, &'static mut [u32]> {
+        let p = (words.as_ptr() as usize).wrapping_sub(OS_RAM_BASE) / 4096;
+        match self.stacks.iter_mut().find(|s| **s == p + 1) {
+            Some(s) => {
+                *s = 0;
+                Ok(p)
+            }
+            None => Err(words),
+        }
+    }
+
     /// The CPLD's shadow table ([`CPLD_TABLE`]) while the shell, its
     /// holder (`take_cpld`), is frozen: Game Mode's kernel copies it into a
     /// game's board page and the game's back (os-build.md O4c-5). `None`
@@ -1509,6 +1663,7 @@ impl OsRam {
             || (p < self.lent && !self.frozen && !self.loaned(p, end))
             || (p < ke && ks < end)
             || (p < be && bs < end)
+            || self.stacks.iter().any(|&s| p < s && s <= end)
         {
             return None;
         }
@@ -1517,7 +1672,7 @@ impl OsRam {
         // and frozen (its owner suspended), or inside a run its owner gave
         // back (`loan` consumed its reference; `reclaim` ends the borrow
         // first, as it takes the token); not the kernel's own pages
-        // (checked above), nor the lent block; the borrow is of the
+        // (checked above), nor the lent block or a lent stack; the borrow is of the
         // token, so this is the only reference the token has out.
         Some(unsafe {
             core::slice::from_raw_parts_mut((OS_RAM_BASE + p * 4096) as *mut u32, n * 1024)

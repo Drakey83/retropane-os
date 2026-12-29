@@ -1,0 +1,145 @@
+# Touch screen: Dell's figures and ours. Format: docs/drivers/README.md
+title = "Touch screen"
+dell = ["touch.dll"]
+code = [
+    "drivers/tsc2046/",
+    "drivers/touch-cal/",
+    "drivers/pxa-ssp/",
+    "shell/today/src/image/pen.rs",
+]
+
+[[measure]]
+id = "delay"
+what = "From the pen interrupt to the position reaching a program"
+unit = "ms"
+better = "lower"
+noise = 5
+note = "Two runs of ten taps gave 47.3 and 40.5 ms, single taps 29.7 to 67.6 (2026-12-25): the runs lie 17% apart, so ours is ahead only when it beats 40.5 by more than that, whatever the state here says"
+test = "taps with the stylus, the pen line falling to the press handed on, the median: rp-wmdrivers touch_delay; RetroPane's run log, the pen line's edge to its press"
+
+[[measure.dell]]
+value = 47.345
+date = "2026-12-25"
+run = "docs/reports/runs/2026-12-25-wmdrivers.md"
+log = "local/rp-wm-drivers-20261225.txt"
+quote = "BENCH touch_delay 47345 us"
+
+[[measure.dell]]
+value = 40.513
+date = "2026-12-25"
+run = "docs/reports/runs/2026-12-25-wmredo.md"
+log = "local/rp-wm-redo-20261225.txt"
+quote = "BENCH touch_delay 40513 us"
+
+[[measure.ours]]
+value = 13.104
+date = "2026-12-27"
+run = "docs/reports/runs/2026-12-27-kit22-logs.md"
+log = "local/cardlog/today-0303.txt"
+whole_os = true
+quote = "the pen line's edge to its press: 689 times, median 13104 us, worst 155388 us"
+
+[[measure]]
+id = "jitter"
+what = "Spread of the reported position, the pen held still"
+unit = "px"
+better = "lower"
+noise = 5
+note = "The first Dell line (0) is no measurement: 1 report in 3 s, and steps between reports instead of the place"
+test = "how far the last position a program was given is from its median, looked at every 10 ms over a 5 s hold, the 90th percentile, the worst of three: rp-wmdrivers touch_wander; RetroPane's run log, the pen's positions"
+
+[[measure.dell]]
+value = 0
+date = "2026-12-25"
+run = "docs/reports/runs/2026-12-25-wmdrivers.md"
+log = "local/rp-wm-drivers-20261225.txt"
+quote = "BENCH touch_jitter 0 px"
+
+[[measure.dell]]
+value = 2
+date = "2026-12-25"
+run = "docs/reports/runs/2026-12-25-wmredo.md"
+log = "local/rp-wm-redo-20261225.txt"
+quote = "BENCH touch_wander 2 px"
+
+[[measure]]
+id = "accuracy"
+what = "Miss distance on crosses near the corners and in the middle, after an alignment"
+unit = "px"
+better = "lower"
+noise = 5
+note = "5 px in both runs; single taps 0 to 9"
+test = "the align screen's five crosses held a moment each after a fresh alignment, the median position's miss, the median of them: rp-wmdrivers touch_miss (two rounds); RetroPane's run log, the align crosses"
+
+[[measure.dell]]
+value = 5
+date = "2026-12-25"
+run = "docs/reports/runs/2026-12-25-wmdrivers.md"
+log = "local/rp-wm-drivers-20261225.txt"
+quote = "BENCH touch_miss 5 px"
+
+[[measure.dell]]
+value = 5
+date = "2026-12-25"
+run = "docs/reports/runs/2026-12-25-wmredo.md"
+log = "local/rp-wm-redo-20261225.txt"
+quote = "BENCH touch_miss 5 px"
+
+[[measure]]
+id = "rate"
+what = "Positions a second during a drag"
+unit = "per second"
+better = "higher"
+noise = 5
+note = "Two runs gave 234 and 225; 234 is the one to beat. Dell's timer waits 4 ms after each reading (docs/hw/touch.md); ours sampled every 5 ms, 200 a second at most, and in a drag every 3 ms since R1151: 325 on the PC over the owner's recorded strokes, not yet run on the X51v"
+test = "reports counted over a 3 s drag: rp-wmdrivers touch_rate; RetroPane's run log, the pen's positions"
+
+[[measure.dell]]
+value = 234
+date = "2026-12-25"
+run = "docs/reports/runs/2026-12-25-wmdrivers.md"
+log = "local/rp-wm-drivers-20261225.txt"
+quote = "BENCH touch_rate 234 per second"
+
+[[measure.dell]]
+value = 225
+date = "2026-12-25"
+run = "docs/reports/runs/2026-12-25-wmredo.md"
+log = "local/rp-wm-redo-20261225.txt"
+quote = "BENCH touch_rate 225 per second"
+
+[[job]]
+id = "5.1"
+what = "Pen down, moves, up"
+read = "read"
+source = "docs/hw/touch.md"
+state = "proven"
+code = ["drivers/tsc2046"]
+note = "`drivers/tsc2046`"
+
+[[job]]
+id = "5.2"
+what = "Steady the readings"
+read = "read"
+source = "docs/hw/touch.md"
+state = "proven"
+code = ["drivers/tsc2046"]
+note = "`drivers/tsc2046`: by agreement, not a fixed average of ten"
+
+[[job]]
+id = "5.3"
+what = "Calibration"
+read = "read"
+source = "docs/hw/touch.md"
+state = "proven"
+code = ["drivers/touch-cal"]
+note = "`drivers/touch-cal`"
+
+[[job]]
+id = "5.4"
+what = "Share the touch chip with the battery readings"
+read = "read"
+source = "docs/hw/touch.md"
+state = "proven"
+code = ["drivers/battmeter"]
+note = "`drivers/battmeter`"

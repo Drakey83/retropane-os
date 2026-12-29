@@ -231,6 +231,10 @@ mod tests {
         fn arm_to_device(&mut self, _: Port, _: &[u8]) -> bool {
             false
         }
+        fn ready_to_device(&mut self, _: Port, _: &[u8]) -> bool {
+            false
+        }
+        fn go(&mut self) {}
         fn done(&mut self) -> Option<bool> {
             None
         }

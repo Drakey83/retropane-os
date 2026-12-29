@@ -14,6 +14,8 @@ rp-hal-pxa27x = { path = "../../hal/pxa27x" }
 rp-hal-x51v = { path = "../../hal/x51v" }
 rp-drv-mbx-display = { path = "../../drivers/mbx-display" }
 rp-drv-cpld = { path = "../../drivers/cpld" }
+rp-drv-sdcard = { path = "../../drivers/sdcard" }
+rp-drv-pxa-mmc = { path = "../../drivers/pxa-mmc" }
 rp-drv-pxa-gpio = { path = "../../drivers/pxa-gpio" }
 rp-drv-pxa-pwm = { path = "../../drivers/pxa-pwm" }
 rp-drv-tsc2046 = { path = "../../drivers/tsc2046" }

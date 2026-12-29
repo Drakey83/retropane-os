@@ -39,6 +39,14 @@ static PARK: rt::Global<(bool, bool)> = rt::Global::new((false, false));
 /// The time: UTC at the OS's start (seconds), and the loop's clock (ms).
 static TIME: rt::Global<(Option<i64>, u64)> = rt::Global::new((None, 0));
 
+/// Connections a fault ended (O5 P6b), and the last one's kind and pc.
+static FAULTED: rt::Global<(u32, Option<(rt::Fault, u32)>)> = rt::Global::new((0, None));
+
+/// [`FAULTED`], for the run log.
+pub fn faulted() -> (u32, Option<(rt::Fault, u32)>) {
+    FAULTED.with(|f| *f)
+}
+
 /// The relay made in `at` (`crate::osradio::give`, before either side runs).
 pub fn give(at: &'static mut core::mem::MaybeUninit<Relay>) {
     let r = at.write(Relay::new());
@@ -201,12 +209,16 @@ pub fn resume() {
     }
 }
 
-/// Until woken, parked meanwhile if asked.
+/// Until woken, parked meanwhile if asked. A look every 200 ms only while a
+/// connection is asked for (its program may still be loading): starting and
+/// stopping one both wake it, and a look with none asked for cut the loop's
+/// sleep short 5 times a second (R659).
 fn rest() {
     let Some((wake, resume, parked)) = EVENTS.with(|e| *e) else {
         crash(format_args!("TLS's worker without its events"))
     };
-    let _ = wake.wait(Some(rt::ticks().wrapping_add(200 * 3_250)));
+    let look = busy().then(|| rt::ticks().wrapping_add(200 * 3_250));
+    let _ = wake.wait(look);
     while PARK.with(|s| s.0) {
         PARK.with(|s| s.1 = true);
         parked.set();
@@ -233,48 +245,68 @@ fn pass(answering: &mut Answering) -> Option<(u32, u32)> {
 
 extern "C" fn worker(_: usize) -> ! {
     let mut heap = 0;
+    // the wall check's one touch outside this thread's grants
+    let mut stray = option_env!("RP_TODAY_WALL_TEST").is_some();
     loop {
         rest();
-        if !Os.with(|r| r.asked()) {
+        if !stray && !Os.with(|r| r.asked()) {
             continue;
         }
-        // (the loop loads it while a connection is asked for; one that
-        // couldn't be loaded fails the connection, as a broken one)
-        if !TLS.ready() {
-            if TLS.failed() {
-                Os.with(|r| r.give_up(Fault::Broken));
+        // A connection is a guarded unit, as storage's piece is: a touch
+        // of a device (this thread holds none) or a fault ends it as a
+        // broken one, never the OS.
+        let ran = rp_kernel_os::guarded_unit(&mut || {
+            if core::mem::take(&mut stray) {
+                rp_hal_pxa27x::hosts::touch(0x4110_0004);
             }
-            continue;
+            connection(&mut heap);
+        });
+        if !ran {
+            let at = rt::guarded_fault();
+            FAULTED.with(|f| *f = (f.0.wrapping_add(1), Some(at)));
+            Os.with(|r| r.give_up(Fault::Broken));
         }
-        let t0 = rt::ticks();
-        let (mut up, mut answering) = (false, Answering::new());
-        loop {
-            let Some((said, held)) = pass(&mut answering) else {
-                // the program broken: the connection with it
-                Os.with(|r| r.give_up(Fault::Broken));
-                break;
-            };
-            heap = held;
-            match said {
-                tls::MOVED => {}
-                tls::IDLE => {
-                    if !up && Os.with(|r| r.up()) {
-                        up = true;
-                        told(
-                            format_args!(
-                                "the server proved its name in {} ms (the network's time with it)",
-                                rt::ticks().wrapping_sub(t0) / 3_250
-                            ),
-                            heap,
-                        );
-                    }
-                    rest();
+    }
+}
+
+/// The connection asked for, until it is over.
+fn connection(heap: &mut u32) {
+    // (the loop loads it while a connection is asked for; one that
+    // couldn't be loaded fails the connection, as a broken one)
+    if !TLS.ready() {
+        if TLS.failed() {
+            Os.with(|r| r.give_up(Fault::Broken));
+        }
+        return;
+    }
+    let t0 = rt::ticks();
+    let (mut up, mut answering) = (false, Answering::new());
+    loop {
+        let Some((said, held)) = pass(&mut answering) else {
+            // the program broken: the connection with it
+            Os.with(|r| r.give_up(Fault::Broken));
+            break;
+        };
+        *heap = held;
+        match said {
+            tls::MOVED => {}
+            tls::IDLE => {
+                if !up && Os.with(|r| r.up()) {
+                    up = true;
+                    told(
+                        format_args!(
+                            "the server proved its name in {} ms (the network's time with it)",
+                            rt::ticks().wrapping_sub(t0) / 3_250
+                        ),
+                        *heap,
+                    );
                 }
-                _ => break,
+                rest();
             }
+            _ => break,
         }
-        if let Some(f) = Os.with(|r| r.over()) {
-            told(format_args!("over, {f:?}"), heap);
-        }
+    }
+    if let Some(f) = Os.with(|r| r.over()) {
+        told(format_args!("over, {f:?}"), *heap);
     }
 }

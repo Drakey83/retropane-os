@@ -10,6 +10,16 @@
  *      gateway's discard port (9), as fast as sendto takes them: the
  *      datagrams taken and kbit/s, and the current during the rounds.
  *
+ *   3. three 5-second rounds of the same datagrams from the PC
+ *      (tools/wmbench/udp-send.py, started with the address this program
+ *      shows): the arrivals, those lost, kbit/s;
+ *   4. the Wi-Fi adapter put off and on three times (SetDevicePower, as the
+ *      system's own power manager does): from the call to an address.
+ *
+ *      In the first of them, off for 20 s, the current is read again: the
+ *      idle figure less this one is Wi-Fi's own share, the light and all
+ *      else the same (R1151).
+ *
  * sendto's count is what Windows Mobile's stack took; RetroPane's is what
  * the access point acknowledged. CE's UDP sendto waits for NDIS to take
  * the frame, so the two are close; the log says which it is.
@@ -109,6 +119,196 @@ static long current_ma(void)
     return p.BatteryCurrent;
 }
 
+#define RX_PORT 47151
+#define RX_MS 5000
+
+/* The brightness set for the battery (HKCU\ControlPanel\Backlight): what a
+ * current means nothing without. */
+static const char *light(void)
+{
+    static char text[64];
+    HKEY k;
+    DWORD v = 0, n = sizeof v, on = 0;
+    strcpy(text, "an unknown level");
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"ControlPanel\\Backlight", 0, 0, &k) == ERROR_SUCCESS) {
+        if (RegQueryValueExW(k, L"Brightness", NULL, NULL, (BYTE *)&v, &n) == ERROR_SUCCESS)
+            sprintf(text, "Brightness %lu", (unsigned long)v);
+        n = sizeof on;
+        if (RegQueryValueExW(k, L"BatteryTimeout", NULL, NULL, (BYTE *)&on, &n) == ERROR_SUCCESS)
+            sprintf(text + strlen(text), ", BatteryTimeout %lu s", (unsigned long)on);
+        RegCloseKey(k);
+    }
+    return text;
+}
+
+/* The first adapter with an address: its address, or 0. */
+static unsigned long address(void)
+{
+    IP_ADAPTER_INFO info[8];
+    ULONG len = sizeof info;
+    PIP_ADAPTER_INFO a;
+    if (GetAdaptersInfo(info, &len) != ERROR_SUCCESS)
+        return 0;
+    for (a = info; a; a = a->Next) {
+        unsigned long at = inet_addr(a->IpAddressList.IpAddress.String);
+        unsigned long g = inet_addr(a->GatewayList.IpAddress.String);
+        if (at && at != INADDR_NONE && g && g != INADDR_NONE)
+            return at;
+    }
+    return 0;
+}
+
+/* Three rounds of what the PC sends, each from its first arrival; every
+ * datagram starts with its number, low byte first. */
+static void receive(void)
+{
+    static char data[1500];
+    wchar_t text[256];
+    struct sockaddr_in me;
+    SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    struct in_addr at;
+    int round, room = 65536;
+    at.s_addr = address();
+    memset(&me, 0, sizeof me);
+    me.sin_family = AF_INET;
+    me.sin_port = htons(RX_PORT);
+    if (s == INVALID_SOCKET || bind(s, (struct sockaddr *)&me, sizeof me) != 0) {
+        out("# receive: no socket");
+        return;
+    }
+    setsockopt(s, SOL_SOCKET, SO_RCVBUF, (char *)&room, sizeof room);
+    wsprintfW(text, L"rp-wmudp: receiving. The PC now runs\n\npython tools/wmbench/udp-send.py %S",
+              inet_ntoa(at));
+    show(text);
+    for (round = 0; round < 3; round++) {
+        unsigned long got = 0, bytes = 0, first = 0, last = 0;
+        DWORD t0 = 0, now = 0;
+        for (;;) {
+            struct timeval wait;
+            fd_set f;
+            int n;
+            wait.tv_sec = t0 ? 1 : 120;
+            wait.tv_usec = 0;
+            FD_ZERO(&f);
+            FD_SET(s, &f);
+            if (select(0, &f, NULL, NULL, &wait) != 1)
+                break;
+            {
+                struct sockaddr_in who;
+                int len = sizeof who;
+                n = recvfrom(s, data, sizeof data, 0, (struct sockaddr *)&who, &len);
+                if (n == 3 && memcmp(data, "rp?", 3) == 0) {
+                    /* the PC asks whether to begin, and what time it is here
+                     * (udp-send.py) */
+                    char say[7] = "rp!";
+                    SYSTEMTIME st;
+                    FILETIME ft;
+                    ULARGE_INTEGER t;
+                    DWORD secs;
+                    GetSystemTime(&st);
+                    SystemTimeToFileTime(&st, &ft);
+                    t.LowPart = ft.dwLowDateTime;
+                    t.HighPart = ft.dwHighDateTime;
+                    secs = (DWORD)(t.QuadPart / 10000000 - 11644473600ull);
+                    memcpy(say + 3, &secs, 4);
+                    sendto(s, say, 7, 0, (struct sockaddr *)&who, len);
+                    continue;
+                }
+            }
+            if (n < 4)
+                break;
+            now = GetTickCount();
+            last = (unsigned char)data[0] | (unsigned char)data[1] << 8 |
+                   (unsigned char)data[2] << 16 | (unsigned long)(unsigned char)data[3] << 24;
+            if (!t0) {
+                t0 = now;
+                first = last;
+                continue; /* counted from here */
+            }
+            got++;
+            bytes += n;
+            if (now - t0 >= RX_MS)
+                break;
+        }
+        if (!got) {
+            out("# receive: nothing came from the PC");
+            break;
+        }
+        out("receive %d: %lu datagrams, %lu lost, in %lu ms: %lu kbit/s", round + 1, got,
+            last - first - got, (unsigned long)(now - t0),
+            (unsigned long)((unsigned long long)bytes * 8 / (now - t0 ? now - t0 : 1)));
+        /* the rest of this burst let go: the next starts after a silence */
+        for (;;) {
+            struct timeval wait = {1, 0};
+            fd_set f;
+            FD_ZERO(&f);
+            FD_SET(s, &f);
+            if (select(0, &f, NULL, NULL, &wait) != 1)
+                break;
+            recv(s, data, sizeof data, 0);
+        }
+    }
+    closesocket(s);
+}
+
+typedef DWORD (*SetPower)(const wchar_t *, DWORD, int);
+
+/* The adapter `name` off (D4), then on (D0) until it has an address. */
+static void joins(HMODULE core, const char *name)
+{
+    SetPower set = core ? (SetPower)GetProcAddressW(core, L"SetDevicePower") : NULL;
+    wchar_t dev[MAX_PATH];
+    const char *bare = strrchr(name, '\\');
+    int k;
+    if (!set) {
+        out("# joins: no SetDevicePower");
+        return;
+    }
+    /* the network adapters' class, as CE names a miniport to its power
+     * manager (PMCLASS_NDIS_MINIPORT) */
+    /* (the miniport's own name: "ODIM\\TIACXWLN1" is the driver over it, and
+     * the power manager knew none by that name, error 2, 2026-12-28) */
+    wsprintfW(dev, L"{98C5250D-C29A-4985-AE5F-AFE5367E5006}\\%S", bare ? bare + 1 : name);
+    show(L"rp-wmudp: Wi-Fi turned off and on, three times. Nothing to do.");
+    for (k = 1; k <= 3; k++) {
+        DWORD t0, off, on;
+        off = set(dev, 1, 4);
+        t0 = GetTickCount();
+        while (address() && GetTickCount() - t0 < 10000)
+            pump(100);
+        if (address()) {
+            out("# join %d: the address never went (off said %lu): not measured", k, off);
+            set(dev, 1, -1);
+            return;
+        }
+        pump(2000);
+        if (k == 1) {
+            long sum = 0;
+            int i;
+            show(L"rp-wmudp: Wi-Fi off for 25 s, the battery current read. Nothing to do.");
+            /* the driver's average settles over a few seconds */
+            pump(5000);
+            for (i = 0; i < 20; i++) {
+                long ma = current_ma();
+                sum += ma;
+                out("  off t=%2d mA=%ld", i, ma);
+                pump(1000);
+            }
+            out("idle, Wi-Fi off: mean %ld mA; the light at %s", sum / 20, light());
+            show(L"rp-wmudp: Wi-Fi turned off and on, three times. Nothing to do.");
+        }
+        t0 = GetTickCount();
+        on = set(dev, 1, 0);
+        while (!address() && GetTickCount() - t0 < 60000)
+            pump(50);
+        out("join %d: %lu ms from on to an address (off %lu, on %lu)%s", k,
+            (unsigned long)(GetTickCount() - t0), off, on, address() ? "" : ": NONE");
+        pump(1000);
+    }
+    /* back to the system's own choice */
+    set(dev, 1, -1);
+}
+
 int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPWSTR cmd, int show_)
 {
     wchar_t wpath[MAX_PATH];
@@ -119,14 +319,15 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPWSTR cmd, int show_)
     ULONG len = sizeof info;
     PIP_ADAPTER_INFO a;
     unsigned long gw = 0;
+    static char name[MAX_ADAPTER_NAME_LENGTH + 4];
     WSADATA wsa;
     SOCKET s;
     struct sockaddr_in to;
     static char data[1400];
-    int i, round;
+    int i, round, want_receive = 0;
     long sum;
     WNDCLASSW wc;
-    (void)p; (void)cmd;
+    (void)p;
 
     memset(&wc, 0, sizeof wc);
     wc.lpfnWndProc = proc;
@@ -144,6 +345,12 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPWSTR cmd, int show_)
     GetModuleFileNameW(NULL, wpath, MAX_PATH);
     WideCharToMultiByte(CP_ACP, 0, wpath, -1, path, MAX_PATH, NULL, NULL);
     slash = strrchr(path, '\\');
+    strcpy(slash ? slash + 1 : path, "receive.txt");
+    logf_ = fopen(path, "r");
+    if (logf_) {
+        want_receive = 1;
+        fclose(logf_);
+    }
     strcpy(slash ? slash + 1 : path, "rp-wm-udp.txt");
     logf_ = fopen(path, "w");
     if (!logf_)
@@ -158,8 +365,10 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPWSTR cmd, int show_)
             unsigned long g = inet_addr(a->GatewayList.IpAddress.String);
             out("# adapter %s: address %s, gateway %s", a->AdapterName,
                 a->IpAddressList.IpAddress.String, a->GatewayList.IpAddress.String);
-            if (!gw && g && g != INADDR_NONE)
+            if (!gw && g && g != INADDR_NONE) {
                 gw = g;
+                strncpy(name, a->AdapterName, sizeof name - 1);
+            }
         }
     }
     if (!gw) {
@@ -179,7 +388,7 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPWSTR cmd, int show_)
         out("  t=%2d mA=%ld", i, ma);
         pump(1000);
     }
-    out("idle mean %ld mA", sum / 20);
+    out("idle mean %ld mA; the light at %s", sum / 20, light());
     show(L"rp-wmudp: step 3 of 4: sending (3 rounds of 2 s)");
 
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
@@ -215,9 +424,16 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPWSTR cmd, int show_)
             ma_n ? ma_sum / ma_n : -1);
     }
     closesocket(s);
+    /* only when asked, by a file named receive.txt beside this program: a
+     * guest network that keeps its guests apart lets nothing in from the PC */
+    if (want_receive)
+        receive();
+    joins(core, name);
     WSACleanup();
     out("# done");
     fclose(logf_);
+    if (cmd && *cmd) /* begun by rp-wmgroup, which goes on */
+        return 0;
     show(L"rp-wmudp: step 4 of 4: DONE.\n\nPlug the dock's power cable back in, then start HaRET.\n\n(This window closes in 60 s.)");
     pump(60000);
     return 0;

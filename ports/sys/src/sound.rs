@@ -135,6 +135,17 @@ impl<'a, R: DmaRing> Sound<'a, R> {
         (self.mixer.ring(), &mut self.dma)
     }
 
+    /// The frames a waiting engine may read now ([`Mixer::sound_ahead`]).
+    pub fn sound_ahead(&mut self, tail: bool) -> u64 {
+        self.mixer.sound_ahead(&mut self.dma, tail)
+    }
+
+    /// The mixer woken now: a software engine that has just read on makes
+    /// room for what the program wrote ahead.
+    pub fn wake(&mut self, now_ms: u32) {
+        self.tick(now_ms);
+    }
+
     /// The mixer's counts (late wakes, dry streams, stops), for a log.
     #[must_use]
     pub fn stats(&self) -> rp_audio::mixer::Stats {

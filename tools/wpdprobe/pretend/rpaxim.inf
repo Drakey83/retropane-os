@@ -1,0 +1,45 @@
+[Version]
+Signature="$WINDOWS NT$"
+Class=WPD
+ClassGUID={EEC5AD98-8080-425f-922A-DABF3DE3F69A}
+Provider=%P%
+CatalogFile=rpaxim.cat
+DriverVer=12/25/2026,1.0.0.0
+PnpLockdown=1
+[Manufacturer]
+%P%=Rp,NTamd64
+[Rp.NTamd64]
+%D%=Rp_Install,Root\RP_PRETEND_AXIM
+[SourceDisksNames]
+1=%D%
+[SourceDisksFiles]
+rpaxim.dll=1
+[DestinationDirs]
+Rp_Files=12,UMDF
+[Rp_Files]
+rpaxim.dll,,,0x4000
+[Rp_Install.NT]
+CopyFiles=Rp_Files
+[Rp_Install.NT.hw]
+AddReg=Rp_Reg
+[Rp_Reg]
+HKR,,"EnableLegacySupport",0x10001,0
+HKR,,"PortableDeviceType",0x10001,0
+[Rp_Install.NT.Services]
+AddService=WUDFRd,0x000001fa,Wudf_Service
+[Wudf_Service]
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%12%\WUDFRd.sys
+[Rp_Install.NT.Wdf]
+UmdfService=RpAxim,RpAxim_Install
+UmdfServiceOrder=RpAxim
+UmdfImpersonationLevel=Impersonation
+[RpAxim_Install]
+UmdfLibraryVersion=1.11.0
+ServiceBinary="%12%\UMDF\rpaxim.dll"
+DriverCLSID="{6D1F5B2E-7C0A-4F7E-9A3D-510B2C8E4417}"
+[Strings]
+P="RetroPane test"
+D="Pretend Axim X51v"

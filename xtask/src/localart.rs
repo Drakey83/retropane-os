@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 /// The main checkout's root, from a worktree's `.git` file (its text:
 /// `gitdir: <main>/.git/worktrees/<name>`); `None` for anything else.
-pub(crate) fn main_checkout(git_file: &str) -> Option<PathBuf> {
+pub fn main_checkout(git_file: &str) -> Option<PathBuf> {
     let dir = git_file.lines().next()?.strip_prefix("gitdir:")?.trim();
     let mut up = Path::new(dir).ancestors();
     // <main>/.git/worktrees/<name>: the name, "worktrees", ".git", main.
@@ -101,35 +101,46 @@ pub fn link(root: &Path, dirs: &[&str]) -> Vec<String> {
     linked
 }
 
-/// Unlinks each of `dirs` under `root` that is a link (a junction or a
-/// symbolic link): only the link goes, never what it points at.
-/// The folders unlinked; an error if one stays a link.
-pub fn unlink(root: &Path, dirs: &[&str]) -> Result<Vec<String>, String> {
-    let mut gone = Vec::new();
-    for dir in dirs {
-        let here = root.join(dir);
-        let Ok(meta) = std::fs::symlink_metadata(&here) else {
-            continue;
-        };
-        if !meta.file_type().is_symlink() {
-            continue;
+/// Unlinks every link anywhere under `root` (a junction or a symbolic link,
+/// whatever its name): only the link goes, never what it points at, and no
+/// link is walked into. What was unlinked, as paths under `root`; an error
+/// if one stays or a folder can't be read, before anything else is removed.
+///
+/// By looking, not by a list of the folders [`link`] makes: that list and
+/// the removal's were two, `local/fonts` was only on one, and a removal
+/// emptied the main checkout's (2026-12-26).
+pub fn unlink(root: &Path) -> Result<Vec<String>, String> {
+    let (mut gone, mut todo) = (Vec::new(), vec![root.to_path_buf()]);
+    while let Some(dir) = todo.pop() {
+        let unread = |e| format!("{} not read ({e}): nothing removed", dir.display());
+        for entry in std::fs::read_dir(&dir).map_err(unread)? {
+            let entry = entry.map_err(unread)?;
+            let (kind, here) = (entry.file_type().map_err(unread)?, entry.path());
+            if kind.is_symlink() {
+                // A junction or a directory link is a directory entry:
+                // removing it as a directory removes the link alone.
+                std::fs::remove_dir(&here)
+                    .or_else(|_| std::fs::remove_file(&here))
+                    .map_err(|e| {
+                        format!("{} not unlinked ({e}): nothing removed", here.display())
+                    })?;
+                let name = here.strip_prefix(root).unwrap_or(&here);
+                gone.push(name.to_string_lossy().replace('\\', "/"));
+            } else if kind.is_dir() {
+                todo.push(here);
+            }
         }
-        // A junction or a directory link is a directory entry: removing
-        // it as a directory removes the link alone.
-        std::fs::remove_dir(&here)
-            .or_else(|_| std::fs::remove_file(&here))
-            .map_err(|e| format!("{} not unlinked ({e}): nothing removed", here.display()))?;
-        gone.push((*dir).to_string());
     }
+    gone.sort();
     Ok(gone)
 }
 
-/// `cargo xtask worktree-remove <path>` (R591): a worktree's art links
+/// `cargo xtask worktree-remove <path>` (R591): a worktree's links
 /// unlinked, then git's forced worktree removal. Windows' forced remove
 /// deletes through a junction, so git's plain command emptied the art in
 /// the main checkout twice (2026-12-06 and 2026-12-07); the gate refuses
 /// the plain command.
-pub fn remove_worktree(path: &Path, dirs: &[&str]) -> Result<(), String> {
+pub fn remove_worktree(path: &Path) -> Result<(), String> {
     let git_file = std::fs::read_to_string(path.join(".git")).map_err(|e| {
         format!(
             "worktree-remove: {} has no .git file ({e}): not a worktree",
@@ -142,7 +153,7 @@ pub fn remove_worktree(path: &Path, dirs: &[&str]) -> Result<(), String> {
             path.display()
         ));
     }
-    let gone = unlink(path, dirs)?;
+    let gone = unlink(path)?;
     if !gone.is_empty() {
         eprintln!("    worktree-remove: unlinked {}", gone.join(", "));
     }
@@ -200,23 +211,41 @@ mod tests {
         }
     }
 
+    /// Every folder a worktree gets linked, and one no list names, deeper
+    /// down: each unlinked, so deleting the worktree can't reach a file.
     #[test]
-    fn unlinking_a_worktree_s_art_leaves_the_main_checkout_s_files() {
+    fn unlinking_a_worktree_leaves_every_linked_folder_s_files() {
         let base = std::env::temp_dir().join(format!("rp-unlink-{}", std::process::id()));
-        let (main, side) = (base.join("main/local/icons"), base.join("side"));
-        std::fs::create_dir_all(&main).unwrap();
-        std::fs::write(main.join("pack.bin"), b"art").unwrap();
-        std::fs::create_dir_all(side.join("local")).unwrap();
-        // A real folder beside the link: never touched.
-        std::fs::create_dir_all(side.join("local/maps")).unwrap();
-        link_dir(&main, &side.join("local/icons")).unwrap();
-        let gone = unlink(&side, &["local/icons", "local/maps", "local/none"]).unwrap();
-        assert_eq!(gone, ["local/icons"]);
-        assert!(!side.join("local/icons").exists());
-        assert!(side.join("local/maps").is_dir());
+        let _ = std::fs::remove_dir_all(&base);
+        let (main, side) = (base.join("main"), base.join("side"));
+        let mut dirs: Vec<&str> = crate::local_input::DIRS
+            .iter()
+            .chain(RUN_DIRS)
+            .copied()
+            .collect();
+        dirs.push("target/deep/unlisted");
+        for d in &dirs {
+            std::fs::create_dir_all(main.join(d)).unwrap();
+            std::fs::write(main.join(d).join("kept.bin"), b"art").unwrap();
+            std::fs::create_dir_all(side.join(d).parent().unwrap()).unwrap();
+            link_dir(&main.join(d), &side.join(d)).unwrap();
+        }
+        // A real folder beside the links: never touched.
+        std::fs::create_dir_all(side.join("local/own")).unwrap();
+        std::fs::write(side.join("local/own/a.txt"), b"own").unwrap();
+        let gone = unlink(&side).unwrap();
+        dirs.sort_unstable();
+        assert_eq!(gone, dirs);
+        assert!(side.join("local/own/a.txt").is_file());
+        assert!(unlink(&side).unwrap().is_empty());
         // The point: deleting the worktree now cannot reach the art.
         std::fs::remove_dir_all(&side).unwrap();
-        assert_eq!(std::fs::read(main.join("pack.bin")).unwrap(), b"art");
+        for d in &dirs {
+            assert_eq!(
+                std::fs::read(main.join(d).join("kept.bin")).unwrap(),
+                b"art"
+            );
+        }
         std::fs::remove_dir_all(&base).unwrap();
     }
 

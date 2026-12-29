@@ -352,6 +352,7 @@ impl Handshake {
             send: Cipher { key: send, n: 0 },
             receive: Cipher { key: receive, n: 0 },
             hash: self.sym.h,
+            role: self.role,
             peer: self.rs.ok_or(Bad)?,
             dead: false,
         })
@@ -372,11 +373,18 @@ pub struct Session {
     send: Cipher,
     receive: Cipher,
     hash: Key,
+    role: Role,
     peer: Key,
     dead: bool,
 }
 
 impl Session {
+    /// Which end this is.
+    #[must_use]
+    pub const fn role(&self) -> Role {
+        self.role
+    }
+
     /// The handshake's hash: the same at both ends, another every session.
     #[must_use]
     pub const fn hash(&self) -> &Key {
@@ -429,6 +437,7 @@ impl Session {
             send: Cipher { key, n: 0 },
             receive: Cipher { key, n: 0 },
             hash: [0; 32],
+            role: Role::Responder,
             peer: [0; 32],
             dead: false,
         }

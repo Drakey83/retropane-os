@@ -316,6 +316,11 @@ impl Shell {
         self.volume.test = true;
     }
 
+    /// The sound to the speaker, as the sheet's SPEAKER asks (R856).
+    pub(crate) fn ask_speaker(&mut self) {
+        self.volume.want = Some(VolAct::Speaker(true));
+    }
+
     /// What the sheet asked of the image, taken.
     pub fn take_volume(&mut self) -> Option<VolAct> {
         self.volume.want.take()

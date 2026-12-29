@@ -233,7 +233,7 @@ def tile(z, x, y):
     if not p.exists():
         p.parent.mkdir(parents=True, exist_ok=True)
         url = f'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'
-        req = urllib.request.Request(url, headers={'User-Agent': 'RetroPane-dev-maps'})
+        req = urllib.request.Request(url, headers={'User-Agent': 'dock-relay/1.0'})
         # Whole or not at all: the relay draws zooms side by side (R472).
         t = p.with_name(p.name + f'.tmp{os.getpid()}')
         t.write_bytes(urllib.request.urlopen(req, timeout=20).read())

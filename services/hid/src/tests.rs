@@ -398,3 +398,31 @@ fn a_ps4_controllers_dpad_right_stick_and_triggers_are_read() {
     // a device with no hat says released, not up
     assert_eq!(State::default().hat, HAT_NONE);
 }
+
+/// R1127: a report of one ID says nothing of another's: a controller's
+/// Guide key in its own report lets go of nothing held, so no button is
+/// pressed a second time as the next report comes; its own report does.
+#[test]
+fn a_pads_other_report_lets_go_of_nothing_held() {
+    // ID 1: X, Y (0-255), a hat (0-7), four buttons; ID 2: a consumer key
+    let d: &[u8] = &[
+        0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0x85, 0x01, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08,
+        0x95, 0x02, 0x09, 0x30, 0x09, 0x31, 0x81, 0x02, 0x25, 0x07, 0x75, 0x04, 0x95, 0x01, 0x09,
+        0x39, 0x81, 0x42, 0x05, 0x09, 0x19, 0x01, 0x29, 0x04, 0x25, 0x01, 0x75, 0x01, 0x95, 0x04,
+        0x81, 0x02, 0x85, 0x02, 0x05, 0x0C, 0x19, 0x00, 0x2A, 0xFF, 0x03, 0x26, 0xFF, 0x03, 0x75,
+        0x10, 0x95, 0x01, 0x81, 0x00, 0xC0,
+    ];
+    let l = Layout::parse(d).unwrap();
+    let mut k = keymap::Keys::new();
+    // the stick right, the D-pad right, the first button
+    let held = read_held(&l, &[1, 255, 128, 0x12], k.last()).unwrap();
+    assert_eq!((held.dx, held.dy, held.hat, held.buttons), (255, 128, 2, 1));
+    k.hold(&held);
+    let guide = read_held(&l, &[2, 0x23, 0x02], k.last()).unwrap();
+    assert_eq!(guide.media, 0x223);
+    assert_eq!(State { media: 0, ..guide }, held, "all still held");
+    k.hold(&guide);
+    let up = read_held(&l, &[1, 128, 128, 0x08], k.last()).unwrap();
+    assert_eq!((up.dx, up.hat, up.buttons), (128, HAT_NONE, 0), "let go");
+    assert_eq!(up.media, 0x223, "Guide still down: only its report ends it");
+}

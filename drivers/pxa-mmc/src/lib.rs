@@ -52,8 +52,16 @@ const STAT_CLK_EN: u32 = 1 << 8;
 /// STAT: the card didn't send the next data block within RDTO.
 const STAT_READ_TIMEOUT: u32 = 1 << 0;
 const STAT_TOUT_RES: u32 = 1 << 1;
+/// STAT: the card answered a block sent to it with a bad CRC status: it
+/// did not take that block, nor any after it in the same command.
+const STAT_CRC_WRITE: u32 = 1 << 2;
 /// STAT: a received data block failed its CRC.
 const STAT_CRC_READ: u32 = 1 << 3;
+/// STAT: the flash error. Dell's driver tests it before every other bit
+/// when data ends and fails the transfer (docs/hw/sd.md).
+const STAT_FLASH: u32 = 1 << 9;
+/// STAT: any of the ways the controller says a write was not taken.
+const STAT_REFUSED: u32 = STAT_CRC_WRITE | STAT_FLASH;
 const STAT_DATA_DONE: u32 = 1 << 11;
 /// STAT: the card finished programming the written data.
 const STAT_PRG_DONE: u32 = 1 << 12;
@@ -159,6 +167,28 @@ pub fn decode_response(words: [u16; 9]) -> [u32; 4] {
     out
 }
 
+/// A build that can still start a write's DMA before its command, the order
+/// that lost data on the X51v (R1344): only the run that compares the two
+/// on a spare card (`RP_DRIVERTEST_ORDER=both`, docs/drivers/sd-write-order-card.md).
+pub const EARLY_BUILD: bool = match option_env!("RP_DRIVERTEST_ORDER") {
+    Some(o) => matches!(o.as_bytes(), b"both"),
+    None => false,
+};
+
+/// Multi-block writes begun ([`PxaMmc::write_runs`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WriteRuns {
+    /// By DMA.
+    pub dma: u32,
+    /// By the FIFO.
+    pub fifo: u32,
+    /// Times a failed run put every later one on the FIFO.
+    pub fell_back: u32,
+    /// Writes, of one block or many, the card refused a block of
+    /// ([`STAT_REFUSED`]).
+    pub refused: u32,
+}
+
 /// The controller.
 #[derive(Debug)]
 pub struct PxaMmc<B, D = NoDma> {
@@ -169,8 +199,13 @@ pub struct PxaMmc<B, D = NoDma> {
     /// DMA may be used for reads, and for writes (see [`PxaMmc::set_dma`]).
     dma_reads: bool,
     dma_writes: bool,
+    /// Writes' DMA started before the command ([`EARLY_BUILD`]).
+    early: bool,
     /// Transfers that went by DMA (for benchmarks and the run log).
     dma_transfers: u32,
+    /// Multi-block writes begun: by DMA, by the FIFO, and how often a
+    /// failed one put writes on the FIFO for good.
+    write_runs: WriteRuns,
     /// The card was switched to the 4-bit bus (ACMD6).
     wide: bool,
     /// A multi-block write is in progress: the next CMD12 stops it.
@@ -206,7 +241,9 @@ impl<B: RegisterBus + RegisterBus8, D: DmaEngine> PxaMmc<B, D> {
             dma_on: false,
             dma_reads: true,
             dma_writes: true,
+            early: false,
             dma_transfers: 0,
+            write_runs: WriteRuns::default(),
             wide: false,
             writing: false,
             last_failure: None,
@@ -249,6 +286,18 @@ impl<B: RegisterBus + RegisterBus8, D: DmaEngine> PxaMmc<B, D> {
     #[must_use]
     pub fn dma_transfers(&self) -> u32 {
         self.dma_transfers
+    }
+
+    /// Writes' DMA before the command from now on, or after the card's
+    /// answer; nothing but in an [`EARLY_BUILD`].
+    pub fn set_early(&mut self, on: bool) {
+        self.early = EARLY_BUILD && on;
+    }
+
+    /// The multi-block writes begun so far.
+    #[must_use]
+    pub fn write_runs(&self) -> WriteRuns {
+        self.write_runs
     }
 
     /// The last command that timed out and the status register it left.
@@ -438,9 +487,11 @@ impl<B: RegisterBus + RegisterBus8, D: DmaEngine> SdHost for PxaMmc<B, D> {
         self.transmit(buf)?;
         // One block: the card programs it now; the controller reports when
         // the card is done (CMD25 runs leave that to the CMD12 that stops them).
-        self.wait_stat_for(STAT_PRG_DONE, WRITE_SPIN_LIMIT)
-            .map_err(|_| HostError::Data)?;
-        Ok(status)
+        match self.wait_stat_for(STAT_PRG_DONE, WRITE_SPIN_LIMIT) {
+            Ok(s) if s & STAT_REFUSED != 0 => Err(self.data_failure(s)),
+            Ok(_) => Ok(status),
+            Err(_) => Err(HostError::Data),
+        }
     }
 
     /// The block to the card, its programming left to the card: the same
@@ -469,13 +520,38 @@ impl<B: RegisterBus + RegisterBus8, D: DmaEngine> SdHost for PxaMmc<B, D> {
         true
     }
 
+    fn stop_write_dma(&mut self) -> bool {
+        let was = core::mem::take(&mut self.dma_writes);
+        self.write_runs.fell_back += u32::from(was);
+        was
+    }
+
     fn write_blocks(&mut self, cmd: Command, buf: &[u8]) -> Result<u32, HostError> {
         let blocks = data_blocks(buf.len())?;
-        self.dma_on = blocks > 1 && self.dma_writes && self.dma.arm_to_device(TX_PORT, buf);
+        let early = EARLY_BUILD && self.early;
+        self.dma_on = blocks > 1
+            && self.dma_writes
+            && if early {
+                self.dma.arm_to_device(TX_PORT, buf)
+            } else {
+                self.dma.ready_to_device(TX_PORT, buf)
+            };
+        if self.dma_on {
+            self.write_runs.dma = self.write_runs.dma.wrapping_add(1);
+        } else if blocks > 1 {
+            self.write_runs.fifo = self.write_runs.fifo.wrapping_add(1);
+        }
         let status = self.issue_data(cmd, blocks, true)?[0];
         if self.dma_on {
+            // Only now, the command answered: Dell's driver starts a write's
+            // DMA there, and Linux's too on this chip, as its way round the
+            // PXA27x's erratum 91 (docs/hw/sd.md). Ours filled the FIFO
+            // before the command until 2026-12-28.
+            if !early {
+                self.dma.go();
+            }
             let limit = WRITE_SPIN_LIMIT.saturating_mul(blocks.div_ceil(BLOCKS_PER_LIMIT));
-            self.dma_wait(0, limit, &mut || {})?;
+            self.dma_wait(STAT_REFUSED, limit, &mut || {})?;
             self.transmit(&[])?;
         } else {
             self.transmit(buf)?;
@@ -585,7 +661,8 @@ impl<B: RegisterBus + RegisterBus8, D: DmaEngine> PxaMmc<B, D> {
     /// Records a failed data transfer and names it from the status bits.
     fn data_failure(&mut self, stat: u32) -> HostError {
         self.last_failure = Some((self.data_cmd, stat));
-        if stat & STAT_CRC_READ != 0 {
+        self.write_runs.refused += u32::from(stat & STAT_REFUSED != 0);
+        if stat & (STAT_CRC_READ | STAT_REFUSED) != 0 {
             HostError::Crc
         } else if stat & STAT_READ_TIMEOUT != 0 {
             HostError::Timeout
@@ -612,9 +689,13 @@ impl<B: RegisterBus + RegisterBus8, D: DmaEngine> PxaMmc<B, D> {
                 self.regs.write8(reg::TXFIFO, b);
             }
         }
-        self.wait_stat_for(STAT_DATA_DONE, WRITE_SPIN_LIMIT)
-            .map_err(|_| HostError::Data)?;
-        Ok(())
+        // The transfer ends whether or not the card took the blocks: only
+        // this bit says it did not.
+        match self.wait_stat_for(STAT_DATA_DONE | STAT_REFUSED, WRITE_SPIN_LIMIT) {
+            Ok(s) if s & STAT_REFUSED != 0 => Err(self.data_failure(s)),
+            Ok(_) => Ok(()),
+            Err(_) => Err(HostError::Data),
+        }
     }
 }
 
@@ -817,6 +898,37 @@ mod tests {
         );
     }
 
+    /// A block the card refuses for its CRC is an error, by the FIFO and by
+    /// DMA, one block and many: nothing else would say it isn't there.
+    #[test]
+    fn a_block_the_card_refuses_is_an_error() {
+        for (dma, blocks, bit) in [(false, 1), (false, 2), (true, 2)]
+            .into_iter()
+            .flat_map(|(d, n)| [(d, n, STAT_CRC_WRITE), (d, n, STAT_FLASH)])
+        {
+            let mut bus = MockBus::new();
+            bus.preset(
+                reg::STAT,
+                STAT_END_CMD_RES | STAT_DATA_DONE | STAT_PRG_DONE | bit,
+            );
+            bus.preset(reg::I_REG, I_TXFIFO_REQ);
+            let mut mmc = PxaMmc::with_dma(bus, fake());
+            mmc.set_dma(true, dma);
+            let buf = vec![1u8; blocks * BLOCK];
+            let r = match buf.as_chunks::<BLOCK>().0 {
+                [one] => mmc.write_block(Command::new(24, 0, Response::R1), one),
+                _ => mmc.write_blocks(Command::new(25, 0, Response::R1), &buf),
+            };
+            assert_eq!(
+                r,
+                Err(HostError::Crc),
+                "dma {dma}, {blocks} blocks, {bit:#x}"
+            );
+            assert_eq!(mmc.write_runs().refused, 1);
+            assert!(!mmc.dma.armed);
+        }
+    }
+
     #[test]
     fn the_stop_after_a_multi_block_write_says_so() {
         let mut bus = MockBus::new();
@@ -910,6 +1022,9 @@ mod tests {
         fail: bool,
         refuse: bool,
         aborted: u32,
+        /// Made ready and not started yet; how many were started.
+        held: bool,
+        gone: u32,
     }
 
     impl FakeDma {
@@ -938,8 +1053,17 @@ mod tests {
             assert_eq!(port.width, Width::Byte);
             self.arm(port.request, port.addr, buf.len())
         }
+        fn ready_to_device(&mut self, port: Port, buf: &[u8]) -> bool {
+            self.held = self.arm_to_device(port, buf);
+            self.held
+        }
+        fn go(&mut self) {
+            assert!(self.armed && self.held, "started twice, or never ready");
+            self.held = false;
+            self.gone += 1;
+        }
         fn done(&mut self) -> Option<bool> {
-            assert!(self.armed, "polled while disarmed");
+            assert!(self.armed && !self.held, "polled while disarmed");
             if self.polls_left > 0 {
                 self.polls_left -= 1;
                 return None;
@@ -950,6 +1074,7 @@ mod tests {
         fn abort(&mut self) {
             assert!(self.armed, "aborted while disarmed");
             self.armed = false;
+            self.held = false;
             self.aborted += 1;
         }
     }
@@ -958,6 +1083,21 @@ mod tests {
         FakeDma {
             polls: 3,
             ..FakeDma::default()
+        }
+    }
+
+    /// The PXA27x's erratum 91 (docs/hw/sd.md): a write's DMA starts once
+    /// the card has answered the command, so an unanswered one never does.
+    #[test]
+    fn a_writes_dma_starts_only_after_the_cards_answer() {
+        for (stat, gone) in [(STAT_END_CMD_RES | STAT_DATA_DONE, 1), (STAT_TOUT_RES, 0)] {
+            let mut bus = MockBus::new();
+            bus.preset(reg::STAT, stat);
+            let mut mmc = PxaMmc::with_dma(bus, fake());
+            let r = mmc.write_blocks(Command::new(25, 0, Response::R1), &[0u8; 2 * BLOCK]);
+            assert_eq!(r.is_ok(), gone == 1);
+            assert_eq!((mmc.dma.gone, mmc.dma.aborted), (gone, 1 - gone));
+            assert_eq!(mmc.dma.arms.len(), 1, "ready before the command");
         }
     }
 
@@ -973,6 +1113,9 @@ mod tests {
         mmc.write_blocks(Command::new(25, 8, Response::R1), &buf[..2 * BLOCK])
             .unwrap();
         assert_eq!(mmc.dma_transfers(), 2);
+        assert_eq!((mmc.write_runs().dma, mmc.write_runs().fifo), (1, 0));
+        assert!(mmc.stop_write_dma() && !mmc.stop_write_dma());
+        assert_eq!(mmc.write_runs().fell_back, 1);
         assert_eq!(
             mmc.dma.arms,
             [(21, 0x4110_0040, 4 * BLOCK), (22, 0x4110_0044, 2 * BLOCK)]

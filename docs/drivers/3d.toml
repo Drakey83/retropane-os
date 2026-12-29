@@ -1,0 +1,192 @@
+# 3D drawing: Dell's figures and ours. Format: docs/drivers/README.md
+title = "3D drawing"
+dell = ["libGLES_CL.dll", "d3d_2700g.dll"]
+code = [
+    "drivers/mbx3d/",
+    "drivers/mbx3d-render/",
+]
+
+[[measure]]
+id = "textured"
+what = "A full-screen textured, filtered frame, cleared, drawn and shown"
+unit = "us"
+better = "lower"
+noise = 5
+test = "20 frames back to back, each cleared, drawn and shown, the total over 20: rp-wmprobe's RGB565 texture bilinear, swap to swap; rp-tabench built with RP_TABENCH_WM, WM3D textured"
+note = "behind as measured; ours is 17.0 ms of work that misses the 16.4 ms refresh, so each frame takes two. Dell's figure stops at his last swap, which may leave up to two frames unfinished; ours is timed to the last pixel. Drawn straight into the screen ours took 16,046 us on the X51v, 2026-12-26 (docs/reports/runs/2026-12-26-drivers-visit-1.md): the OS's own service draws straight into the screen too when its scene says its frames are alike (`scene_steady`, the ring's), and until 2026-12-27 the group test never said so; booked when the group test has run on the X51v"
+
+[[measure.dell]]
+value = 24696
+date = "2026-10-23"
+run = "docs/reports/runs/2026-10-23-wmprobe-gl.md"
+log = "local/rp-wmprobe-5.txt"
+quote = "gl: RGB565 texture bilinear: 24696 us a frame (20 frames drawn and swapped in 493932 us)"
+
+[[measure.ours]]
+value = 32864
+date = "2026-12-26"
+run = "docs/reports/runs/2026-12-26-drivers-1a.md"
+log = "local/rp-tabench-wm-20261226.txt"
+quote = "WM3D textured: 32864 us a frame (20 frames drawn and shown in 657288 us) at the OS's clock"
+
+[[measure.ours]]
+value = 16183
+date = "2026-12-28"
+run = "docs/reports/runs/2026-12-28-drivers-os-1.md"
+log = "local/rp-drivers-os-20261228.txt"
+whole_os = true
+quote = "group: 3D textured: 16183 us a frame (20 frames drawn and shown in 323676 us, the slowest 16580)"
+
+[[measure]]
+id = "triangles"
+what = "2,000 shaded triangles, corners anywhere on the screen, cleared, drawn and shown"
+unit = "us"
+better = "lower"
+noise = 5
+test = "as textured, the same corners: rp-wmprobe's 2000 small Gouraud triangles; rp-tabench built with RP_TABENCH_WM, WM3D triangles"
+not_same_test = "Dell's figure is not 20 drawn frames, ours is. Only every third of his reaches the picture: after 1, 4 and 7 frames back to back the last one is there, after 2, 3, 5, 6 and 8 it is not, and 14 of 20 timed draws end at 499 to 500 ms with nothing seen (docs/reports/runs/2026-12-26-wmrest-2.md)"
+note = "this says nothing for ours: 977 ms is slow and stays to be worked on. Dell's draws that are seen take 365 to 376 ms and return before the chip is done, so his real time is unknown. Dropping covered ones by depth saves nothing (975,713 us, 2026-12-26)"
+
+[[measure.dell]]
+value = 486081
+date = "2026-10-23"
+run = "docs/reports/runs/2026-10-23-wmprobe-gl.md"
+log = "local/rp-wmprobe-5.txt"
+quote = "gl: 2000 small Gouraud triangles: 486081 us a frame (20 frames drawn and swapped in 9721626 us)"
+
+[[measure.ours]]
+value = 977253
+date = "2026-12-26"
+run = "docs/reports/runs/2026-12-26-drivers-1a.md"
+log = "local/rp-tabench-wm-20261226.txt"
+quote = "WM3D triangles: 977253 us a frame (20 frames drawn and shown in 19545060 us) at the OS's clock"
+
+[[measure]]
+id = "small-triangles"
+what = "2,000 shaded triangles inside 16 x 16 pixels each, a game's size, cleared, drawn and shown"
+unit = "us"
+better = "lower"
+noise = 5
+test = "as textured, the same corners: rp-wmtriangles' 2000 triangles of 16 pixels; rp-tabench built with RP_TABENCH_DIRECT, WM3D small triangles"
+note = "ours draws in 8,700 us and misses a refresh over the copy to the screen, so each frame takes two. Straight into the screen: 16,368 us at Half-Life's clock, where some pixels are wrong (R1220); at the OS's clock it is calculated at about 15,850 us, not run. The OS's service takes no loose triangles, so the drivers' test draws them itself between two of the service's frames (`shell/today/src/image/small3d.rs`, \"group: 3D small triangles\"), its picture held to the same one drawn off screen; not run on the X51v. Dell's is the calls' time, no picture checked"
+
+[[measure.dell]]
+value = 30583
+date = "2026-12-26"
+run = "docs/reports/runs/2026-12-26-wmrest-2.md"
+log = "local/rp-wmtriangles-20261226.txt"
+quote = "tri: 2000 triangles of 16 pixels: 30583 us a frame (20 frames drawn and swapped in 611660 us)"
+
+[[measure.ours]]
+value = 32864
+date = "2026-12-26"
+run = "docs/reports/runs/2026-12-26-drivers-visit-1.md"
+log = "local/rp-tabench-direct-20261226.txt"
+quote = "WM3D small triangles: 32864 us a frame (20 frames drawn and shown in 657292 us) at the OS's clock"
+
+[[copied]]
+id = "3d.tsp"
+what = "The texture stage's base word"
+path = "drivers/mbx3d/src/lib.rs"
+tag = "iv-A8, Dell's libGLES_CL TSP word"
+verdict = "best"
+run = "docs/reports/runs/2026-12-26-drivers-visit-1.md"
+log = "local/rp-tabench-direct-20261226.txt"
+quote = "WORDS textured TSP without bit 21: the same picture, 307124 pixels lit, TA 1352 us, render 12484 us; Dell's after right"
+note = "bit 21, the one not explained, changes neither the picture nor the time"
+
+[[copied]]
+id = "3d.pm-6d8"
+what = "The parameter memory's 0x6D8"
+path = "drivers/mbx3d/src/lib.rs"
+tag = "iv-A8, the parameter memory set-up's 0x6D8 (Dell's libGLES_CL)"
+verdict = "best"
+run = "docs/reports/runs/2026-10-23-gc2x-6d8.md"
+log = "local/rp-gpubench-runGC2X-1.txt"
+quote = "GC2X 0x6D8 BIT 27: reads 0x9000000; at Windows Mobile's clock the picture as without; 58.50 / 1  wrong in 3 of 3 (546 pixels) | control right"
+note = "no bit of it changes the picture; render time not compared"
+
+[[copied]]
+id = "3d.ta-table"
+what = "The tile accelerator's start table"
+path = "drivers/mbx3d/src/lib.rs"
+tag = "iv-A8, Dell's TA start table (libGLES_CL 0x02261580)"
+verdict = "best"
+run = "docs/reports/runs/2026-12-26-drivers-visit-1.md"
+log = "local/rp-tabench-direct-20261226.txt"
+quote = "WORDS tiny triangles 0x854 as 0: the same picture, 1284 pixels lit, TA 8110 us, render 12620 us; Dell's after right"
+note = "each word tried as something else, 60 tries in all: none faster. One was wrong and is out since 2026-12-27: 0x85C bit 6 throws away small triangles that cover a pixel (docs/hw/2700g.md, Small triangles)"
+
+[[copied]]
+id = "3d.ta-85c"
+what = "0x85C bit 7 on for a whole scene"
+path = "drivers/mbx3d/src/lib.rs"
+tag = "C78, libGLES_CL.dll 0x02261580 (bit 7, the scene end, on)"
+verdict = "best"
+run = "docs/reports/runs/2026-10-26-tabench-run7.md"
+log = "local/rp-tabench-run7.txt"
+quote = "TA, DELL, 85C BIT 7 OFF: TA done 5; CPU 9606 us first, 9605-9885 us all (free during DMA 0 us); TA 10247 us; render 22568 us first, 22568-22576 us; 38028 words (152112 bytes); FIFO deepest 510 words, 518 status reads; frames 2-5 as the first: 4 of 4; first frame's words unlike the binner's: 0"
+
+[[copied]]
+id = "3d.combine"
+what = "The texture combine word"
+path = "drivers/mbx3d-render/src/lib.rs"
+tag = "iv-A8, Dell's libGLES_CL combine word"
+verdict = "hardware"
+source = "docs/hw/2700g.md"
+quote = "the plain textured combine (`0xD6886610`)"
+
+[[copied]]
+id = "3d.modulate"
+what = "The MODULATE word"
+path = "drivers/mbx3d-render/src/lib.rs"
+tag = "Dell's libGLES_CL MODULATE (kind 1), device-proven by DoomGLES"
+verdict = "hardware"
+source = "docs/hw/2700g.md"
+quote = "| 1 | 86086610 | d6086610 | 84e06610 | d6086610 |"
+
+[[copied]]
+id = "3d.rgba-modulate"
+what = "The RGBA modulate word"
+path = "drivers/mbx3d-render/src/lib.rs"
+tag = "iv-A8, Dell's libGLES_CL RGBA modulate"
+verdict = "hardware"
+source = "docs/hw/2700g.md"
+quote = "| 2 | 86084610 | d6086610 | 84e04610 | d6087610 |"
+
+[[copied]]
+id = "3d.mintenable"
+what = "Which of the 2700G's interrupts are on"
+path = "drivers/mbx3d-render/src/lib.rs"
+tag = "iv-A7, Dell's ddi_2700g (bits 0, 1, 3 never needed by us)"
+verdict = "beaten"
+run = "docs/reports/runs/2026-10-15-mbx3d-interrupt.md"
+log = "local/rp-mbx3d-run24.txt"
+quote = "T10 MINTENABLE 0x8004, 0x130 0x8004: done at Some(12484) us; GPIO85 1 -> 1 (changed at None us), 1 after the clear; edges 1 (first at Some(12484) us)"
+
+[[job]]
+id = "10.1"
+what = "Triangles, textures, blending"
+read = "read"
+source = "docs/hw/2700g.md"
+state = "proven"
+code = ["drivers/mbx3d"]
+note = "`drivers/mbx3d`"
+
+[[job]]
+id = "10.2"
+what = "Two textures at once, fog"
+read = "read"
+source = "docs/hw/2700g.md"
+state = "part"
+code = ["drivers/mbx3d-render"]
+note = "`drivers/mbx3d-render`; V9"
+
+[[job]]
+id = "10.3"
+what = "The chip's interrupts"
+read = "read"
+source = "docs/hw/2700g.md"
+state = "proven"
+code = ["drivers/mbx3d"]
+note = "`drivers/mbx3d`; bit 10 is the 2D job's end mark, and the OS's wait sleeps on it (V17, runs mbx-blend-0050, night-2700g-line)"

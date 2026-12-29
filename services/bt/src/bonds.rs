@@ -623,6 +623,10 @@ mod tests {
     use super::*;
 
     const K: [u8; KEY] = [7; KEY];
+    /// The seal of `what_kit_20_paired_is_still_paired`'s file.
+    const KIT_20: [u8; TAG] = [
+        89, 185, 187, 6, 193, 189, 55, 167, 187, 196, 20, 142, 114, 138, 52, 243,
+    ];
 
     #[test]
     fn a_phone_or_pc_is_a_peer_kept_as_code_5_and_files_wait_for_the_dongle() {
@@ -933,6 +937,42 @@ mod tests {
         );
         assert_eq!(back.key(&[9; 6]), Some([0x55; 16]));
         assert_eq!(back.iter().count(), 2);
+    }
+
+    /// A store as kit 20 (c7a9c17b9) wrote it: one device of every kind,
+    /// each with all a bond keeps. The seal is worked out over every byte
+    /// of the file, so its 16 bytes pin the whole format: a change to it
+    /// fails here, and must keep a reader for the old file.
+    #[test]
+    fn what_kit_20_paired_is_still_paired() {
+        let kinds = [
+            Kind::Keyboard,
+            Kind::Mouse,
+            Kind::Controller,
+            Kind::Audio,
+            Kind::Peer,
+        ];
+        let mut s = Store::new();
+        for (i, kind) in (1u8..).zip(kinds) {
+            let mut b = Bond::new([i; 6], [0x10 + i; 16], kind);
+            b.set_name("Käte's own".as_bytes());
+            assert!(b.set_descriptor(&[0x05, 0x01, 0x09, i]));
+            b.ids = Some((0x054C, 0x09C0 + u16::from(i)));
+            b.level = (30 + i, i);
+            b.level_busy = (20 + i, i);
+            b.off = i & 1;
+            s.add(b);
+        }
+        let mut f = [0u8; FILE];
+        s.seal(&K, &N, &mut f);
+        assert_eq!(&f[..8], b"RPBOND6\0");
+        assert_eq!(f[FILE - TAG..], KIT_20);
+        let mut card = Mem::default();
+        assert!(card.write("RetroPane/bt/device.key", &K));
+        assert!(card.write("RetroPane/bt/bonds.bin", &f));
+        let key = device_key_read(&mut card).unwrap();
+        let back = load_in(&mut card, &key, &mut [0; FILE]).unwrap();
+        assert_eq!(back.bonds, s.bonds);
     }
 
     #[test]

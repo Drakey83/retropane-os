@@ -85,6 +85,70 @@ fn main() {
     );
     std::fs::write(Path::new(&out).join("clouds.rppl"), packed).expect("OUT_DIR writable");
 
+    // The large ones (R1274): each cloud's cover and its light under it.
+    let large_src = Path::new(&dir).join("../core/src/sky-large.alpha");
+    println!("cargo:rerun-if-changed={}", large_src.display());
+    let large = std::fs::read(&large_src).expect("rp-shell's sky-large.alpha");
+    let mut rest = large.as_slice();
+    // (`rp_shell::sky::LARGE_PLANES`; a test holds the two together)
+    let planes = [
+        (141, 102),
+        (137, 108),
+        (145, 90),
+        (124, 86),
+        (139, 76),
+        (113, 90),
+        (133, 82),
+    ]
+    .map(|(w, h)| {
+        let (plane, after) = rest.split_at(w * h);
+        rest = after;
+        (plane, w, h)
+    });
+    assert!(rest.is_empty(), "sky-large.alpha's size");
+    let packed = rp_inflate::plane::pack::pack_planes(&planes);
+    println!(
+        "cargo:warning=large clouds packed {} -> {} bytes",
+        large.len(),
+        packed.len()
+    );
+    std::fs::write(Path::new(&out).join("large.rppl"), packed).expect("OUT_DIR writable");
+
+    // The startup and shutdown screens' globe (R860,
+    // `tools/shell-assets/start_art.py`): four planes, 160 rows each.
+    let globe_src = Path::new(&dir).join("src/start-globe.planes");
+    println!("cargo:rerun-if-changed={}", globe_src.display());
+    let globe = std::fs::read(&globe_src).expect("start-globe.planes");
+    let (plane, w) = (globe.len() / 4, globe.len() / 4 / 160);
+    assert!(w == 80 || w == 160, "start-globe.planes' size");
+    let planes: Vec<_> = globe.chunks(plane).map(|p| (p, w, 160)).collect();
+    let packed = rp_inflate::plane::pack::pack_planes(&planes);
+    println!(
+        "cargo:warning=globe packed {} -> {} bytes",
+        globe.len(),
+        packed.len()
+    );
+    std::fs::write(Path::new(&out).join("globe.rppl"), packed).expect("OUT_DIR writable");
+    // The Bluetooth and Wi-Fi map's pictures (R843,
+    // `rp_shell::radio_map::PLANES`), packed and unpacked as the clouds are.
+    let map_src = Path::new(&dir).join("../core/src/radio-map.planes");
+    println!("cargo:rerun-if-changed={}", map_src.display());
+    let map = std::fs::read(&map_src).expect("rp-shell's radio-map.planes");
+    let mut rest = map.as_slice();
+    let planes = [(84, 560), (80, 226), (48, 268), (8, 1780)].map(|(w, h)| {
+        let (plane, after) = rest.split_at(w * h);
+        rest = after;
+        (plane, w, h)
+    });
+    assert!(rest.is_empty(), "radio-map.planes' size");
+    let packed = rp_inflate::plane::pack::pack_planes(&planes);
+    println!(
+        "cargo:warning=the radio map packed {} -> {} bytes",
+        map.len(),
+        packed.len()
+    );
+    std::fs::write(Path::new(&out).join("radio-map.rppl"), packed).expect("OUT_DIR writable");
+
     // The radar's built-in base map, as layers every look is coloured from on the
     // device (`RPML`, rp_weather:maplayers; R184): made by
     // `tools/maps/radar_layers.py local/maps <font> local/maps/radar-builtin.rpml

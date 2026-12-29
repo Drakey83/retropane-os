@@ -12,6 +12,7 @@
 //! away half a second.
 
 use crate::speaker::{PARTS, ahead};
+use crate::tune::Tune;
 use rp_audio::chime::{Chime, Note};
 
 /// Parts between the engine and the first note over a song (93 ms: past any
@@ -25,16 +26,77 @@ const SHARE: usize = 4;
 /// Parts mixed before the engine starts on a ring of its own.
 const PRE: usize = 12;
 
+/// What sounds: a reminder's notes, or the OS's own sound as it starts and
+/// as it stops (R860).
+// (one sounds at a time, kept in place: there is no heap to box it on)
+#[allow(clippy::large_enum_variant)]
+pub enum Voice {
+    /// Notes, and their frames still to come.
+    Chime(rp_audio::chime::Sound, u32),
+    /// The OS's own, on its way ([`Tune::play`]).
+    Tune(&'static mut Tune),
+}
+
+impl Voice {
+    /// `notes` at `rate` frames a second and amplitude `level`.
+    #[must_use]
+    pub fn notes(notes: &[Note], rate: u32, level: u16) -> Self {
+        let chime = Chime::new(notes, rate, level);
+        let n = chime.frames();
+        Self::Chime(chime, n)
+    }
+
+    /// Its frames still to come.
+    #[must_use]
+    pub const fn left(&self) -> u32 {
+        match self {
+            Self::Chime(_, n) => *n,
+            Self::Tune(t) => t.left(),
+        }
+    }
+
+    /// Whether it is the OS's own sound.
+    #[must_use]
+    pub const fn is_tune(&self) -> bool {
+        matches!(self, Self::Tune(_))
+    }
+
+    /// The OS's own sound's player back, to sound again.
+    #[must_use]
+    pub fn into_tune(self) -> Option<&'static mut Tune> {
+        match self {
+            Self::Tune(t) => Some(t),
+            Self::Chime(..) => None,
+        }
+    }
+}
+
+impl Iterator for Voice {
+    type Item = [i16; 2];
+
+    fn next(&mut self) -> Option<[i16; 2]> {
+        match self {
+            Self::Chime(c, n) => {
+                let v = c.next()? as i16;
+                *n = n.saturating_sub(1);
+                Some([v; 2])
+            }
+            Self::Tune(t) => t.next(),
+        }
+    }
+}
+
 /// A chime on its way through the speaker's ring.
 pub struct Bell {
-    chime: rp_audio::chime::Sound,
-    /// Its frames not yet mixed.
-    left: u32,
+    voice: Voice,
     /// The part it is mixed into next.
     at: usize,
     /// On a ring of its own: the next part to silence behind the engine.
     /// `None`: not sounding, or over a song.
     own: Option<usize>,
+    /// What the song under it has had taken off (dB): off its notes too,
+    /// so it is as loud over any setting.
+    pub taken: u8,
     /// Over a song: its place in the song's ring is known.
     over: bool,
     /// It has sounded, every note.
@@ -42,18 +104,29 @@ pub struct Bell {
 }
 
 impl Bell {
-    /// `notes` at `rate` frames a second and amplitude `level`.
+    /// `voice`, not sounding yet.
     #[must_use]
-    pub fn new(notes: &[Note; 4], rate: u32, level: u16) -> Self {
-        let chime = Chime::new(notes, rate, level);
+    pub const fn new(voice: Voice) -> Self {
         Self {
-            left: chime.frames(),
-            chime,
+            voice,
             at: 0,
             own: None,
+            taken: 0,
             over: false,
             sounded: false,
         }
+    }
+
+    /// What sounds.
+    #[must_use]
+    pub const fn voice(&self) -> &Voice {
+        &self.voice
+    }
+
+    /// What sounded, back.
+    #[must_use]
+    pub fn into_voice(self) -> Voice {
+        self.voice
     }
 
     /// Whether it has the ring for itself, the engine running.
@@ -68,14 +141,17 @@ impl Bell {
         self.over
     }
 
-    /// Readied for a ring of its own, a share a call: silence, then its
-    /// first notes. `true` once the engine may start ([`Self::started`]).
+    /// Readied for a ring of its own: silence, then its first notes (the
+    /// OS's own sound's a share a call). `true` once the engine may start ([`Self::started`]).
     pub fn ready(&mut self, ring: &mut [u8]) -> bool {
         self.over = false;
         if self.at == 0 {
             ring.fill(0);
         }
-        for _ in 0..SHARE {
+        // (a chime's notes cost next to nothing: all at once, or three passes
+        // of the loop were 50 ms of silence before it, 2026-12-28)
+        let share = if self.voice.is_tune() { SHARE } else { PRE };
+        for _ in 0..share {
             if self.at < PRE {
                 self.mix(ring);
             }
@@ -122,7 +198,7 @@ impl Bell {
         };
         let filled = ahead(full, cur);
         let passed = ahead(self.at, cur) > FAR;
-        if self.left == 0 && (self.over || self.own.is_some()) && passed {
+        if self.voice.left() == 0 && (self.over || self.own.is_some()) && passed {
             self.sounded = true;
             return false;
         }
@@ -133,9 +209,16 @@ impl Bell {
             }
             (self.at, self.over) = ((cur + LEAD) % PARTS, song.is_some());
         }
-        for _ in 0..SHARE {
+        // (an MP3's part is ~2 ms of decoding, a chime's a few us: once well
+        // ahead, one a look, so nothing that moves waits for four)
+        let share = if self.voice.is_tune() && ahead(self.at, cur) >= PRE {
+            1
+        } else {
+            SHARE
+        };
+        for _ in 0..share {
             let to = ahead(self.at, cur);
-            if self.left == 0 || to >= FAR || to >= filled {
+            if self.voice.left() == 0 || to >= FAR || to >= filled {
                 break;
             }
             let k = self.at;
@@ -150,13 +233,18 @@ impl Bell {
         let len = ring.len() / PARTS;
         let part = &mut ring[self.at * len..(self.at + 1) * len];
         for f in part.as_chunks_mut::<4>().0 {
-            let Some(v) = self.chime.next() else { break };
-            let v = v as i16;
+            let Some([l, r]) = self.voice.next() else {
+                break;
+            };
+            // (what the headphones' boost has off the song, off this too)
+            let mut v = [(u32::from(l as u16) | u32::from(r as u16) << 16).to_le_bytes()];
+            rp_audio::phones::take(&mut v, 0, self.taken);
+            let [l0, l1, r0, r1] = v[0];
+            let (l, r) = (i16::from_le_bytes([l0, l1]), i16::from_le_bytes([r0, r1]));
             let [a, b, c, d] = *f;
-            let [a, b] = i16::from_le_bytes([a, b]).saturating_add(v).to_le_bytes();
-            let [c, d] = i16::from_le_bytes([c, d]).saturating_add(v).to_le_bytes();
+            let [a, b] = i16::from_le_bytes([a, b]).saturating_add(l).to_le_bytes();
+            let [c, d] = i16::from_le_bytes([c, d]).saturating_add(r).to_le_bytes();
             *f = [a, b, c, d];
-            self.left = self.left.saturating_sub(1);
         }
         self.at = (self.at + 1) % PARTS;
     }
@@ -190,7 +278,7 @@ mod tests {
     /// `song`: the level a song plays at, kept full ahead.
     fn played(tone: usize, every: usize, song: Option<i16>) -> Vec<i16> {
         let mut ring = std::vec![0u8; RING];
-        let mut b = Bell::new(&TONES[tone], 44_100, 9_000);
+        let mut b = Bell::new(Voice::notes(&TONES[tone], 44_100, 9_000));
         let song_part = |p: &mut [u8], v: i16| {
             for f in p.as_chunks_mut::<2>().0 {
                 f.copy_from_slice(&v.to_le_bytes());
@@ -267,5 +355,55 @@ mod tests {
         let sounded = heard.iter().filter(|&&v| v != 0).count();
         let want = wanted(1).iter().filter(|&&v| v != 0).count();
         assert!(sounded <= want + PART, "{sounded} of {want}");
+    }
+
+    /// A chime's first notes are made in one call: no pass of the loop is
+    /// silence before it.
+    #[test]
+    fn a_chime_is_ready_at_once() {
+        let mut ring = std::vec![0u8; RING];
+        for t in &TONES {
+            let mut b = Bell::new(Voice::notes(t, 44_100, 9_000));
+            assert!(b.ready(&mut ring));
+        }
+    }
+
+    /// The OS's own sound (R860), a look a part: whole, in stereo, once; its
+    /// player comes back.
+    #[test]
+    fn the_os_s_own_sound_is_heard_whole() {
+        use crate::tune::{ROOM, STOP, Tune};
+        let make = || {
+            let t = Tune::give(std::vec![0u8; ROOM].leak()).unwrap();
+            t.play(STOP, 32_768);
+            t
+        };
+        let want: Vec<[i16; 2]> = make().collect();
+        let mut ring = std::vec![0u8; RING];
+        let mut b = Bell::new(Voice::Tune(make()));
+        while !b.ready(&mut ring) {}
+        b.started();
+        let mut heard: Vec<[i16; 2]> = Vec::new();
+        for k in 0.. {
+            let cur = k % PARTS;
+            if !b.look(&mut ring, cur, None, |_| {}) {
+                break;
+            }
+            heard.extend(
+                ring[cur * PART..(cur + 1) * PART]
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|f| {
+                        [
+                            i16::from_le_bytes([f[0], f[1]]),
+                            i16::from_le_bytes([f[2], f[3]]),
+                        ]
+                    }),
+            );
+        }
+        assert!(heard[..want.len()] == want[..]);
+        assert!(heard[want.len()..].iter().all(|f| *f == [0; 2]));
+        assert!(b.into_voice().into_tune().is_some());
     }
 }

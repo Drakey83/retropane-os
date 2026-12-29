@@ -29,6 +29,51 @@ pub trait Line {
 /// is written letter by letter, and each would be a sync.
 pub const SETTLE_MS: u64 = 2_000;
 
+/// What moved within this long of the last is one sync (ms).
+const ONE_SYNC_MS: u64 = 60_000;
+
+/// What the syncs did, by kind: appointments, contacts, tasks, notes (R940,
+/// LegacySync's page). The PC is known to have the log up to [`Self::had`]:
+/// what is past it waits.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Tally {
+    /// What the PC has (`None`: never heard).
+    pub had: Option<Place>,
+    /// What the last sync brought, and what it took to the PC.
+    pub came: [u16; 4],
+    /// See [`Self::came`].
+    pub went: [u16; 4],
+    /// When something last moved.
+    last: Option<u64>,
+}
+
+impl Tally {
+    fn add(&mut self, moved: Option<[u16; 4]>, came: bool, now: u64) {
+        let Some(moved) = moved.filter(|m| m.iter().any(|&n| n > 0)) else {
+            return;
+        };
+        if self
+            .last
+            .is_none_or(|t| now.saturating_sub(t) > ONE_SYNC_MS)
+        {
+            (self.came, self.went) = ([0; 4], [0; 4]);
+        }
+        self.last = Some(now);
+        let to = if came { &mut self.came } else { &mut self.went };
+        for (t, m) in to.iter_mut().zip(moved) {
+            *t = t.saturating_add(m);
+        }
+    }
+
+    /// The PC has the log up to `at` now: what it lacked went to it.
+    fn has(&mut self, store: &Store<'_>, at: Place, now: u64) {
+        if self.had != Some(at) {
+            self.add(self.had.and_then(|h| store.moved_since(h)), false, now);
+            self.had = Some(at);
+        }
+    }
+}
+
 /// What this knows of the PC: nothing that can't be asked again.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Live {
@@ -45,6 +90,14 @@ pub struct Live {
     took: bool,
     /// What the PC said it holds of the recording offered ([`crate::upload`]).
     have: Option<u32>,
+    /// When the PC was last told or sent something, or sent something.
+    said: u64,
+    /// The PC has all of it: told where this stands, it asked for nothing.
+    sure: bool,
+    /// What the syncs did.
+    pub tally: Tally,
+    /// It asked for the screen (R827), or that it stop.
+    screen: Option<bool>,
 }
 
 const fn stand(p: Place) -> Stand {
@@ -63,12 +116,41 @@ impl Live {
             moved: 0,
             took: false,
             have: None,
+            screen: None,
+            said: 0,
+            sure: false,
+            tally: Tally {
+                had: None,
+                came: [0; 4],
+                went: [0; 4],
+                last: None,
+            },
+        }
+    }
+
+    /// Whether the PC is known to have it all: told where this stands, it
+    /// asked for nothing more ([`Self::settled`] says only that it was told).
+    #[must_use]
+    pub const fn sure(&self) -> bool {
+        self.sure
+    }
+
+    /// Sync asked for by hand (R940): the PC told again where this stands.
+    pub const fn again(&mut self) {
+        if self.going.is_none() {
+            (self.told, self.sure) = (None, false);
         }
     }
 
     /// What the PC said it holds of the recording offered, once.
     pub const fn take_have(&mut self) -> Option<u32> {
         self.have.take()
+    }
+
+    /// Whether the PC said since this was last asked that it wants the screen,
+    /// or not any more.
+    pub const fn take_screen(&mut self) -> Option<bool> {
+        self.screen.take()
     }
 
     /// Whether the PC has all of it, and nothing is on its way.
@@ -91,6 +173,7 @@ impl Live {
         let link = line.there();
         if link != self.link {
             (self.link, self.told, self.going) = (link, None, None);
+            self.sure = false;
         }
         if link == 0 {
             return;
@@ -101,6 +184,8 @@ impl Live {
         let said = line.said();
         if let Some((Kind::Have, b)) = said {
             self.have = <[u8; 4]>::try_from(b).ok().map(u32::from_le_bytes);
+        } else if let Some((Kind::Screen, b)) = said {
+            self.screen = Some(b == [1]);
         } else if let Some((kind, b)) = said
             && let Some((p, more)) = live::place(b)
         {
@@ -111,6 +196,7 @@ impl Live {
             };
             match kind {
                 Kind::Want => {
+                    (self.said, self.sure) = (now, false);
                     // (up to where it was told: what came since is told next)
                     let from = store.since(p).map_or(0, |_| p.used);
                     self.going = self.told.map(|to| (from, to));
@@ -118,6 +204,11 @@ impl Live {
                 Kind::Log => {
                     // (refused: it lacks what was written here meanwhile,
                     // and where this stands now tells it so)
+                    (self.said, self.sure) = (now, false);
+                    if at == p {
+                        // (what it adds to, it has)
+                        self.tally.has(store, p, now);
+                    }
                     let took = store.take(p, more).is_ok();
                     self.took |= took;
                     self.told = None;
@@ -125,6 +216,10 @@ impl Live {
                         return;
                     };
                     at = now_at;
+                    if took {
+                        self.tally.add(store.moved_since(p), true, now);
+                        self.tally.had = Some(at);
+                    }
                 }
                 _ => {}
             }
@@ -146,6 +241,7 @@ impl Live {
             if !line.ask(&Do::Tail { from, data }) {
                 break;
             }
+            self.said = now;
             let from = from + part.len() as u32;
             self.going = (from < to.used).then_some((from, to));
         }
@@ -157,7 +253,16 @@ impl Live {
                 card,
             })
         {
-            self.told = Some(at);
+            (self.told, self.said, self.sure) = (Some(at), now, false);
+        }
+        // (told, and nothing asked for since: it has it all)
+        if !self.sure
+            && self.going.is_none()
+            && self.told == Some(at)
+            && now.saturating_sub(self.said) >= SETTLE_MS
+        {
+            self.tally.has(store, at, now);
+            self.sure = true;
         }
     }
 
@@ -219,6 +324,8 @@ pub struct When {
     /// Not before this, and how long the next wait is.
     next: u64,
     wait: u64,
+    /// The last PC looked for didn't answer.
+    missed: bool,
 }
 
 impl When {
@@ -245,7 +352,15 @@ impl When {
             was: false,
             next: 0,
             wait: Self::AGAIN_MS,
+            missed: false,
         }
+    }
+
+    /// Whether the PC was looked for and didn't answer, and wasn't there
+    /// since (R940).
+    #[must_use]
+    pub const fn missed(&self) -> bool {
+        self.missed
     }
 
     /// Whether it is to be open now.
@@ -282,11 +397,12 @@ impl When {
         if !s.there {
             let gone = s.now.saturating_sub(self.opened) >= Self::REACH_MS;
             if gone {
+                self.missed = true;
                 self.later(s.now);
             }
             return !gone;
         }
-        self.wait = Self::AGAIN_MS;
+        (self.wait, self.missed) = (Self::AGAIN_MS, false);
         if !s.settled {
             // (lost from here on, it has as long again to come back)
             (self.opened, self.quiet) = (s.now, None);
@@ -296,6 +412,12 @@ impl When {
         let quiet = *self.quiet.get_or_insert(s.now);
         self.opened = s.now;
         s.dock || s.awake || s.now.saturating_sub(quiet) < Self::LINGER_MS
+    }
+
+    /// Asked for by hand (R940): no wait before the next try.
+    pub const fn soon(&mut self) {
+        (self.next, self.wait, self.has) = (0, Self::AGAIN_MS, None);
+        (self.missed, self.was) = (false, false);
     }
 
     fn later(&mut self, now: u64) {
@@ -354,6 +476,24 @@ mod tests {
         d.run(3_600_000, true);
         assert_eq!(d.opens, 1);
         assert!(d.s.open);
+    }
+
+    /// R940: "can't be found" only after a look that failed, gone the moment
+    /// it is there, and Sync looks at once whatever the wait had grown to.
+    #[test]
+    fn a_pc_not_found_is_said_and_sync_looks_again_at_once() {
+        let mut d = Day::new(true);
+        d.run(5_000, false);
+        assert!(!d.w.missed(), "still being looked for");
+        d.run(60 * 60_000, false);
+        assert!(d.w.missed() && !d.s.open);
+        let n = d.opens;
+        d.w.soon();
+        assert!(!d.w.missed());
+        d.run(200, true);
+        assert_eq!((d.opens, d.s.open), (n + 1, true));
+        d.run(1_000, true);
+        assert!(!d.w.missed());
     }
 
     #[test]

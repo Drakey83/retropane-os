@@ -31,6 +31,10 @@ fn after(log: &str, mark: &str) -> Option<u32> {
     n.parse().ok()
 }
 
+/// The rounds' taps: ms down, ms up (12 down is the shortest the first
+/// check took, so none is easier to catch than before).
+const BEATS: [(u64, u64); 4] = [(12, 12), (12, 17), (12, 9), (12, 23)];
+
 /// Made-up people for the card, so Contacts opens on a list.
 const PEOPLE: [(&[u8], &[u8], &[u8]); 4] = [
     (b"Anna", b"Example", b"+12025550101"),
@@ -145,12 +149,15 @@ pub fn buttons(root: &Path) -> Result<(), String> {
             Ok(())
         };
         still("Today")?;
-        for app in APPS {
+        // Each round's taps at a beat of their own, so they fall all through
+        // an opening's passes: with one round at one beat, whether any fell
+        // in a busy pass was chance (2 of 36 once, none of 36 twice).
+        for (app, (down, up)) in BEATS.iter().flat_map(|&r| APPS.map(|a| (a, r))) {
             key(app, true, 15)?;
             key(app, false, 1)?;
             for _ in 0..TAPS {
-                key("down", true, 12)?;
-                key("down", false, 12)?;
+                key("down", true, down)?;
+                key("down", false, up)?;
             }
             hands.hold(3000)?;
             key("f4", true, 60)?;
@@ -235,8 +242,8 @@ pub fn buttons(root: &Path) -> Result<(), String> {
     let seen = after(log, " looks, ");
     eprintln!(
         "    buttons: {} taps while {} apps opened: {lost} lost; the pen's thread's looks {looks:?}, changes seen in a busy pass {seen:?}",
-        TAPS * APPS.len(),
-        APPS.len()
+        TAPS * APPS.len() * BEATS.len(),
+        APPS.len() * BEATS.len()
     );
     if lost > 0 {
         return Err(format!("buttons: {lost} taps lost while an app opened"));

@@ -52,17 +52,28 @@ const STACK_MARGIN: usize = 128;
 
 /// How long the probe stays open for `--swap`, in seconds.
 const SWAP_HOLD: u8 = 10;
+/// The probe's `HANG`: it stops answering (`--hang`).
+const HANG: u8 = 0x80;
 
 /// The game Half-Life's icon starts in a run.
 enum Which {
     /// `rp-game-probe`: every grant and call a game has, each checked;
-    /// `cf` (`--cf`, R788): a CF card in too, the swap file on it.
-    Probe { cf: bool },
+    /// `cf` (`--cf`, R788): a CF card in too, the swap file on it; `old`
+    /// (`--ce-other`): an old program named on the card, which a game that
+    /// isn't its host must get nothing of.
+    Probe { cf: bool, old: bool },
     /// The probe with a CF card in, the SD card changed (`--swap`, R1168).
     Swap,
+    /// The probe stopping answering (`--hang`, R482).
+    Hang,
     /// `rp-ce` (`--ce`, ADR-0043): the Windows Mobile personality, which
-    /// loads our own Windows CE program and starts it.
-    Ce,
+    /// loads our own Windows CE program and starts it; `crash`
+    /// (`--ce-crash`): the program told to write to address 4.
+    /// (`--ce-window`: `window.c`, which draws and is tapped.)
+    Ce { crash: bool, window: bool },
+    /// `rp-ce` with an old program of the (`--ce-old`): its folder's files
+    /// on this PC, read only, never into the repository.
+    Old(OldProgram),
     /// The runner's user build (`cargo xtask xash-os`, os-build.md O4c-8)
     /// with its folder (`folder`: path on the card, bytes) and the user's
     /// `valve` (`valve`: path on the card, file on this PC; read only).
@@ -81,15 +92,297 @@ enum Which {
     },
 }
 
+/// An old program and what is done with it.
+pub struct OldProgram {
+    /// Its folder on this PC, and the program in it.
+    pub folder: PathBuf,
+    /// The program's file name.
+    pub program: String,
+    /// How long it runs each time, seconds.
+    pub secs: u32,
+    /// What is pressed, and when: seconds, then a tap or a key.
+    pub does: Vec<(u32, rp_shell::Input)>,
+    /// Once, with the screen recorder on around it (R1351); the recording
+    /// and the program's tape are kept in `target/capture/old`.
+    pub rec: bool,
+}
+
+impl OldProgram {
+    /// Its folder on the test's card.
+    const AT: &str = "Old games";
+
+    fn at(&self) -> String {
+        let own = self.folder.file_name().unwrap_or_default();
+        format!("{}/{}", Self::AT, own.to_string_lossy())
+    }
+
+    /// Its files: the path on the card, the file here.
+    fn files(&self) -> Vec<(String, PathBuf)> {
+        let mut all = Vec::new();
+        files_under(&self.folder, &format!("{}/", self.at()), &mut all);
+        all
+    }
+
+    /// The presses in `text`: `12:tap 240 320,20:enter`.
+    ///
+    /// # Errors
+    /// One that isn't such.
+    pub fn presses(text: &str) -> Result<Vec<(u32, rp_shell::Input)>, String> {
+        use rp_shell::{Input, Key};
+        let mut all = Vec::new();
+        for p in text.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            let bad = || format!("--ce-old: `{p}` is no press (`12:tap 240 320`, `20:enter`)");
+            let (at, what) = p.split_once(':').ok_or_else(bad)?;
+            let at = at.trim().parse().map_err(|_| bad())?;
+            let mut words = what.split_whitespace();
+            let key = match words.next() {
+                Some("tap") => {
+                    let mut n = || words.next()?.parse::<u16>().ok();
+                    let (x, y) = (n().ok_or_else(bad)?, n().ok_or_else(bad)?);
+                    all.push((at, Input::PenDown { x, y }));
+                    all.push((at, Input::PenUp { x, y }));
+                    continue;
+                }
+                Some("enter") => Key::Enter,
+                Some("up") => Key::Up,
+                Some("down") => Key::Down,
+                Some("left") => Key::Left,
+                Some("right") => Key::Right,
+                Some("calendar") => Key::Calendar,
+                Some("contacts") => Key::Contacts,
+                Some("home") => Key::Home,
+                _ => return Err(bad()),
+            };
+            all.push((at, Input::Key(key)));
+        }
+        Ok(all)
+    }
+
+    /// The emulator's key for a button's press.
+    const fn button(i: rp_shell::Input) -> Option<&'static str> {
+        use rp_shell::{Input, Key};
+        let Input::Key(k) = i else { return None };
+        Some(match k {
+            Key::Enter => "ret",
+            Key::Up => "up",
+            Key::Down => "down",
+            Key::Left => "left",
+            Key::Right => "right",
+            Key::Calendar => "f1",
+            Key::Contacts => "f2",
+            Key::Home => "f4",
+            _ => return None,
+        })
+    }
+
+    /// Watched while it runs: a picture every five seconds
+    /// (`target/emulator/apps-old-<round>-<seconds>.ppm`), its presses, then
+    /// Power held as a person leaves. Whether it ended by itself before.
+    fn watched(
+        &self,
+        hands: &Hands<'_>,
+        qmp: &mut crate::screen::Qmp,
+        round: usize,
+    ) -> Result<String, String> {
+        let out = |l: &str| l.matches("game: Game Mode out").count() >= round;
+        until_log(hands, 120, "the old program loaded", &|l| {
+            let ended = ["loaded in ", "refused: "]
+                .map(|w| l.matches(&format!("ce: the program {w}")).count());
+            out(l) || ended.iter().sum::<usize>() >= round
+        })
+        .inspect_err(|_| {
+            let _ = hands.dump(&format!("old-{round}-not-loaded"));
+        })?;
+        let from = Instant::now();
+        let mut does = self.does.iter().peekable();
+        let mut next = 0;
+        loop {
+            let log = ram_log(hands.root, hands.wsl)?;
+            if out(&log) {
+                eprintln!("    old: round {round}: it ended by itself");
+                return Ok(log);
+            }
+            let s = from.elapsed().as_secs() as u32;
+            while let Some((_, i)) = does.next_if(|d| d.0 <= s) {
+                // (a key isn't answered on the screen while a program loads:
+                // the shell's own way to press waits for that, and ended a
+                // run, 2026-12-28)
+                match Self::button(*i) {
+                    Some(code) => qmp.tap_key(code, 300)?,
+                    None => hands.play(qmp, core::slice::from_ref(i))?,
+                }
+            }
+            if s >= next {
+                hands.dump(&format!("old-{round}-{s:03}"))?;
+                next = s + 5;
+            }
+            if s >= self.secs {
+                break;
+            }
+            hands.hold(500)?;
+        }
+        // Held until the OS says it asked the program to end, 15 s at most,
+        // and both told: how long that took, and what the emulator answered
+        // (a press it refuses was taken for one made, 2026-12-28).
+        let power = |on: bool| {
+            let said = crate::screen::Monitor::connect(monitor_port())?
+                .query(&format!("qom-set /machine/peripheral/power pressed {on}"))?;
+            if said.trim().is_empty() {
+                Ok(())
+            } else {
+                Err(format!("old: Power pressed {on}: the emulator says {said}"))
+            }
+        };
+        let asked = |l: &str| out(l) || l.matches("Game Mode: Power held 3 s").count() >= round;
+        power(true)?;
+        let from = Instant::now();
+        let mut log = ram_log(hands.root, hands.wsl)?;
+        while !asked(&log) && from.elapsed().as_secs() < 15 {
+            hands.hold(250)?;
+            log = ram_log(hands.root, hands.wsl)?;
+        }
+        power(false)?;
+        let took = from.elapsed().as_millis();
+        if !asked(&log) {
+            return Err(format!(
+                "old: round {round}: Power held {took} ms on this PC's clock and the OS never took it"
+            ));
+        }
+        eprintln!("    old: round {round}: Power taken after {took} ms on this PC's clock");
+        Ok(log)
+    }
+}
+
+/// `cargo xtask emu-game --ce-old-build`: all that `--ce-old` runs, built,
+/// so that the run itself builds nothing.
+///
+/// # Errors
+/// The build's.
+pub fn game_ce_old_build(root: &Path) -> Result<(), String> {
+    old_programs_build(root).map(drop)
+}
+
+/// `cargo xtask emu-game --ce-old <folder> <program> <seconds> [presses]`:
+/// an old program from this PC started twice, watched, and closed.
+///
+/// # Errors
+/// What went wrong.
+pub fn game_ce_old(root: &Path, old: OldProgram) -> Result<(), String> {
+    if !old.folder.join(&old.program).is_file() {
+        return Err(format!(
+            "--ce-old: no {} in {}",
+            old.program,
+            old.folder.display()
+        ));
+    }
+    let secs = old.secs + 60;
+    let limit = u64::from(2 * secs + 240);
+    let (rec, rounds) = (old.rec, if old.rec { 1 } else { 2 });
+    let got = check(root, &Which::Old(old), rounds, secs, limit);
+    let log = match &got {
+        Ok((log, _)) => log,
+        Err(e) => e,
+    };
+    let kept = root.join("target").join("emulator").join("old-run.log");
+    std::fs::write(&kept, log).map_err(|e| format!("{}: {e}", kept.display()))?;
+    got?;
+    if rec {
+        old_recording(
+            &scratch(root, "game-card.img")?,
+            &root.join("target/capture/old"),
+        )?;
+    }
+    eprintln!(
+        "    game --ce-old: started and closed {rounds} time(s), the shell back as it was each time (emulator); its log: target/emulator/old-run.log"
+    );
+    Ok(())
+}
+
+/// The one recording on the card image `sd` and the old program's tape
+/// beside it, kept in `to` as LegacySync finds them on a card.
+fn old_recording(sd: &Path, to: &Path) -> Result<(), String> {
+    let _ = std::fs::remove_dir_all(to);
+    std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    let mut files = super::rec::recordings(sd)?;
+    // (the program's tape lies beside it)
+    files.retain(|(n, _)| n.ends_with(".rpcap"));
+    let [(name, file)] = files.as_slice() else {
+        return Err(format!(
+            "game --ce-old: {} recordings on the card, not one",
+            files.len()
+        ));
+    };
+    let base = name.rsplit('/').next().unwrap_or(name);
+    std::fs::write(to.join(base), file).map_err(|e| e.to_string())?;
+    let data = std::fs::read(sd).map_err(|e| format!("{}: {e}", sd.display()))?;
+    let mut vol = rp_fat::AnyVolume::mount(Disk(data), rp_fat::format::PARTITION_START)
+        .map_err(|e| format!("game --ce-old: the card image: {}", e.name()))?;
+    let mut dirs = vec![String::new()];
+    let mut tapes = 0;
+    while let Some(dir) = dirs.pop() {
+        let mut found = Vec::new();
+        vol.list(&dir, &mut |n, is_dir, _| {
+            found.push((String::from_utf8_lossy(n).into_owned(), is_dir));
+        })
+        .map_err(|e| format!("game --ce-old: listing `{dir}`: {}", e.name()))?;
+        for (n, is_dir) in found {
+            let path = if dir.is_empty() {
+                n.clone()
+            } else {
+                format!("{dir}/{n}")
+            };
+            if n == "." || n == ".." {
+            } else if is_dir {
+                dirs.push(path);
+            } else if n.to_ascii_lowercase().ends_with(".rpop") {
+                let mut b = Vec::new();
+                vol.read_range(&path, 0, u64::MAX, &mut [0u8; 4096], &mut |p| {
+                    b.extend_from_slice(p)
+                })
+                .map_err(|e| format!("game --ce-old: {path}: {}", e.name()))?;
+                eprintln!("    game --ce-old: {path}: {} bytes", b.len());
+                std::fs::write(to.join(&n), &b).map_err(|e| e.to_string())?;
+                tapes += 1;
+            }
+        }
+    }
+    if tapes != 1 {
+        return Err(format!("game --ce-old: {tapes} tapes on the card, not one"));
+    }
+    eprintln!(
+        "    game --ce-old: {base} ({} bytes) and its tape: {}",
+        file.len(),
+        to.display()
+    );
+    Ok(())
+}
+
 impl Which {
+    /// Whether the shell is the build that runs old programs (ADR-0043).
+    fn old_programs(&self) -> bool {
+        matches!(
+            self,
+            Self::Ce { .. } | Self::Old(_) | Self::Probe { old: true, .. }
+        )
+    }
+
     /// The game's file on the card and the card's size: the runner's card
     /// holds the game, the folder, the shell's files and the loader's card
     /// log, a cluster's slack a file (a power of two, as the emulator's
     /// cards are).
     fn file_and_card(&self, root: &Path, release: &Path) -> Result<(Vec<u8>, usize), String> {
         let (pe, bytes) = match self {
-            Self::Probe { .. } | Self::Swap => (release.join("rp-game-probe.pe"), CARD_BYTES),
-            Self::Ce => (release.join("rp-ce.pe"), CARD_BYTES),
+            Self::Probe { .. } | Self::Swap | Self::Hang => {
+                (release.join("rp-game-probe.pe"), CARD_BYTES)
+            }
+            Self::Ce { .. } => (release.join("rp-ce.pe"), CARD_BYTES),
+            Self::Old(old) => {
+                let len = |f: &(String, PathBuf)| std::fs::metadata(&f.1).map_or(0, |m| m.len());
+                let all: u64 = old.files().iter().map(len).sum();
+                let size = (all + CARD_BYTES as u64).next_power_of_two();
+                let size = usize::try_from(size).map_err(|e| e.to_string())?;
+                (release.join("rp-ce.pe"), size)
+            }
             Self::Runner { folder, valve, .. } => {
                 let game: u64 = valve
                     .iter()
@@ -106,13 +399,20 @@ impl Which {
             }
         };
         let mut file = std::fs::read(&pe).map_err(|e| format!("{}: {e}", pe.display()))?;
-        if matches!(self, Self::Swap) {
-            // The probe held open while its card is changed (its `HOLD`).
+        if matches!(self, Self::Swap | Self::Hang) {
+            // The probe held open while its card is changed, or hung (its
+            // `HOLD`).
             let mark = b"HOLD-S:\0";
             let mut at = file.windows(8).enumerate().filter(|w| w.1 == mark);
             match (at.next().map(|w| w.0), at.next()) {
-                (Some(k), None) => file[k + 7] = SWAP_HOLD,
-                _ => return Err("game --swap: the probe's HOLD isn't in it once".into()),
+                (Some(k), None) => {
+                    file[k + 7] = if matches!(self, Self::Hang) {
+                        HANG
+                    } else {
+                        SWAP_HOLD
+                    }
+                }
+                _ => return Err("game: the probe's HOLD isn't in it once".into()),
             }
         }
         Ok((file, bytes))
@@ -122,7 +422,7 @@ impl Which {
 /// The card: Classic's files, the programs, the game as Half-Life (and
 /// the runner's folder and the user's `valve`), the clock, the
 /// organiser's store, the system's settings with Classic home.
-fn card(root: &Path, release: &Path, which: &Which) -> Result<Disk, String> {
+fn card(root: &Path, release: &Path, which: &Which, os: &[u8]) -> Result<Disk, String> {
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let pack = today_output(release, "rp-icons0.pak").unwrap_or_default();
     if !pack.is_empty() {
@@ -158,11 +458,12 @@ fn card(root: &Path, release: &Path, which: &Which) -> Result<Disk, String> {
         let mut vol = rp_fat::AnyVolume::mount(&mut disk, start)
             .map_err(|e| format!("game: the card: {}", e.name()))?;
         let own: Vec<(String, std::path::PathBuf)> = match which {
-            Which::Probe { .. } | Which::Swap | Which::Ce => own_icon_files()
+            Which::Probe { .. } | Which::Swap | Which::Hang | Which::Ce { .. } => own_icon_files()
                 .into_iter()
                 .map(|(n, p)| (n.to_string(), p))
                 .collect(),
             Which::Runner { valve, .. } => valve.clone(),
+            Which::Old(old) => old.files(),
         };
         if let Which::Runner {
             folder, headset, ..
@@ -179,6 +480,29 @@ fn card(root: &Path, release: &Path, which: &Which) -> Result<Disk, String> {
             }
             for (name, bytes) in folder {
                 vol.put(name, bytes, &mut scratch)
+                    .map_err(|e| format!("game: {name} onto the card: {}", e.name()))?;
+            }
+        }
+        if which.old_programs() {
+            // The OS as an install has it, started by the loader: over the
+            // serial line its 2.7 MB took four and a half minutes a run.
+            let os = [(crate::osbuild::OS_IMAGE.to_string(), os.to_vec())];
+            let list = crate::osbuild::manifest(&os).into_bytes();
+            let [(at, os)] = os;
+            for (name, bytes) in [(at.as_str(), &os), (crate::osbuild::MANIFEST, &list)] {
+                vol.put(name, bytes, &mut scratch)
+                    .map_err(|e| format!("game: {name} onto the card: {}", e.name()))?;
+            }
+        }
+        if let Which::Old(old) = which {
+            let named = format!("{}/{}", old.at(), old.program).replace('/', "\\");
+            vol.put(rp_today::oldfiles::NAMED_BY, named.as_bytes(), &mut scratch)
+                .map_err(|e| format!("game: the program's name onto the card: {}", e.name()))?;
+        } else if which.old_programs() {
+            let crash = matches!(which, Which::Ce { crash: true, .. });
+            let window = matches!(which, Which::Ce { window: true, .. });
+            for (name, bytes) in ce_files(root, crash, window)? {
+                vol.put(name, &bytes, &mut scratch)
                     .map_err(|e| format!("game: {name} onto the card: {}", e.name()))?;
             }
         }
@@ -399,10 +723,303 @@ pub fn game_cf(root: &Path) -> Result<(), String> {
 /// # Errors
 /// What went wrong.
 pub fn game_ce(root: &Path) -> Result<(), String> {
-    check(root, &Which::Ce, GAMES, 180, 1200)?;
+    check(
+        root,
+        &Which::Ce {
+            crash: false,
+            window: false,
+        },
+        GAMES,
+        180,
+        1200,
+    )?;
     eprintln!(
         "    game --ce OK: a Windows CE program built with an ordinary CE toolchain ran twice in user mode on our own loader and coredll (emulator)"
     );
+    Ok(())
+}
+
+/// `cargo xtask emu-game --ce-crash` (ADR-0043 rule 6): the same program
+/// with a real fault in it: given to the personality once, not served, and
+/// the program's end, named by the shell; the shell back as it was.
+///
+/// # Errors
+/// What went wrong.
+pub fn game_ce_crash(root: &Path) -> Result<(), String> {
+    check(
+        root,
+        &Which::Ce {
+            crash: true,
+            window: false,
+        },
+        1,
+        180,
+        1200,
+    )?;
+    eprintln!(
+        "    game --ce-crash OK: a Windows CE program's own fault ended it alone, named by its address, and the shell came back (emulator)"
+    );
+    Ok(())
+}
+
+/// The OS as built with old programs in (ADR-0043): its size and its stacks
+/// checked, its raw image.
+///
+/// # Errors
+/// The build's, or a limit passed.
+pub fn old_programs_build(root: &Path) -> Result<std::path::PathBuf, String> {
+    variant_image(root, "rp-today", ("RP_TODAY_OLD_PROGRAMS", "1"))
+}
+
+/// `cargo xtask emu-game --ce-window` (ADR-0043): a Windows CE program's
+/// window (`window.c`): its picture on the glass to the pixel, a tap and a
+/// button at its function, and what a frame and a call cost it.
+///
+/// # Errors
+/// What went wrong.
+pub fn game_ce_window(root: &Path) -> Result<(), String> {
+    let which = Which::Ce {
+        crash: false,
+        window: true,
+    };
+    check(root, &which, 1, 180, 1200)?;
+    eprintln!(
+        "    game --ce-window OK: a Windows CE program's window was drawn, tapped and closed (emulator)"
+    );
+    Ok(())
+}
+
+/// Where the program is tapped.
+const WINDOW_TAP: (u16, u16) = (120, 200);
+
+/// The window looked at once it is at rest, then tapped, and a button
+/// pressed.
+fn window_used(hands: &Hands<'_>, qmp: &mut crate::screen::Qmp) -> Result<String, String> {
+    until_log(hands, 120, "the window at rest", &|l| {
+        l.contains("ns a call of a window function") || l.contains("game: Game Mode out")
+    })?;
+    hands.hold(500)?;
+    let shot = hands.dump("game-window")?;
+    let (w, h) = (rp_today::W, rp_today::H);
+    let mut off = 0;
+    // (`draw(0)`'s own sum; the words are above, a frame's line at the edge)
+    for y in h / 8..h - 5 {
+        for x in (5..w - 5).filter(|_| y != h / 2) {
+            let want = [(x & 0xF8) as u8, (y & 0xFC) as u8, ((x ^ y) & 0xF8) as u8];
+            let at = 3 * (y * w + x);
+            let got = shot
+                .get(at..at + 3)
+                .ok_or("game: the window's picture is short")?;
+            let same = |g: u8, w: u8, m: u8| g & m == w;
+            off += usize::from(
+                !(same(got[0], want[0], 0xF8)
+                    && same(got[1], want[1], 0xFC)
+                    && same(got[2], want[2], 0xF8)),
+            );
+        }
+    }
+    if off != 0 {
+        return Err(format!(
+            "game: the window's picture is wrong in {off} pixels (target/emulator/apps-game-window.ppm)"
+        ));
+    }
+    let (x, y) = WINDOW_TAP;
+    hands.play(
+        qmp,
+        &[
+            rp_shell::Input::PenDown { x, y },
+            rp_shell::Input::PenUp { x, y },
+            rp_shell::Input::Key(rp_shell::Key::Up),
+        ],
+    )?;
+    ram_log(hands.root, hands.wsl)
+}
+
+/// What the window program said it saw.
+fn window_ran(log: &str) -> Result<(), String> {
+    for l in log
+        .lines()
+        .filter(|l| l.contains("window: ") || l.contains("ce: "))
+    {
+        eprintln!("    {}", l.trim());
+    }
+    let number = |what: &str| {
+        log.lines()
+            .find_map(|l| l.split(what).nth(1)?.trim().parse::<u16>().ok())
+            .ok_or_else(|| format!("game: the window program never said `{what}`:{log}"))
+    };
+    let (x, y) = (number("window: tap at x ")?, number("window: tap at y ")?);
+    if x.abs_diff(WINDOW_TAP.0) > 8 || y.abs_diff(WINDOW_TAP.1) > 8 {
+        return Err(format!(
+            "game: the tap at {WINDOW_TAP:?} reached it at ({x}, {y})"
+        ));
+    }
+    if (number("window: taps ")?, number("window: keys ")?) != (1, 1) {
+        return Err(format!("game: not one tap and one button reached it:{log}"));
+    }
+    if !log.contains("report 0x600d0000") {
+        return Err(format!("game: checks of the window program's failed:{log}"));
+    }
+    Ok(())
+}
+
+/// `cargo xtask emu-game --ce-other` (ADR-0043): another game started with
+/// an old program named on the card: it gets none of that one's files, and
+/// no space to save in is made.
+///
+/// # Errors
+/// What went wrong.
+pub fn game_ce_other(root: &Path) -> Result<(), String> {
+    let which = Which::Probe {
+        cf: false,
+        old: true,
+    };
+    let (log, _) = check(root, &which, 1, 180, 1200)?;
+    if let Some(l) = log.lines().find(|l| l.contains("the old program")) {
+        return Err(format!(
+            "game --ce-other: a game that isn't their host touched an old program's files: {l}"
+        ));
+    }
+    let sd = scratch(root, "game-card.img")?;
+    let img = std::fs::read(&sd).map_err(|e| format!("{}: {e}", sd.display()))?;
+    let mut disk = Disk(img);
+    let mut vol = rp_fat::AnyVolume::mount(&mut disk, rp_fat::format::PARTITION_START)
+        .map_err(|e| format!("game: the card after it: {}", e.name()))?;
+    match vol.extent(rp_today::oldsaves::PATH) {
+        Err(rp_fat::Error::NotFound) => {}
+        r => {
+            return Err(format!(
+                "game --ce-other: a space for saves on the card: {r:?}"
+            ));
+        }
+    }
+    eprintln!(
+        "    game --ce-other OK: with an old program named on the card, another game got none of its files and no space for saves was made (emulator)"
+    );
+    Ok(())
+}
+
+/// The look for waiting saves, at the start and after each of `rounds`
+/// games, each on a card already open: one line each, its time in it.
+fn saves_asked(log: &str, rounds: usize) -> Result<(), String> {
+    let asked: Vec<&str> = log
+        .lines()
+        .filter(|l| l.contains("old programs' saves waiting: "))
+        .collect();
+    for l in &asked {
+        eprintln!("    {}", l.trim());
+    }
+    if asked.len() == rounds + 1 {
+        Ok(())
+    } else {
+        Err(format!(
+            "game: waiting saves looked for {} times, not once at the start and once after each of {rounds} games:{log}",
+            asked.len()
+        ))
+    }
+}
+
+/// What `hello.c` saved, in its folder on the card after `rounds` starts of
+/// it. After a crash: each file it had closed, and not the one it hadn't.
+fn ce_saved(sd: &Path, crash: bool, rounds: usize, log: &str) -> Result<(), String> {
+    let put: Vec<&str> = log
+        .lines()
+        .filter(|l| l.contains("game: the old program's saves put in place"))
+        .collect();
+    for l in &put {
+        eprintln!("    {}", l.trim());
+    }
+    if put.len() != rounds || put.iter().any(|l| !l.contains(" 0 refused")) {
+        return Err(format!(
+            "game: the CE program's saves weren't all put in place after each of its {rounds} starts:{log}"
+        ));
+    }
+    let img = std::fs::read(sd).map_err(|e| format!("{}: {e}", sd.display()))?;
+    let mut disk = Disk(img);
+    let mut vol = rp_fat::AnyVolume::mount(&mut disk, rp_fat::format::PARTITION_START)
+        .map_err(|e| format!("game: the card after it: {}", e.name()))?;
+    let mut read = |name: &str| {
+        let mut all = Vec::new();
+        vol.read_range(
+            &format!("Old games/{name}"),
+            0,
+            u64::MAX,
+            &mut [0; 4096],
+            &mut |b| all.extend_from_slice(b),
+        )
+        .ok()
+        .map(|_| all)
+    };
+    let big: Vec<u8> = (0..100_003u32).map(|i| (i * 7 + (i >> 8)) as u8).collect();
+    let mut slot = big[..6000].to_vec();
+    slot[5000..5003].copy_from_slice(b"new");
+    slot.resize(9000, 0);
+    let want = [
+        ("Hello/saves/slot.sav", Some(slot)),
+        ("Hello/saves/turn", Some(b"ab".to_vec())),
+        ("Hello/saves/log.txt", Some(b"line\r\n".repeat(rounds))),
+        ("Hello/saves/open.sav", (!crash).then(|| b"still".to_vec())),
+        ("Hello/saves/turn.tmp", None),
+        ("Hello/saves/big.bin", None),
+        ("Hello/Data/big.bin", Some(big)),
+        ("secret.txt", Some(b"not the program's".to_vec())),
+    ];
+    for (name, want) in want {
+        let got = read(name);
+        if got != want {
+            return Err(format!(
+                "game: {name} on the card after the CE program: {:?} bytes, not the {:?} it should have",
+                got.map(|b| b.len()),
+                want.map(|b| b.len())
+            ));
+        }
+    }
+    eprintln!("    game: its saves are in its folder on the card, as it left them");
+    Ok(())
+}
+
+/// The card's files for the Windows CE program: itself, what `hello.c` reads
+/// (and what it must not find), and the file that names it.
+fn ce_files(
+    root: &Path,
+    crash: bool,
+    window: bool,
+) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
+    let name = if window { "window" } else { "hello-n" };
+    let pe = root.join(format!("personality/ce/testprog/{name}.wmexe"));
+    let mut program = std::fs::read(&pe).map_err(|e| format!("{}: {e}", pe.display()))?;
+    if crash {
+        told_to_crash(&mut program)?;
+    }
+    let big = (0..100_003u32).map(|i| (i * 7 + (i >> 8)) as u8).collect();
+    Ok(vec![
+        ("Old games/Hello/hello.exe", program),
+        ("Old games/Hello/Data/big.bin", big),
+        (
+            "Old games/Hello/Data/lines.txt",
+            b"one\r\ntwo\r\n3".to_vec(),
+        ),
+        ("Old games/Hello/Data/empty", Vec::new()),
+        ("Old games/secret.txt", b"not the program's".to_vec()),
+        (
+            rp_today::oldfiles::NAMED_BY,
+            br"\Old games\Hello\hello.exe".to_vec(),
+        ),
+    ])
+}
+
+/// The letter `hello.c` crashes by, written over in the file.
+fn told_to_crash(file: &mut [u8]) -> Result<(), String> {
+    const MARK: &[u8] = b"hello: crash n";
+    let mut at = file
+        .windows(MARK.len())
+        .enumerate()
+        .filter(|(_, w)| *w == MARK)
+        .map(|(i, _)| i);
+    let (Some(i), None) = (at.next(), at.next()) else {
+        return Err("game: hello.c's crash letter isn't in its file once".into());
+    };
+    file[i + MARK.len() - 1] = b'y';
     Ok(())
 }
 
@@ -437,6 +1054,61 @@ pub fn game_swap(root: &Path) -> Result<(), String> {
         "    game --swap OK: the SD card changed for another with the desktop up and during a game: the other left as it was to the byte, the first taken up again each time (emulator)"
     );
     Ok(())
+}
+
+/// `cargo xtask emu-game --hang` (R482): a game that stops answering. The
+/// question comes over its picture; Wait by the D-pad's Enter leaves the game
+/// be until it comes again; then the light moves by the D-pad and the stylus
+/// closes the game, and the shell is back as after any game.
+///
+/// # Errors
+/// What went wrong.
+pub fn game_hang(root: &Path) -> Result<(), String> {
+    let (log, _) = check(root, &Which::Hang, 1, 180, 900)?;
+    for l in log.lines().filter(|l| l.contains("game: Half-Life")) {
+        eprintln!("    {}", l.trim());
+    }
+    eprintln!(
+        "    game --hang OK: the question shown over the frozen picture, waited once, then closed; the shell came back as it was (emulator)"
+    );
+    Ok(())
+}
+
+/// The question answered ([`game_hang`]). Its keys as the upright screen has
+/// them: Wait round (297, 320), Close game round (359, 320).
+fn answer_question(hands: &Hands<'_>, qmp: &mut crate::screen::Qmp) -> Result<String, String> {
+    use rp_shell::{Input, Key};
+    let asked = |n: usize| {
+        until_log(hands, 60, "the question", &move |l| {
+            l.matches("asked, its last save on the card").count() >= n
+        })
+    };
+    // Blue glass between a key's edge and its word.
+    let lit = |name: &str, x: usize| -> Result<bool, String> {
+        let px = hands.dump(name)?;
+        let at = 3 * (200 * 480 + x);
+        let p = px.get(at..at + 3).ok_or("game --hang: a short picture")?;
+        Ok(i32::from(p[2]) > i32::from(p[0]) + 60)
+    };
+    asked(1)?;
+    hands.hold(500)?;
+    if !lit("game-question", 285)? || lit("game-question", 347)? {
+        return Err("game --hang: Wait isn't lit (apps-game-question.ppm)".into());
+    }
+    hands.play(qmp, &[Input::Key(Key::Enter)])?;
+    until_log(hands, 30, "Wait", &|l| l.contains("the answer is Wait"))?;
+    asked(2)?;
+    hands.hold(500)?;
+    hands.play(qmp, &[Input::Key(Key::Right)])?;
+    hands.hold(500)?;
+    if lit("game-question-close", 285)? || !lit("game-question-close", 347)? {
+        return Err("game --hang: Close game isn't lit (apps-game-question-close.ppm)".into());
+    }
+    let (x, y) = (359, 320);
+    hands.play(qmp, &[Input::PenDown { x, y }, Input::PenUp { x, y }])?;
+    until_log(hands, 60, "Close game", &|l| {
+        l.contains("closed: it had stopped answering")
+    })
 }
 
 /// The card changed for the other one and back ([`game_swap`]), `during` a
@@ -494,10 +1166,14 @@ fn swap_card(
 }
 
 fn probe_games(root: &Path, cf: bool) -> Result<(), String> {
-    check(root, &Which::Probe { cf }, GAMES, 180, 1200)?;
+    check(root, &Which::Probe { cf, old: false }, GAMES, 180, 1200)?;
     eprintln!(
-        "    game OK: Half-Life's icon ran the probe in Game Mode twice (every check passed), the shell's store out to the {} card and back encrypted each time, the shell came back as it was (within one RGB565 step)",
-        if cf { "CF" } else { "SD" }
+        "    game OK: Half-Life's icon ran the probe in Game Mode twice (every check passed), {}, the shell came back as it was (within one RGB565 step)",
+        if cf {
+            "the shell's store out to the CF card and back encrypted each time"
+        } else {
+            "no CF card, so no swap file was made and the shell stayed in RAM each time"
+        }
     );
     Ok(())
 }
@@ -675,6 +1351,12 @@ pub fn game_xash(
             eprintln!("    {}", l.trim());
         }
         eprintln!("    {}", line.trim());
+        // (shown, not judged: the game's speed here is the PC's)
+        let cuts = log
+            .lines()
+            .rfind(|l| l.contains("sound: the headset's cuts: "))
+            .ok_or_else(|| format!("emu-game --xash --headset: its cuts not counted:{log}"))?;
+        eprintln!("    {}", cuts.trim());
     }
     for l in log.lines().filter(|l| l.contains("heap:")).take(3) {
         eprintln!("    {}", l.trim());
@@ -817,6 +1499,49 @@ mod heap_fit_tests {
 const XASH_PLAY: u32 = 15;
 const XASH_LIMIT: u32 = 900;
 
+/// All that an old program and its support took given back as it closed: no
+/// start finds fewer pages free than the first did.
+fn given_back(log: &str) -> Result<(), String> {
+    let free: Vec<u32> = log
+        .lines()
+        .filter(|l| l.contains("game: the warm programs let go for it"))
+        .filter_map(|l| {
+            l.strip_suffix(" pages free")?
+                .rsplit(' ')
+                .next()?
+                .parse()
+                .ok()
+        })
+        .collect();
+    eprintln!("    game: pages free before each start: {free:?}");
+    match free.first() {
+        None => Err("game: the run log doesn't say how much memory was free".into()),
+        Some(first) if free.iter().any(|n| n < first) => Err(format!(
+            "game: a closed program kept memory: {free:?} pages free before each start"
+        )),
+        Some(_) => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod given_back_tests {
+    use super::given_back;
+
+    #[test]
+    fn a_program_that_kept_memory_is_found() {
+        let line = |n: u32| {
+            format!(
+                "[1] game: the warm programs let go for it (2 of them, bits 0x3), the open one and the desktop put away (bits 0x1), the pictures' free room zeroed, {n} pages free\n"
+            )
+        };
+        let log = |n: &[u32]| n.iter().map(|&n| line(n)).collect::<String>();
+        assert!(given_back(&log(&[900, 900])).is_ok());
+        assert!(given_back(&log(&[900, 903])).is_ok());
+        assert!(given_back(&log(&[900, 899])).is_err());
+        assert!(given_back("").is_err());
+    }
+}
+
 /// The run: the desktop up, `rounds` taps on Half-Life (each waited for up
 /// to `round_secs`), the screen after each against the one before, then
 /// the checks every game shares. The run log, and the demo's frames read
@@ -833,9 +1558,14 @@ fn check(
     let loader = dir.join("rp-loader.bin");
     let bin = dir.join("rp-today.bin");
     crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
-    crate::sdkit::raw_binary(&release.join("rp-today"), &bin)?;
+    let bin = if which.old_programs() {
+        old_programs_build(root)?
+    } else {
+        crate::sdkit::raw_binary(&release.join("rp-today"), &bin)?;
+        bin
+    };
     let payload = std::fs::read(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
-    let disk = card(root, &release, which)?;
+    let disk = card(root, &release, which, &payload)?;
     let sd = scratch(root, "game-card.img")?;
     std::fs::write(&sd, &disk.0).map_err(|e| format!("{}: {e}", sd.display()))?;
     let headset = matches!(which, Which::Runner { headset: true, .. });
@@ -845,11 +1575,17 @@ fn check(
     };
     let seen: std::cell::RefCell<String> = std::cell::RefCell::new(String::new());
     let rec = matches!(which, Which::Runner { rec: true, .. });
+    let taped = rec || matches!(which, Which::Old(OldProgram { rec: true, .. }));
     let render = matches!(which, Which::Runner { render: true, .. });
     let rendered = std::cell::Cell::new(0usize);
     // `--rec`: the screens taken while recording, for the replay.
     let shots: std::cell::RefCell<Vec<(String, Vec<u8>)>> = std::cell::RefCell::new(Vec::new());
     let run = || -> Result<(), String> {
+        if which.old_programs() {
+            until_log(&hands, 120, "the desktop", &|l| {
+                l.contains("desktop: Classic loaded in")
+            })?;
+        }
         // Up: the screen still for three looks a second apart (Classic's
         // desktop has no model here; its own checks are the host's).
         let mut before = hands.dump("game-up")?;
@@ -914,7 +1650,7 @@ fn check(
                 rp_shell::Input::PenUp { x, y },
             ]
         };
-        if rec {
+        if taped {
             // The shade, RECORD SCREEN (as emu-rec), then the desktop as
             // recorded.
             hands.play(&mut qmp, &tap(rp_shell::shade::BAR))?;
@@ -985,6 +1721,15 @@ fn check(
                 *seen.borrow_mut() = swap_card(root, &hands, 2, true, true)?;
                 *seen.borrow_mut() = swap_card(root, &hands, 2, false, false)?;
             }
+            if matches!(which, Which::Ce { window: true, .. }) {
+                *seen.borrow_mut() = window_used(&hands, &mut qmp)?;
+            }
+            if let Which::Old(old) = which {
+                *seen.borrow_mut() = old.watched(&hands, &mut qmp, round)?;
+            }
+            if matches!(which, Which::Hang) {
+                *seen.borrow_mut() = answer_question(&hands, &mut qmp)?;
+            }
             // The game's run: the run log says when Game Mode is out.
             let mut out = false;
             for s in 0..round_secs {
@@ -1043,7 +1788,7 @@ fn check(
                 shots.borrow_mut().push(("after-game".into(), after));
             }
         }
-        if rec {
+        if taped {
             // STOP from the shade, the banner, OK (as emu-rec).
             hands.play(&mut qmp, &tap(rp_shell::shade::BAR))?;
             hands.hold(1000)?;
@@ -1066,10 +1811,23 @@ fn check(
     } else {
         Vec::new()
     };
-    extra.extend(["-icount", "shift=0"].map(String::from));
+    // (an old program of the in the PC's time: counted time leaves QEMU's
+    // monitor unanswered while a program is busy, so no picture and no log of
+    // it came, 2026-12-28)
+    if matches!(which, Which::Old(_)) {
+        // A monitor of its own for who watches the run: the check's takes one
+        // caller at a time, and a second one ended a run (2026-12-28).
+        let watch = format!(
+            "socket,id=watch,host=127.0.0.1,port={},server=on,wait=off",
+            monitor_port() + 2
+        );
+        extra.extend(["-chardev", &watch, "-mon", "chardev=watch"].map(String::from));
+    } else {
+        extra.extend(["-icount", "shift=0"].map(String::from));
+    }
     // R788: a CF card beside the SD card (FAT, the loader attaches it for
     // its card log): the swap file goes on it
-    let cf = matches!(which, Which::Probe { cf: true } | Which::Swap);
+    let cf = matches!(which, Which::Probe { cf: true, .. } | Which::Swap);
     if cf {
         let img = scratch(root, "game-cf.img")?;
         super::card::cardlog_card(&img, b"the CF card", 0)?;
@@ -1088,14 +1846,18 @@ fn check(
         root,
         &Boot {
             image: &loader,
-            marker: LOADER_MARKER,
+            marker: if which.old_programs() {
+                "OS: starting from the card"
+            } else {
+                LOADER_MARKER
+            },
             screenshot: None,
             sd_image: Some(&sd),
             steps: &[],
             // A render reports the 2700G model's refusals (a TA scene
             // refused never says done: the first renders' blank frames).
             extra: &extra,
-            input: Some((&input, rp_today::MARKER)),
+            input: (!which.old_programs()).then_some((&input, rp_today::MARKER)),
             during: Some(&run),
             then: None,
             timeout: Duration::from_secs(timeout),
@@ -1118,12 +1880,40 @@ game: the run log so far:
             .find(|l| l.contains(s))
             .ok_or_else(|| format!("game: no `{s}` in the run log:{log}"))
     };
+    if which.old_programs() {
+        saves_asked(&log, rounds)?;
+        given_back(&log)?;
+    }
+    if matches!(which, Which::Old(_)) {
+        for l in log.lines() {
+            if l.contains("ce: ") || l.contains("game: ") || l.contains("old program") {
+                eprintln!("    {}", l.trim());
+            }
+        }
+        return Ok((log.clone(), 0));
+    }
+    if matches!(which, Which::Ce { window: true, .. }) {
+        return window_ran(&log).map(|()| (log.clone(), 0));
+    }
+    if matches!(which, Which::Ce { crash: true, .. }) {
+        // (the address it wrote, by code in its own pages)
+        for l in [
+            want("hello from a Windows CE program")?,
+            want("game: Half-Life faulted at 0x00000004 (pc 0x0001")?,
+        ] {
+            eprintln!("    {}", l.trim());
+        }
+        ce_saved(&sd, true, 1, &log)?;
+        return Ok((log.clone(), rendered.get()));
+    }
     let read = want("game: Half-Life read in")?;
     let kernel = want("kernel: map live")?;
     // `--rec` leaves by Power held (R570): the game asked, and closing
     // itself.
     let end_line = if rec {
         "game: Half-Life ended by Power held 3 s: it closed itself when asked, report "
+    } else if matches!(which, Which::Hang) {
+        "game: Half-Life closed: it had stopped answering"
     } else {
         "game: Half-Life ended: report "
     };
@@ -1136,23 +1926,34 @@ game: the run log so far:
     // The game's own lines through `SYS_LOG` (ports/game-probe LOG_LINE;
     // the runner's banner).
     let logged = want(match which {
-        Which::Probe { .. } | Which::Swap => "probe: the run log takes a game's line",
-        Which::Ce => "hello from a Windows CE program",
+        Which::Probe { .. } | Which::Swap | Which::Hang => "probe: the run log takes a game's line",
+        Which::Ce { .. } | Which::Old(_) => "hello from a Windows CE program",
         Which::Runner { .. } => XASH_BANNER,
     })?;
+    // What only an old program's host may ask, asked by a game that is none:
+    // the OS without old programs refuses it all.
+    if matches!(which, Which::Probe { .. } | Which::Swap) {
+        let said = want(if which.old_programs() {
+            "probe: every old-program call refused but the first"
+        } else {
+            "probe: every old-program call refused, the first too"
+        })?;
+        eprintln!("    {}", said.trim());
+    }
     // Game Mode's full tier (O4c-6c): the swap file made at the first game
     // (a fresh card) and kept by the shell for the second, the store out and
     // back both times, the card started again after each and the second
     // game read through it.
-    let made = want("game: Game Mode's swap file made at block")?;
-    let on = if cf {
-        "on the CF card"
+    // With no CF card there is none (R1272: a game's swap stays off the SD
+    // card), and each game must say the shell stayed in RAM instead.
+    let made = if cf {
+        want("game: Game Mode's swap file made at block")?
     } else {
-        "on the SD card"
+        want("game: no card for Game Mode's swap file (on SD: false): the shell stays in RAM")?
     };
-    if !made.contains(on) {
+    if cf && !made.contains("on the CF card") {
         return Err(format!(
-            "game: the swap file wasn't made {on}: {}",
+            "game: the swap file wasn't made on the CF card: {}",
             made.trim()
         ));
     }
@@ -1190,7 +1991,14 @@ game: the run log so far:
             .nth(1)
             .and_then(|r| r.split(' ').next()?.parse::<u32>().ok())
     };
-    if tiers.len() != rounds || tiers.iter().any(|l| store_frames(l).is_none_or(|n| n == 0)) {
+    let used = |l: &&str| store_frames(l).is_some_and(|n| n > 0);
+    let kept = |l: &&str| l.contains("full tier not used: no swap file");
+    if !cf && (tiers.len() != rounds || !tiers.iter().all(kept)) {
+        return Err(format!(
+            "game: with no CF card the shell didn't stay in RAM for each of the {rounds} games:{log}"
+        ));
+    }
+    if cf && (tiers.len() != rounds || !tiers.iter().all(used)) {
         return Err(format!(
             "game: the full tier didn't go out and back for each of the {rounds} games:{log}"
         ));
@@ -1202,9 +2010,9 @@ game: the run log so far:
             "game: the card wasn't started again after each game ({restarts} of {rounds})"
         ));
     }
-    if swap_opens != 1 {
+    if swap_opens != usize::from(cf) {
         return Err(format!(
-            "game: the swap file was looked for {swap_opens} times (once, then kept)"
+            "game: the swap file was made or opened {swap_opens} times (once with a CF card, never without)"
         ));
     }
     // Half-Life's own icon on the desktop when its files were given, the
@@ -1225,8 +2033,12 @@ game: the run log so far:
             "game: {reads} of the {rounds} games were read from the card"
         ));
     }
+    // (closed by the person: it reported nothing)
+    if matches!(which, Which::Hang) {
+        return Ok((log, 0));
+    }
     // (the personality's program answers 0x600D and its failed checks)
-    let good = if matches!(which, Which::Ce) {
+    let good = if matches!(which, Which::Ce { .. }) {
         "0x600d0000"
     } else {
         "0x0"
@@ -1248,10 +2060,10 @@ game: the run log so far:
         .filter_map(|w| u32::from_str_radix(w.trim().trim_start_matches("0x"), 16).ok())
         .collect();
     match report.first() {
-        Some(0) if !matches!(which, Which::Ce) => {}
+        Some(0) if !matches!(which, Which::Ce { .. }) => {}
         // (its WinMain's answer: 0x600D, and how many checks failed)
-        Some(0x600D_0000) if matches!(which, Which::Ce) => {}
-        Some(code) if matches!(which, Which::Ce) => {
+        Some(0x600D_0000) if matches!(which, Which::Ce { .. }) => {}
+        Some(code) if matches!(which, Which::Ce { .. }) => {
             return Err(format!("game: the CE program ended with {code:#x}:{log}"));
         }
         Some(code) if matches!(which, Which::Runner { .. }) => {
@@ -1276,6 +2088,9 @@ game: the run log so far:
     }
     if rec {
         rec_checks(root, &sd, &log, &shots.borrow())?;
+    }
+    if matches!(which, Which::Ce { .. }) {
+        ce_saved(&sd, false, rounds, &log)?;
     }
     Ok((log, rendered.get()))
 }

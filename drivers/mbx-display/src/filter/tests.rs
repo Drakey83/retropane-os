@@ -236,20 +236,21 @@ fn designed_picks_never_filtering_less_than_the_scale_needs() {
     assert_eq!(at(359), DESIGNED[4].1.horizontal); // just under 3/4: 11/16
     assert_eq!(at(240), DESIGNED[0].1.horizontal); // 1/2
     assert_eq!(at(479), DESIGNED[8].1.horizontal); // just under 1: 15/16
-    // 1:1 and enlarging other than 2x: mbxfb's half; exactly 2x: R79's
-    // fitted half (the ruling 2026-10-29); each direction its own.
+    // 1:1: mbxfb's half; exactly 2x: R79's fitted half (the ruling
+    // 2026-10-29); enlarging otherwise: the nearest of our own; each
+    // direction its own.
     let fit = Filter::from_2x(FIT_2X_H, FIT_2X_V);
     assert_eq!(at(480), Filter::MBXFB.horizontal);
     assert_eq!(at(960), fit.horizontal);
-    assert_eq!(at(959), Filter::MBXFB.horizontal);
-    assert_eq!(at(961), Filter::MBXFB.horizontal);
-    assert_eq!(at(720), Filter::MBXFB.horizontal);
+    assert_eq!(at(959), UP[0].1.horizontal);
+    assert_eq!(at(961), UP[0].1.horizontal);
+    assert_eq!(at(720), UP[0].1.horizontal);
     let mixed = Filter::designed((480, 640), (240, 1280));
     assert_eq!(mixed.horizontal, DESIGNED[0].1.horizontal);
     assert_eq!(mixed.vertical, fit.vertical);
     let mixed = Filter::designed((480, 640), (960, 960));
     assert_eq!(mixed.horizontal, fit.horizontal);
-    assert_eq!(mixed.vertical, Filter::MBXFB.vertical);
+    assert_eq!(mixed.vertical, UP[0].1.vertical);
     // The game path's smooth route: 240 x 320 to the screen, both fitted.
     assert_eq!(Filter::designed((240, 320), (480, 640)), fit);
 }
@@ -278,4 +279,75 @@ fn the_2x_fit_fills_every_phase_and_keeps_its_own_values() {
             2 + 4 * k
         );
     }
+}
+
+#[test]
+fn the_enlarging_tables_keep_flat_areas_flat() {
+    for ((src, out), f) in UP {
+        assert!(src < out);
+        assert_eq!(phase_sums(&f.horizontal, 4), [64; 8], "{src}:{out} across");
+        assert_eq!(phase_sums(&f.vertical, 2), [64; 8], "{src}:{out} down");
+    }
+}
+
+/// Every size a film is shown at lies where it should: over the whole
+/// picture the places the chip takes ([`start`]'s rule, rounding and cut
+/// step included) are off by under a sixteenth of a pixel on average, and
+/// nowhere by more than the rounding's half eighth and half of what the
+/// cut step loses by the far side (0.16); Linux's one start is off by up
+/// to 0.75 everywhere.
+#[test]
+fn every_film_size_starts_where_it_belongs() {
+    for src in [176u32, 240, 288, 320, 352, 384, 480, 512, 576, 640, 720] {
+        for out in 240u32..=640 {
+            if src > 2 * out || out > 8 * src || src == out {
+                continue;
+            }
+            let step = i64::from((src << 11) / out);
+            // in 1/2048 of a source pixel, times 2 * out
+            let off = |k: u32, s: i64| {
+                let taken = (i64::from(k) * step + s).div_euclid(256) * 256;
+                taken * 2 * i64::from(out)
+                    - (i64::from(2 * k + 1) * i64::from(src) * 2048 - 2048 * i64::from(out))
+            };
+            let s = i64::from(start(src, out));
+            let mean = (0..out).map(|k| off(k, s)).sum::<i64>() / i64::from(out);
+            let one = 2048 * 2 * i64::from(out);
+            // (a scale that takes only a few places can't average out: an
+            // eighth is the finest it has)
+            assert!(mean.abs() <= one / 16, "{src} to {out}: {mean} of {one}");
+            let worst = (0..out).map(|k| off(k, s).abs()).max().unwrap();
+            assert!(worst <= one * 7 / 32, "{src} to {out}: {worst} of {one}");
+        }
+    }
+}
+
+/// Down, no start asks for a line before the picture's first.
+#[test]
+fn no_start_is_above_the_picture() {
+    for src in 90u32..=720 {
+        for out in 240u32..=640 {
+            if src <= 2 * out && out <= 8 * src {
+                let w = svctrl(src, out);
+                assert_eq!(w >> 16, w & 0x7FF, "both halves alike");
+                assert_eq!(w & 0x7FF, start(src, out).max(0) as u32, "{src} to {out}");
+            }
+        }
+    }
+    // Half a screen pixel low at 2x, where Linux's 0x400 is one and a half.
+    assert_eq!(svctrl(320, 640), 0);
+}
+
+/// An enlarging direction takes the table of the nearest scale; one shown
+/// as it is keeps the set it had.
+#[test]
+fn enlarging_takes_the_nearest_table() {
+    let of = |s, o| Filter::designed((s, s), (o, o));
+    assert_eq!(of(320, 480), UP[0].1);
+    assert_eq!(of(480, 640), UP[1].1);
+    assert_eq!(of(512, 640), UP[2].1);
+    assert_eq!(of(630, 640), UP[3].1);
+    assert_eq!(of(176, 640), UP[0].1);
+    assert_eq!(of(640, 640), Filter::MBXFB);
+    assert_eq!(of(320, 640), Filter::from_2x(FIT_2X_H, FIT_2X_V));
 }

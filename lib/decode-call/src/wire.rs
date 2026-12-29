@@ -11,7 +11,7 @@
 //! process and were trusted. Ours is Android's discipline at a fraction of
 //! its cost: a few dozen words a call, no allocation, the samples raw.
 
-use crate::{Bytes, Codec, Op, PIECES, Pieces, Reply, State};
+use crate::{Bytes, Codec, Op, PIECES, Pieces, Reply, State, Wma};
 
 /// Words an [`Op`] takes (its tag and the largest, [`Pieces`]).
 pub const OP_WORDS: usize = 24;
@@ -47,6 +47,7 @@ impl Put<'_> {
     fn bytes(&mut self, b: Bytes) -> &mut Self {
         self.u(b.at).u(b.len)
     }
+    #[cfg_attr(target_os = "none", optimize(size))]
     fn pieces(&mut self, p: Pieces) -> &mut Self {
         self.u(u32::from(p.n));
         for b in p.at {
@@ -61,6 +62,7 @@ impl Put<'_> {
             Err(f) => self.u(ok + 1).u(f.word()),
         };
     }
+    #[cfg_attr(target_os = "none", optimize(size))]
     fn info(&mut self, i: &rp_flac::Info) -> &mut Self {
         self.u(i.rate)
             .u(u32::from(i.channels))
@@ -73,6 +75,7 @@ impl Put<'_> {
         }
         self
     }
+    #[cfg_attr(target_os = "none", optimize(size))]
     fn aac(&mut self, c: &rp_aac::Config) -> &mut Self {
         self.u(u32::from(c.rate_index))
             .u(c.rate)
@@ -81,6 +84,7 @@ impl Put<'_> {
     }
     /// ALAC's config as its 24 bytes (its present flag first: "none yet"
     /// is no config the format has).
+    #[cfg_attr(target_os = "none", optimize(size))]
     fn alac(&mut self, c: &rp_alac::Config) -> &mut Self {
         self.u(u32::from(*c != rp_alac::Config::EMPTY));
         for q in c.bytes().as_chunks::<4>().0 {
@@ -126,6 +130,7 @@ impl Take<'_> {
             len: self.u()?,
         })
     }
+    #[cfg_attr(target_os = "none", optimize(size))]
     fn pieces(&mut self) -> Option<Pieces> {
         let n = self.byte().filter(|&n| usize::from(n) <= PIECES)?;
         let mut at = [Bytes::default(); PIECES];
@@ -134,6 +139,7 @@ impl Take<'_> {
         }
         Some(Pieces { at, n })
     }
+    #[cfg_attr(target_os = "none", optimize(size))]
     fn info(&mut self) -> Option<rp_flac::Info> {
         let mut i = rp_flac::Info {
             rate: self.u()?,
@@ -149,6 +155,7 @@ impl Take<'_> {
         }
         Some(i)
     }
+    #[cfg_attr(target_os = "none", optimize(size))]
     fn aac(&mut self) -> Option<rp_aac::Config> {
         Some(rp_aac::Config {
             rate_index: self.byte()?,
@@ -157,6 +164,7 @@ impl Take<'_> {
             sbr: self.flag()?,
         })
     }
+    #[cfg_attr(target_os = "none", optimize(size))]
     fn alac(&mut self) -> Option<rp_alac::Config> {
         let present = self.flag()?;
         let mut b = [0u8; 24];
@@ -205,12 +213,14 @@ const fn codec_word(c: Codec) -> u32 {
         Codec::Alac => 2,
         Codec::Vorbis => 3,
         Codec::Opus => 4,
+        Codec::Wma => 5,
     }
 }
 
 impl Op {
     /// As words.
     #[must_use]
+    #[cfg_attr(target_os = "none", optimize(size))]
     pub fn to_words(&self) -> [u32; OP_WORDS] {
         let mut w = [0; OP_WORDS];
         let p = &mut Put { w: &mut w, at: 0 };
@@ -234,12 +244,22 @@ impl Op {
             Self::OpusPacket(x) => p.u(16).pieces(x),
             Self::OpusReset => p.u(17),
             Self::Out { codec, from, n } => p.u(18).u(codec_word(codec)).n(from).n(n),
+            Self::Ac3Half(b, second) => p.u(19).bytes(b).u(second.into()),
+            Self::WmaStart(w) => {
+                p.u(20).u(w.coding.into()).u(w.channels.into());
+                p.u(w.rate).u(w.speed).u(w.block);
+                p.wide(u64::from_le_bytes(w.setup))
+            }
+            Self::WmaPacket(b) => p.u(21).bytes(b),
+            Self::WmaFrame => p.u(22),
+            Self::WmaReset => p.u(23),
         };
         w
     }
 
     /// From words; `None` for any that aren't an op.
     #[must_use]
+    #[cfg_attr(target_os = "none", optimize(size))]
     pub fn from_words(w: &[u32; OP_WORDS]) -> Option<Self> {
         let t = &mut Take { w, at: 0 };
         Some(match t.u()? {
@@ -268,11 +288,24 @@ impl Op {
                     2 => Codec::Alac,
                     3 => Codec::Vorbis,
                     4 => Codec::Opus,
+                    5 => Codec::Wma,
                     _ => return None,
                 },
                 from: t.n(SAMPLES)?,
                 n: t.n(crate::PCM)?,
             },
+            19 => Self::Ac3Half(t.bytes()?, t.n(1)? == 1),
+            20 => Self::WmaStart(Wma {
+                coding: u16::try_from(t.u()?).ok()?,
+                channels: u16::try_from(t.u()?).ok()?,
+                rate: t.u()?,
+                speed: t.u()?,
+                block: t.u()?,
+                setup: t.wide()?.to_le_bytes(),
+            }),
+            21 => Self::WmaPacket(t.bytes()?),
+            22 => Self::WmaFrame,
+            23 => Self::WmaReset,
             _ => return None,
         })
     }
@@ -281,6 +314,7 @@ impl Op {
 impl Reply {
     /// As words.
     #[must_use]
+    #[cfg_attr(target_os = "none", optimize(size))]
     pub fn to_words(&self) -> [u32; REPLY_WORDS] {
         let mut w = [0; REPLY_WORDS];
         let p = &mut Put { w: &mut w, at: 0 };
@@ -325,6 +359,7 @@ impl Reply {
     /// From words, every value checked; `None` for any that aren't an
     /// answer a decoder gives.
     #[must_use]
+    #[cfg_attr(target_os = "none", optimize(size))]
     pub fn from_words(w: &[u32; REPLY_WORDS]) -> Option<Self> {
         use rp_aac::Bad as A;
         use rp_alac::Bad as L;
@@ -368,6 +403,7 @@ impl Reply {
 impl State {
     /// As words.
     #[must_use]
+    #[cfg_attr(target_os = "none", optimize(size))]
     pub fn to_words(&self) -> [u32; STATE_WORDS] {
         let mut w = [0; STATE_WORDS];
         let p = &mut Put { w: &mut w, at: 0 };
@@ -390,6 +426,7 @@ impl State {
 
     /// From words, every value checked; `None` for any that aren't.
     #[must_use]
+    #[cfg_attr(target_os = "none", optimize(size))]
     pub fn from_words(w: &[u32; STATE_WORDS]) -> Option<Self> {
         let t = &mut Take { w, at: 0 };
         let flac = (

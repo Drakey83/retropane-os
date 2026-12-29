@@ -319,6 +319,15 @@ pub fn boot_loader_blend_p10g(root: &Path) -> Result<(), String> {
             1,
             ("RP_BLEND_SECONDS", "1"),
         ),
+        (
+            "RP_BLEND_SIGS",
+            // The emulator's signature always reads 0, so no hole reads its
+            // colours there: the step must stop at the first and say so.
+            "C",
+            "RETROPANE-BLEND-PHASE: FAIL - nothing measured",
+            1,
+            ("RP_BLEND_SECONDS", "1"),
+        ),
         ("RP_BLEND_STREAM", "3", "P10H", 2, ("RP_BLEND_SECONDS", "1")),
     ] {
         let bin = variant_image_with(root, "rp-blend", (flag, value), Some(with))?;

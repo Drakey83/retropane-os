@@ -69,10 +69,86 @@ fn make<D: BlockDevice>(
     scratch: &mut [u8],
 ) -> Result<Reserved, &'static str> {
     vol.reserve(path, SLOT_BYTES, scratch).map_err(|e| match e {
-        Error::Fragmented | Error::NoRoom => "no free megabyte in one run on the card",
+        Error::Fragmented | Error::NoRoom => NO_ROOM,
         _ => "the card not writable",
     })
 }
+
+/// Records the card had no place for at the start: kept in RAM, and gone at
+/// the next restart. Said when something is written, and the card asked again,
+/// since room may have been made on it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Unkept {
+    /// The store's changes when the user was last told.
+    told: u32,
+    /// The card is not asked again before (ms).
+    next: u64,
+}
+
+/// Between two tries, when something was written since the last.
+const TRY_MS: u64 = 60_000;
+/// And when nothing was: looking through a full card's table takes time.
+const QUIET_MS: u64 = 10 * 60_000;
+
+impl Unkept {
+    /// Nothing written, nothing tried.
+    pub const NEW: Self = Self { told: 0, next: 0 };
+
+    /// Whether to try the card now, for a loaded store with changes waiting.
+    #[must_use]
+    pub fn due(&self, store: &Store<'_>, now: u64) -> bool {
+        let wait = if store.changes() == self.told {
+            QUIET_MS - TRY_MS
+        } else {
+            0
+        };
+        // (a store begun with no slot counts as dirty: its header is unwritten)
+        store.loaded() && store.dirty() && !store.is_empty() && now >= self.next + wait
+    }
+
+    /// The card still has no place: whether the user is to be told (once
+    /// for what was written since the last time).
+    pub fn failed(&mut self, store: &Store<'_>, now: u64) -> bool {
+        self.next = now + TRY_MS;
+        core::mem::replace(&mut self.told, store.changes()) != store.changes()
+    }
+}
+
+/// The card's place for a store that has none ([`find`]), only when no
+/// records are there already: those in RAM go on it from the next [`save`].
+///
+/// # Errors
+/// As [`find`]'s, or the card holds other records.
+pub fn place<D: BlockDevice>(
+    card: &mut D,
+    start: u32,
+    scratch: &mut [u8],
+) -> Result<Files, &'static str> {
+    let (files, _) = find(&mut *card, start, scratch)?;
+    let mut heads = [[0u8; SECTOR]; 2];
+    for (h, lba) in heads.iter_mut().zip(files.lba) {
+        // (unreadable: not known to be empty)
+        card.read_blocks(lba, h)
+            .map_err(|_| "the card not readable")?;
+    }
+    if store::pick([&heads[0], &heads[1]]).is_some() {
+        return Err("the card holds other records");
+    }
+    Ok(files)
+}
+
+/// What the user is told of records not kept, from the reason ([`find`]'s;
+/// `None`: there is no card).
+#[must_use]
+pub fn unkept_words(why: Option<&str>) -> &'static str {
+    match why {
+        None => "Not saved: no SD card",
+        Some(NO_ROOM) => "Not saved: the card is full",
+        Some(_) => "Not saved: the card can't be used",
+    }
+}
+
+const NO_ROOM: &str = "no free megabyte in one run on the card";
 
 /// Whether the card, back in its slot, still holds the log `store` goes on
 /// from ([`Store::stands`]): four sectors read.
@@ -301,6 +377,56 @@ mod tests {
             assert_eq!(again.len(), 1);
             assert_eq!(again.get(b).unwrap().text(tag::LAST), b"Lovelace");
             assert!(again.get(a).is_none());
+        }
+    }
+
+    /// A full card at the start: a note written then is in RAM alone. The
+    /// user is told once for each writing, a minute apart at most, and once
+    /// there is room the records go on the card and are there after a
+    /// restart.
+    #[test]
+    fn records_with_no_place_are_said_and_kept_once_there_is_room() {
+        for (mut c, start) in [card(), exfat_card()] {
+            let mut scratch = vec![0u8; 8192];
+            // filled but for less than a slot in one run
+            let mut n = 0;
+            let fill = |k: u32| format!("FILL{k}.BIN");
+            {
+                let mut v = AnyVolume::mount(&mut c, start).unwrap();
+                while v.reserve(&fill(n), 900 * 1024, &mut scratch).is_ok() {
+                    n += 1;
+                }
+            }
+            assert!(n > 3);
+            let why = find(&mut c, start, &mut scratch).unwrap_err();
+            assert_eq!(unkept_words(Some(why)), "Not saved: the card is full");
+            let mut s = Store::new(vec![0u8; store::MEMORY].leak());
+            s.load_start(None);
+            let mut u = Unkept::NEW;
+            assert!(!u.due(&s, 5_000), "nothing written");
+            s.put(Kind::Note, None, &[(tag::TEXT, b"one")]).unwrap();
+            assert!(u.due(&s, 5_000));
+            assert!(place(&mut c, start, &mut scratch).is_err());
+            assert!(u.failed(&s, 5_000), "told");
+            assert!(!u.due(&s, 100_000), "nothing new: the card left alone");
+            let id = s.put(Kind::Note, None, &[(tag::TEXT, b"two")]).unwrap();
+            assert!(!u.due(&s, 60_000) && u.due(&s, 65_000));
+            assert!(u.failed(&s, 65_000), "told of the second");
+            // (room made, and nothing written since: found all the same)
+            assert!(u.due(&s, 65_000 + QUIET_MS) && !u.failed(&s, 65_000 + QUIET_MS));
+            {
+                let mut v = AnyVolume::mount(&mut c, start).unwrap();
+                for k in 0..n {
+                    v.remove(&fill(k)).unwrap();
+                }
+            }
+            let files = place(&mut c, start, &mut scratch).expect("room now");
+            flush(&mut c, &files, &mut s);
+            let (again, _, made) = open(&mut c, start);
+            assert_eq!((made, again.len()), (0, 2));
+            assert_eq!(again.get(id).unwrap().text(tag::TEXT), b"two");
+            // a card with records of its own is never written over
+            assert!(place(&mut c, start, &mut scratch).is_err());
         }
     }
 

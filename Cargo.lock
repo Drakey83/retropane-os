@@ -113,6 +113,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-ac3"
+version = "0.0.0"
+dependencies = [
+ "rp-mdct",
+]
+
+[[package]]
 name = "rp-alac"
 version = "0.0.0"
 
@@ -160,8 +167,11 @@ version = "0.0.0"
 dependencies = [
  "rp-app",
  "rp-draw",
+ "rp-hal-mem",
  "rp-hal-user",
+ "rp-lz4",
  "rp-pim",
+ "rp-ring",
 ]
 
 [[package]]
@@ -185,6 +195,17 @@ dependencies = [
  "rp-hal-mem",
  "rp-hal-user",
  "rp-pim",
+]
+
+[[package]]
+name = "rp-app-legacysync"
+version = "0.0.0"
+dependencies = [
+ "rp-app",
+ "rp-draw",
+ "rp-hal-mem",
+ "rp-hal-user",
+ "rp-lz4",
 ]
 
 [[package]]
@@ -251,6 +272,20 @@ dependencies = [
  "rp-app",
  "rp-draw",
  "rp-hal-user",
+]
+
+[[package]]
+name = "rp-asf"
+version = "0.0.0"
+
+[[package]]
+name = "rp-asfound"
+version = "0.0.0"
+dependencies = [
+ "rp-drv-mbx-display",
+ "rp-hal-pxa27x",
+ "rp-hal-x51v",
+ "rp-image",
 ]
 
 [[package]]
@@ -353,6 +388,7 @@ dependencies = [
  "rp-opus",
  "rp-vorbis",
  "rp-vram-map",
+ "rp-wma",
 ]
 
 [[package]]
@@ -362,6 +398,20 @@ dependencies = [
  "rp-drv-mbx-display",
  "rp-drv-pxa-uart",
  "rp-hal-api",
+ "rp-hal-pxa27x",
+ "rp-hal-x51v",
+ "rp-image",
+]
+
+[[package]]
+name = "rp-boardbit"
+version = "0.0.0"
+dependencies = [
+ "rp-drv-cpld",
+ "rp-drv-mbx-display",
+ "rp-drv-pxa-gpio",
+ "rp-hal-api",
+ "rp-hal-mock",
  "rp-hal-pxa27x",
  "rp-hal-x51v",
  "rp-image",
@@ -482,15 +532,44 @@ dependencies = [
 name = "rp-ce"
 version = "0.0.0"
 dependencies = [
+ "rp-audio",
+ "rp-audio-x51v",
  "rp-ce-api",
+ "rp-ce-gles",
+ "rp-drv-blit2d",
+ "rp-drv-cpld",
+ "rp-drv-mbx-display",
+ "rp-drv-mbx3d",
+ "rp-drv-pxa-gpio",
+ "rp-drv-pxa-keypad",
+ "rp-drv-pxa-ssp",
+ "rp-drv-tsc2046",
+ "rp-drv-wm8750",
+ "rp-hal-api",
+ "rp-hal-cabi",
  "rp-hal-ce",
+ "rp-hal-mem",
+ "rp-hal-mock",
+ "rp-hal-pxa27x",
  "rp-hal-user",
+ "rp-hal-x51v",
+ "rp-kernel-gamemode",
  "rp-kernel-pe",
+ "rp-mbx3d-render",
+ "rp-touch-cal",
 ]
 
 [[package]]
 name = "rp-ce-api"
 version = "0.0.0"
+
+[[package]]
+name = "rp-ce-gles"
+version = "0.0.0"
+dependencies = [
+ "rp-drv-mbx3d",
+ "rp-hal-cabi",
+]
 
 [[package]]
 name = "rp-ce-setup"
@@ -553,6 +632,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-cradle"
+version = "0.0.0"
+
+[[package]]
 name = "rp-crash"
 version = "0.0.0"
 dependencies = [
@@ -598,12 +681,14 @@ name = "rp-decode-call"
 version = "0.0.0"
 dependencies = [
  "rp-aac",
+ "rp-ac3",
  "rp-alac",
  "rp-flac",
  "rp-hal-mem",
  "rp-mp3",
  "rp-opus",
  "rp-vorbis",
+ "rp-wma",
 ]
 
 [[package]]
@@ -651,6 +736,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-drawn-by"
+version = "0.0.0"
+
+[[package]]
+name = "rp-drivertest"
+version = "0.0.0"
+dependencies = [
+ "rp-app",
+ "rp-draw",
+ "rp-hal-user",
+]
+
+[[package]]
 name = "rp-drv-acx100"
 version = "0.0.0"
 dependencies = [
@@ -689,11 +787,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-drv-cf-serial"
+version = "0.0.0"
+dependencies = [
+ "rp-drv-brf6150",
+ "rp-hal-api",
+]
+
+[[package]]
 name = "rp-drv-cpld"
 version = "0.0.0"
 dependencies = [
  "rp-hal-api",
  "rp-hal-mock",
+]
+
+[[package]]
+name = "rp-drv-docg3"
+version = "0.0.0"
+dependencies = [
+ "rp-hal-api",
+ "rp-hal-x51v",
 ]
 
 [[package]]
@@ -754,6 +868,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-drv-pxa-lcd"
+version = "0.0.0"
+dependencies = [
+ "rp-hal-api",
+ "rp-hal-mock",
+]
+
+[[package]]
 name = "rp-drv-pxa-mmc"
 version = "0.0.0"
 dependencies = [
@@ -782,6 +904,7 @@ dependencies = [
 name = "rp-drv-pxa-uart"
 version = "0.0.0"
 dependencies = [
+ "rp-cradle",
  "rp-hal-api",
  "rp-hal-mock",
 ]
@@ -853,7 +976,6 @@ dependencies = [
  "rp-hal-x51v",
  "rp-image",
  "rp-mp3",
- "rp-mpeg4",
  "rp-video",
 ]
 
@@ -862,7 +984,6 @@ name = "rp-film-program"
 version = "0.0.0"
 dependencies = [
  "rp-hal-user",
- "rp-mpeg4",
  "rp-video",
 ]
 
@@ -872,6 +993,10 @@ version = "0.0.0"
 dependencies = [
  "rp-hal-mem",
 ]
+
+[[package]]
+name = "rp-flv"
+version = "0.0.0"
 
 [[package]]
 name = "rp-game-probe"
@@ -966,7 +1091,9 @@ version = "0.0.0"
 dependencies = [
  "rp-hal-api",
  "rp-hal-mem",
+ "rp-hal-pxa27x",
  "rp-hal-user",
+ "rp-hal-x51v",
  "rp-heap",
 ]
 
@@ -1088,6 +1215,15 @@ name = "rp-inflate"
 version = "0.0.0"
 
 [[package]]
+name = "rp-ir"
+version = "0.0.0"
+dependencies = [
+ "rp-bt",
+ "rp-drv-pxa-uart",
+ "rp-hal-api",
+]
+
+[[package]]
 name = "rp-kernel"
 version = "0.0.0"
 dependencies = [
@@ -1168,9 +1304,12 @@ dependencies = [
  "rp-aac",
  "rp-app",
  "rp-app-notes",
+ "rp-app-videos",
  "rp-audio",
  "rp-cab",
  "rp-capture",
+ "rp-ce",
+ "rp-ce-api",
  "rp-ce-setup",
  "rp-crypto",
  "rp-draw",
@@ -1181,6 +1320,7 @@ dependencies = [
  "rp-graphics",
  "rp-hal-api",
  "rp-hal-cabi",
+ "rp-hal-mem",
  "rp-hublink",
  "rp-inflate",
  "rp-lz4",
@@ -1194,6 +1334,7 @@ dependencies = [
  "rp-today",
  "rp-vram-map",
  "rp-weather",
+ "serde_json",
 ]
 
 [[package]]
@@ -1359,6 +1500,18 @@ name = "rp-mdct"
 version = "0.0.0"
 
 [[package]]
+name = "rp-mjpeg"
+version = "0.0.0"
+dependencies = [
+ "rp-hal-mem",
+ "rp-mpeg4",
+]
+
+[[package]]
+name = "rp-mkv"
+version = "0.0.0"
+
+[[package]]
 name = "rp-mode"
 version = "0.0.0"
 
@@ -1371,10 +1524,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-mpeg2"
+version = "0.0.0"
+dependencies = [
+ "rp-hal-mem",
+ "rp-mpeg4",
+]
+
+[[package]]
 name = "rp-mpeg4"
 version = "0.0.0"
 dependencies = [
  "rp-hal-mem",
+]
+
+[[package]]
+name = "rp-msmpeg4"
+version = "0.0.0"
+dependencies = [
+ "rp-hal-mem",
+ "rp-mpeg4",
 ]
 
 [[package]]
@@ -1400,6 +1569,7 @@ name = "rp-net"
 version = "0.0.0"
 dependencies = [
  "rp-crypto",
+ "rp-hal-mem",
 ]
 
 [[package]]
@@ -1460,8 +1630,10 @@ name = "rp-player"
 version = "0.0.0"
 dependencies = [
  "rp-aac",
+ "rp-ac3",
  "rp-alac",
  "rp-app",
+ "rp-asf",
  "rp-audio",
  "rp-decode-call",
  "rp-drv-mved",
@@ -1471,6 +1643,7 @@ dependencies = [
  "rp-hal-mem",
  "rp-hal-pxa27x",
  "rp-hublink",
+ "rp-inflate",
  "rp-mp3",
  "rp-net",
  "rp-opus",
@@ -1478,6 +1651,7 @@ dependencies = [
  "rp-video",
  "rp-voice",
  "rp-vorbis",
+ "rp-wma",
 ]
 
 [[package]]
@@ -1560,7 +1734,9 @@ dependencies = [
  "rp-drv-cpld",
  "rp-drv-mbx-display",
  "rp-drv-pxa-gpio",
+ "rp-drv-pxa-mmc",
  "rp-drv-pxa-pwm",
+ "rp-drv-sdcard",
  "rp-drv-tsc2046",
  "rp-hal-api",
  "rp-hal-pxa27x",
@@ -1610,10 +1786,12 @@ dependencies = [
  "rp-bt-x51v",
  "rp-crypto",
  "rp-drv-acx100",
+ "rp-drv-battmeter",
  "rp-drv-brf6150",
  "rp-drv-cpld",
  "rp-drv-mbx-display",
  "rp-drv-pxa-gpio",
+ "rp-drv-pxa-pwm",
  "rp-hal-api",
  "rp-hal-mem",
  "rp-hal-pxa27x",
@@ -1818,12 +1996,14 @@ dependencies = [
  "rp-decode-call",
  "rp-devdb",
  "rp-draw",
+ "rp-drawn-by",
  "rp-drv-acx100",
  "rp-drv-battmeter",
  "rp-drv-blit2d",
  "rp-drv-cf",
  "rp-drv-cpld",
  "rp-drv-mbx-display",
+ "rp-drv-mbx3d",
  "rp-drv-mved",
  "rp-drv-pxa-gpio",
  "rp-drv-pxa-i2s",
@@ -1850,6 +2030,7 @@ dependencies = [
  "rp-hid",
  "rp-image",
  "rp-inflate",
+ "rp-kernel-gamemode",
  "rp-kernel-os",
  "rp-kernel-pe",
  "rp-log-macro",
@@ -1864,6 +2045,7 @@ dependencies = [
  "rp-shell",
  "rp-tls-relay",
  "rp-touch-cal",
+ "rp-usb-mtp",
  "rp-usbhost",
  "rp-video",
  "rp-vorbis",
@@ -1910,10 +2092,14 @@ dependencies = [
 name = "rp-usb"
 version = "0.0.0"
 dependencies = [
+ "rp-drv-cpld",
  "rp-drv-mbx-display",
  "rp-drv-pxa-gpio",
+ "rp-drv-pxa-mmc",
  "rp-drv-pxa-uart",
  "rp-drv-pxa-udc",
+ "rp-drv-sdcard",
+ "rp-fat",
  "rp-hal-api",
  "rp-hal-pxa27x",
  "rp-hal-x51v",
@@ -1951,10 +2137,19 @@ name = "rp-video"
 version = "0.0.0"
 dependencies = [
  "rp-aac",
+ "rp-ac3",
+ "rp-asf",
  "rp-drv-mved",
+ "rp-flv",
  "rp-hal-mem",
+ "rp-mjpeg",
+ "rp-mkv",
  "rp-mp3",
+ "rp-mpeg2",
  "rp-mpeg4",
+ "rp-msmpeg4",
+ "rp-voice",
+ "rp-wmv9",
 ]
 
 [[package]]
@@ -2070,6 +2265,22 @@ name = "rp-wlan"
 version = "0.0.0"
 dependencies = [
  "rp-crypto",
+]
+
+[[package]]
+name = "rp-wma"
+version = "0.0.0"
+dependencies = [
+ "rp-mdct",
+]
+
+[[package]]
+name = "rp-wmv9"
+version = "0.0.0"
+dependencies = [
+ "rp-asf",
+ "rp-hal-mem",
+ "rp-mpeg4",
 ]
 
 [[package]]
@@ -2280,6 +2491,7 @@ dependencies = [
  "rp-app-classic",
  "rp-app-contacts",
  "rp-app-home",
+ "rp-app-legacysync",
  "rp-app-music",
  "rp-app-notes",
  "rp-app-settings",
@@ -2319,6 +2531,7 @@ dependencies = [
  "rp-shell",
  "rp-today",
  "rp-usb-mtp",
+ "rp-video",
  "rp-vram-map",
  "rp-weather",
  "rp-wifi-x51v",

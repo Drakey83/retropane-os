@@ -17,7 +17,13 @@
 //! The behaviours are Microsoft's public documentation of each function.
 
 #![cfg_attr(not(test), no_std)]
+#![feature(optimize_attribute)]
 
+pub mod format;
+pub mod lines;
+pub mod math;
+pub mod numbers;
+pub mod regions;
 pub mod strings;
 pub mod text;
 
@@ -29,12 +35,64 @@ use rp_hal_mem as _;
 #[cfg(target_os = "none")]
 mod calls;
 #[cfg(target_os = "none")]
+mod edge;
+#[cfg(target_os = "none")]
+mod faults;
+#[cfg(target_os = "none")]
+mod files;
+#[cfg(target_os = "none")]
+mod floats;
+#[cfg(target_os = "none")]
+mod libraries;
+#[cfg(target_os = "none")]
 mod pages;
+#[cfg(target_os = "none")]
+mod print;
+#[cfg(target_os = "none")]
+mod threads;
+#[cfg(target_os = "none")]
+mod ways;
 
 #[cfg(target_os = "none")]
-pub use calls::{At, COREDLL, HZ, ticks};
+pub use calls::{At, COREDLL, HZ, set_last_error, ticks};
+#[cfg(target_os = "none")]
+pub use faults::serve as serve_faults;
+#[cfg(target_os = "none")]
+pub use files::{
+    About, Block, Change, Disk, Heap, LONGEST, Opened, Reader, Where, exit, list_word, take_list,
+};
+#[cfg(target_os = "none")]
+pub use floats::FLOATS;
 #[cfg(target_os = "none")]
 pub use pages::{Pages, start};
+#[cfg(target_os = "none")]
+pub use threads::{PLACES, Shared, go, nap, stir};
+#[cfg(target_os = "none")]
+pub use ways::{Program, WAYS, way};
+
+/// The 2700G's registers and memory, lent to the program's process; once.
+/// (A program of its own has no crash box: its faults go to
+/// [`program!`]'s end and the kernel, and the shell has the screen again.)
+#[cfg(target_os = "none")]
+#[must_use]
+pub fn screen() -> Option<(rp_hal_pxa27x::mmio::Mmio, &'static mut [u8])> {
+    rp_hal_x51v::devices::take_mbx()
+}
+
+/// Names the image's start, `fn() -> !`, and what a fault of our own code
+/// goes to: `fn(Option<&Location>) -> !`, which says where in the log and
+/// ends the process. (An image of its own crashes through `rp-image`; this
+/// one is a program in a process, and the kernel gives the screen back.)
+#[macro_export]
+macro_rules! program {
+    ($main:path, $ended:path) => {
+        rp_hal_pxa27x::entry!($main);
+        #[panic_handler]
+        fn panic(about: &core::panic::PanicInfo<'_>) -> ! {
+            $ended(about.location())
+        }
+    };
+}
 
 /// Names what an import with no function of ours calls: `fn(u32) -> !`,
 /// given the import's place in the program's import table (0 the first).
@@ -44,6 +102,60 @@ macro_rules! missing {
         #[unsafe(no_mangle)]
         extern "C" fn rp_ce_missing(which: u32) -> ! {
             $f(which)
+        }
+    };
+}
+
+/// Names what `LoadLibrary` and `GetProcAddress` ask: `fn(&[u8]) -> u32`, a
+/// library's handle by its file name, and `fn(u32, u16, &[u8]) -> u32`, a
+/// function's address by its library's handle and its number, or its name
+/// when that is 0. 0: there is none.
+#[macro_export]
+macro_rules! libraries {
+    ($library:path, $function:path) => {
+        #[unsafe(no_mangle)]
+        fn rp_ce_library(name: &[u8]) -> u32 {
+            $library(name)
+        }
+        #[unsafe(no_mangle)]
+        fn rp_ce_function(library: u32, number: u16, name: &[u8]) -> u32 {
+            $function(library, number, name)
+        }
+    };
+}
+
+/// Names what answers for the files ([`take_list`], [`list_word`]): a static
+/// that is a [`Disk`].
+#[macro_export]
+macro_rules! files {
+    ($disk:path) => {
+        #[unsafe(no_mangle)]
+        fn rp_ce_disk() -> &'static dyn $crate::Disk {
+            &$disk
+        }
+    };
+}
+
+/// Names what answers the functions behind the one door ([`way`]):
+/// `fn(usize, u32) -> u64`, given which it is and where its arguments are.
+#[macro_export]
+macro_rules! calls {
+    ($f:path) => {
+        #[unsafe(no_mangle)]
+        fn rp_ce_answer(which: usize, args: u32) -> u64 {
+            $f(which, args)
+        }
+    };
+}
+
+/// Names what a fault that isn't a careful read's goes to:
+/// `fn(pc, r0, r1, address) -> !`, on the thread that made it.
+#[macro_export]
+macro_rules! faulted {
+    ($f:path) => {
+        #[unsafe(no_mangle)]
+        extern "C" fn rp_ce_faulted(pc: u32, r0: u32, r1: u32, addr: u32) -> ! {
+            $f(pc, r0, r1, addr)
         }
     };
 }

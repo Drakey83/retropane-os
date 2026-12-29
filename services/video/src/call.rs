@@ -21,7 +21,7 @@ use rp_drv_mved::{
     Decode, Frame420, JobError, mc,
     unit::{Fault, Fed, Port, Queue, Unit},
 };
-use rp_mpeg4::{Decoder, Error as Refusal, Macroblock, Refused};
+use rp_mpeg4::{Error as Refusal, Macroblock, Refused};
 
 use crate::{
     ahead::Fetch,
@@ -57,8 +57,11 @@ pub type Mail = [u8; mail::LEN];
 pub type Shared = RefCell<&'static mut Mail>;
 
 /// Bytes of the film read ahead: three seconds of a film as big as the
-/// decoder can keep up with (1 Mbit/s), ten of a usual one.
-pub const RING: usize = 384 * 1024;
+/// decoder can keep up with (1 Mbit/s), ten of a usual one. A film whose
+/// pictures the CPU makes keeps them here too, 255 KB for one of 320 x 240,
+/// and a Windows Media film's sound has 48 KB of its own: 1.3 seconds of
+/// such a film's pictures are left at 110 KB a second.
+pub const RING: usize = 448 * 1024;
 
 /// Memory made in place in the program's `.bss`, never on its stack.
 #[repr(C, align(4))]
@@ -85,8 +88,12 @@ pub const fn opening() -> [u32; OPENING_WORDS] {
     [mail::LEN as u32, VERSION, 0, 0]
 }
 
-/// Counted up with each change of what crosses.
-const VERSION: u32 = 1;
+/// Counted up with each change of what crosses, of which films are taken
+/// and of how they are judged: the shell opens no other program, and looks
+/// again at every film one of another number refused. 2 (kit 22): seeks to
+/// a key picture, looks in four frames, seeks without an index. 4 (kit
+/// 22.1): Windows Media, MPEG-1 and 2, pictures the CPU makes.
+pub const VERSION: u32 = 4;
 
 /// What the program asks while it answers: the number of the request.
 mod want {
@@ -102,6 +109,9 @@ mod want {
     pub const WHOLE: u32 = 5;
     /// The unit started afresh.
     pub const RESTART: u32 = 6;
+    /// Rows of pixels for a frame: its number, their width and how many;
+    /// where in it; its size.
+    pub const PIXELS: u32 = 7;
 }
 
 /// Set in an answer that is a fault, not a value.
@@ -171,6 +181,9 @@ pub enum Op {
         time: i64,
         /// Which way up.
         turn: Turn,
+        /// Only to the key picture before it: one picture to draw, for a
+        /// drag along the film.
+        key: bool,
     },
     /// The film closed.
     Close,
@@ -218,12 +231,12 @@ impl Op {
             Self::Fetch => [2, 0, 0, 0, 0, 0],
             Self::Turn { now, draw } => [3, low(now as u64), high(now as u64), draw as u32, 0, 0],
             Self::Sound => [4, 0, 0, 0, 0, 0],
-            Self::Seek { time, turn } => [
+            Self::Seek { time, turn, key } => [
                 5,
                 low(time as u64),
                 high(time as u64),
                 turn_word(turn),
-                0,
+                key as u32,
                 0,
             ],
             Self::Close => [6, 0, 0, 0, 0, 0],
@@ -247,6 +260,7 @@ impl Op {
             5 => Self::Seek {
                 time: long(w[1], w[2]) as i64,
                 turn: turn_of(w[3]),
+                key: w[4] != 0,
             },
             6 => Self::Close,
             _ => return None,
@@ -275,6 +289,10 @@ pub enum Why {
     Size,
     /// The decoder stopped again and again.
     Unit,
+    /// No picture of it was up in the time given.
+    Slow,
+    /// Its pictures are scrambled.
+    Locked,
 }
 
 impl Why {
@@ -291,6 +309,8 @@ impl Why {
             Self::Advanced => 7,
             Self::Size => 8,
             Self::Unit => 9,
+            Self::Slow => 10,
+            Self::Locked => 11,
         };
         [c, 0]
     }
@@ -307,6 +327,8 @@ impl Why {
             7 => Self::Advanced,
             8 => Self::Size,
             9 => Self::Unit,
+            10 => Self::Slow,
+            11 => Self::Locked,
             _ => Self::Broken,
         }
     }
@@ -318,6 +340,7 @@ impl From<clip::Error> for Why {
             clip::Error::Kind => Self::Kind,
             clip::Error::Read => Self::Read,
             clip::Error::NoVideo => Self::NoVideo,
+            clip::Error::Locked => Self::Locked,
             clip::Error::Broken | clip::Error::Room => Self::Broken,
         }
     }
@@ -347,6 +370,8 @@ pub struct Film {
     pub each: u32,
     /// Whether it has sound this player can play.
     pub sound: bool,
+    /// Its pictures' and its sound's kinds in four letters, for the run log.
+    pub kinds: [[u8; 4]; 2],
 }
 
 /// What a turn came to.
@@ -364,6 +389,8 @@ pub struct Turned {
     pub starved: bool,
     /// The film is over.
     pub done: bool,
+    /// Its sound runs out soon: the file is to be read before anything.
+    pub short: bool,
     /// The film's picture in pixels, once one was met (0, 0 before).
     pub size: (u16, u16),
     /// A pixel's shape.
@@ -438,6 +465,8 @@ impl Reply {
                 high(f.length as u64),
                 f.each,
                 f.sound.into(),
+                u32::from_le_bytes(f.kinds[0]),
+                u32::from_le_bytes(f.kinds[1]),
             ]),
             Self::Refused(why) => {
                 let [a, b] = why.to_words();
@@ -450,7 +479,8 @@ impl Reply {
                 let flags = u32::from(t.more)
                     | u32::from(t.busy) << 1
                     | u32::from(t.starved) << 2
-                    | u32::from(t.done) << 3;
+                    | u32::from(t.done) << 3
+                    | u32::from(t.short) << 4;
                 let n = t.counts;
                 put(&[
                     4,
@@ -493,6 +523,11 @@ impl Reply {
                 length: (long(w[1], w[2]) as i64).max(0),
                 each: w[3].clamp(1, 10_000_000),
                 sound: w[4] != 0,
+                // (the wall's far side is not believed: letters or nothing)
+                kinds: [w[5], w[6]].map(|w| {
+                    w.to_le_bytes()
+                        .map(|c| if matches!(c, b' '..=b'~') { c } else { b'?' })
+                }),
             }),
             2 => Self::Refused(Why::from_words([w[1], w[2]])),
             3 => Self::Fetched(match w[1] {
@@ -512,6 +547,7 @@ impl Reply {
                     busy: w[6] & 2 != 0,
                     starved: w[6] & 4 != 0,
                     done: w[6] & 8 != 0,
+                    short: w[6] & 16 != 0,
                     size: (w[7] as u16, (w[7] >> 16) as u16),
                     pixel: (w[8] as u8, (w[8] >> 8) as u8),
                     counts: Counts {
@@ -608,6 +644,10 @@ impl Source for Far<'_, '_> {
         }
         true
     }
+    fn searches(&mut self) {
+        // (a read of nothing: [`Reading`]'s word for it)
+        let _ = (self.ask)(want::READ, [0; 3]);
+    }
     fn len(&self) -> u64 {
         self.held.len
     }
@@ -694,6 +734,54 @@ impl Painter for Pen<'_, '_> {
     fn restart(&mut self) {
         let _ = (self.ask)(want::RESTART, [0; 3]);
     }
+    fn pixels(&mut self, f: &Frames, at: usize, wide: usize, bytes: &[u8]) -> Result<(), Fault> {
+        let size = f.frame.width | f.frame.height << 16;
+        let rows = OUT / wide;
+        for (k, some) in bytes.chunks(rows * wide).enumerate() {
+            self.mail.borrow_mut()[mail::OUT..][..some.len()].copy_from_slice(some);
+            let which = ((f.out / self.each) | (wide << 8) | ((some.len() / wide) << 20)) as u32;
+            let at = at + k * rows * f.frame.stride as usize;
+            answered((self.ask)(want::PIXELS, [which, at as u32, size]))?;
+        }
+        Ok(())
+    }
+}
+
+/// Vorbis's packets as pages of an Ogg stream, the one shape the Music
+/// player takes it in.
+mod page {
+    /// The largest packet that goes in one page.
+    pub const MOST: usize = 255 * 255 - 1;
+
+    /// `packet`'s page up to the packet itself: its bytes, and how many.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    pub fn head(packet: &[u8], first: bool, number: u32) -> ([u8; 27 + 255], usize) {
+        let mut h = [0; 27 + 255];
+        let runs = packet.len() / 255;
+        h[..4].copy_from_slice(b"OggS");
+        h[5] = if first { 2 } else { 0 };
+        // Where a page's sound ends is said by no page but the headers'
+        // (0): the film's clock knows it.
+        if !matches!(packet, [1 | 3 | 5, b'v', b'o', b'r', b'b', b'i', b's', ..]) {
+            h[6..14].fill(0xFF);
+        }
+        h[14] = 1;
+        h[18..22].copy_from_slice(&number.to_le_bytes());
+        h[26] = runs as u8 + 1;
+        h[27..27 + runs].fill(255);
+        h[27 + runs] = (packet.len() % 255) as u8;
+        let len = 28 + runs;
+        // (a film's sound is 16 KB a second: no table for its sum)
+        let mut sum = 0u32;
+        for &b in h[..len].iter().chain(packet) {
+            sum ^= u32::from(b) << 24;
+            for _ in 0..8 {
+                sum = (sum << 1) ^ ((sum >> 31) * 0x04C1_1DB7);
+            }
+        }
+        h[22..26].copy_from_slice(&sum.to_le_bytes());
+        (h, len)
+    }
 }
 
 /// The film's sound on its way to the Music player.
@@ -704,10 +792,14 @@ struct Sounding {
     channels: u8,
     /// AAC's own description: what each frame's header says again.
     config: Option<rp_aac::Config>,
+    /// Windows Media's: the note before its first block.
+    note: Option<[u8; 32]>,
     /// Bytes of the packet at the front already handed over.
     sent: usize,
     /// The stream's own header is out.
     headed: bool,
+    /// Ogg pages made.
+    pages: u32,
     /// Sound before this is passed by: a seek's run-up.
     start: i64,
 }
@@ -726,14 +818,15 @@ const fn adts(c: &rp_aac::Config, len: usize) -> [u8; 7] {
     ]
 }
 
-/// A WAV header for 16-bit samples without an end.
-fn wav(rate: u32, channels: u8) -> [u8; 44] {
+/// A WAV header without an end: its coding, bits a sample, bytes a block.
+fn wav(rate: u32, channels: u8, (tag, bits, block): (u8, u8, u16)) -> [u8; 44] {
     let mut h = *b"RIFF\xFF\xFF\xFF\x7FWAVEfmt \x10\0\0\0\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\x10\0data\xDB\xFF\xFF\x7F";
-    let align = 2 * u32::from(channels);
+    h[20] = tag;
     h[22] = channels;
     h[24..28].copy_from_slice(&rate.to_le_bytes());
-    h[28..32].copy_from_slice(&(rate * align).to_le_bytes());
-    h[32] = align as u8;
+    // (nobody reads the bytes a second: what a block's samples take)
+    h[32..34].copy_from_slice(&block.to_le_bytes());
+    h[34] = bits;
     h
 }
 
@@ -745,6 +838,11 @@ impl Sounding {
             rate: clip.rate,
             channels: clip.channels,
             config: config.filter(|_| clip.sound == Coding::Aac),
+            note: clip
+                .sound_setup()
+                .try_into()
+                .ok()
+                .filter(|_| clip.sound == Coding::Wma),
             start: i64::MIN,
             ..Self::default()
         }
@@ -753,21 +851,46 @@ impl Sounding {
     /// Whether the Music player can play it.
     const fn plays(&self) -> bool {
         match self.coding {
-            Coding::Mp3 => true,
+            Coding::Mp3 | Coding::Mp2 | Coding::Ac3 => true,
             Coding::Aac => self.config.is_some(),
-            Coding::Pcm => self.rate != 0 && self.channels != 0 && self.channels <= 2,
+            Coding::Wma => self.note.is_some(),
+            Coding::Wave { .. } => self.rate != 0,
+            Coding::Vorbis | Coding::Flac => true,
             _ => false,
         }
     }
 
     /// As much of the player's sound as `out` takes: how many bytes, the
     /// first packet's time.
+    #[cfg_attr(target_os = "none", optimize(size))]
     fn fill(&mut self, player: &mut Player<'_>, out: &mut [u8]) -> (usize, Option<i64>) {
         let (mut n, mut first) = (0, None);
         while let Some((time, packet)) = player.sound() {
+            // (a sound's own headers are wanted wherever it starts)
+            let own = match self.coding {
+                Coding::Vorbis => packet.get(1..7) == Some(b"vorbis"),
+                Coding::Flac => packet.starts_with(b"fLaC"),
+                _ => false,
+            };
+            let time = if own { time.max(self.start) } else { time };
             if self.sent == 0 && time < self.start {
                 player.sound_used();
                 continue;
+            }
+            // Vorbis goes as an Ogg file has it, a page a packet.
+            if self.coding == Coding::Vorbis && self.sent == 0 {
+                if packet.len() > page::MOST {
+                    player.sound_used();
+                    continue;
+                }
+                let first_one = packet.first() == Some(&1);
+                let (head, len) = page::head(packet, first_one, self.pages);
+                if out.len() - n <= len {
+                    break;
+                }
+                self.pages = self.pages.wrapping_add(1);
+                out[n..n + len].copy_from_slice(&head[..len]);
+                n += len;
             }
             // A frame's header goes with it, whole.
             let head: ([u8; 44], usize) = match (&self.config, self.coding) {
@@ -776,7 +899,16 @@ impl Sounding {
                     h[..7].copy_from_slice(&adts(c, packet.len()));
                     (h, 7)
                 }
-                (None, Coding::Pcm) if !self.headed => (wav(self.rate, self.channels), 44),
+                (None, Coding::Wave { tag, bits, block }) if !self.headed => {
+                    let tag = if tag == Coding::TURNED { 1 } else { tag };
+                    (wav(self.rate, self.channels, (tag, bits, block)), 44)
+                }
+                (None, Coding::Wma) if !self.headed => {
+                    let mut h = [0; 44];
+                    let note = self.note.unwrap_or_default();
+                    h[..note.len()].copy_from_slice(&note);
+                    (h, note.len())
+                }
                 _ => ([0; 44], 0),
             };
             if out.len() - n <= head.1 {
@@ -788,13 +920,30 @@ impl Sounding {
                 self.sent = 0;
                 continue;
             }
-            first = first.or(Some(time));
+            // (the player drops Windows Media's first frames: at the film's
+            // start they are no sound, elsewhere they are)
+            let lead = match self.note.and_then(|n| rp_asf::Sound::noted(&n)) {
+                Some(s) if !self.headed && time > 0 => s.lead(),
+                _ => 0,
+            };
+            first = first.or(Some(time + lead));
             out[n..n + head.1].copy_from_slice(&head.0[..head.1]);
             n += head.1;
             self.headed = true;
             let left = &packet[self.sent.min(packet.len())..];
-            let k = left.len().min(out.len() - n);
+            let mut k = left.len().min(out.len() - n);
             out[n..n + k].copy_from_slice(&left[..k]);
+            if let Coding::Wave {
+                tag: Coding::TURNED,
+                ..
+            } = self.coding
+            {
+                // (a sample cut in two waits for its other half)
+                k -= usize::from(k < left.len()) * (k & 1);
+                for s in out[n..n + k].as_chunks_mut::<2>().0 {
+                    s.swap(0, 1);
+                }
+            }
             n += k;
             if k < left.len() {
                 self.sent += k;
@@ -811,7 +960,7 @@ impl Sounding {
 /// The program: one film at a time, in the memory it was made with.
 pub struct Program<'a> {
     mail: &'a Shared,
-    decoder: &'a mut Decoder,
+    decoder: &'a mut crate::parse::Decoder,
     /// The clip's room and the ring, while no film has them.
     room: Option<(&'a mut [u8], &'a mut [u8])>,
     player: Option<Player<'a>>,
@@ -827,7 +976,7 @@ impl<'a> Program<'a> {
     #[must_use]
     pub const fn new(
         mail: &'a Shared,
-        decoder: &'a mut Decoder,
+        decoder: &'a mut crate::parse::Decoder,
         tables: &'a mut [u8],
         ring: &'a mut [u8],
     ) -> Self {
@@ -849,14 +998,17 @@ impl<'a> Program<'a> {
                 rate: 0,
                 channels: 0,
                 config: None,
+                note: None,
                 sent: 0,
                 headed: false,
+                pages: 0,
                 start: i64::MIN,
             },
         }
     }
 
     /// The op in the mail answered.
+    #[cfg_attr(target_os = "none", optimize(size))]
     pub fn pass(&mut self, ask: &mut Ask<'_>) {
         let op = Op::from_words(get_words(&self.mail.borrow()[mail::OP..]));
         let reply = op.map_or(Reply::Closed, |op| self.answer(op, ask));
@@ -873,6 +1025,7 @@ impl<'a> Program<'a> {
         }
     }
 
+    #[cfg_attr(target_os = "none", optimize(size))]
     fn answer(&mut self, op: Op, ask: &mut Ask<'_>) -> Reply {
         match op {
             Op::Open {
@@ -916,10 +1069,13 @@ impl<'a> Program<'a> {
                             over: player.ahead.over() && player.sound().is_none(),
                         }
                     }
-                    Op::Seek { time, turn } => {
-                        (self.sound.sent, self.sound.headed, self.sound.start) = (0, false, time);
-                        let to = player.seek(&mut file, time);
+                    Op::Seek { time, turn, key } => {
+                        let to = player.seek(&mut file, time, key);
                         if to.is_some() {
+                            // (not where the film stays: its sound went on
+                            // alone to `time`, and nothing was heard)
+                            (self.sound.sent, self.sound.headed) = (0, false);
+                            self.sound.start = time;
                             player.turned(turn);
                         }
                         Reply::Sought(to)
@@ -932,6 +1088,7 @@ impl<'a> Program<'a> {
     }
 
     #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(size))]
     fn open(&mut self, turn: Turn, ask: &mut Ask<'_>) -> Result<Film, Why> {
         let (tables, ring) = self.room.take().ok_or(Why::Broken)?;
         let mut file = Far {
@@ -943,7 +1100,12 @@ impl<'a> Program<'a> {
             Ok(clip) => clip,
             Err((e, tables)) => {
                 self.room = Some((tables, ring));
-                return Err(e.into());
+                // (said by its name where it has one tells nobody what
+                // the film is)
+                return Err(match clip::other_kind(&mut file) {
+                    Some(name) if e == clip::Error::Kind => Why::Coding(name),
+                    _ => e.into(),
+                });
             }
         };
         if let Coding::Other(name) = clip.video {
@@ -955,6 +1117,7 @@ impl<'a> Program<'a> {
             length: clip.length,
             each: clip.each,
             sound: self.sound.plays(),
+            kinds: [clip.video.letters(), clip.sound.letters()],
         };
         // Its frames by number: where they are is the shell's to know.
         let mut bases = [0; MOST_FRAMES];
@@ -975,6 +1138,7 @@ impl<'a> Program<'a> {
         }
     }
 
+    #[cfg_attr(target_os = "none", optimize(size))]
     fn turn(&mut self, now: i64, draw: bool, ask: &mut Ask<'_>) -> Reply {
         let Some(player) = &mut self.player else {
             return Reply::Closed;
@@ -1001,15 +1165,15 @@ impl<'a> Program<'a> {
             player.unseen();
         }
         // Sound nobody took in its time stands in the pictures' way: the
-        // ring is one. Let go once they want for it.
-        if drawn == Some(Drawn::Starved) {
+        // ring is one, a file's. Let go once they want for it.
+        if drawn == Some(Drawn::Starved) && !player.clip.is_sent() && !player.ahead.is_apart() {
             while player.sound().is_some_and(|s| s.0 < now) {
                 player.sound_used();
                 self.sound.sent = 0;
             }
         }
         let shown = player.show(now);
-        let vol = player.picture().map(|p| p.0);
+        let shape = player.picture().map(|p| p.0);
         Reply::Turned(Turned {
             shown: shown.map(|s| ((s.at / self.each) as u8, s.time)),
             next: player.next(),
@@ -1018,8 +1182,9 @@ impl<'a> Program<'a> {
             busy: matches!(drawn, Some(Drawn::Sent | Drawn::Busy)),
             starved: drawn == Some(Drawn::Starved),
             done: player.done(),
-            size: vol.map_or((0, 0), |v| (v.width, v.height)),
-            pixel: vol.map_or((1, 1), |v| v.pixel),
+            short: self.sound.plays() && player.sound_short(now),
+            size: shape.map_or((0, 0), |v| (v.width, v.height)),
+            pixel: shape.map_or((1, 1), |v| v.pixel),
             counts: player.counts,
         })
     }
@@ -1027,6 +1192,7 @@ impl<'a> Program<'a> {
 
 /// Packets read ahead until the file itself was read once (or there is
 /// nothing to do): what the shell's loop has time for in one go.
+#[cfg_attr(target_os = "none", optimize(size))]
 fn fetch(player: &mut Player<'_>, file: &mut Far<'_, '_>) -> Fetched {
     let before = file.held.reads;
     loop {
@@ -1123,7 +1289,7 @@ impl InPlace {
             mail,
             program: Program::new(
                 mail,
-                Decoder::new_in(Box::leak(Box::new_uninit())),
+                crate::parse::Decoder::new_in(Box::leak(Box::new_uninit())),
                 // Nothing of another film's leaned on.
                 vec![0xEE; clip::ROOM].leak(),
                 vec![0; ring].leak(),
@@ -1215,7 +1381,8 @@ impl Guard {
 }
 
 /// How the shell reads the film's file: the bytes at a place into a
-/// buffer; false when it can't.
+/// buffer; false when it can't. A read of no bytes says that a search of
+/// unknown length begins ([`Source::searches`]).
 pub type Reading<'a> = dyn FnMut(u64, &mut [u8]) -> bool + 'a;
 
 /// The shell's answers to the program's requests, for one call: the
@@ -1248,6 +1415,7 @@ impl<P: Port> Desk<'_, P> {
                 Ok(yes) => yes.into(),
                 Err(e) => fault_word(e),
             }),
+            want::PIXELS => self.pixels(reach, w),
             want::RESTART => self.unit.as_deref_mut().map(|u| {
                 u.recover();
                 0
@@ -1289,6 +1457,30 @@ impl<P: Port> Desk<'_, P> {
             .begin(&job, Some(future), true, self.vram)
             .and_then(|()| unit.send(Queue::Coefficients, &[mc::scan(3)]));
         Some(begun.map_or_else(fault_word, |()| 0))
+    }
+
+    /// Rows of pixels put into a frame of the film's, nowhere else.
+    fn pixels(&mut self, reach: &mut impl Reach, w: [u32; 3]) -> Option<u32> {
+        let unit = self.unit.as_deref_mut()?;
+        let g = &*self.guard;
+        let out = g.base(w[0] & 0xFF)?;
+        let (wide, rows) = ((w[0] >> 8 & 0xFFF) as usize, (w[0] >> 20) as usize);
+        let frame = Frame420::new(w[2] & 0xFFFF, w[2] >> 16).filter(|f| f.bytes() <= g.each)?;
+        let (at, stride) = (w[1] as usize, frame.stride as usize);
+        let end = at.checked_add(rows.checked_sub(1)? * stride + wide)?;
+        if wide == 0 || (wide | at) % 4 != 0 || wide > stride || end > frame.bytes() {
+            return None;
+        }
+        let bytes = self.buffer.get_mut(..wide * rows)?;
+        if bytes.len() > OUT || !reach.read(mail::OUT, bytes) {
+            return None;
+        }
+        for (k, row) in bytes.chunks(wide).enumerate() {
+            if !unit.port().store(out + at + k * stride, row) {
+                return None;
+            }
+        }
+        Some(0)
     }
 
     fn words(&mut self, reach: &mut impl Reach, count: u32) -> Option<u32> {

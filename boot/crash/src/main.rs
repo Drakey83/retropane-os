@@ -82,13 +82,18 @@ pub const BOARD_DOCKED: bool = option_env!("RP_CRASH_BOARD_DOCKED").is_some();
 /// must still get home. The loader reads the real timer again.
 pub const DEAD_TIMER: bool = option_env!("RP_CRASH_DEAD_TIMER").is_some();
 
+/// Built with `RP_CRASH_LEFTOVER`: a timer channel on the run limit's line
+/// matched and left waiting before the program's start, as the X51v handed
+/// over on 2026-12-26; the start must clear it and go on.
+pub const LEFTOVER: bool = option_env!("RP_CRASH_LEFTOVER").is_some();
+
 /// The crash this build makes, from the build switches (the first set wins,
 /// in the order data, prefetch, undefined, SWI, run limit).
 pub const KIND: Kind = if option_env!("RP_CRASH_DATA").is_some() {
     Kind::DataAbort
 } else if option_env!("RP_CRASH_PREFETCH").is_some() {
     Kind::PrefetchAbort
-} else if option_env!("RP_CRASH_UNDEFINED").is_some() {
+} else if option_env!("RP_CRASH_UNDEFINED").is_some() || LEFTOVER {
     Kind::Undefined
 } else if option_env!("RP_CRASH_SWI").is_some() {
     Kind::Swi
@@ -108,7 +113,7 @@ mod image {
     use rp_drv_pxa_uart::PxaUart;
     use rp_hal_pxa27x::rt;
 
-    use super::{BOARD, BOARD_DOCKED, DEAD_TIMER, EIGHT, KIND, Kind, MARKER, UNMAPPED};
+    use super::{BOARD, BOARD_DOCKED, DEAD_TIMER, EIGHT, KIND, Kind, LEFTOVER, MARKER, UNMAPPED};
 
     /// `RP_CRASH_BOARD`: every kind of kept board state changed (see
     /// [`BOARD`]); `regs` the 2700G's window.
@@ -180,6 +185,22 @@ mod image {
         rp_hal_x51v::cardsink::flush();
     }
 
+    /// `RP_CRASH_LEFTOVER`: channel 5 matched, its interrupt allowed.
+    fn leave_one_waiting() {
+        let Some(mut t) = rt::take_ost_channels() else {
+            return;
+        };
+        t.set_mode(5, 0x82); // its own counter, 1 ms
+        t.arm_match(5, 2);
+        t.set_count(5, 0);
+        rt::delay_us(10_000);
+        let _ = writeln!(
+            rp_hal_x51v::devices::RunLog,
+            "left waiting: channel 5 matched {}",
+            t.status().0 & 1 << 5 != 0
+        );
+    }
+
     rp_image::entry!(main);
 
     fn main() -> ! {
@@ -192,8 +213,19 @@ mod image {
             rp_hal_x51v::devices::RunLog,
             "{MARKER}: crashing on purpose ({KIND:?})"
         );
+        if LEFTOVER {
+            leave_one_waiting();
+        }
         if KIND != Kind::Panic {
             rt::init_mmu();
+            if let Some(l) = rt::fiq_left() {
+                let _ = writeln!(
+                    rp_hal_x51v::devices::RunLog,
+                    "found waiting and cleared: FIQ {:x}, timer matched {:x}",
+                    l.waiting,
+                    l.matched
+                );
+            }
             guarded_faults();
         } else if DEAD_TIMER {
             rt::init_mmu();

@@ -144,15 +144,26 @@ on the engine, not the CPU, and only where something changed.
      the whole rectangle. The pixels are the same as drawing every
      command (pixel-checked against the reference); the Start menu over
      Today no longer draws Today's commands under its glass (run
-     today-0140, frame 191: 38.6 ms, 610 blits). *(Refined 2026-11-25,
-     R414, same pixels: the background copy goes only outside every
-     panel's clears and every fill drawn in the rectangle, since each
-     writes its whole rectangle; last frame's damage comes forward (rule
-     2) only where this frame's misses it; glass goes into the background
-     the second frame it stays in place, and a frame that draws nothing
-     leaves the background as it is. A dragged list's frames: Contacts
-     54.7 -> 47.7 ms worst, Notes 66.5 -> 57.5 ms median, priced by
-     `cargo xtask motion-cost`.)*
+     today-0140, frame 191: 38.6 ms, 610 blits).
+     *(Refined 2026-11-25, R414, same pixels: the background copy goes
+     only outside every panel's clears and every fill drawn in the
+     rectangle, since each writes its whole rectangle; last frame's
+     damage comes forward (rule 2) only where this frame's misses it;
+     glass goes into the background the second frame it stays in place,
+     and a frame that draws nothing leaves the background as it is. A
+     dragged list's frames: Contacts 54.7 -> 47.7 ms worst, Notes 66.5 ->
+     57.5 ms median, priced by `cargo xtask motion-cost`.)*
+     *(Refined 2026-12-26, R1111, same pixels: a `Pic16` already in the
+     image cache as the frame begins hides what is under it too. One that
+     isn't is not loaded to find out (two that don't fit the cache together
+     were each loaded twice a frame); the frame that loads it draws what is
+     under it once. One lost before its turn: its area is drawn again
+     hiding nothing. A panel is drawn in the pieces such pictures leave of
+     it, never in those a later panel does (glass on glass shows what is
+     under it, R705). Every page with a 16-bit picture is compared with the
+     rule on and off. The Videos card's large picture coming out of the
+     dark: 30 to 33 -> 20 to 23 ms a frame, priced, not measured on the
+     X51v.)*
    - `Pic16` *(added 2026-11-23, group E: a program's map)*: an opaque
      picture at 16 bits (RGB565, two pixels a word, the first in the low
      half) from the RAM store, uploaded to the image cache as its words

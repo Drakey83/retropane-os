@@ -23,7 +23,7 @@ code read but not run), **guess** (an inference worth testing),
 |---|---|---|---|
 | Intel **PXA270** (XScale, ARMv5TE, CPU ID `0x69054117`) | the processor: 91-624 MHz, 256 KiB internal SRAM, iWMMXt; its performance monitor's overflow interrupt (source 12) and I-cache line locking verified 2026-11-18 ([cpu.md](cpu.md)) | — | [clocks.md](clocks.md) |
 | 64 MiB **SDRAM** | main memory at `0xA8000000` (SDCS2) | memory controller | [memory-map.md](memory-map.md) |
-| **DiskOnChip G3** | built-in flash (Windows Mobile's ROM and file store) | CS0 | [memory-map.md](memory-map.md) |
+| **DiskOnChip G3** | built-in flash (Windows Mobile's ROM and file store); 512-byte pages, blocks of 64 pages, most likely four chips of 64 MiB | CS0 | [flash.md](flash.md) |
 | Intel **2700G** ("Marathon"): MBX Lite 3D core, 2D engine, MVED1 video decoder, display controller, 16 MiB local memory | graphics; drives the panel | CS3 (VLIO, 32-bit), interrupt GPIO85 | [2700g.md](2700g.md) |
 | Board **CPLD** | power switches, resets, the panel type | CS4, sixteen 16-bit write-only latches | [cpld.md](cpld.md) |
 | **3.7" VGA panel**, Sharp **LS037V7DD05** (on the unit, CPLD LCD id 0) | 480 x 640, 18-bit; 56.46 Hz as Windows Mobile drives it, 60.0 Hz measured working (display calibration C3). Its datasheet (LCP-04006A, tentative): a bare COG panel, no timing controller or converters (the board makes CLS/SPS/SPL/LP, VCOM and five rails: +3.3, +5, +8, −4, −8 V); line 35.5-39.5 kHz, clock 19.4-28 MHz (its reference 60 Hz at 25.175 MHz); 8-colour (CO) and QVGA (MO) modes on pins; response 30 + 50 ms typ.; panel ~45 mW, LED backlight 32.4 V at 15 mA = 486 mW | the 2700G, through a timing controller on the board | [2700g.md](2700g.md), [backlight.md](backlight.md), [screen-swap.md](../research/screen-swap.md) §1a |
@@ -81,12 +81,15 @@ alternate function. Directions are as the board uses them.
 | 36 | 0 | out | **charge current select** (R741, `battdrvr` `0x23e2fb8` and the OAL: high for battery type 3 only, cleared above 45 °C; Windows Mobile leaves it at 0 on this X51v). Not the CF reset (AxDroid's guess) | likely (code) | [battery.md](battery.md), [cf.md](cf.md) |
 | 42, 44 | 1 | in | **BTUART** receive (42) and CTS (44), the Bluetooth radio | confirmed (code) | [bluetooth.md](bluetooth.md) |
 | 43, 45 | 2 | out | **BTUART** transmit (43) and RTS (45) | confirmed (code) | [bluetooth.md](bluetooth.md) |
+| 46, 47 | 2, 1 | in, out | **infrared** receive (46) and send (47), STUART | likely (code) | [serial.md](serial.md) |
+| 52 | 0 | in | **the hold switch**, low = held | likely (code) | [keypad.md](keypad.md) |
 | 68 | — | — | unknown (called the charge current select until 2026-12-25: that is GPIO36) | unknown | [battery.md](battery.md) |
+| 81 | 0 | out | **the infrared transceiver's shutdown**: high = off | likely (code) | [serial.md](serial.md) |
 | 82 | 0 | out | **codec I2C gate**: high during each codec transfer, low after (never left high: shared) | confirmed | [audio.md](audio.md) |
 | 83 | 0 | in | **headphone jack**, high = plugged in, valid only while the codec is powered and set up | confirmed | [audio.md](audio.md) |
 | 84 | 0 | in | **CF slot powered / ready**, high | confirmed | [cf.md](cf.md) |
 | 85 | 0 | in | **2700G interrupt**, both edges (SYSINTR 27); Windows Mobile's disable leaves it an output driven low: make it an input first | confirmed | [2700g.md](2700g.md), [interrupts.md](interrupts.md) |
-| 86/87 | 0 | in | an interrupt, both edges (SYSINTR 34); device unknown | unknown | [interrupts.md](interrupts.md) |
+| 86/87 | 0 | in | **which dock attachment is on**: both high = none, 87 low = serial cradle, 86 low = snap-on keyboard | likely (code) | [serial.md](serial.md) |
 | 88 | 0 | in | **charger state**: with power in and GPIO93 high, 0 = charge done (R741, `battdrvr`) | likely (code) | [battery.md](battery.md) |
 | 89 | 0 | out | Wi-Fi reset | likely | [cpld.md](cpld.md) |
 | 93 | 0 | in | **charging**: 0 = the charger is charging (R741, `battdrvr`) | likely (code) | [battery.md](battery.md) |
@@ -145,7 +148,7 @@ switched by a test image; an unknown bit only one per run, with watched.
 
 - The 2700G's unknowns left, read again 2026-12-07 (2700g.md "The remaining unknowns: one run each"; all likely (code) or mbxfb's names, **none run**): **status `0x12C` bit 10 = the 2D engine reached a `0xF0000000` word** (Dell's job-end mark, `ddi_2700g` `0x02118C00`/`0x021192B4`; cleared through `0x134`); 2D header bit 21 is never sent by Dell; the TA keeps depth across renders with `0x85C` bit 19 (bit 18 with a load), `0x610` bits 1-0 store/load, `0x674` the buffer, `0x6D0` 1; TSP bit 14 goes with an alpha test that can fail (bit 8 cleared); unit 1's combine words for a grey texture: MODULATE `0x8E084E10`, DECAL `0xD6086E10`, BLEND `0x8CE04E10`, REPLACE `0xD6087610`, ADD `0xCE804E10`; the video decoder's vector word is the block's place in the reference (64 units a luma macroblock with set-up bits 9-8, 32 without; chroma 16), chroma planes are set-up codes 1 and 2, the position word follows each prediction; the cursor plane's registers `0x2100`-`0x2140` and the palette `GPLUT` `0x2150` by mbxfb's fields. Runs built: `rp-glesfeat` U, `rp-mbx-blend` B13, `rp-mved` decode, `rp-blend` planes (R599-R602).
 - The 2700G's unknowns, run on the X51v 2026-12-07 (2700g.md "the runs of 2026-12-07"; logs glesfeat-0028, mbx-blend-0050, mved-0001, blend-0006): **shown:** unit 1's five combine words; only `0x6DC` of Dell's 3D table is needed for a two-unit draw; TSP bit 14 = a failed alpha test discards the pixel; status `0x12C` bit 10 = the 2D engine reached `0xF0000000` (clear through `0x134`); 4/2/1 bpp brushes through the brush palette, high bits first; the video decoder's prediction (half-pixel vectors, quarter with set-up bits 9-8) and transform (400 -> +50; scan 0 zigzag, 1 columns, 2 and 3 rows). **Not shown:** fog (layout-5 corner draws nothing), depth load on the TA path (the store writes 307,200 words), what 2D header bit 21 does beyond needing the blend state, the decoder's half-pixel filter taps. The planes run's registers all read back; its pictures wait on the answers.
-- The 2700G's display has one sync generator (`DSCTRL` 0x2154, one timing set `DHT01`-`DVT03` 0x2158-0x216C) feeding two LCD ports (LCD1, LCD2 in `LCD_CONFIG` 0x060); `DODMSK` 0x231C masks the output data lines (Dell writes `OutputMask` there); `DHDET`/`DVDET` 0x2314/0x2318 (2700g.md "Desk step 3", R668; Linux's `mbxfb` header + Dell's `ddi_2700g.dll`, desk only, unverified on the X51v): a monitor and the panel can't run their own timing at once.
+- The 2700G's display has one sync generator (`DSCTRL` 0x2154, one timing set `DHT01`-`DVT03` 0x2158-0x216C) feeding two LCD ports (LCD1, LCD2 in `LCD_CONFIG` 0x060); `DODMSK` 0x231C masks the output data lines (Dell writes `OutputMask` there); `DHDET`/`DVDET` 0x2314/0x2318 (2700g.md "Desk step 3", R668; Linux's `mbxfb` header + Dell's `ddi_2700g.dll`, desk only, unverified on the X51v): the 2700G can't time a monitor and the panel at once, but the processor's LCD controller can light the panel through the 2700G meanwhile (`LCD_CONFIG` bit 16; 2700g.md "Desk step 7").
 - The display planes on the X51v (run blend-0008, 2026-12-07, the photos; 2700g.md): **the cursor plane works** (`HCCTRL` `0x2100` enable/format/address, `HCSIZE` `0x2110`, `HCPOS` `0x2120`: 64 x 64 ARGB4444 or RGB332, plane alpha, blink about 1 Hz at field 16; the picture's row length follows the size code); **the 8-bit indexed graphics plane displays** (`GSCTRL` format 0); **`GSCTRL` bit 31 is a look-up table over every format**, not loaded by `addr << 24 | rgb` writes to `0x2150`; **packed YUV codes C-F are U Y V Y, V Y U Y, Y U Y V, Y V Y U**; no colour key removed anything (`GSCADR` bits 30-29 are not key enable and source); blend code 1 is not inverse alpha.
 - The 2700G follow-ups on the X51v (2026-12-07 night; 2700g.md "The follow-up runs"): **the display's look-up table (`GPLUT` `0x2150`) takes `index << 24 | rgb`, but only a write at some moment of the frame lands; reading `GPLUT` back tells** (run blend-0009; the window by scan line is run P10c); the cursor's size code 3 shows 32 x 32 from a 32-wide picture; the planes' slots order them (the cursor in slot 1 is under graphics in slot 2); 2D header bit 21 changes nothing in a blended copy (run mbx-blend-0051); **a TA render with `0x85C` bit 19 writes the depth buffer at `0x674` (how much by `0x610`'s field) and reads `0x00000000` in the target where it drew** (runs glesfeat-0029, -0030).
 - More from the X51v, 2026-12-07 late night (2700g.md "Bit 17 answered"): **TA strip header bit 17 with the state block's bit 6 word `0x80000010` makes the corner's words 16.16 fixed point** (run port-runner-0002: the floats' picture in 7,200 of 7,200 blocks; bit 17 alone, the word alone, `0x80000000` and `0x00000010` do not); **`GPLUT` (`0x2150`) takes a write only at scan line 643 and the line or lines after the frame's wrap** (run blend-0010: 18 of 20 at line 643, 1 of 9,919 on lines 16-639; about three line times a frame); with a depth buffer Dell's `0x02261580` writes `0x650` = the depth format's code (1, 3, 6), `0x614`/`0x618` = `0x1E3CE508` and `0x610` = `(a * b - 1) << 7` (read; run glesfeat-0032 sent them: `0x650` is live, codes 1 and 3 change what the render leaves in the target and code 3 leaves the depth as 16-bit words there; the colours still not drawn, R603).
@@ -491,9 +494,29 @@ switched by a test image; an unknown bit only one per run, with watched.
 
 ### Keys
 - PXA27x keypad controller: a matrix (Wi-Fi, Record, Calendar, Contacts,
-  Mail, Home, the D-pad) and the power button on GPIO0. A short tap can be
+  Mail, Home, the D-pad), the power button on GPIO0 and the hold switch on
+  GPIO52 (low = held). The battery latch is CPLD `0x04` bit 8. A short tap can be
   missed by polling; the controller's latched bits catch it. Page:
   [keypad.md](keypad.md).
+
+### Built-in flash
+- DiskOnChip G3 on CS0, chip ID `0x0200` (its complement at `0x1074`), read
+  through registers at `0x800` and `0x1000`-`0x107C`, the register's number
+  written to `0x101A` first. Pages of 512 + 16 bytes, fetched for both planes at
+  once; four wrong bits in 520 bytes put right (BCH, x^14+x^10+x^6+x+1). From
+  Dell's code; not yet read by us on the device. Page: [flash.md](flash.md).
+- The bootloader lives in it. The running OS has no way to it: CS0 is not in
+  the kernel's map (a test keeps it so).
+
+### Sleep
+- `PWRMODE` 3; memory kept, every peripheral's registers lost. Dell's
+  bootloader jumps to `0xA8200000` after it (likely, from the code; the first
+  sleep run proves it). Page: [clocks.md](clocks.md) "Coming back from sleep".
+
+### Dell's library for programs, and parts the X51v doesn't have
+- [axim-sdk.md](axim-sdk.md): every call old Axim programs can make.
+- [other-attachments.md](other-attachments.md): Bluetooth, modem, network and
+  SDIO cards, slow infrared, serial over the cable.
 
 ### SD card
 - PXA27x MMC controller, 4-bit, DMA; detect GPIO12 (low = in), write
@@ -537,7 +560,8 @@ switched by a test image; an unknown bit only one per run, with watched.
   [../design/peripherals.md](../design/peripherals.md)).
 
 ### Serial, IrDA, Bluetooth, Wi-Fi
-- FFUART: the debug console (the loader's log); STUART: IrDA; BTUART:
+- FFUART: the debug console (the loader's log); STUART: IrDA, its
+  transceiver switched off by GPIO81 high ([serial.md](serial.md)); BTUART:
   the **TI BRF6150** Bluetooth 1.2 radio at 921,600 baud, its PCM voice port
   and its own I2C possibly wired to the codec ([bluetooth.md](bluetooth.md));
   Wi-Fi: the ACX100

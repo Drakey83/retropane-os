@@ -77,9 +77,17 @@ fn marked(rgb: &[u8], r: Rect) -> bool {
     all.iter().filter(|&&v| (v - mid).abs() > 180).count() > 20
 }
 
-/// How much of the page over the keyboard two screens differ in.
-fn typed_in(a: &[u8], b: &[u8]) -> usize {
-    differ_in(a, b, Rect::new(0, 40, 480, 310))
+/// How much of the page over the keyboard two screens differ in, down to
+/// the keys: a list's text bar stands right on them, and a page read down to
+/// row 350 missed what was typed there (2026-12-26).
+fn typed_in(size: KeySize, a: &[u8], b: &[u8]) -> usize {
+    differ_in(a, b, Rect::new(0, 40, 480, key_map::top(size) - 4 - 40))
+}
+
+/// How much of the keyboard two screens differ in.
+fn keys_in(size: KeySize, a: &[u8], b: &[u8]) -> usize {
+    let top = key_map::top(size);
+    differ_in(a, b, Rect::new(0, top, 480, 600 - top))
 }
 
 /// E held until its choices come up, then lifted: the lit one is typed.
@@ -95,14 +103,14 @@ fn held(
     hands.play(qmp, &[Input::PenDown { x, y }])?;
     hands.hold(1500)?;
     let up = hands.dump(&format!("{name}-hold"))?;
-    // wider than one key and its large letter
-    let shown = differ_in(&up, &before, Rect::new(200, 358, 270, 90));
+    // more than one key pressed
+    let shown = choices_in(size, &up, &before);
     hands.play(qmp, &[Input::PenUp { x, y }])?;
     hands.hold(1500)?;
     let after = hands.dump(&format!("{name}-hold-typed"))?;
-    let typed = typed_in(&after, &before);
+    let typed = typed_in(size, &after, &before);
     eprintln!("    typing: {name}: E held, {shown} pixels of choices, {typed} typed");
-    if shown < 2000 || typed < 30 {
+    if shown < 4000 || typed < 30 {
         return Err(format!(
             "typing: {name}: a held E gave no choices or no letter"
         ));
@@ -110,9 +118,66 @@ fn held(
     Ok(())
 }
 
+/// The bar's keyboard button held and slid along to the next size, then
+/// held, let go and the first size tapped: the keys change and come back,
+/// what is typed stays.
+fn resized(
+    hands: &Hands,
+    qmp: &mut crate::screen::Qmp,
+    size: KeySize,
+    name: &str,
+) -> Result<(), String> {
+    use crate::typing::{BUTTON, size_key};
+    let (x, y) = BUTTON;
+    let keys = Rect::new(0, 392, 480, 208);
+    let page = Rect::new(0, 40, 480, 310);
+    let before = hands.dump(&format!("{name}-size-before"))?;
+    let (to, home) = (size_key((size as usize + 1) % 3), size_key(size as usize));
+    hands.play(qmp, &[Input::PenDown { x, y }])?;
+    hands.hold(1500)?;
+    let up = hands.dump(&format!("{name}-size-held"))?;
+    hands.play(
+        qmp,
+        &[
+            Input::PenMove { x: to.0, y: to.1 },
+            Input::PenUp { x: to.0, y: to.1 },
+        ],
+    )?;
+    hands.hold(1500)?;
+    let other = hands.dump(&format!("{name}-size-next"))?;
+    hands.play(qmp, &[Input::PenDown { x, y }])?;
+    hands.hold(1500)?;
+    hands.play(qmp, &[Input::PenUp { x, y }])?;
+    hands.hold(500)?;
+    hands.play(qmp, &tap(Rect::new(home.0 - 4, home.1 - 4, 8, 8)))?;
+    hands.hold(1500)?;
+    let after = hands.dump(&format!("{name}-size-back"))?;
+    let shown = differ_in(&up, &before, Rect::new(102, 542, 276, 52));
+    let changed = differ_in(&other, &before, keys);
+    let back = differ_in(&after, &before, keys);
+    // (the cursor doesn't blink: the page is still)
+    let moved = differ_in(&other, &before, page) + differ_in(&after, &before, page);
+    eprintln!(
+        "    typing: {name}: the button held, {shown} pixels of sizes; the keys {changed} changed, {back} not back; the page {moved}"
+    );
+    if shown < 2000 || changed < 10_000 || back > 200 || moved > 200 {
+        return Err(format!("typing: {name}: the keyboard's size not switched"));
+    }
+    Ok(())
+}
+
+/// How much of a held letter's choices two screens differ in: over E's key,
+/// which in Large is the first row, so they stand over the page's foot.
+fn choices_in(size: KeySize, a: &[u8], b: &[u8]) -> usize {
+    let top = key_map::top(size) - 60;
+    differ_in(a, b, Rect::new(0, top, 480, 600 - top))
+}
+
 /// The centre held on E's key (the D-pad's light on `from`'s): its accents
 /// come up, Right goes to the next, the centre types it over the plain E.
-/// The one step here where a button's own time matters.
+/// Then DEL, and the same again, `RP_TYPING_HELD` times over (one, unless
+/// said). The one step here where a button's own time matters: each screen
+/// is waited for, up to 10 s of the image's own clock.
 fn enter_held(
     hands: &Hands,
     qmp: &mut crate::screen::Qmp,
@@ -120,36 +185,82 @@ fn enter_held(
     name: &str,
     from: u8,
 ) -> Result<(), String> {
-    let mut way = Vec::new();
-    if !key_map::walk(size, Some(from), b'e', &mut |k| way.push(Input::Key(k))) {
-        return Err(format!("typing: {name}: no way to E"));
-    }
-    hands.play(qmp, &way)?;
-    let before = hands.dump(&format!("{name}-enter-held-before"))?;
-    qmp.key("ret", true)?;
-    hands.hold(1500)?;
-    let up = hands.dump(&format!("{name}-enter-held"))?;
-    qmp.key("ret", false)?;
-    hands.hold(500)?;
-    let shown = differ_in(&up, &before, Rect::new(200, 358, 270, 90));
-    if shown < 2000 {
-        return Err(format!(
-            "typing: {name}: the centre held on E, {shown} pixels of choices"
-        ));
-    }
-    hands.play(qmp, &[Input::Key(Key::Right), Input::Key(Key::Enter)])?;
+    let times = std::env::var("RP_TYPING_HELD")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(1);
+    let go = |qmp: &mut crate::screen::Qmp, from: u8, to: u8| -> Result<(), String> {
+        let mut way = Vec::new();
+        if !key_map::walk(size, Some(from), to, &mut |k| way.push(Input::Key(k))) {
+            return Err(format!("typing: {name}: no way from {from} to {to}"));
+        }
+        hands.play(qmp, &way)
+    };
+    let until = |shot: &str, good: &dyn Fn(&[u8]) -> bool| -> Result<(Vec<u8>, bool), String> {
+        let mut now = Vec::new();
+        for _ in 0..50 {
+            hands.hold(200)?;
+            now = hands.dump(&format!("{name}-{shot}"))?;
+            if good(&now) {
+                return Ok((now, true));
+            }
+        }
+        Ok((now, false))
+    };
+    go(qmp, from, b'e')?;
     hands.hold(800)?;
-    let after = hands.dump(&format!("{name}-enter-held-typed"))?;
-    let (typed, left) = (
-        typed_in(&after, &before),
-        differ_in(&after, &before, Rect::new(200, 358, 270, 90)),
-    );
+    let before = hands.dump(&format!("{name}-enter-held-before"))?;
+    let mut lost = 0;
+    for n in 1..=times {
+        qmp.key("ret", true)?;
+        // more than E's own key pressed
+        let (up, shown) = until("enter-held", &|s| choices_in(size, s, &before) > 4000)?;
+        qmp.key("ret", false)?;
+        hands.hold(500)?;
+        if !shown {
+            return Err(format!(
+                "typing: {name}: {n}: the centre held on E, no choices"
+            ));
+        }
+        hands.play(qmp, &[Input::Key(Key::Right), Input::Key(Key::Enter)])?;
+        // the choices away, and in the field neither nothing nor the plain
+        // E it had while they were up
+        let (after, typed) = until("enter-held-typed", &|s| {
+            keys_in(size, s, &before) == 0
+                && typed_in(size, s, &before) >= 30
+                && typed_in(size, s, &up) >= 4
+        })?;
+        eprintln!(
+            "    typing: {name}: enter_held {n}: {} pixels typed, {} unlike the plain E, {} left over",
+            typed_in(size, &after, &before),
+            typed_in(size, &after, &up),
+            keys_in(size, &after, &before)
+        );
+        if !typed {
+            lost += 1;
+            let _ = hands.dump(&format!("{name}-enter-held-lost-{n}"));
+        }
+        if times > 1 {
+            go(qmp, b'e', 8)?;
+            hands.play(qmp, &[Input::Key(Key::Enter)])?;
+            go(qmp, 8, b'e')?;
+            let (_, back) = until("enter-held-back", &|s| {
+                typed_in(size, s, &before) == 0 && keys_in(size, s, &before) == 0
+            })?;
+            if !back {
+                return Err(format!(
+                    "typing: {name}: {n}: DEL didn't bring the field back"
+                ));
+            }
+        }
+    }
     eprintln!(
-        "    typing: {name}: enter_held: {shown} pixels of choices, {typed} typed, {left} left over"
+        "    typing: {name}: enter_held: {} of {times} typed",
+        times - lost
     );
-    if typed < 30 || left > 500 {
+    if lost > 0 {
         return Err(format!(
-            "typing: {name}: the held centre's choice not typed, or its choices left up"
+            "typing: {name}: the held centre's choice not typed, or its choices left up, {lost} of {times}"
         ));
     }
     Ok(())
@@ -192,7 +303,7 @@ fn by_d_pad(
     }
     hands.hold(800)?;
     let after = hands.dump(&format!("{name}-pad"))?;
-    let typed = typed_in(&after, &last);
+    let typed = typed_in(size, &after, &last);
     eprintln!("    typing: {name}: by the D-pad, {typed} pixels of the page changed");
     if typed < 100 {
         return Err(format!("typing: {name}: the D-pad typed nothing"));
@@ -201,7 +312,8 @@ fn by_d_pad(
 }
 
 /// The walk, once in each of the keyboard's sizes (`RP_TYPING_SIZE=<n>`:
-/// that one alone, 0 Small, 1 Medium, 2 Large).
+/// that one alone, 0 Small, 1 Medium, 2 Large; `RP_TYPING_LOOK=dark`: that
+/// look alone).
 pub fn typing(root: &Path) -> Result<(), String> {
     crate::osbuild::build(root)?;
     let one = std::env::var("RP_TYPING_SIZE")
@@ -239,7 +351,11 @@ fn walk_in(root: &Path, size: KeySize) -> Result<(), String> {
     let walk = || -> Result<(), String> {
         at_rest(&hands, &format!("typing-{named}-today"))?;
         let mut qmp = crate::screen::Qmp::connect(monitor_port() + 1)?;
+        let only = std::env::var("RP_TYPING_LOOK").ok();
         for look in ["light", "dark"] {
+            if only.as_deref().is_some_and(|o| o != look) {
+                continue;
+            }
             // The look, by the shade's own switch.
             // (the clock opens it, at its bar's end; the speaker beside the
             // battery moves with the clock's digits)
@@ -302,6 +418,7 @@ fn walk_in(root: &Path, size: KeySize) -> Result<(), String> {
             hands.hold(2500)?;
             types(&mut qmp, "contact", b"ada")?;
             held(&hands, &mut qmp, size, &format!("typing-{named}-{look}"))?;
+            resized(&hands, &mut qmp, size, &format!("typing-{named}-{look}"))?;
             // Past the field's room (a name keeps 128 letters, the search
             // 24, which fit): its first letters fade.
             types(
@@ -309,6 +426,10 @@ fn walk_in(root: &Path, size: KeySize) -> Result<(), String> {
                 "contact-long",
                 b" lights by the northern shore road",
             )?;
+            // Saved: left open, the next look's visit comes back to it, and
+            // its New is this Save.
+            hands.play(&mut qmp, &tap(Rect::new(360, 606, 80, 28)))?;
+            hands.hold(2500)?;
             hands.play(&mut qmp, &[Input::Key(Key::Home)])?;
             hands.hold(2500)?;
             // (Large and Medium lay the same pages under the same keys)
@@ -356,7 +477,7 @@ fn walk_in(root: &Path, size: KeySize) -> Result<(), String> {
             input: None,
             during: Some(&run),
             then: None,
-            timeout: Duration::from_secs(1800),
+            timeout: Duration::from_secs(3600),
         },
     );
     let log = log.into_inner();
@@ -366,8 +487,12 @@ fn walk_in(root: &Path, size: KeySize) -> Result<(), String> {
     if crashed(&log) {
         return Err(format!("typing: the image crashed:{log}"));
     }
+    let looks = match std::env::var("RP_TYPING_LOOK") {
+        Ok(one) => format!("the {one} look only"),
+        Err(_) => "both looks".into(),
+    };
     eprintln!(
-        "    typing OK, {named}: by the stylus, a held letter and the D-pad in both looks (target/emulator/apps-typing-{named}-*.ppm)"
+        "    typing OK, {named}: by the stylus, a held letter and the D-pad in {looks} (target/emulator/apps-typing-{named}-*.ppm)"
     );
     Ok(())
 }

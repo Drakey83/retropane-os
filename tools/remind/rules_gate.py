@@ -41,6 +41,14 @@ commands are never checked.
    blocked row with its blocker. `rules_gate.py scope --strict` (in `cargo
    xtask ci`, so before any push) refuses `pending` as well.
 
+7. **Proof, not words** (2026-12-25; the `Iterate:` line of rule 1 only
+   ever checked that words were there): a commit changing a driver names
+   its record (`Record: <part>.<measure>`), and no commit removes a figure
+   or loosens a comparison (tools/remind/drivers.py,
+   docs/drivers/README.md).
+8. **No way round git's hooks**: `--no-verify`, `core.hooksPath` or a
+   cleared `CLAUDECODE` on a commit or push is refused.
+
 The files a commit holds: those staged now, those named by a `git add` in
 the same command, and with `-a` every tracked change; when they can't be
 told, the strictest rule applies. A broken gate refuses, loudly.
@@ -75,6 +83,41 @@ PUSH = re.compile(r"(?:^|[;&|(]\s*|\s)git" + GITOPTS + r"\s+push\b")
 # were emptied this way on 2026-12-06 and again on 2026-12-07 (R591).
 # `cargo xtask worktree-remove` unlinks them first.
 WORKTREE_REMOVE = re.compile(r"(?:^|[;&|(]\s*|\s)git" + GITOPTS + r"\s+worktree\s+remove\b")
+
+
+# Ways past git's own hooks, where the staged files are judged.
+AROUND = re.compile(
+    r"\s--no-verify\b|core\.hooksPath|\bCLAUDECODE\s*=|-u\s+CLAUDECODE|unset\s+CLAUDECODE|env:CLAUDECODE", re.I
+)
+
+
+def around_verdict(command):
+    """A refusal for a commit or push that switches git's hooks off, else
+    None. Message text is not the shell's: `-m`'s words and heredocs are
+    left out."""
+    shell = without_heredocs(command)
+    if not (COMMIT.search(shell) or PUSH.search(shell)):
+        return None
+    shell = re.sub(r"(\s-[a-zA-Z]*m\s*|--message[= ])(\"(?:[^\"\\]|\\.)*\"|'[^']*')", " ", shell)
+    short = any(
+        re.search(r"\s-[a-zA-Z]*n[a-zA-Z]*(\s|$)", m.group(1)) for m in re.finditer(r"\scommit\b([^;&|]*)", shell)
+    )
+    if AROUND.search(shell) or short:
+        return (
+            "this switches git's hooks off (--no-verify, core.hooksPath or CLAUDECODE), where the owner's "
+            "rules are checked on the files really staged: fix what the hook refuses"
+        )
+    return None
+
+
+def driver_verdict(paths, message, staged=False):
+    """Rule 7: tools/remind/drivers.py's word on this commit."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:  # python -I leaves the script's folder out
+        sys.path.insert(0, here)
+    import drivers
+
+    return drivers.gate(paths, message, REPO, staged)
 
 
 # Never idle on runs (2026-12-06, and again 2026-12-07): a wait in the
@@ -792,6 +835,10 @@ def hook(mode):
         return
     if not (COMMIT.search(command) or PUSH.search(command)):
         return
+    reason = around_verdict(command)
+    if reason:
+        deny(reason)
+        return
     global REPO
     REPO = repo_of(acting_dir(command, data.get("cwd")))
     if COMMIT.search(command):
@@ -799,7 +846,9 @@ def hook(mode):
             paths = files_in(command)
         except Exception:
             paths = None
-        reason = commit_verdict(command, paths, areas())
+        reason = commit_verdict(command, paths, areas()) or driver_verdict(
+            paths, command + "\n" + (message_file(command) or "")
+        )
         if reason:
             deny(reason)
     if PUSH.search(command):
@@ -1099,6 +1148,23 @@ def self_test():
         if (worktree_verdict(cmd) is not None) != refused:
             bad += 1
             print("WRONG worktree verdict:", cmd)
+    for cmd, refused in [
+        ('git commit --no-verify -m "x"', True),
+        ('git commit -n -m "x"', True),
+        ("git -c core.hooksPath=/dev/null commit -m x", True),
+        ("CLAUDECODE= git commit -m x", True),
+        ("env -u CLAUDECODE git push origin x", True),
+        ("$env:CLAUDECODE=''; git commit -m x", True),
+        ("git push --no-verify origin x", True),
+        ('git commit -q -m "the gate refuses --no-verify and core.hooksPath"', False),
+        ("git commit -F - <<'E'\nno --no-verify\nE", False),
+        ("git commit -am 'x'", False),
+        ("git log -n 3", False),
+        ("git log -n 3; git commit -q -F msg.txt", False),
+    ]:
+        if (around_verdict(cmd) is not None) != refused:
+            bad += 1
+            print("WRONG around verdict:", cmd)
     bad += scope_self_test()
     print("rules_gate self-test:", "ok" if not bad else f"{bad} wrong")
     return 1 if bad else 0
@@ -1174,7 +1240,8 @@ def git_hook(mode):
     if mode == "commit-msg":
         with open(sys.argv[2], encoding="utf-8") as fh:
             message = fh.read()
-        reason = commit_verdict(message, set(git("diff", "--cached", "--name-only")), areas(), shell=False)
+        staged = set(git("diff", "--cached", "--name-only"))
+        reason = commit_verdict(message, staged, areas(), shell=False) or driver_verdict(staged, message, staged=True)
     else:
         head = git("rev-parse", "HEAD")[0]
         clean = not git("status", "--porcelain", "--untracked-files=no")

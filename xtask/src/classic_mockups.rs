@@ -58,7 +58,7 @@ const NAMES: [&str; 27] = [
     "Start: orb",
     "Clock & Alarms",
     "Pictures & Videos",
-    "Web page",
+    "LegacySync",
     "Help",
     "Search",
     "Themes & desktop",
@@ -113,6 +113,13 @@ fn icons() -> &'static Vec<[&'static Image; 4]> {
 }
 
 /// Icon `name` at `size` (one of [`SIZES`]) with its top left at x, y.
+/// Icon `name` at `size`, as a picture.
+#[cfg(test)]
+pub(crate) fn icon_image(name: &str, size: u16) -> &'static Image {
+    let i = NAMES.iter().position(|n| *n == name).expect(name);
+    icons()[i][SIZES.iter().position(|&s| s == size).expect("a size")]
+}
+
 pub(crate) fn icon(f: &mut Frame, name: &str, size: u16, x: u16, y: u16) {
     let i = NAMES.iter().position(|n| *n == name).expect(name);
     let k = SIZES.iter().position(|&s| s == size).expect("a size");
@@ -946,7 +953,7 @@ const SIDE: [&[(&str, &[u8])]; 2] = [
         ("Games", b"Doom"),
         ("Games", b"Quake"),
         ("Folder", b"Work"),
-        ("Web page", b"News"),
+        ("Browser", b"News"),
     ],
 ];
 
@@ -1061,35 +1068,29 @@ fn r811(f: &mut Frame, cx: &Ctx, how: Pager, page: i32, on: Option<usize>) {
 /// The real desktop with a page on each side, its icons from the card's
 /// files, `pen` drawn across it.
 pub(crate) fn built_desk(s: &mut rp_shell::Shell, dark: bool, key: &str, pen: &[(u16, u16)]) {
+    let home = rp_app_classic::Classic::new(rp_app::system::System::DEFAULT);
+    built_desk_with(s, dark, key, pen, Box::leak(Box::new(home)));
+}
+
+/// [`built_desk`] with `home` the desktop.
+pub(crate) fn built_desk_with(
+    s: &mut rp_shell::Shell,
+    dark: bool,
+    key: &str,
+    pen: &[(u16, u16)],
+    home: &'static mut dyn rp_app::desktop::Home,
+) {
     use rp_shell::Input;
     if dark {
         s.set_appearance(rp_weather::settings::Appearance::Dark);
     }
-    let home = Box::leak(Box::new(rp_app_classic::Classic::new(
-        rp_app::system::System::DEFAULT,
-    )));
     s.set_desktop(Some(home));
     let mut kept = vec![1u8, 0, 12, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
     kept.extend([0, 3, 2, 12, 5, 9]);
     kept.extend([0; 13]);
     kept.extend([3 | 1 << 4, 5, 9, 7, 3, 8, 10, 6, 0, 1, 2, 4, 5, 12]);
     s.restore_desk(&kept);
-    let files = crate::deskicons::card_files(&crate::workspace_root()).unwrap_or_default();
-    for _ in 0..40 {
-        s.frame(&mut Box::new(Frame::new()));
-        let Some((what, arg, _)) = s.card_ask() else {
-            break;
-        };
-        let body: Vec<u8> = if what == b"CARDPACK" {
-            files
-                .iter()
-                .find(|(_, stem, _)| stem.as_bytes() == arg.get())
-                .map_or_else(Vec::new, |(bytes, ..)| bytes.clone())
-        } else {
-            Vec::new()
-        };
-        s.card_answer(!body.is_empty(), &body);
-    }
+    desk_answers(s);
     if key == "pages" {
         // Edit Today, down to Pages, in
         for e in [
@@ -1111,6 +1112,173 @@ pub(crate) fn built_desk(s: &mut rp_shell::Shell, dark: bool, key: &str, pen: &[
             _ => Input::PenMove { x, y },
         };
         s.input(e);
+    }
+}
+
+/// The photo named for the Slide show, if one is.
+fn slide_photo() -> Option<Vec<u8>> {
+    std::fs::read(std::env::var_os("RP_PREVIEW_SLIDE")?).ok()
+}
+
+/// The Radar widget's question answered as the device does: the built-in
+/// map in the look up, sample rain over it (three cells, moving east).
+fn radar_answer(s: &rp_shell::Shell, arg: &[u8]) -> Vec<u8> {
+    use rp_app::kit::{RADAR_HEAD, RADAR_PIC};
+    use rp_weather::{maplayers, radar::STEPS, tiles};
+    let &[back, b' ', hour] = arg else {
+        return vec![b'N', 0, 0, 0];
+    };
+    let back = back - b'0';
+    let release = crate::arm_release(&crate::workspace_root());
+    let Some(layers) = crate::emu::today_map(&release) else {
+        return vec![b'N', 0, 0, 0];
+    };
+    let (w, h) = (tiles::VIEW_W, tiles::VIEW_H);
+    let look = s.radar_look();
+    let (mut map, mut rain) = (vec![0u32; w * h], vec![0u32; w * h]);
+    maplayers::colour_rows(&layers, look, 0..h, &mut map);
+    for (i, px) in rain.iter_mut().enumerate() {
+        let (x, y) = ((i % w) as f32 + f32::from(back) * 14.0, (i / w) as f32);
+        let wave = (x / 9.0).sin() * 5.0 + (y / 7.0).cos() * 5.0 + ((x + y) / 4.0).sin() * 2.0;
+        let deep = [
+            (95.0, 205.0, 66.0),
+            (330.0, 150.0, 48.0),
+            (250.0, 330.0, 60.0),
+        ]
+        .iter()
+        .map(|(cx, cy, r)| r - ((x - cx).powi(2) + (1.5 * (y - cy)).powi(2)).sqrt() + wave)
+        .fold(0.0f32, f32::max);
+        *px = match deep {
+            d if d > 42.0 => 0xAF00_0000 | STEPS[4].0,
+            d if d > 26.0 => 0xAF00_0000 | STEPS[2].0,
+            d if d > 14.0 => 0xAF00_0000 | STEPS[1].0,
+            d if d > 0.0 => 0xAF00_0000 | STEPS[0].0,
+            _ => 0,
+        };
+    }
+    let mut out = vec![0u8; RADAR_HEAD + usize::from(RADAR_PIC.0) * usize::from(RADAR_PIC.1) * 2];
+    let minute = (11 * 60 - u16::from(back) * 10).to_le_bytes();
+    out[..4].copy_from_slice(&[b'R', if hour == b'1' { 7 } else { 1 }, minute[0], minute[1]]);
+    let _ = rp_today::rain::widget(&map, Some(&rain), look, &mut out[RADAR_HEAD..]);
+    out
+}
+
+/// The Slide show's questions answered from one photo.
+fn slide_answer(photo: &[u8], what: &[u8], arg: &[u8]) -> Vec<u8> {
+    match what {
+        b"CARDFILES" => b"0|PHOTO.JPG\n".to_vec(),
+        b"CARDFILE" => {
+            // "n pic offset": the file's length, then a piece from there
+            let at = std::str::from_utf8(arg)
+                .ok()
+                .and_then(|a| a.rsplit(' ').next()?.parse::<usize>().ok())
+                .map_or(photo.len(), |a| a.min(photo.len()));
+            let mut b = (photo.len() as u32).to_le_bytes().to_vec();
+            b.extend(&photo[at..photo.len().min(at + 1500)]);
+            b
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// A made-up station's logo made by the X51v's own code (R1050): a white
+/// sail over water on a blue ground, as a station's server would send it.
+fn station_logo() -> Vec<u8> {
+    use rp_player::logo::{FILE, LAID, Maker, ROOM, SHOWN_BYTES, SIDE, shrink};
+    const N: usize = 256;
+    let mut raw = Vec::with_capacity(N * (3 * N + 1));
+    for y in 0..N {
+        raw.push(0u8);
+        for x in 0..N {
+            // (four by four samples a pixel)
+            let mut sum = [0u32; 3];
+            for s in 0..16 {
+                let u = (x as f32 + (s % 4) as f32 / 4.0 + 0.125) / N as f32;
+                let v = (y as f32 + (s / 4) as f32 / 4.0 + 0.125) / N as f32;
+                let up = (v - 0.14) / 0.50;
+                let main = u > 0.53 && (0.0..1.0).contains(&up) && u < 0.53 + 0.30 * up.powf(0.8);
+                let low = (v - 0.24) / 0.40;
+                let fore = u < 0.49 && (0.0..1.0).contains(&low) && u > 0.49 - 0.27 * low.powf(0.9);
+                let wave = 0.76 + 0.022 * (u * 19.0).sin();
+                let c = if main || fore {
+                    [250, 252, 255]
+                } else if v > wave && v < wave + 0.045 || v > wave + 0.09 && v < wave + 0.12 {
+                    [120, 214, 240]
+                } else {
+                    let t = v * 60.0;
+                    [14, (78.0 - t * 0.6) as u32, (150.0 - t) as u32]
+                };
+                for k in 0..3 {
+                    sum[k] += c[k];
+                }
+            }
+            raw.extend(sum.map(|c| (c / 16) as u8));
+        }
+    }
+    let mut f = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut chunk = |kind: &[u8; 4], body: &[u8]| {
+        f.extend((body.len() as u32).to_be_bytes());
+        f.extend(kind);
+        f.extend(body);
+        f.extend([0; 4]);
+    };
+    let n = (N as u32).to_be_bytes();
+    chunk(b"IHDR", &[&n[..], &n, &[8, 2, 0, 0, 0]].concat());
+    chunk(b"IDAT", &rp_inflate::pack::zlib(&raw));
+    chunk(b"IEND", &[]);
+    let n = f.len();
+    f.resize(FILE.max(n), 0);
+    let mut room = vec![0; ROOM];
+    let room = &mut room[..];
+    let mut m = Box::new(Maker::new());
+    while m.step(&mut f, n, room).is_none() {}
+    let (mut laid, mut out) = (vec![0; LAID], vec![0; SHOWN_BYTES]);
+    let made = m.lay(room, 0, SIDE, &mut laid) && shrink(&laid, &mut out);
+    if made { out } else { Vec::new() }
+}
+
+/// The desktop's questions answered as the card answers them: its icons,
+/// the wallpapers' tiles, its space.
+fn desk_answers(s: &mut rp_shell::Shell) {
+    let root = crate::workspace_root();
+    let mut files = crate::deskicons::card_files(&root).unwrap_or_default();
+    files.extend(crate::wallpacks::card_files(&root).unwrap_or_default());
+    // (and the Music widget's keys, as the system's files hold them)
+    files.extend(crate::music_mockups::card_files());
+    let slide = slide_photo();
+    for _ in 0..40 {
+        s.frame(&mut Box::new(Frame::new()));
+        let Some((what, arg, _)) = s.card_ask() else {
+            break;
+        };
+        let body: Vec<u8> = if what == b"CARDSPACE" {
+            let mut b = Vec::new();
+            b.extend((32u64 << 30).to_le_bytes());
+            b.extend((12u64 << 30).to_le_bytes());
+            b.push(1);
+            b.extend((33u32 << 20).to_le_bytes());
+            b.extend((64u32 << 20).to_le_bytes());
+            b
+        } else if what == b"CARDPACK" {
+            files
+                .iter()
+                .find(|(_, stem, _)| stem.as_bytes() == arg.get())
+                .map_or_else(Vec::new, |(bytes, ..)| bytes.clone())
+        } else if what == b"CARDSTATION" {
+            b"P 255 3 0 12345678 0 0 0 0\nQ 0 \nR p Harbor FM\t\n".to_vec()
+        } else if what == b"CARDLOGO" {
+            station_logo()
+        } else if what == b"CARDRADAR" {
+            radar_answer(s, arg.get())
+        } else if what == b"CARDGAMES" {
+            // (looked through, no programs, every port's folder on the SD)
+            format!("0 0{}\n", " 1".repeat(rp_app::system::GAMES.len())).into_bytes()
+        } else if let Some(photo) = &slide {
+            slide_answer(photo, what, arg.get())
+        } else {
+            Vec::new()
+        };
+        s.card_answer(!body.is_empty(), &body);
     }
 }
 
@@ -1194,6 +1362,7 @@ fn r811_mocks() -> Vec<Mock> {
             &[(470, 450), (10, 450), (0, 0)],
         ),
     ];
+    out.extend(r1146_built());
     for (key, what, pen) in built {
         for dark in [false, true] {
             let tail = if dark { "-dark" } else { "" };
@@ -1201,6 +1370,387 @@ fn r811_mocks() -> Vec<Mock> {
                 name: Box::leak(format!("r811-built-{key}{tail}").into_boxed_str()),
                 what,
                 prepare: Box::new(move |s| built_desk(s, dark, key, pen)),
+            });
+        }
+    }
+    out
+}
+
+/// R1146 as built: the real desktop's grid, its widgets moved, chosen and
+/// The programs' slots' owner in a picture of the plain widgets: none a
+/// program has, so none is given up.
+const PLAIN_OWNER: u8 = 200;
+
+/// R1146's screens, as built, each in both looks.
+fn r1146_built() -> Vec<Mock> {
+    use rp_shell::{Input, Key};
+    let all: [(&str, &str, &[Option<Key>]); 27] = [
+        (
+            "slides",
+            "the Slide show, wide and small, on RP_PREVIEW_SLIDE's photo",
+            &[],
+        ),
+        ("game", "the Game widget, small, beside the clock", &[]),
+        ("radar", "the Radar widget, the newest frame", &[]),
+        ("radar-hour", "the same, the hour dragged back", &[]),
+        ("radio", "the Radio widget, a station playing", &[]),
+        ("radio-off", "the same, stopped, a long name", &[]),
+        ("radio-logo", "the same, a station with its own logo", &[]),
+        ("plain", "the instruments while no slot is free", &[]),
+        (
+            "plain-2",
+            "the meters and puzzle while no slot is free",
+            &[],
+        ),
+        ("home", "the desktop", &[]),
+        (
+            "chosen",
+            "the weather chosen, Vista's strip beside it",
+            &[Some(Key::Down), None],
+        ),
+        (
+            "carried",
+            "the weather in the hand, over the music",
+            &[
+                Some(Key::Down),
+                None,
+                Some(Key::Up),
+                Some(Key::Enter),
+                Some(Key::Down),
+            ],
+        ),
+        (
+            "gallery",
+            "the widgets to add",
+            &[None, Some(Key::Down), Some(Key::Enter)],
+        ),
+        (
+            "gallery-2",
+            "their next page",
+            &[
+                None,
+                Some(Key::Down),
+                Some(Key::Enter),
+                Some(Key::Right),
+                Some(Key::Right),
+            ],
+        ),
+        (
+            "more",
+            "the empty page past the last",
+            &[Some(Key::Right), Some(Key::Right)],
+        ),
+        ("column", "four small widgets beside the icons", &[]),
+        (
+            "wall",
+            "the page wall",
+            &[
+                None,
+                Some(Key::Down),
+                Some(Key::Down),
+                Some(Key::Down),
+                Some(Key::Down),
+                Some(Key::Down),
+                Some(Key::Down),
+                Some(Key::Down),
+                Some(Key::Enter),
+            ],
+        ),
+        (
+            "wall-lifted",
+            "a page in the hand on it",
+            &[
+                None,
+                Some(Key::Down),
+                Some(Key::Down),
+                Some(Key::Down),
+                Some(Key::Down),
+                Some(Key::Down),
+                Some(Key::Down),
+                Some(Key::Down),
+                Some(Key::Enter),
+                Some(Key::Enter),
+                Some(Key::Right),
+            ],
+        ),
+        (
+            "instruments",
+            "the clock, calendar, battery and others",
+            &[],
+        ),
+        (
+            "meters",
+            "the memory, the card, the radios and the puzzle",
+            &[],
+        ),
+        (
+            "stopwatch",
+            "the stopwatch on its gauge, running, a lap taken",
+            &[],
+        ),
+        (
+            "gallery-4",
+            "the last widgets",
+            &[
+                None,
+                Some(Key::Down),
+                Some(Key::Enter),
+                Some(Key::Right),
+                Some(Key::Right),
+                Some(Key::Right),
+                Some(Key::Right),
+                Some(Key::Right),
+                Some(Key::Right),
+            ],
+        ),
+        ("digits", "the same, shown the other way, and small", &[]),
+        ("strip", "the clock's own keys", &[Some(Key::Down), None]),
+        (
+            "options",
+            "the clock's options",
+            &[Some(Key::Down), None, None],
+        ),
+        (
+            "gallery-3",
+            "the last widgets",
+            &[
+                None,
+                Some(Key::Down),
+                Some(Key::Enter),
+                Some(Key::Right),
+                Some(Key::Right),
+                Some(Key::Right),
+                Some(Key::Right),
+            ],
+        ),
+        (
+            "sizes",
+            "a page of widgets, one chosen",
+            &[Some(Key::Down), Some(Key::Down), None],
+        ),
+    ];
+    let mut out = Vec::new();
+    for (key, what, keys) in all {
+        for dark in [false, true] {
+            let tail = if dark { "-dark" } else { "" };
+            out.push(Mock {
+                name: Box::leak(format!("r1146-built-{key}{tail}").into_boxed_str()),
+                what,
+                prepare: Box::new(move |s| {
+                    let pics = crate::emu::preview_pics();
+                    let (key, plain) = match key {
+                        "plain" => ("instruments", true),
+                        "plain-2" => ("meters", true),
+                        k => (k, false),
+                    };
+                    pics.free_owned(PLAIN_OWNER);
+                    if plain {
+                        // (every slot of the programs' another one's, till
+                        // the next picture's start)
+                        pics.set_owner(PLAIN_OWNER);
+                        while pics.alloc(1, 1).is_some() {}
+                        pics.set_owner(0);
+                    }
+                    // with its pictures, the sample sky and records
+                    s.give_pics(pics);
+                    s.preview_sky(true);
+                    crate::app_mockups::forecast(s);
+                    crate::app_mockups::sample_week(s);
+                    crate::app_mockups::sample_tasks(s);
+                    if let Some(store) = s.pim() {
+                        use rp_pim::store::{Kind, tag};
+                        let one = 1u32.to_le_bytes();
+                        for (first, last) in [
+                            (b"Grace", &b"Hopper"[..]),
+                            (b"Linus", b"Pauling"),
+                            (b"Marie", b"Curie"),
+                            (b"James", b"Watt"),
+                        ] {
+                            let f: [(u8, &[u8]); 3] = [
+                                (tag::FIRST, first),
+                                (tag::LAST, last),
+                                (tag::FAVOURITE, &one),
+                            ];
+                            store.put(Kind::Contact, None, &f).expect("room");
+                        }
+                        let f: [(u8, &[u8]); 2] = [
+                            (tag::TITLE, b"Shopping"),
+                            (tag::TEXT, b"Milk, bread, AA batteries\nCall the garage"),
+                        ];
+                        store.put(Kind::Note, None, &f).expect("room");
+                    }
+                    s.set_battery(rp_shell::Battery {
+                        mv: 3900,
+                        docked: false,
+                        level: 82,
+                    });
+                    built_desk(s, dark, "", &[]);
+                    if key == "column" {
+                        let mut kept = vec![1u8, 3 << 1, 12];
+                        kept.extend(0..12u8);
+                        kept.extend([0, 3, 2, 12, 5, 9]);
+                        kept.extend([0; 13]);
+                        s.restore_desk(&kept);
+                    }
+                    if key == "sizes" {
+                        // (version 2: a page of a strip, two squares, a
+                        // wide one and four icons)
+                        let mut kept = vec![2u8, 0, 0, 3, 2, 12, 5, 9];
+                        kept.extend([0; 13]);
+                        kept.extend([1, 8]);
+                        for (id, at, size) in [(0u8, 0u8, 1u8), (2, 4, 2), (3, 6, 2), (0, 12, 3)] {
+                            kept.extend([0x40 | id, at | size << 5, 0]);
+                        }
+                        for (id, at) in [(0u8, 20u8), (5, 21), (7, 22), (10, 23)] {
+                            kept.extend([id, at]);
+                        }
+                        s.restore_desk(&kept);
+                    }
+                    let small = |ids: &[(u8, u8, u8, u8)]| {
+                        let mut kept = vec![2u8, 0, 0, 3, 2, 12, 5, 9];
+                        kept.extend([0; 13]);
+                        kept.extend([1, ids.len() as u8]);
+                        for &(id, at, size, opt) in ids {
+                            kept.extend([0x40 | id, at | size << 5, opt]);
+                        }
+                        kept
+                    };
+                    match key {
+                        "instruments" | "options" | "strip" => s.restore_desk(&small(&[
+                            (5, 0, 2, 0),
+                            (6, 2, 2, 0),
+                            (10, 8, 2, 0),
+                            (9, 10, 2, 0),
+                            (7, 16, 2, 0),
+                            (8, 18, 2, 0),
+                        ])),
+                        "meters" => s.restore_desk(&small(&[
+                            (11, 0, 2, 0),
+                            (12, 2, 2, 0),
+                            (13, 8, 2, 0),
+                            (14, 10, 2, 0),
+                            (12, 16, 2, 1),
+                            (11, 18, 0, 0),
+                            (12, 19, 0, 0),
+                        ])),
+                        "stopwatch" => s.restore_desk(&small(&[(16, 0, 2, 0), (10, 2, 2, 0)])),
+                        "slides" => {
+                            s.restore_desk(&small(&[(15, 0, 3, 0), (15, 8, 2, 0), (5, 10, 2, 0)]));
+                        }
+                        "radio" | "radio-off" | "radio-logo" => {
+                            let list: &[u8] = if key == "radio" {
+                                b"http://a/\tHarbor FM\tJazz, Norway\t\t\n"
+                            } else if key == "radio-logo" {
+                                b"http://a/\tHarbor FM\tJazz, Norway\t\tradio:a\n"
+                            } else {
+                                b"http://a/\tHarbor Jazz and Blues Radio\tVaporwave, Japan\t\t\n"
+                            };
+                            if let Some(store) = s.pim() {
+                                rp_app::menu::save_to(store, b"Music radio", list);
+                            }
+                            s.restore_desk(&small(&[(19, 0, 2, 0), (13, 2, 2, 0)]));
+                        }
+                        "radar" | "radar-hour" => {
+                            s.restore_desk(&small(&[(18, 0, 3, 0), (5, 8, 2, 0), (17, 10, 2, 0)]));
+                        }
+                        "game" => s.restore_desk(&small(&[(17, 0, 2, 0), (5, 2, 2, 0)])),
+                        "digits" => s.restore_desk(&small(&[
+                            (5, 0, 2, 1),
+                            (6, 2, 2, 1),
+                            (10, 8, 2, 1),
+                            (5, 10, 0, 0),
+                            (6, 11, 0, 0),
+                            (10, 14, 0, 0),
+                            (0, 15, 0, 0),
+                            (8, 16, 1, 0),
+                            (0, 20, 1, 0),
+                        ])),
+                        _ => {}
+                    }
+                    if key == "meters" {
+                        let mut name = [0u8; 32];
+                        name[..12].copy_from_slice(b"Home network");
+                        s.set_radios(rp_app::radio::Now {
+                            wifi: rp_app::radio::WifiNow::Joined {
+                                name,
+                                len: 12,
+                                addr: [0; 4],
+                            },
+                            bt: rp_app::radio::BtNow::Off,
+                        });
+                    }
+                    desk_answers(s);
+                    let mut now = 1000;
+                    s.tick(now);
+                    for &k in keys {
+                        match k {
+                            Some(k) => _ = s.input(Input::Key(k)),
+                            // (the right softkey)
+                            None => {
+                                s.input(Input::PenDown { x: 380, y: 620 });
+                                s.input(Input::PenUp { x: 380, y: 620 });
+                            }
+                        }
+                        for _ in 0..60 {
+                            now += 16;
+                            s.tick(now);
+                            s.frame(&mut Box::new(Frame::new()));
+                        }
+                    }
+                    desk_answers(s);
+                    // (the widgets' pictures, a piece a step)
+                    let slide = slide_photo().filter(|_| key == "slides");
+                    for _ in 0..if slide.is_some() { 6000 } else { 80 } {
+                        // (short steps: the clock screen comes on after a minute)
+                        now += if slide.is_some() { 2 } else { 16 };
+                        if let Some(photo) = &slide
+                            && let Some((what, arg, _)) = s.card_ask()
+                        {
+                            let b = slide_answer(photo, what, arg.get());
+                            s.card_answer(!b.is_empty(), &b);
+                        }
+                        s.tick(now);
+                        s.frame(&mut Box::new(Frame::new()));
+                    }
+                    if key == "radio" || key == "radio-logo" {
+                        s.input(Input::PenDown { x: 120, y: 190 });
+                        s.input(Input::PenUp { x: 120, y: 190 });
+                        for _ in 0..8 {
+                            now += 50;
+                            s.tick(now);
+                            desk_answers(s);
+                        }
+                    }
+                    if key.starts_with("radar") {
+                        // (the bar at its middle: the pen there and gone)
+                        if key == "radar-hour" {
+                            s.input(Input::PenDown { x: 330, y: 188 });
+                            s.input(Input::PenUp { x: 330, y: 188 });
+                        }
+                        for _ in 0..20 {
+                            now += 50;
+                            s.tick(now);
+                            desk_answers(s);
+                        }
+                    }
+                    if key == "stopwatch" {
+                        // started, a lap at 25 s, seen at 41
+                        for step in 0..410 {
+                            let tap = match step {
+                                0 => Some(60),
+                                250 => Some(180),
+                                _ => None,
+                            };
+                            if let Some(x) = tap {
+                                s.input(Input::PenDown { x, y: 200 });
+                                s.input(Input::PenUp { x, y: 200 });
+                            }
+                            now += 100;
+                            s.tick(now);
+                            s.frame(&mut Box::new(Frame::new()));
+                        }
+                    }
+                }),
             });
         }
     }

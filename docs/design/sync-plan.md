@@ -9,9 +9,9 @@ Nothing here is built yet. Five choices at the end are the user's.
 | Piece | State |
 |---|---|
 | The dock link today | `cargo xtask net` on the PC answers `RPNET` lines over the cradle's USB serial port: weather, radar maps, address look-ups, photos, files to and from the PC, a PING keep-alive (R405). A developer's tool: no pairing, nothing encrypted, any program on the PC can talk to the device. Fine for weather; not for anyone's calendar, contacts or passwords. |
-| Calendar | Reads an iCal link (built). CalDAV and Google: blocked on R247 (the project's Google registration, the ruling). |
-| Contacts | vCard 3/4 import and export, card and PC (built). CardDAV and Google: blocked on R247. |
-| Tasks | CalDAV tasks and Google Tasks: blocked on R247. |
+| Calendar | Reads an iCal link (built). CalDAV: the engine is built and tried on the PC (2026-12-25, `shell/pim/src/davsync.rs`, Google and any other server); not in the X51v's loop yet. Google also waits for its registration (R247). |
+| Contacts | vCard 3/4 import and export, card and PC (built). CardDAV: built on Calendar's engine and tried on the PC against stand-in servers (2026-12-25, `davsync.rs`, `vcardpatch.rs`); not in the X51v's loop yet. Google also waits for R247. |
+| Tasks | Google Tasks: the engine is built and tried on the PC against a stand-in server (2026-12-25, `shell/pim/src/tasksync.rs`, `json.rs`); not in the X51v's loop yet; waits for R247. Other servers' tasks (CalDAV): not started. |
 | Notes | No sync line in notes-rule0.md; export to text, Markdown, SVG, PNG only. |
 | LegacySync (ADR-0028) | Research, the CAB and setup parsers, the `CeAppMgr.exe` stand-in and the link's design are done. The link waits on two lines of the roadmap: the device's random number generator (ADR-0029: the entropy is measured, the generator and its restart test are not built) and `rp-crypto` (X25519, ChaCha20-Poly1305, list signing, the Noise handshakes). |
 

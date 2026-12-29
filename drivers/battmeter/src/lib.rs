@@ -275,6 +275,7 @@ impl<G: RegisterBus, P: RegisterBus, C: RegisterBus16, S: Shadow> Meter<G, P, C,
 }
 
 pub mod fuel;
+pub mod last;
 
 #[cfg(test)]
 mod tests {

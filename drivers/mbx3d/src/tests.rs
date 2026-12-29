@@ -265,7 +265,9 @@ fn the_ta_table_matches_the_gles_drivers_words() {
     // 1.0e-5.
     assert!((f32::from_bits(t[5].1) - 1.0e-5).abs() < 1.0e-9);
     // rows - 1 = 39 in bits 10 up, (cols - 1) & 0xFE = 58 above it.
-    assert_eq!(t[7], (0x85C, 0x0004_00E1 | (39 | 58 << 9) << 10));
+    // Dell's 0x400E1 but for the bit that drops small triangles.
+    assert_eq!(t[7], (0x85C, 0x0004_00A1 | (39 | 58 << 9) << 10));
+    assert_eq!(t[7].1 | ta::DROP_SMALL, 0x0004_00E1 | (39 | 58 << 9) << 10);
     assert_eq!(t[8], (ta::START, 1));
 }
 

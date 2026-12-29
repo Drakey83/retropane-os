@@ -418,18 +418,68 @@ alternatives are kept below as the record.
     Explorer shows C.
   - **Tiles as the default view:** for L-B and L-C it is ours to set; for
     L-A it needs Explorer's per-folder view memory (`Bags`, no API, keyed by
-    the folder's shell path): to measure in the same VM run. Measured on the
-    X51v: in the MTP view Windows' driver offers an icon on the device only
-    and no resource of any kind on a storage (`tools/wpdprobe`), so every
-    card is Windows' plain drive there (Windows Mobile's own MTP looks the
-    same). **The rulings (2026-10-26):** the vision (the one "Axim X51v"
-    with each card's own icon inside it) comes with **LegacySync**, as a
-    PC-side helper built into it (ADR-0028); **the default look without
-    LegacySync is still to decide**; and first the user wants to **see the
-    split layout** (below) for themselves. Options: today's MTP layout (PDA
-    icon, plain cards); the drive layout (each card a drive letter with its
-    own icon, no device); the split layout; a device setting choosing
-    between them.
+    the folder's shell path): to measure in the same VM run. **Seen live,
+    2026-12-26** (Windows 11 Enterprise Evaluation, build 26300, in Hyper-V,
+    secure boot on, test signing off, no network; `tools/wpdprobe/pretend`,
+    picture `docs/design/mockups/questions/explorer-icons-live.png`): a
+    pretend Axim (a UMDF driver of ours) with four storages; Explorer drew
+    our SD Card, CF Card and flash-chip icons in tiles, large, extra large,
+    details and the tree, and its plain drive for the fourth, which offers
+    none. Signing: a certificate made on that machine, its key thrown away
+    after the one signature, put in the machine's Root and TrustedPublisher
+    stores: the driver installed with no question. With Root alone Windows
+    asks once. (`Import-Certificate` was refused for TrustedPublisher;
+    .NET's `X509Store` was not.) Still to prove: the real thing is a filter
+    above Windows' own MTP driver, not a whole driver, tried with the X51v
+    on the cable; and LegacySync's installer has to ask for administrator
+    once. Measured on the X51v: in the MTP view Windows' driver offers an
+    icon on the device only and no resource of any kind on a storage
+    (`tools/wpdprobe`), so every card is Windows' plain drive there (Windows
+    Mobile's own MTP looks the same). **The rulings (2026-10-26):** the
+    vision (the one "Axim X51v" with each card's own icon inside it) comes
+    with **LegacySync**, as a PC-side helper built into it (ADR-0028); **the
+    default look without LegacySync is still to decide**; and first the user
+    wants to **see the split layout** (below) for themselves. Options:
+    today's MTP layout (PDA icon, plain cards); the drive layout (each card
+    a drive letter with its own icon, no device); the split layout; a device
+    setting choosing between them. **Built, 2026-12-26 (approved the same
+    day, as part of installing LegacySync).**
+    `pc/legacysync/explorer-icons`: the filter sits above `WpdMtpDr` in its
+    own host process, answers only for a storage named SD Card, CF Card or
+    Internal, and passes the rest down. The PDA icon (Icons-Land, shipped
+    byte for byte) goes with it as the device's `Icons` value. `legacysync
+    install` puts it on with one Windows question; `legacysync
+    explorer-icons remove` takes the driver, the certificate and the folder
+    off. The INF names only the portable-device layouts (26.02's interface
+    2, 26.03's interface 3), so drive mode and other phones keep Windows'
+    own drivers. The USB ID is the testing one (ADR-0012): a new ID means a
+    new INF. Proven in the test Windows (secure boot on): the three icons
+    through the filter
+    (`docs/design/mockups/questions/explorer-icons-legacysync.png`); Windows
+    ranks our INF over its own for 26.02 and never offers it to 26.01 or
+    another phone; our INF installs with the stack `WpdMtpDriver` then
+    `LegacySyncIcons`; removal leaves no certificate and no folder. Two
+    faults found and fixed there: Explorer sends each icon read with its
+    empty 32 KB buffer, and a 4 KB limit left the icons unread; a comma in
+    the certificate's name kept the removal from finding it. Not proven:
+    anything above the real `WpdMtpDr` with the X51v on the cable, and the
+    PDA icon in This PC (the pretend Axim belongs to the PC's own container,
+    so Explorer gives it the PC's tower; it reads the container's icon first
+    and the `Icons` value second). **On the X51v, 2026-12-26** (11:28, the
+    PC, the loader switched by `cargo xtask drive mtp`): the stack
+    `WpdMtpDriver` then `LegacySyncIcons`, the PDA icon in This PC, the SD
+    and CF icons inside, both cards listed (275 names in 7.4 s, 41 in 1.1
+    s), session open, 0 failed operations. The user, then. No file was
+    copied through the filter, and Internal isn't offered yet. **Tiles as
+    the default view:** this ADR said the folder's view memory has no API;
+    it has (`SHGetViewStatePropertyBag`). Explorer had noted the X51v as a
+    Pictures folder, which opens in large icons. LegacySync's window hears
+    the X51v plugged in (`CM_Register_Notification`, no polling) and writes
+    Tiles for that one folder once, with a mark, so a view the user picks
+    later stays (`pc/legacysync/src/tiles.rs`). In the test Windows Explorer
+    used the view written there and kept a later choice of Details. Not
+    proven: the large-icon start itself undone (the pretend Axim opens in
+    Tiles by itself), and the plug-in notice with the X51v.
 
   **Changed by hand (2026-10-26, later):** the vision is wanted **natively on every
   PC, nothing installed, LegacySync not needed**: the device and its three storages
@@ -571,3 +621,26 @@ split`), so the user could see it before Q6 was voted.
   samples) once a picture decoder lives in the storage service; contacts
   and calendar over MTP (vCard, iCalendar formats) for the rebuilt WM5
   apps; "send to PC" from the device (RequestObjectTransfer [MTP G.2.10]).
+
+## Amendment, 2026-12-28: the running OS serves the cards (finding 25)
+
+Rule 2 asked that the responder serve the loader and the OS alike. It now
+does: `shell/today/src/image/pccards.rs`, `emu-os-cards`.
+
+- **One owner.** The PC never holds a card. It asks for a file; the OS's one
+  loop, which owns both cards, reads or writes it between its own. Nothing can
+  be written while a recording runs or the SD card's lock tab is on.
+- **Told from the loader by its product id** (0x0002; the loader keeps 0x0001):
+  tools that wait for the loader never take the running OS for it.
+- **Offered only to a relay that knows it.** The OS asks once (`RPNET CARDS`);
+  an older relay refuses the word and keeps the plain port it can open.
+- **Not listed at all** (a change to rule 5 and Q2 A while the OS runs): the
+  OS's own folders and programs, the boot files and `*.PAK`. The OS writes some
+  of these by their place on the card; one deleted from the PC would let it
+  write over the next file. The loader still lists the boot files read-only.
+- **Never formatted from the PC** while the OS uses the card (Q3 B stays the
+  loader's).
+- **No question on the device** (decided 2026-12-28; it replaces "Allow access
+  to your files?" above while the OS runs): both cards show at once at every
+  docking. Docking is the consent. Known and accepted: any PC set up for the
+  device can open, change or delete the files it is shown.

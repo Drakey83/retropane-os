@@ -21,7 +21,7 @@ mod program {
         static SLOT: AppSlot<rp_app_classic::Classic> = AppSlot::new();
         let system = o.system;
         o.desktop = SLOT
-            .put_with(|| rp_app_classic::Classic::new(system))
+            .put_in(|slot| rp_app_classic::Classic::new_in(slot, system))
             .map(|d| d as &mut dyn rp_app::desktop::Home);
     }
 

@@ -48,6 +48,37 @@ impl Shell {
             && self.behind.is_none()
     }
 
+    /// The program behind turned to the page `intent` names, as opening it
+    /// again would (its kept self's way, R779), told the settings, the
+    /// radios and the devices as they are now: the next face needs no
+    /// program read and laid out of its own (kit 20's log: 54 to 109 ms a
+    /// face, the same file seven times a round). `false`, and it let go, if
+    /// it can't or none is held.
+    pub fn turn_behind(&mut self, intent: u8) -> bool {
+        let turned = self.with_behind(|s| {
+            let marked = s.damaged;
+            let now = s.system();
+            let ok = s.owning(|| {
+                s.program.borrow_mut().as_mut().is_some_and(|p| {
+                    let ok = p.reopen(intent);
+                    let _ = rp_app::Program::system(p, &now);
+                    ok && !p.fault()
+                })
+            });
+            if ok {
+                s.tell_radios();
+            }
+            s.damaged = marked;
+            ok
+        });
+        self.behind_asking = false;
+        if turned != Some(true) {
+            self.drop_behind();
+            return false;
+        }
+        true
+    }
+
     /// Whether the page behind has a card question out, unanswered.
     #[must_use]
     pub fn behind_asking(&self) -> bool {
@@ -87,7 +118,11 @@ impl Shell {
     /// then put back behind.
     pub(crate) fn with_behind<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
         let p = self.behind.take()?;
+        // (what changes in a page nobody sees changes nothing on Today: a
+        // radio told to it had Today's list made again for each face)
+        let restated = self.restated;
         let (p, r) = self.as_open(p, rp_app::system::PAGES, f);
+        self.restated = restated;
         self.behind = p;
         Some(r)
     }
@@ -117,7 +152,37 @@ impl Shell {
     /// (its window, bars and glass): for the kept picture. `false` if none
     /// is held.
     pub fn behind_frame(&mut self, f: &mut Frame) -> bool {
-        self.with_behind(|s| s.unseen_frame(f)).is_some()
+        self.with_behind(|s| {
+            s.gauges_up();
+            s.unseen_frame(f);
+        })
+        .is_some()
+    }
+
+    /// System's gauges painted and up in the page behind: they come a piece
+    /// a tick, and a page nobody sees gets none (its card on the ring had
+    /// the numbers alone). The other pages are drawn as they open.
+    fn gauges_up(&mut self) {
+        /// More ticks than the five pictures' pieces and their coming up
+        /// take.
+        const MOST: u32 = 40;
+        let is = |p: &rp_app::guard::Guarded| {
+            let page = usize::from(rp_app::system::PAGE_SYSTEM);
+            rp_app::Program::title(p) == rp_app::system::RING_PAGES[page]
+        };
+        if !self.program.borrow().as_ref().is_some_and(is) {
+            return;
+        }
+        let now = self.now;
+        for k in 1..=MOST {
+            self.now = now.wrapping_add(40 * k);
+            let _ = self.program_answers(rp_app::Event::Tick);
+            let more = |p: &rp_app::guard::Guarded| rp_app::Program::quick(p);
+            if !self.program.borrow().as_ref().is_some_and(more) {
+                break;
+            }
+        }
+        self.now = now;
     }
 
     /// The open program's screen whole into `f`: as `frame` draws it (its
@@ -133,6 +198,7 @@ impl Shell {
         self.scene(f);
         self.look(f);
         self.program_content(f);
+        f.tint_the_glass(); // (as `frame` ends, R487)
     }
 
     /// The kept app `n`'s screen drawn whole into `f` as opening it again

@@ -43,6 +43,14 @@ pub trait Cards {
     /// file entry) is one the device boots from.
     fn protected(&self, s: u8, sector: u32, offset: usize) -> bool;
 
+    /// Whether the entry called `name` in folder `dir` is the device's own
+    /// and not the PC's to see: never listed, so never read, renamed or
+    /// deleted ([MTP B.2.13]: an object the PC shouldn't have isn't listed).
+    fn hides(&self, s: u8, dir: Loc, name: &[u16]) -> bool {
+        let _ = (s, dir, name);
+        false
+    }
+
     /// Whether the device boots from this card.
     fn boots_from(&mut self, s: u8) -> bool;
 
@@ -105,6 +113,9 @@ impl<C: Cards + ?Sized> Cards for &mut C {
     }
     fn protected(&self, s: u8, sector: u32, offset: usize) -> bool {
         (**self).protected(s, sector, offset)
+    }
+    fn hides(&self, s: u8, dir: Loc, name: &[u16]) -> bool {
+        (**self).hides(s, dir, name)
     }
     fn boots_from(&mut self, s: u8) -> bool {
         (**self).boots_from(s)
@@ -519,7 +530,13 @@ impl<C: Cards> Device for FatDevice<'_, C> {
         out: &mut Entry,
     ) -> Result<bool, StoreError> {
         let mut n = Node::default();
-        let more = self.with(s, |v, _| v.node_child(dir, cursor, &mut n))?;
+        let mut more;
+        loop {
+            more = self.with(s, |v, _| v.node_child(dir, cursor, &mut n))?;
+            if !more || !self.cards.hides(s, dir, n.name()) {
+                break;
+            }
+        }
         if more {
             self.entry_of(s, &n, out);
             out.uid = Self::uid(self.serial(s), s, &n);

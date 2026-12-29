@@ -24,6 +24,15 @@
 //! opening (22.6 fps), and the library's first page 4 times at up to 131.
 //! A photo's own pieces could never be served again from it either, there
 //! being more of them than answers. Host-tested; no allocation.
+//!
+//! What is still used stays (finding 37). The ring dropped whatever was
+//! written longest ago, used or not: on the X51v (kit 22.1) Classic's
+//! eleven wallpaper tiles and Music's tonearm packs pushed the icon pack
+//! out, read three times in all at 186-268 ms, and 47 of 108 pack reads
+//! were repeats. An answer given since the ring last came round to it is
+//! now passed over once. Caches as a rule keep a list in order of use and
+//! move what is used to its head, which in one run of bytes means copying
+//! the answer; here one bit is set and nothing moves.
 
 /// The picture packs read ahead while the OS stands still, so the first
 /// opening of Music after a start or a game has its pictures at once: kit
@@ -38,6 +47,10 @@ pub const AHEAD: [&[u8]; 18] = [
 
 /// The list of songs a page of Music's asks for first (`CARDFILES`).
 pub const LIST: &[u8] = b"mus";
+
+/// The answer for a pack the card was read for and doesn't hold: kept as
+/// any other answer (R1193), an empty one, which no pack is.
+pub const LACKS: &str = "not on the card";
 
 /// What to read next while the OS stands still ([`AskCache::ahead`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,8 +93,9 @@ const LIB_START: Lib = Lib::Page {
 /// The question for a file's piece: what goes in the pieces' own part.
 const PIECE: &[u8] = b"CARDFILE";
 /// Questions kept at once: the library's pages, [`AHEAD`]'s packs, the
-/// desktop's, Settings' tiles and the lists come to 50.
-const ENTRIES: usize = 64;
+/// desktop's, Settings' tiles and the lists come to 50, the tonearm's other
+/// places (R1109) to 30 more.
+const ENTRIES: usize = 96;
 /// Files' pieces kept at once, and their part of the room: an eighth (of
 /// 1 MB: 128 KB, eighteen pieces of the largest).
 const PIECES: usize = 16;
@@ -95,6 +109,8 @@ struct Entry {
     key_len: u8,
     at: u32,
     len: u32,
+    /// Given since the ring last came round to it.
+    used: bool,
 }
 
 const NONE: Entry = Entry {
@@ -102,10 +118,17 @@ const NONE: Entry = Entry {
     key_len: 0,
     at: 0,
     len: 0,
+    used: false,
 };
 
+impl Entry {
+    fn over(&self, from: usize, to: usize) -> bool {
+        (self.at as usize) < to && from < (self.at + self.len) as usize
+    }
+}
+
 /// Answers kept one after another in a part of the room, the oldest
-/// giving way.
+/// giving way, one used since passed over once.
 struct Ring<const N: usize> {
     entries: [Entry; N],
     /// Entries in use, oldest first.
@@ -125,12 +148,14 @@ impl<const N: usize> Ring<N> {
         }
     }
 
-    fn get(&self, k: &[u8]) -> Option<(usize, usize)> {
-        let e = self.entries[..self.n]
-            .iter()
-            .rev()
-            .find(|e| e.key[..usize::from(e.key_len)] == *k)?;
-        Some((e.at as usize, (e.at + e.len) as usize))
+    fn find(&self, k: &[u8]) -> Option<usize> {
+        let mut kept = self.entries[..self.n].iter();
+        kept.rposition(|e| e.key[..usize::from(e.key_len)] == *k)
+    }
+
+    fn get(&self, i: usize) -> (usize, usize) {
+        let e = &self.entries[i];
+        (e.at as usize, (e.at + e.len) as usize)
     }
 
     /// Room for `len` bytes under the question `(key, key_len)`: where.
@@ -139,13 +164,29 @@ impl<const N: usize> Ring<N> {
             return None;
         }
         self.forget(|e| e.key_len == key_len && e.key == key);
-        if self.next + len > self.part.1 {
-            self.next = self.part.0;
-        }
-        let (from, to) = (self.next, self.next + len);
-        self.forget(|e| (e.at as usize) < to && from < (e.at + e.len) as usize);
+        let (from, to) = loop {
+            if self.next + len > self.part.1 {
+                self.next = self.part.0;
+            }
+            let (from, to) = (self.next, self.next + len);
+            // (each one passed over is so once: this ends)
+            let mut there = self.entries[..self.n].iter_mut();
+            match there.find(|e| e.used && e.over(from, to)) {
+                Some(e) => {
+                    e.used = false;
+                    self.next = (e.at + e.len) as usize;
+                }
+                None => break (from, to),
+            }
+        };
+        self.forget(|e| e.over(from, to));
         if self.n == N {
-            self.entries.copy_within(1.., 0);
+            let old = self.entries.iter().position(|e| !e.used);
+            if old.is_none() {
+                self.entries.iter_mut().for_each(|e| e.used = false);
+            }
+            self.entries
+                .copy_within(old.unwrap_or(0) + 1.., old.unwrap_or(0));
             self.n -= 1;
         }
         self.entries[self.n] = Entry {
@@ -153,6 +194,7 @@ impl<const N: usize> Ring<N> {
             key_len,
             at: from as u32,
             len: len as u32,
+            used: false,
         };
         self.n += 1;
         self.next = to;
@@ -246,7 +288,7 @@ impl<'a> AskCache<'a> {
     pub fn ahead(&mut self) -> Option<Ahead> {
         while let Lib::Page { from, pages, asked } = self.lib {
             let mut d = [0u8; 5];
-            let Some(kept) = self.get(b"CARDLIB", digits(from, &mut d)) else {
+            let Some(kept) = self.look(b"CARDLIB", digits(from, &mut d)) else {
                 // (tried: an answer kept moves on from here, a refusal
                 // ends it)
                 if asked {
@@ -274,13 +316,13 @@ impl<'a> AskCache<'a> {
             self.lib = Lib::Done;
             return Some(Ahead::Covers);
         }
-        if !core::mem::replace(&mut self.listed, true) && self.get(b"CARDFILES", LIST).is_none() {
+        if !core::mem::replace(&mut self.listed, true) && self.look(b"CARDFILES", LIST).is_none() {
             return Some(Ahead::List);
         }
         for (k, name) in AHEAD.iter().enumerate() {
             if self.tried & 1 << k == 0 {
                 self.tried |= 1 << k;
-                if self.get(b"CARDPACK", name).is_none() {
+                if self.look(b"CARDPACK", name).is_none() {
                     return Some(Ahead::Pack(name));
                 }
             }
@@ -295,16 +337,30 @@ impl<'a> AskCache<'a> {
         matches!(what, b"CARDPACK" | b"CARDFILES" | b"CARDFILE" | b"CARDLIB")
     }
 
-    /// The answer kept for the question, if any.
+    /// The answer kept for the question, if any: used, so it stays longer.
     #[must_use]
-    pub fn get(&self, what: &[u8], words: &[u8]) -> Option<&[u8]> {
+    pub fn get(&mut self, what: &[u8], words: &[u8]) -> Option<&[u8]> {
+        let (k, kn) = key_of(what, words)?;
+        let k = &k[..usize::from(kn)];
+        // (a file's pieces are read through in order, again and again: those
+        // used last are no likelier to be wanted next)
+        if what != PIECE
+            && let Some(i) = self.rest.find(k)
+        {
+            self.rest.entries[i].used = true;
+        }
+        self.look(what, words)
+    }
+
+    /// [`Self::get`], only looked for.
+    fn look(&self, what: &[u8], words: &[u8]) -> Option<&[u8]> {
         let (k, kn) = key_of(what, words)?;
         let k = &k[..usize::from(kn)];
         let (from, to) = if what == PIECE {
-            self.pieces.get(k)
+            self.pieces.get(self.pieces.find(k)?)
         } else {
-            self.rest.get(k)
-        }?;
+            self.rest.get(self.rest.find(k)?)
+        };
         self.buf.get(from..to)
     }
 
@@ -323,6 +379,21 @@ impl<'a> AskCache<'a> {
         if let Some((from, to)) = room {
             self.buf[from..to].copy_from_slice(answer);
         }
+    }
+
+    /// Keeps that the card holds no such pack (`why` is [`LACKS`]), so it is
+    /// looked for once: the card is taken once a start, and no app writes a
+    /// pack. A card that couldn't be read is asked again.
+    pub fn refused(&mut self, what: &[u8], words: &[u8], why: &str) {
+        if what == b"CARDPACK" && why == LACKS {
+            self.put(what, words, &[]);
+        }
+    }
+
+    /// Whether `kept`, the answer to `what`, says the card lacks it.
+    #[must_use]
+    pub fn lacking(what: &[u8], kept: &[u8]) -> bool {
+        what == b"CARDPACK" && kept.is_empty()
     }
 
     /// A file written or taken away: the lists and files kept are read
@@ -367,6 +438,53 @@ mod tests {
     extern crate std;
     use super::*;
     use std::vec;
+
+    /// Finding 37: a pack still used outlives any number of others read
+    /// once; one no longer used goes in its turn; nothing kept is ever
+    /// another's bytes.
+    #[test]
+    fn a_pack_still_used_is_never_pushed_out() {
+        let mut buf = vec![0u8; 4096];
+        let mut c = AskCache::new(&mut buf);
+        let body = |n: u16| vec![n as u8; 300 + usize::from(n) * 37 % 400];
+        c.put(b"CARDPACK", b"ICONS", &[7; 900]);
+        c.put(b"CARDPACK", b"ONCE", &[9; 200]);
+        for n in 0..400u16 {
+            let mut d = [0; 5];
+            c.put(b"CARDPACK", digits(n, &mut d), &body(n));
+            assert_eq!(c.get(b"CARDPACK", b"ICONS"), Some(&[7; 900][..]), "{n}");
+            let mut held = 0;
+            for k in 0..=n {
+                let mut d = [0; 5];
+                if let Some(a) = c.look(b"CARDPACK", digits(k, &mut d)) {
+                    assert_eq!(a, body(k), "{k} after {n}");
+                    held += 1;
+                }
+            }
+            assert!(held >= 1);
+        }
+        assert_eq!(c.look(b"CARDPACK", b"ONCE"), None);
+        // left alone, it goes too
+        for n in 400..430u16 {
+            let mut d = [0; 5];
+            c.put(b"CARDPACK", digits(n, &mut d), &body(n));
+        }
+        assert_eq!(c.look(b"CARDPACK", b"ICONS"), None);
+        // more answers than places: the used one stays, all used still ends
+        c.clear();
+        for n in 0..3 * ENTRIES as u16 {
+            let mut d = [0; 5];
+            c.put(b"CARDPACK", digits(n, &mut d), &[]);
+            let _ = c.get(b"CARDPACK", b"0");
+            assert!(c.look(b"CARDPACK", b"0").is_some(), "{n}");
+        }
+        for n in 0..3 * ENTRIES as u16 {
+            let mut d = [0; 5];
+            let _ = c.get(b"CARDPACK", digits(n, &mut d));
+        }
+        c.put(b"CARDPACK", b"LAST", b"x");
+        assert_eq!(c.look(b"CARDPACK", b"LAST"), Some(&b"x"[..]));
+    }
 
     /// R1109: the library is read ahead a page after another to its end,
     /// then the covers' file found, once; Music's own asks find all of it
@@ -465,6 +583,28 @@ mod tests {
         assert_eq!(c.ahead(), Some(Ahead::Songs(0)));
         assert_eq!(c.ahead(), Some(Ahead::List));
         assert_eq!(c.ahead(), Some(Ahead::Pack(AHEAD[0])));
+    }
+
+    /// R1193: Classic's page drawn ahead asked for 12 packs 41 times on a
+    /// card without them (emu-today-tear): a miss is kept, a write leaves
+    /// it, it takes no room from the packs, and a card not read isn't one.
+    #[test]
+    fn a_pack_the_card_lacks_is_looked_for_once() {
+        let mut buf = vec![0u8; 800];
+        let mut c = AskCache::new(&mut buf);
+        c.refused(b"CARDPACK", b"DKI48", "not read");
+        c.refused(b"CARDLIB", b"0", LACKS);
+        assert!(c.is_empty());
+        c.put(b"CARDPACK", b"MUSRB", &[7; 700]);
+        c.refused(b"CARDPACK", b"DKI48", LACKS);
+        c.written(true);
+        let kept = c.get(b"CARDPACK", b"DKI48").unwrap();
+        assert!(AskCache::lacking(b"CARDPACK", kept));
+        let whole = c.get(b"CARDPACK", b"MUSRB").unwrap();
+        assert_eq!(whole, [7; 700]);
+        assert!(!AskCache::lacking(b"CARDPACK", whole));
+        // (a card with no songs answers an empty list, which is no refusal)
+        assert!(!AskCache::lacking(b"CARDFILES", &[]));
     }
 
     #[test]

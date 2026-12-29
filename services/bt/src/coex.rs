@@ -187,6 +187,12 @@ impl Coex {
         map_for(self.scores.as_ref(), self.want)
     }
 
+    /// Wi-Fi now, as [`Coex::set`] was told.
+    #[must_use]
+    pub const fn air(&self) -> Option<u8> {
+        self.want
+    }
+
     /// The radio powered up (again): it knows nothing; told afresh.
     pub fn reset(&mut self) {
         self.told = None;

@@ -1,0 +1,56 @@
+; LegacySync's icons for the Axim's storages in Explorer (ADR-0037 L-A).
+; Windows' own MTP driver, all of its own set-up, and our filter above it.
+; Only the portable-device layouts are matched (bcdDevice 26.02 and 26.03):
+; in drive mode (26.01) the Axim has the same name and must stay a drive.
+[Version]
+Signature="$WINDOWS NT$"
+Class=WPD
+ClassGUID={EEC5AD98-8080-425f-922A-DABF3DE3F69A}
+Provider=%P%
+CatalogFile=legacysyncicons.cat
+DriverVer=12/26/2026,1.0.0.0
+PnpLockdown=1
+[Manufacturer]
+%P%=Axim,NTamd64
+[Axim.NTamd64]
+%D%=Axim_Install,USB\VID_1209&PID_0001&REV_2602&MI_02
+%D%=Axim_Install,USB\VID_1209&PID_0001&REV_2603&MI_03
+[SourceDisksNames]
+1=%D%
+[SourceDisksFiles]
+LegacySyncIcons.dll=1
+pda.ico=1
+[DestinationDirs]
+Icons_Files=12,UMDF
+[Icons_Files]
+LegacySyncIcons.dll,,,0x4000
+LegacySyncAxim.ico,pda.ico,,0x4000
+[Axim_Install.NT]
+Include=wpdmtp.inf
+Needs=MTP.NT
+CopyFiles=Icons_Files
+[Axim_Install.NT.hw]
+Include=wpdmtp.inf
+Needs=MTP.NT.hw
+AddReg=Icons_Reg
+[Icons_Reg]
+HKR,,"Icons",0x00010000,"%10%\System32\drivers\UMDF\LegacySyncAxim.ico"
+[Axim_Install.NT.Services]
+Include=wpdmtp.inf
+Needs=MTP.NT.Services
+[Axim_Install.NT.CoInstallers]
+Include=wpdmtp.inf
+Needs=MTP.NT.CoInstallers
+[Axim_Install.NT.Wdf]
+Include=wpdmtp.inf
+Needs=WPD.MTP.Wdf
+UmdfService=LegacySyncIcons,Icons_Service
+UmdfServiceOrder=WpdMtpDriver,LegacySyncIcons
+UmdfKernelModeClientPolicy=AllowKernelModeClients
+[Icons_Service]
+UmdfLibraryVersion=1.11.0
+ServiceBinary="%12%\UMDF\LegacySyncIcons.dll"
+DriverCLSID="{2A9C7D41-5E13-4B86-A26F-0D71C43B95E8}"
+[Strings]
+P="LegacySync"
+D="Axim (RetroPane OS)"

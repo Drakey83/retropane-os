@@ -25,7 +25,7 @@ use rp_drv_acx100::frame::{Bss, Protection};
 use rp_drv_acx100::{Image, MAX_FRAME, Window, reg};
 use rp_hal_pxa27x::{Mmio, rt};
 use rp_hal_x51v::devices::RunLog;
-use rp_wifi::radio::{self, Counts, Event, Out, Radio};
+use rp_wifi::radio::{self, Beacons, Counts, Event, Out, Radio};
 use rp_wifi::session::{Secret, Session};
 use rp_wifi_x51v as board;
 
@@ -35,6 +35,23 @@ use rp_wifi_x51v as board;
 pub const DWELL_MS: u64 = 110;
 /// The join, the keys and the address must finish in this.
 const UP_MS: u64 = 20_000;
+/// The drivers' test, where every one of these is on: the X51v's run of it
+/// is what switches them on in the OS.
+const TEST: bool = option_env!("RP_TODAY_DRIVERS").is_some();
+/// The last join's channel first (ADR-0041 R16, R1343). Off until the X51v
+/// has joined right three times of three.
+const LAST_FIRST: bool = TEST || option_env!("RP_TODAY_WIFI_LAST_FIRST").is_some();
+/// The goodbye waited for before the power goes (R17). Off until the X51v
+/// has shown it heard.
+const GOODBYE_WAITS: bool = TEST || option_env!("RP_TODAY_WIFI_GOODBYE").is_some();
+/// Awake through a transfer coming in, whatever the setting (R18). Off until
+/// the X51v has shown what it brings and costs.
+const STAY_AWAKE: bool = TEST || option_env!("RP_TODAY_WIFI_STAY_AWAKE").is_some();
+/// The most the goodbye is waited for: 60 ms (the chip tries a frame for
+/// far less).
+const GOODBYE: u32 = rt::TICK_HZ / 1000 * 60;
+/// A beacon interval, 102.4 ms: a chip that dozes sends when it next wakes.
+const BEACON: u32 = rt::TICK_HZ / 10_000 * 1024;
 /// How long after a power-up the green light's pin is watched (R738),
 /// and the most lines the watch writes: 30 s holds a scan and a join,
 /// so both an idle chip and one with traffic are seen.
@@ -84,6 +101,10 @@ const HUSH_MS: u64 = 10;
 /// firmware commands and a frame, so a weather fetch's whole exchange
 /// stays awake while every idle second dozes).
 const DOZE_AFTER_MS: u64 = 2_000;
+/// Kept awake this long by one thing: the log says by what.
+const HELD_MS: u64 = 10_000;
+/// Between the log's sums of what a joined Wi-Fi did (joined time).
+const TALLY_MS: u32 = 60_000;
 /// R866: the beacons each wake while a headset plays music Wi-Fi isn't
 /// carrying (half a second; the access point keeps our frames for the 10
 /// agreed at the join).
@@ -141,6 +162,11 @@ pub struct Wifi {
     /// The hidden network kept (the newest marked so): asked for by name on
     /// each channel of a pass, the only network ever probed for by name.
     hidden: Option<([u8; 32], u8)>,
+    /// The channel this pass began on, if not 1, and the network last joined
+    /// there: heard well on it, no other is listened to (ADR-0041 R16).
+    first: Option<(u8, u32)>,
+    /// The app waits for its list: the first pass is whole.
+    whole: bool,
     /// Access points told to the app this pass.
     told: [[u8; 6]; HEARD],
     told_n: usize,
@@ -209,6 +235,24 @@ pub struct Wifi {
     /// When the OS's own exchange last ran or the address came (ms):
     /// *Auto* dozes [`DOZE_AFTER_MS`] after.
     busy_at: u64,
+    /// Data coming in too fast to doze through.
+    burst: radio::Burst,
+    /// What keeps the radio awake, since when (ms), and whether the log
+    /// said so.
+    held: (&'static str, u64, bool),
+    /// The minute's sums for the log.
+    tally: Tally,
+}
+
+/// What Wi-Fi did while joined, since the log's last line (R1151).
+#[derive(Default)]
+struct Tally {
+    last: u64,
+    ms: u32,
+    dozed: u32,
+    /// The frames counted before it.
+    taken: u32,
+    ticks: u32,
 }
 
 impl Wifi {
@@ -326,6 +370,8 @@ impl Wifi {
             saved: [0; SAVED],
             firmware: [0; 16],
             powering: None,
+            first: None,
+            whole: false,
             power_held: 0,
             pending: None,
             forget: None,
@@ -362,6 +408,15 @@ impl Wifi {
             aid: 0,
             keep_last: false,
             busy_at: 0,
+            burst: radio::Burst::default(),
+            held: ("", 0, false),
+            tally: Tally {
+                last: 0,
+                ms: 0,
+                dozed: 0,
+                taken: 0,
+                ticks: 0,
+            },
         }
     }
 
@@ -611,6 +666,7 @@ impl Wifi {
         match a {
             Ask::WifiPower(true) => {
                 if self.radio.is_none() && self.powering.is_none() {
+                    self.whole = false;
                     self.power_up(gpio, cpld, files, fresh, now);
                 }
             }
@@ -619,6 +675,7 @@ impl Wifi {
                 if self.radio.is_some() && self.phase != Phase::Up {
                     self.scan(now);
                 }
+                self.whole = self.powering.is_some();
             }
             Ask::WifiLeave => {
                 self.leave(note);
@@ -975,7 +1032,15 @@ impl Wifi {
                     powered.1,
                     us_since(t1)
                 );
+                let last =
+                    rp_wifi::last::newest(Self::read_last(&mut self.room, files)).filter(|l| {
+                        LAST_FIRST && !self.whole && (1..=board::CHANNELS).contains(&l.channel)
+                    });
                 self.scan(now);
+                if let Some(l) = last {
+                    self.first = Some((l.channel, l.tag));
+                    self.tune(l.channel, now);
+                }
             }
             Err((stage, e)) => {
                 let _ = rp_logln!(RunLog, "wi-fi: the chip stopped at {stage:?}: {e:?}");
@@ -1107,6 +1172,7 @@ impl Wifi {
         self.best = None;
         self.not_before = 0;
         self.told_n = 0;
+        self.first = None;
         self.tune(1, now);
     }
 
@@ -1134,19 +1200,85 @@ impl Wifi {
         self.phase = Phase::Scan { ch, at: now };
     }
 
-    /// The network joined left (a sealed goodbye under WPA3), the app told.
+    /// The network joined left (a sealed goodbye under WPA3; off the air
+    /// before this returns with [`GOODBYE_WAITS`]), the app told.
     #[optimize(size)]
     fn leave(&mut self, note: &mut dyn FnMut(Note)) {
         if let Some(mut s) = self.session.take() {
             let at = self.room.len() - MAX_FRAME;
             let out = &mut self.room[at..];
-            if let Some(n) = s.leave(out)
+            // Waited for: the power went off microseconds after it was
+            // queued, the access point never heard it and put the next join
+            // off a second (2026-12-28).
+            let t0 = rt::ticks();
+            let mut heard = None;
+            let (mut dozed, mut asleep, mut left, mut late) = (false, false, 0, false);
+            if !GOODBYE_WAITS {
+                if let Some(n) = s.leave(out)
+                    && let Some(r) = self.radio.as_mut()
+                {
+                    let _ = rp_wifi::radio::Air::send(r, &out[..n]);
+                }
+            } else if let Some(n) = s.leave(out)
                 && let Some(r) = self.radio.as_mut()
             {
-                let _ = rp_wifi::radio::Air::send(r, &out[..n]);
+                // Awake first, as before any exchange: joined and idle it
+                // dozes, and the goodbye was still waiting when the 60 ms
+                // were over, three times of three (2026-12-28).
+                dozed = r.dozing();
+                let mut most = GOODBYE;
+                if dozed {
+                    // The firmware puts its radio on inside this command
+                    // (`FUN_00005f1c`, docs/hw/acx100.md). Refused, the chip
+                    // sends at the beacon it next wakes for.
+                    let every = u32::from(r.every().clamp(1, 5));
+                    asleep = r.power_save_every(self.aid, false, 0).is_err();
+                    if asleep {
+                        most += every * BEACON;
+                    }
+                }
+                // (the wait is the frame's own, not the command's)
+                let from = rt::ticks();
+                heard = rp_wifi::radio::send_last(r, &out[..n], &mut || {
+                    rt::sleep_until(rt::ticks().wrapping_add(rt::TICK_HZ / 5_000), || false);
+                    rt::ticks().wrapping_sub(from) < most
+                });
+                left = rp_wifi::radio::Air::waiting(r);
+                if left != 0 {
+                    // Time was up: one look at the ring itself, past the gate
+                    // that waits for the chip's interrupt bit. A frame found
+                    // sent here did leave; the gate was what hid it.
+                    r.chip().wait_for_interrupts(false);
+                    while let Some(a) = rp_wifi::radio::Air::sent(r) {
+                        (heard, late) = (Some(a), true);
+                    }
+                    if rp_wifi::radio::Air::waiting(r) != 0 {
+                        heard = None;
+                    }
+                    r.chip().wait_for_interrupts(true);
+                }
             }
             note(Note::WifiLeft);
-            let _ = rp_logln!(RunLog, "wi-fi: left");
+            if !GOODBYE_WAITS {
+                let _ = rp_logln!(RunLog, "wi-fi: left");
+            } else {
+                let _ = rp_logln!(
+                    RunLog,
+                    "wi-fi: left, {} in {} us; dozing before {dozed}{}, {left} sends still waiting{}",
+                    match heard {
+                        Some(true) => "the goodbye heard",
+                        Some(false) => "the goodbye not acknowledged",
+                        None => "no goodbye sent",
+                    },
+                    rt::ticks().wrapping_sub(t0) / 13 * 4,
+                    if asleep { " and not woken" } else { "" },
+                    if late {
+                        ", found sent past the gate"
+                    } else {
+                        ""
+                    }
+                );
+            }
         }
         self.bss = None;
         self.lease = None;
@@ -1445,8 +1577,25 @@ impl Wifi {
         if now.saturating_sub(at) < DWELL_MS {
             return;
         }
-        if ch < board::CHANNELS {
-            self.tune(ch + 1, now);
+        // the network last joined, strong where it was (R16): the pass ends
+        if let (Some((c, last)), Some((b, level))) = (self.first, &self.best)
+            && c == ch
+            && tag(b.name()) == last
+            && (self.prefer == 0 || self.prefer == last)
+            && rp_drv_acx100::level_dbm(*level) >= rp_wifi::last::GOOD_DBM
+        {
+            let _ = rp_logln!(
+                RunLog,
+                "wi-fi: heard on its last channel, {ch}, at {} dBm: joining it",
+                rp_drv_acx100::level_dbm(*level)
+            );
+            self.deaf = false;
+            self.phase = Phase::Rest { until: u64::MAX };
+            return;
+        }
+        let first = self.first.map(|f| f.0);
+        if let Some(next) = rp_wifi::last::next_channel(first, ch, board::CHANNELS) {
+            self.tune(next, now);
             return;
         }
         // a whole pass with not one access point heard: the receiver may be
@@ -1640,6 +1789,159 @@ impl Wifi {
     /// The session served: every finished send, the ring to empty, the
     /// clock; what changed told.
     #[optimize(size)]
+    /// Joined, with an address.
+    pub fn is_up(&self) -> bool {
+        self.phase == Phase::Up
+    }
+
+    /// The drivers' group test: the PC's knock answered, so its datagrams
+    /// come only while they are counted; with the seconds here (0: no date
+    /// yet), whose change tells the PC how far the clock is out.
+    #[inline(never)]
+    #[optimize(size)]
+    pub fn trial_answer(&mut self, (to, port): ([u8; 4], u16), now: u64) {
+        use rp_wifi::radio::Air as _;
+        let at = self.room.len() - 2 * MAX_FRAME;
+        let (rx, out) = self.room[at..].split_at_mut(MAX_FRAME);
+        let (Some(r), Some(s), Some(l)) = (self.radio.as_mut(), self.session.as_mut(), self.lease)
+        else {
+            return;
+        };
+        let who = (self.sta, l, to);
+        let Some(mac) = mac_of(r, s, who, now, (&mut *rx, &mut *out), &mut self.counts) else {
+            return;
+        };
+        let from = (l.addr, crate::image::GROUP_PORT);
+        let mut say = *b"rp!\0\0\0\0";
+        let secs = crate::ostls::utc_now().and_then(|t| u32::try_from(t).ok());
+        say[3..].copy_from_slice(&secs.unwrap_or(0).to_le_bytes());
+        if let Some(p) = rp_net::ip::udp(rx, from, (to, port), 1, &say)
+            && let Some(n) = s.send(mac, 0x0800, &rx[..p], out)
+        {
+            let _ = r.send(&out[..n]);
+        }
+    }
+
+    /// The drivers' group test (R1330): 1,400-byte datagrams to the router's
+    /// discard port for 2 s, as fast as the ring takes them, as `rp-wmudp`
+    /// sends them under Windows Mobile; counted when acknowledged, where
+    /// Windows Mobile counts what it queued.
+    #[inline(never)]
+    #[optimize(size)]
+    ///
+    /// `share`: whether the chip makes room for Bluetooth in this round, where
+    /// Bluetooth's radio is on; as it was after it.
+    pub fn trial_send(&mut self, now: u64, share: bool) {
+        use rp_wifi::radio::Air as _;
+        const SIZE: usize = 1400;
+        static ROOM: rt::Slot<[u8; 2 * MAX_FRAME]> = rt::Slot::new();
+        let (Some(r), Some(s), Some(l)) = (self.radio.as_mut(), self.session.as_mut(), self.lease)
+        else {
+            return;
+        };
+        let Some(gw) = l.router else {
+            let _ = rp_logln!(RunLog, "group: wi-fi send: no router named");
+            return;
+        };
+        // (once a run: the room is the test's for good)
+        static KEPT: rt::Global<Option<&'static mut [u8; 2 * MAX_FRAME]>> = rt::Global::new(None);
+        let Some(room) = KEPT
+            .with(Option::take)
+            .or_else(|| ROOM.put_with(|| [0; 2 * MAX_FRAME]))
+        else {
+            return;
+        };
+        let (pkt, tx) = room.split_at_mut(MAX_FRAME);
+        let at = self.room.len() - 2 * MAX_FRAME;
+        let (rx, out) = self.room[at..].split_at_mut(MAX_FRAME);
+        // awake, as before any exchange of the OS's
+        if r.dozing()
+            && r.power_save_every(self.aid, false, 0).is_ok()
+            && let Some(n) = s.doze_frame(false, out)
+        {
+            let _ = r.send(&out[..n]);
+        }
+        self.busy_at = now;
+        let bt = r.bt_on_air();
+        if bt != (bt && share) {
+            let _ = r.share_air(false);
+        }
+        let t0 = rt::ticks();
+        let ms = || rt::ticks().wrapping_sub(t0) / 13 * 4 / 1_000;
+        let mac = mac_of(
+            r,
+            s,
+            (self.sta, l, gw),
+            now,
+            (&mut *rx, &mut *out),
+            &mut self.counts,
+        );
+        if let Some(mac) = mac {
+            while r.sent().is_some() {}
+            let start = ms();
+            let (mut sent, mut id) = (0u32, 0u16);
+            // (counted where they are taken: `serve` took a fifth of them,
+            // and the X51v's figures of 2026-12-28 left those out)
+            let was = (self.counts.acked, self.counts.unacked);
+            let (went, missed) = r.went();
+            let (mut acked, mut failed) = (0, 0);
+            let mut waiting = None;
+            let mut end = start;
+            loop {
+                rt::check_in();
+                let ended = (
+                    self.counts.acked.wrapping_sub(was.0),
+                    self.counts.unacked.wrapping_sub(was.1),
+                );
+                if ended != (acked, failed) {
+                    (acked, failed) = ended;
+                    end = ms();
+                }
+                let gone = ms() - start;
+                if gone >= 2_000 && (acked + failed >= sent || gone >= 2_500) {
+                    break;
+                }
+                radio::serve(
+                    r,
+                    s,
+                    now + u64::from(ms()),
+                    (&mut *rx, &mut *out),
+                    &mut |_| {},
+                    &mut self.counts,
+                );
+                if gone >= 2_000 {
+                    continue;
+                }
+                let n = waiting.take().or_else(|| {
+                    id = id.wrapping_add(1);
+                    let p = rp_net::ip::udp(pkt, (l.addr, 5250), (gw, 9), id, &[0x5A; SIZE])?;
+                    s.send(mac, 0x0800, &pkt[..p], tx)
+                });
+                let Some(n) = n else { break };
+                if r.send(&tx[..n]) {
+                    sent += 1;
+                } else {
+                    waiting = Some(n);
+                }
+            }
+            let took = (end - start).max(1);
+            let _ = rp_logln!(
+                RunLog,
+                "group: wi-fi send: {acked} of {sent} datagrams of {SIZE} bytes acknowledged ({failed} not) in {took} ms: {} kbit/s; {} tries unanswered, at 1/2/5.5/11 went {:?}; room made for Bluetooth {}",
+                acked * SIZE as u32 * 8 / took,
+                r.went().1.wrapping_sub(missed),
+                core::array::from_fn::<u32, 4, _>(|i| r.went().0[i].wrapping_sub(went[i])),
+                r.bt_on_air()
+            );
+        } else {
+            let _ = rp_logln!(RunLog, "group: wi-fi send: the router never answered");
+        }
+        if r.bt_on_air() != bt {
+            let _ = r.share_air(bt);
+        }
+        KEPT.with(|k| *k = Some(room));
+    }
+
     fn serve(&mut self, now: u64, note: &mut dyn FnMut(Note)) {
         let (Some(r), Some(s)) = (self.radio.as_mut(), self.session.as_mut()) else {
             return;
@@ -1658,13 +1960,49 @@ impl Wifi {
         // Wi-Fi lock in a photo backup: dozing, each bite waited for a
         // beacon and a recording came at 6 KB/s), but never under a
         // headset's music (`rx_ours`: R866's shared air)
-        let streaming = crate::osradio::playing()
-            || crate::osdir::fetching()
-            || crate::oscover::fetching()
+        let busy = if crate::osradio::playing() {
+            "a stream"
+        } else if crate::osdir::fetching() {
+            "a station list"
+        } else if crate::osstreets::fetching() {
+            "a street map"
+        } else if crate::oscover::fetching()
             || crate::ossong::fetching()
-            || (!self.rx_ours && crate::osradio::sending());
-        if self.check.is_some() || self.ping.is_some() || streaming {
+            || crate::oslogo::fetching()
+        {
+            "a cover"
+        } else if crate::osstreets::fetching() {
+            "a street map"
+        } else if crate::osdays::fetching() {
+            "the days' hours"
+        } else if crate::oslyrics::fetching() {
+            "a song's lyrics"
+        } else if !self.rx_ours && crate::osradio::sending(now) {
+            "a recording"
+        } else {
+            ""
+        };
+        let streaming = !busy.is_empty();
+        let checking = self.check.is_some() || self.ping.is_some();
+        if checking || streaming {
             self.busy_at = now;
+        }
+        // R1151 (kit 20: joined and still for hours, the radio never dozed,
+        // and nothing in the log said why)
+        let held = if streaming {
+            busy
+        } else if checking {
+            "a check"
+        } else if self.doze == Doze::Off {
+            "the Power save setting, OFF"
+        } else {
+            ""
+        };
+        if held != self.held.0 {
+            self.held = (held, now, false);
+        } else if !held.is_empty() && !self.held.2 && now.saturating_sub(self.held.1) >= HELD_MS {
+            self.held.2 = true;
+            let _ = rp_logln!(RunLog, "wi-fi: kept awake {} s by {held}", HELD_MS / 1_000);
         }
         AIR.with(|a| *a = (self.counts.sent, self.counts.taken, r.dozing()));
         let doze = s.up()
@@ -1673,7 +2011,8 @@ impl Wifi {
                 Doze::Auto => now.saturating_sub(self.busy_at) >= DOZE_AFTER_MS,
                 Doze::On => true,
                 Doze::Off => false,
-            };
+            }
+            && !(STAY_AWAKE && self.burst.on(now));
         // R885, R937: under a headset's card music, how Wi-Fi wakes
         // (`image::wake_pick`): every fifth beacon, kept while the music
         // plays clean, moved to every beacon or awake only after a 10 s
@@ -1716,6 +2055,39 @@ impl Wifi {
                 every.max(1)
             );
         }
+        // R1151: once joined no beacon but the one of ours that is due
+        if !hush {
+            let see = match (s.up(), s.beacon_due(now)) {
+                (false, _) => Beacons::All,
+                (true, true) => Beacons::Ours,
+                (true, false) => Beacons::None,
+            };
+            if let Err(e) = r.beacons(see) {
+                let _ = rp_logln!(RunLog, "wi-fi: the beacons' filter {see:?} refused: {e:?}");
+            }
+        }
+        if s.up() {
+            let dt = now.saturating_sub(self.tally.last).min(1_000) as u32;
+            self.tally.last = now;
+            if r.dozing() {
+                self.tally.dozed += dt;
+            }
+            self.tally.ms += dt;
+            if self.tally.ms >= TALLY_MS {
+                let t = core::mem::take(&mut self.tally);
+                let taken = self.counts.taken;
+                let _ = rp_logln!(
+                    RunLog,
+                    "wi-fi: joined {} s: dozed {} s, {} frames taken, served in {} us",
+                    t.ms / 1_000,
+                    t.dozed / 1_000,
+                    taken.wrapping_sub(t.taken),
+                    t.ticks / 13 * 4
+                );
+                (self.tally.last, self.tally.taken) = (now, taken);
+            }
+        }
+        let t_serve = rt::ticks();
         let mut ev = [None; 4];
         let mut k = 0;
         let check = &mut self.check;
@@ -1723,6 +2095,8 @@ impl Wifi {
         // R763's internet radio: the stack served only while a station is
         // wanted or playing
         let station = crate::osradio::active();
+        let mut exchange = false;
+        let burst = &mut self.burst;
         radio::serve(
             r,
             s,
@@ -1736,6 +2110,7 @@ impl Wifi {
                     }
                 }
                 Out::Payload(et, p) => {
+                    burst.took(p.len(), now);
                     if let Some(c) = check.as_mut() {
                         c.input(et, p, now);
                     }
@@ -1745,10 +2120,20 @@ impl Wifi {
                     if station {
                         crate::osradio::input(et, p, now);
                     }
+                    if crate::image::GROUP_TEST && crate::image::group_heard(et, p) {
+                        exchange = true;
+                    }
                 }
             },
             &mut self.counts,
         );
+        self.tally.ticks = self
+            .tally
+            .ticks
+            .wrapping_add(rt::ticks().wrapping_sub(t_serve));
+        if exchange {
+            self.busy_at = now;
+        }
         if station && !hush {
             while let Some((to, et, n)) = crate::osradio::poll(now, rx) {
                 if let Some(m) = s.send(to, et, &rx[..n], out) {
@@ -1898,6 +2283,51 @@ impl Wifi {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// The drivers' group test: who has `target`'s address, by the ping the
+/// Wireless app sends (3 s at most).
+#[inline(never)]
+#[optimize(size)]
+fn mac_of(
+    r: &mut Radio<Mmio>,
+    s: &mut Session<'_>,
+    (me, l, target): ([u8; 6], rp_net::dhcp::Lease, [u8; 4]),
+    now: u64,
+    (rx, out): (&mut [u8], &mut [u8]),
+    counts: &mut Counts,
+) -> Option<[u8; 6]> {
+    use rp_wifi::radio::Air as _;
+    let t0 = rt::ticks();
+    let mut ping = rp_net::ping::Ping::new(me, l, target, 0x5250);
+    loop {
+        let ms = rt::ticks().wrapping_sub(t0) / 13 * 4 / 1_000;
+        if ms > 3_000 {
+            return None;
+        }
+        rt::check_in();
+        let t = now + u64::from(ms);
+        radio::serve(
+            r,
+            s,
+            t,
+            (&mut *rx, &mut *out),
+            &mut |o| {
+                if let Out::Payload(et, p) = o {
+                    ping.input(et, p, t);
+                }
+            },
+            counts,
+        );
+        while let Some((to, et, n)) = ping.poll(t, rx) {
+            if et == 0x0800 {
+                return Some(to);
+            }
+            if let Some(m) = s.send(to, et, &rx[..n], out) {
+                let _ = r.send(&out[..m]);
             }
         }
     }

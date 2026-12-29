@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 942 686" font-family="Segoe UI, Helvetica, Arial, sans-serif">
 <title>Dell Axim X51v: PXA270 GPIO map</title>
 <rect width="942" height="686" fill="#fff"/>
-<text x="20" y="32" font-size="17" font-weight="600">PXA270 GPIOs 0-120 on the Dell Axim X51v (RetroPane, 2026-10-18)</text>
+<text x="20" y="32" font-size="17" font-weight="600">PXA270 GPIOs 0-120 on the Dell Axim X51v (RetroPane, 2026-12-25)</text>
 <text x="20" y="50" font-size="11" fill="#444">Lines with a known or suspected job; confidence and evidence per line in docs/hw/datasheet.md section 3. The keypad uses its controller pins (keypad.md).</text>
 <rect x="22" y="62" width="78" height="42" rx="4" fill="#e3d3f2" stroke="#888" stroke-width="0.8"/>
 <text x="28" y="78" font-size="12" font-weight="600">0</text>
@@ -59,8 +59,9 @@
 <text x="766" y="124" font-size="12" font-weight="600">20</text>
 <rect x="842" y="108" width="78" height="42" rx="4" fill="#ffffff" stroke="#888" stroke-width="0.8"/>
 <text x="848" y="124" font-size="12" font-weight="600">21</text>
-<rect x="22" y="154" width="78" height="42" rx="4" fill="#ffffff" stroke="#888" stroke-width="0.8"/>
+<rect x="22" y="154" width="78" height="42" rx="4" fill="#fde3b8" stroke="#888" stroke-width="0.8"/>
 <text x="28" y="170" font-size="12" font-weight="600">22</text>
+<text x="28" y="186" font-size="10.5" fill="#222">BT light</text>
 <rect x="104" y="154" width="78" height="42" rx="4" fill="#cfe8c8" stroke="#888" stroke-width="0.8"/>
 <text x="110" y="170" font-size="12" font-weight="600">23</text>
 <text x="110" y="186" font-size="10.5" fill="#222">SSP1 CLK</text>
@@ -123,10 +124,12 @@
 <rect x="104" y="246" width="78" height="42" rx="4" fill="#fde3b8" stroke="#888" stroke-width="0.8"/>
 <text x="110" y="262" font-size="12" font-weight="600">45</text>
 <text x="110" y="278" font-size="10.5" fill="#222">BT RTS</text>
-<rect x="186" y="246" width="78" height="42" rx="4" fill="#ffffff" stroke="#888" stroke-width="0.8"/>
+<rect x="186" y="246" width="78" height="42" rx="4" fill="#fde3b8" stroke="#888" stroke-width="0.8"/>
 <text x="192" y="262" font-size="12" font-weight="600">46</text>
-<rect x="268" y="246" width="78" height="42" rx="4" fill="#ffffff" stroke="#888" stroke-width="0.8"/>
+<text x="192" y="278" font-size="10.5" fill="#222">IR RXD</text>
+<rect x="268" y="246" width="78" height="42" rx="4" fill="#fde3b8" stroke="#888" stroke-width="0.8"/>
 <text x="274" y="262" font-size="12" font-weight="600">47</text>
+<text x="274" y="278" font-size="10.5" fill="#222">IR TXD</text>
 <rect x="350" y="246" width="78" height="42" rx="4" fill="#ffffff" stroke="#888" stroke-width="0.8"/>
 <text x="356" y="262" font-size="12" font-weight="600">48</text>
 <rect x="432" y="246" width="78" height="42" rx="4" fill="#ffffff" stroke="#888" stroke-width="0.8"/>
@@ -135,8 +138,9 @@
 <text x="520" y="262" font-size="12" font-weight="600">50</text>
 <rect x="596" y="246" width="78" height="42" rx="4" fill="#ffffff" stroke="#888" stroke-width="0.8"/>
 <text x="602" y="262" font-size="12" font-weight="600">51</text>
-<rect x="678" y="246" width="78" height="42" rx="4" fill="#ffffff" stroke="#888" stroke-width="0.8"/>
+<rect x="678" y="246" width="78" height="42" rx="4" fill="#cfe8c8" stroke="#888" stroke-width="0.8"/>
 <text x="684" y="262" font-size="12" font-weight="600">52</text>
+<text x="684" y="278" font-size="10.5" fill="#222">hold sw</text>
 <rect x="760" y="246" width="78" height="42" rx="4" fill="#ffffff" stroke="#888" stroke-width="0.8"/>
 <text x="766" y="262" font-size="12" font-weight="600">53</text>
 <rect x="842" y="246" width="78" height="42" rx="4" fill="#ffffff" stroke="#888" stroke-width="0.8"/>
@@ -193,8 +197,9 @@
 <text x="192" y="400" font-size="12" font-weight="600">79</text>
 <rect x="268" y="384" width="78" height="42" rx="4" fill="#ffffff" stroke="#888" stroke-width="0.8"/>
 <text x="274" y="400" font-size="12" font-weight="600">80</text>
-<rect x="350" y="384" width="78" height="42" rx="4" fill="#ffffff" stroke="#888" stroke-width="0.8"/>
+<rect x="350" y="384" width="78" height="42" rx="4" fill="#fde3b8" stroke="#888" stroke-width="0.8"/>
 <text x="356" y="400" font-size="12" font-weight="600">81</text>
+<text x="356" y="416" font-size="10.5" fill="#222">IR off</text>
 <rect x="432" y="384" width="78" height="42" rx="4" fill="#f6c8d8" stroke="#888" stroke-width="0.8"/>
 <text x="438" y="400" font-size="12" font-weight="600">82</text>
 <text x="438" y="416" font-size="10.5" fill="#222">codec gate</text>
@@ -207,12 +212,12 @@
 <rect x="678" y="384" width="78" height="42" rx="4" fill="#c9dcf5" stroke="#888" stroke-width="0.8"/>
 <text x="684" y="400" font-size="12" font-weight="600">85</text>
 <text x="684" y="416" font-size="10.5" fill="#222">2700G irq</text>
-<rect x="760" y="384" width="78" height="42" rx="4" fill="#e6e6e6" stroke="#888" stroke-width="0.8"/>
+<rect x="760" y="384" width="78" height="42" rx="4" fill="#e3d3f2" stroke="#888" stroke-width="0.8"/>
 <text x="766" y="400" font-size="12" font-weight="600">86</text>
-<text x="766" y="416" font-size="10.5" fill="#222">irq ?</text>
-<rect x="842" y="384" width="78" height="42" rx="4" fill="#e6e6e6" stroke="#888" stroke-width="0.8"/>
+<text x="766" y="416" font-size="10.5" fill="#222">dock type</text>
+<rect x="842" y="384" width="78" height="42" rx="4" fill="#e3d3f2" stroke="#888" stroke-width="0.8"/>
 <text x="848" y="400" font-size="12" font-weight="600">87</text>
-<text x="848" y="416" font-size="10.5" fill="#222">irq ?</text>
+<text x="848" y="416" font-size="10.5" fill="#222">dock type</text>
 <rect x="22" y="430" width="78" height="42" rx="4" fill="#e3d3f2" stroke="#888" stroke-width="0.8"/>
 <text x="28" y="446" font-size="12" font-weight="600">88</text>
 <text x="28" y="462" font-size="10.5" fill="#222">chg done</text>
@@ -235,7 +240,7 @@
 <text x="602" y="446" font-size="12" font-weight="600">95</text>
 <rect x="678" y="430" width="78" height="42" rx="4" fill="#f6c8d8" stroke="#888" stroke-width="0.8"/>
 <text x="684" y="446" font-size="12" font-weight="600">96</text>
-<text x="684" y="462" font-size="10.5" fill="#222">audio on</text>
+<text x="684" y="462" font-size="10.5" fill="#222">HS button</text>
 <rect x="760" y="430" width="78" height="42" rx="4" fill="#ffffff" stroke="#888" stroke-width="0.8"/>
 <text x="766" y="446" font-size="12" font-weight="600">97</text>
 <rect x="842" y="430" width="78" height="42" rx="4" fill="#ffffff" stroke="#888" stroke-width="0.8"/>

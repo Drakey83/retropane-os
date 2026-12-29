@@ -5,6 +5,8 @@
 //! when a video is made, so a PC without Media Foundation (Windows' N
 //! editions) is told so and can still make the `.avi`.
 //!
+//! [`super::video`] picks it where the PC has no FFmpeg (finding 40).
+//!
 //! Rule 0: the textbook tool is ffmpeg (a 100 MB program and its licence
 //! beside ours); Motion-JPEG (our `.avi`) needs no encoder but is about
 //! ten times the size. Ours hands the system's encoder the frames the
@@ -340,37 +342,6 @@ pub(crate) fn load() -> Result<Mf, String> {
     })
 }
 
-/// RGB (8 bits a channel) to NV12, BT.601's limited range: the luma a
-/// pixel, the chroma the mean of each 2 x 2.
-fn nv12(rgb: &[u8], w: usize, h: usize, out: &mut [u8]) {
-    let px = |x: usize, y: usize| {
-        let p = &rgb[3 * (y * w + x)..3 * (y * w + x) + 3];
-        (i32::from(p[0]), i32::from(p[1]), i32::from(p[2]))
-    };
-    for y in 0..h {
-        for x in 0..w {
-            let (r, g, b) = px(x, y);
-            out[y * w + x] = ((66 * r + 129 * g + 25 * b + 128) >> 8).wrapping_add(16) as u8;
-        }
-    }
-    let uv = &mut out[w * h..];
-    for y in (0..h).step_by(2) {
-        for x in (0..w).step_by(2) {
-            let (mut r, mut g, mut b) = (0, 0, 0);
-            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                let p = px(x + dx, y + dy);
-                r += p.0;
-                g += p.1;
-                b += p.2;
-            }
-            let (r, g, b) = (r / 4, g / 4, b / 4);
-            let at = (y / 2) * w + x;
-            uv[at] = (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128) as u8;
-            uv[at + 1] = (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128) as u8;
-        }
-    }
-}
-
 /// Interleaved 16-bit sound from `from` Hz to `to` Hz: a windowed sinc,
 /// 16 taps a side, its cut at the lower rate's half (no aliasing down, no
 /// images up), Blackman's window.
@@ -621,11 +592,9 @@ impl Mp4 {
                 t.set_u32(&MF_MT_AUDIO_NUM_CHANNELS, u32::from(channels))?;
                 t.set_u32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
                 if aac {
-                    // 192 kbit/s stereo (96 mono): the encoder's top rate
-                    t.set_u32(
-                        &MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
-                        if channels == 2 { 24_000 } else { 12_000 },
-                    )
+                    // 96 kbit/s, the encoder's lowest (measured beside its
+                    // others: `super::video`'s sound)
+                    t.set_u32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 12_000)
                 } else {
                     t.set_u32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 2 * u32::from(channels))?;
                     t.set_u32(
@@ -766,7 +735,7 @@ impl Mp4 {
     pub fn frame(&mut self, rgb: &[u8]) -> Result<(), String> {
         let (w, h) = (self.w as usize, self.h as usize);
         let mut px = vec![0u8; w * h * 3 / 2];
-        nv12(rgb, w, h, &mut px);
+        super::video::nv12(rgb, w, h, &mut px);
         self.frame_nv12(px)
     }
 
@@ -897,22 +866,6 @@ mod tests {
             .map(|(i, _)| u32::from_be_bytes([mp4[i + 12], mp4[i + 13], mp4[i + 14], mp4[i + 15]]))
             .collect();
         assert!(counts.contains(&20), "samples per track: {counts:?}");
-    }
-
-    #[test]
-    fn nv12_of_white_black_and_red_is_bt601s_limited_range() {
-        let mut rgb = vec![255u8; 2 * 2 * 3];
-        let mut out = vec![0u8; 6];
-        nv12(&rgb, 2, 2, &mut out);
-        assert_eq!(out, [235, 235, 235, 235, 128, 128]);
-        rgb.fill(0);
-        nv12(&rgb, 2, 2, &mut out);
-        assert_eq!(out, [16, 16, 16, 16, 128, 128]);
-        for p in rgb.chunks_mut(3) {
-            p.copy_from_slice(&[255, 0, 0]);
-        }
-        nv12(&rgb, 2, 2, &mut out);
-        assert_eq!(out, [82, 82, 82, 82, 90, 240]);
     }
 
     #[test]

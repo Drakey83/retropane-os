@@ -95,6 +95,8 @@ fn a_new_key_is_32_hex_digits_and_differs_each_time() {
 struct Echo(AtomicU32, AtomicU32);
 
 impl Hub for Echo {
+    // (a test writes nothing in the log of the LegacySync on this PC)
+    fn said(&self, _: &str) {}
     fn answer(&self, ask: &Do<'_>) -> Option<(Kind, Vec<u8>)> {
         match ask {
             Do::Page(q) => Some((Kind::Page, q.repeat(400).into_bytes())),
@@ -488,4 +490,171 @@ fn the_x51v_on_the_home_network_is_answered_and_served_sealed() {
         c.write_all(&f).unwrap();
         assert!(!matches!(c.read(&mut [0; 10]), Ok(1..)));
     }
+}
+
+/// Away from home: the X51v's own sealed end ([`rp_player::near`]) inside a
+/// tunnel that hands its bytes to this PC as Funnel's raw TCP does, against
+/// this server itself. (TLS is `lib/tls`'s, tested there: this one carries
+/// the bytes as they are.)
+#[test]
+fn the_x51vs_own_end_inside_a_tunnel_is_served() {
+    use rp_player::near::{Inside, Near};
+    use rp_player::stream::{Broken, Tunnel};
+    #[derive(Default)]
+    struct Raw {
+        out: Vec<u8>,
+        came: Vec<u8>,
+        room: Vec<u8>,
+    }
+    impl Tunnel for Raw {
+        fn able(&self) -> bool {
+            true
+        }
+        fn start(&mut self, _: &str, _: [u8; 32]) -> bool {
+            self.room = vec![0; 777];
+            true
+        }
+        fn stop(&mut self) {}
+        fn to_send(&mut self) -> &[u8] {
+            &self.out
+        }
+        fn sent(&mut self, n: usize) {
+            self.out.drain(..n);
+        }
+        fn room(&mut self) -> &mut [u8] {
+            &mut self.room
+        }
+        fn received(&mut self, n: usize) -> Result<(), Broken> {
+            self.came.extend_from_slice(&self.room[..n]);
+            Ok(())
+        }
+        fn write(&mut self, d: &[u8]) -> Result<bool, Broken> {
+            self.out.extend_from_slice(d);
+            Ok(true)
+        }
+        fn read(&mut self, out: &mut [u8]) -> Result<usize, Broken> {
+            let n = self.came.len().min(out.len());
+            out[..n].copy_from_slice(&self.came[..n]);
+            self.came.drain(..n);
+            Ok(n)
+        }
+    }
+    let (l, port) = listener();
+    std::thread::spawn(move || serve(&l, KEY, (48_000, 2, 128), &NONE, || Ok(Tone(0))));
+    for key in [KEY, "00000000000000000000000000000000"] {
+        let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let (mut near, mut raw) = (Near::new(), Raw::default());
+        near.under(key.as_bytes().try_into().unwrap());
+        let mut both = Inside {
+            near: &mut near,
+            over: &mut raw,
+            nonce: [3; 16],
+        };
+        assert!(both.start("pc.example.ts.net", [4; 32]));
+        let ask = format!("GET /link?k={KEY} HTTP/1.0\r\n\r\n1 sound 1\n");
+        let (mut asked, mut got) = (false, Vec::new());
+        while got.len() < 20_000 {
+            asked = asked || both.write(ask.as_bytes()).unwrap();
+            let n = c.write(both.to_send()).unwrap();
+            both.sent(n);
+            let mut b = [0u8; 700];
+            loop {
+                match both.read(&mut b).unwrap() {
+                    0 => break,
+                    n => got.extend_from_slice(&b[..n]),
+                }
+            }
+            if both.to_send().is_empty() {
+                match c.read(both.room()) {
+                    Ok(n @ 1..) => both.received(n).unwrap(),
+                    _ => break,
+                }
+            }
+        }
+        if key == KEY {
+            assert!(got.starts_with(b"HTTP/1.1 200 OK\r\n") && got.len() >= 20_000);
+        } else {
+            assert!(got.is_empty(), "another key gets nothing");
+        }
+    }
+}
+
+/// The speed test (R1165): numbered pieces both ways on one connection, each
+/// end's in order, and a name nobody has refused.
+#[test]
+fn pieces_go_both_ways_at_once_on_a_plain_stream() {
+    use rp_hublink::raw::{Came, PIECE, piece};
+    let (l, port) = listener();
+    std::thread::spawn(move || serve(&l, KEY, (48_000, 2, 128), &NONE, || Ok(Tone(0))));
+    let open = |to: &str| {
+        let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        c.write_all(format!("GET /link?k={KEY}&to={to} HTTP/1.0\r\n\r\n").as_bytes())
+            .unwrap();
+        let (mut head, mut b) = (Vec::new(), [0u8; 1]);
+        while !head.ends_with(b"\r\n\r\n") {
+            assert_eq!(c.read(&mut b).unwrap(), 1);
+            head.push(b[0]);
+        }
+        (c, head)
+    };
+    assert!(open("nothing").1.starts_with(b"HTTP/1.0 404"));
+    for to in ["speed-down", "speed-both"] {
+        let (mut c, head) = open(to);
+        assert!(head.starts_with(b"HTTP/1.1 200 OK"));
+        let (mut came, mut b) = (Came::new(), [0u8; 3000]);
+        for n in 0.. {
+            if to == "speed-both" {
+                c.write_all(&piece(n)).unwrap();
+            }
+            let k = c.read(&mut b).unwrap();
+            came.take(&b[..k], u64::from(n));
+            if came.bytes > 200 * PIECE as u64 {
+                break;
+            }
+        }
+        assert!(!came.wrong, "{to}");
+    }
+    // (up alone: nothing comes down, and the PC reads all of it)
+    let (mut c, _) = open("speed-up");
+    for n in 0..2_000 {
+        c.write_all(&piece(n)).unwrap();
+    }
+    c.set_read_timeout(Some(Duration::from_millis(200)))
+        .unwrap();
+    assert!(c.read(&mut [0; 8]).is_err());
+}
+
+/// With Funnel on, anyone on the internet may connect: ones that send a
+/// byte now and then hold every place only until their time is up, and the
+/// X51v is served after.
+#[test]
+fn strangers_that_drip_bytes_dont_shut_the_x51v_out() {
+    let (l, port) = listener();
+    std::thread::spawn(move || serve(&l, KEY, (48_000, 2, 128), &NONE, || Ok(Tone(0))));
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let mut all: Vec<_> = (0..WAITING[0])
+        .map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap())
+        .collect();
+    let over = stop.clone();
+    let drip = std::thread::spawn(move || {
+        while !over.load(Ordering::SeqCst) {
+            for c in &mut all {
+                let _ = c.write_all(b"G");
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
+    let served = || {
+        let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let _ = c.write_all(format!("GET /spotify?k={KEY} HTTP/1.0\r\n\r\n").as_bytes());
+        matches!(c.read(&mut [0; 16]), Ok(1..))
+    };
+    std::thread::sleep(PROVE * 2);
+    let ok = served();
+    stop.store(true, Ordering::SeqCst);
+    drip.join().unwrap();
+    assert!(ok, "every place still held");
 }

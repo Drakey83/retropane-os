@@ -1,8 +1,10 @@
 //! The mix's last steps (ADR-0032 R4 steps 5-7), per output, a block at a
 //! time, in this fixed order (the condition 2):
 //!
-//! 5. **Speaker protection** on the speaker output only, always on, not a
-//!    user setting: a second-order high-pass ([`SPEAKER_HP_HZ`]) that keeps
+//! 5. **One channel for the one speaker** (2026-12-27): left and right halved
+//!    and added, filtered and limited once, sent out on both sides. Then
+//!    **speaker protection** on that output only, always on, not a user
+//!    setting: a second-order high-pass ([`SPEAKER_HP_HZ`]) that keeps
 //!    the bass the small speaker can't play (docs/hw/audio.md: about
 //!    -20 dB per octave below 1 kHz) out of the amplifier.
 //! 6. **The limiter** (condition 7): the block's peak drives a gain, down
@@ -36,7 +38,7 @@ pub const CEIL: i32 = (i16::MAX as i32) << 8;
 /// never overloads is never touched (bit-exact, A1).
 pub const TARGET: i32 = CEIL - CEIL / 18;
 /// [`State`] as bytes ([`State::save`]).
-pub const STATE_BYTES: usize = 42;
+pub const STATE_BYTES: usize = 26;
 /// Unity gain, Q16.
 const UNITY: i32 = 1 << 16;
 /// The release per block, Q16: `1 - exp(-BLOCK / (0.1 s * 44100))`.
@@ -86,8 +88,8 @@ pub struct State {
     pub gain: i32,
     /// Blocks left before the gain may rise.
     hold: u16,
-    /// The high-pass per channel: `x[n-1], x[n-2], y[n-1], y[n-2]`, Q8.
-    hp: [[i32; 4]; 2],
+    /// The speaker's high-pass: `x[n-1], x[n-2], y[n-1], y[n-2]`, Q8.
+    hp: [i32; 4],
     /// The dither's generator (xorshift32, never 0).
     rng: u32,
 }
@@ -97,7 +99,7 @@ impl Default for State {
         Self {
             gain: UNITY,
             hold: 0,
-            hp: [[0; 4]; 2],
+            hp: [0; 4],
             rng: 0x2545_F491,
         }
     }
@@ -121,7 +123,7 @@ impl State {
         b[0..4].copy_from_slice(&self.gain.to_le_bytes());
         b[4..6].copy_from_slice(&self.hold.to_le_bytes());
         b[6..10].copy_from_slice(&self.rng.to_le_bytes());
-        for (i, v) in self.hp.iter().flatten().enumerate() {
+        for (i, v) in self.hp.iter().enumerate() {
             b[10 + 4 * i..14 + 4 * i].copy_from_slice(&v.to_le_bytes());
         }
         b
@@ -131,8 +133,8 @@ impl State {
     #[must_use]
     pub fn load(b: &[u8; STATE_BYTES]) -> Self {
         let w = |i: usize| i32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
-        let mut hp = [[0; 4]; 2];
-        for (i, v) in hp.iter_mut().flatten().enumerate() {
+        let mut hp = [0; 4];
+        for (i, v) in hp.iter_mut().enumerate() {
             *v = w(10 + 4 * i);
         }
         Self {
@@ -161,12 +163,11 @@ impl State {
     /// line), four byte stores otherwise.
     pub fn run(&mut self, mix: &mut [i32; 2 * BLOCK], speaker: bool, out: &mut [u8]) -> Block {
         debug_assert_eq!(out.len(), 4 * BLOCK);
-        let peak = if speaker {
-            self.high_pass_both(mix)
-        } else {
-            peak_of(mix)
-        };
-        let mut b = self.limit_at(mix, peak);
+        if speaker {
+            return self.run_speaker(mix, out);
+        }
+        let peak = peak_of(mix);
+        let mut b = self.limit_at(mix, 2, peak);
         let mut rng = self.rng;
         if let Some(words) = rp_hal_simd::words_mut(out).filter(|w| w.len() == BLOCK) {
             for (w, f) in words.iter_mut().zip(mix.as_chunks::<2>().0) {
@@ -190,23 +191,41 @@ impl State {
         b
     }
 
-    /// The speaker's filter on both channels, a channel at a time (its
-    /// state in registers: both at once spilled to the stack), returning
-    /// the filtered block's peak ([`peak_of`]).
-    fn high_pass_both(&mut self, mix: &mut [i32; 2 * BLOCK]) -> i32 {
+    /// The speaker's block. Rule 0 (2026-12-27): Dell's driver and any mixer
+    /// carry two channels to the end; the X51v has one speaker, so whatever
+    /// its amplifier does with them, a listener gets one. Ours makes the one
+    /// first, and the filter, the limiter and the dither (174 of the wake's
+    /// ~317 cycles a frame on the X51v) are done once, not twice. The same
+    /// word goes out on both sides, so a bridged or a summing amplifier
+    /// plays what it did, and one wired to a single side no longer loses the
+    /// other.
+    fn run_speaker(&mut self, mix: &[i32; 2 * BLOCK], out: &mut [u8]) -> Block {
         // The coefficients as values the compiler can't see into: with them
         // as constants it multiplied each 64-bit product by UMULL and an
         // MLA sign fix (six multiplies a sample, the disassembly of run
         // 339a's runner); as plain i32s each is one SMULL or SMLAL.
         let c = core::hint::black_box([SPEAKER_HP[0], NEG_A1, NEG_A2]);
-        for (ch, z) in self.hp.iter_mut().enumerate() {
-            let mut st = *z;
-            for f in mix.as_chunks_mut::<2>().0 {
-                f[ch] = high_pass_mac(&c, &mut st, f[ch]);
-            }
-            *z = st;
+        let mut one = [0i32; BLOCK];
+        let mut st = self.hp;
+        for (o, f) in one.iter_mut().zip(mix.as_chunks::<2>().0) {
+            *o = high_pass_mac(&c, &mut st, half_sum(f[0], f[1]));
         }
-        peak_of(mix)
+        self.hp = st;
+        let peak = peak_of(&one);
+        let mut b = self.limit_at(&mut one, 1, peak);
+        let mut rng = self.rng;
+        if let Some(words) = rp_hal_simd::words_mut(out).filter(|w| w.len() == BLOCK) {
+            for (w, &s) in words.iter_mut().zip(&one) {
+                *w = both(dither_one(&mut rng, s)).to_le();
+            }
+        } else {
+            for (o, &s) in out.as_chunks_mut::<4>().0.iter_mut().zip(&one) {
+                o.copy_from_slice(&both(dither_one(&mut rng, s)).to_le_bytes());
+            }
+        }
+        self.rng = rng;
+        b.limited |= self.gain < UNITY;
+        b
     }
 
     /// The old way (before R360's fused pass, kept for the A/B:
@@ -220,19 +239,21 @@ impl State {
     ) -> Block {
         debug_assert_eq!(out.len(), 4 * BLOCK);
         if speaker {
-            // A channel at a time, its state held in locals.
-            for (c, z) in self.hp.iter_mut().enumerate() {
-                let mut st = *z;
-                for f in 0..BLOCK {
-                    let s = &mut mix[2 * f + c];
-                    *s = high_pass_step(&SPEAKER_HP, &mut st, *s);
-                }
-                *z = st;
+            let mut st = self.hp;
+            for f in mix.as_chunks_mut::<2>().0 {
+                f[0] = high_pass_step(&SPEAKER_HP, &mut st, half_sum(f[0], f[1]));
+                f[1] = f[0];
             }
+            self.hp = st;
         }
         let mut b = self.limit(mix);
+        if speaker {
+            // (both sides hold the one sample: counted once)
+            b.clipped /= 2;
+        }
         for (f, frame) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let (l, r) = self.dither(mix[2 * f], mix[2 * f + 1]);
+            let r = if speaker { l } else { r };
             let v = u32::from(l as u16) | u32::from(r as u16) << 16;
             frame.copy_from_slice(&v.to_le_bytes());
         }
@@ -246,11 +267,12 @@ impl State {
         let peak = mix
             .iter()
             .fold(0i32, |m, &s| m.max(if s < 0 { -(s + 256) } else { s }));
-        self.limit_at(mix, peak)
+        self.limit_at(mix, 2, peak)
     }
 
-    /// The limiter and the backstop, given the block's peak ([`peak_of`]).
-    fn limit_at(&mut self, mix: &mut [i32; 2 * BLOCK], peak: i32) -> Block {
+    /// The limiter and the backstop on a block of `channels`, given its peak
+    /// ([`peak_of`]).
+    fn limit_at(&mut self, mix: &mut [i32], channels: usize, peak: i32) -> Block {
         let peak = i64::from(peak);
         let want = if peak > i64::from(CEIL) {
             ((i64::from(TARGET) << 16) / peak) as i32
@@ -285,7 +307,7 @@ impl State {
             // the backstop below looks at them).
         } else {
             for (i, s) in mix.iter_mut().enumerate() {
-                let f = (i / 2 + 1) as i64;
+                let f = (i / channels + 1) as i64;
                 let g = i64::from(from) + (i64::from(to - from) * f) / BLOCK as i64;
                 *s = ((i64::from(*s) * g) >> 16) as i32;
             }
@@ -343,8 +365,38 @@ fn magnitude(s: i32) -> i32 {
 
 /// The block's peak as the limiter measures it ([`magnitude`]'s largest,
 /// at least 0).
-fn peak_of(mix: &[i32; 2 * BLOCK]) -> i32 {
+fn peak_of(mix: &[i32]) -> i32 {
     mix.iter().fold(0i32, |m, &s| m.max(magnitude(s)))
+}
+
+/// The two channels as one, each at half.
+#[inline(always)]
+fn half_sum(l: i32, r: i32) -> i32 {
+    // (the mix saturates at 32 bits: halved first, the sum can't pass them)
+    (l >> 1) + (r >> 1) + (l & r & 1)
+}
+
+/// One sample on both sides of a frame.
+#[inline(always)]
+fn both(s: i16) -> u32 {
+    let s = u32::from(s as u16);
+    s | s << 16
+}
+
+/// [`dither_fast`] for one sample: its left channel's value, the generator
+/// moved on as there.
+#[inline(always)]
+fn dither_one(rng: &mut u32, s: i32) -> i16 {
+    if s & 0xFF == 0 {
+        return (s >> 8) as i16;
+    }
+    let mut x = *rng;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    *rng = x;
+    let t = (x & 0xFF) as i32 + ((x >> 8) & 0xFF) as i32 - 255;
+    ((s + 128 + t) >> 8).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
 }
 
 /// [`State::dither`]'s frame with the generator in a local: the same
@@ -689,6 +741,36 @@ mod tests {
                 assert_eq!(ra, rb, "speaker {speaker} block {k}");
                 assert_eq!(a, b, "speaker {speaker} block {k}");
             }
+        }
+    }
+
+    /// The one speaker plays both sides: a note on either alone comes out
+    /// at half on both, and the same note on both as it was.
+    #[test]
+    fn the_speaker_gets_one_channel_of_both_sides() {
+        let x = tone(2_000.0, 10_000.0, 8_192);
+        let play = |l: bool, r: bool| {
+            let mut st = State::default();
+            let mut out = Vec::new();
+            for chunk in x.as_chunks::<BLOCK>().0 {
+                let mut mix = [0i32; 2 * BLOCK];
+                for (f, &v) in mix.as_chunks_mut::<2>().0.iter_mut().zip(chunk) {
+                    *f = [if l { v } else { 0 }, if r { v } else { 0 }];
+                }
+                let mut o = [0u8; 4 * BLOCK];
+                let _ = st.run(&mut mix, true, &mut o);
+                out.extend(frames(&o));
+            }
+            assert!(out.iter().all(|(a, b)| a == b));
+            rms(out[1_024..].iter().map(|f| f64::from(f.0)))
+        };
+        let both = play(true, true);
+        assert!(
+            (both / (10_000.0 / 2f64.sqrt()) - 1.0).abs() < 0.03,
+            "{both}"
+        );
+        for one in [play(true, false), play(false, true)] {
+            assert!((one / both - 0.5).abs() < 0.01, "{one} of {both}");
         }
     }
 

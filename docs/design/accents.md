@@ -66,6 +66,18 @@ them: 28,760 bytes of the image in all, code included. The 2700G keeps up to 128
 color (`MORE`), since a slot each a color would be 16 KB of RAM. Screen
 recordings carry them too, at the end of a font's record.
 
+**Greek and Cyrillic (2026-12-28, R1019): 167 more letters**, Russian's,
+Ukrainian's, Belarusian's, Bulgarian's, Serbian's, Macedonian's and modern
+Greek's, so a song or a station named in them shows whole. Same font, same
+way, one step on: the build tries every plain letter under each and keeps
+what leaves the fewest dots, and the 38 that look the same (А, Р, о, Ζ) keep
+none. Pictures 28,375 bytes for the three sizes against 34,189 kept as Latin's
+are with those 38 already free; with their tables 32,717. All 1,248 pictures (416 letters, three sizes),
+put together again by a second program, equal the font's own. A search finds
+them with capitals and accents the same (`rp_app::words::small`, no table).
+They are shown, not typed: keys for them are R1282. Chinese, Japanese and
+Korean need a font of their own and stay in R1019.
+
 **Built, step 2 (2026-12-25): `rp_app::words`**, 3,360 bytes: a letter is
 typed, deleted and cut whole in every app and the shell; É, é and e are one
 letter to a search ("zoe" finds "Zoë", "strasse" finds "Straße") and are
@@ -89,8 +101,10 @@ as sizes to switch between.
 **Built, step 3 (2026-12-25):** the three sizes and the accents' pop-up
 (`rp_shell::keyboard`, `keys`; design-language.md "The keyboard's sizes and
 accents"), in every app, Classic's Start and the shell's own fields, by the
-stylus and the D-pad. What it drew is `mockups/keyboard-sizes.png`. Not seen on
-the X51v.
+stylus and the D-pad. What it drew is `mockups/keyboard-sizes.png`; four real
+pages in every size, and with E held, as kit 21 draws them are
+`mockups/keyboard-sizes-light.png` and `mockups/keyboard-sizes-dark.png`. Not
+seen on the X51v.
 
 **Built, step 5 (2026-12-25):** Weather's places, stations, conditions and
 alerts keep their accents (`rp_weather::text_into`): "Zürich", not "Zurich".

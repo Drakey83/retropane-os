@@ -21,7 +21,7 @@ pub type Size = (u16, u16);
 /// The glass slab's kept columns: its left end, and the last the middle's.
 pub const END: u16 = 12;
 /// The pieces in the file, in order.
-pub const PIECES: [Size; 11] = [
+pub const PIECES: [Size; 12] = [
     (END + 1, PAGE.size.1),
     (END + 1, FULL.size.1),
     // the seek bar's groove: unplayed, played; and its bead
@@ -36,6 +36,8 @@ pub const PIECES: [Size; 11] = [
     // the signs: the sound, the whole screen
     (28, 28),
     (28, 28),
+    // the volume slider's slab
+    (END + 1, LEVEL.1),
 ];
 const GROOVE: usize = 2;
 const PLAYED: usize = 3;
@@ -46,9 +48,31 @@ const PLAY: usize = 7;
 const PAUSE: usize = 8;
 const SOUND: usize = 9;
 const WHOLE: usize = 10;
+const LEVEL_SLAB: usize = 11;
 
 /// The seek bar's height.
 pub const SEEK_H: u16 = 18;
+
+/// The volume slider (finding 15): a glass of its own over Back's end of the
+/// keys, there only while the sound is changed.
+///
+/// Rule 0: a phone's volume is drawn over the whole film on a layer of its
+/// own at each picture; ours is one small picture made anew only as it
+/// changes, laid where the thumb already is.
+pub const LEVEL: Size = (233, 39);
+/// Its groove on it, and that groove's length for all of the volume.
+const LEVEL_SEEK: (u16, u16, u16) = (11, 11, 173);
+/// How far its thumb goes along it.
+pub const LEVEL_LONG: u16 = LEVEL_SEEK.2 - 18;
+/// How far round it a finger still takes it: up, down, to the sides.
+const LEVEL_NEAR: (i16, i16, i16) = (14, 4, 8);
+/// It fades in this many steps.
+pub const STEPS: u8 = 8;
+
+/// The rows over a bar that are its seek bar's too: with those under it, 50
+/// for a line the stylus is aimed at, where 22 were (3 mm: strokes begun a
+/// little over it did nothing, or were a tap on the film).
+pub const OVER: u16 = 14;
 
 /// The words' colors on the glass.
 const PALE: Argb = 0xFFF0_F2F4;
@@ -63,6 +87,8 @@ pub struct Lay {
     pub seek: (u16, u16, u16),
     /// Back, Play or Pause, Next, the sound, the whole screen: corners.
     keys: [(u16, u16); 5],
+    /// The volume slider's corner: from the bar's left, from its top.
+    pub level: (u16, i16),
     /// The two times (left edge, baseline), and the name's place and room.
     times: [(u16, u16); 2],
     name: Option<(u16, u16, u16)>,
@@ -74,6 +100,7 @@ pub const PAGE: Lay = Lay {
     slab: 0,
     seek: (8, 1, 448),
     keys: [(148, 26), (207, 21), (276, 26), (372, 32), (418, 32)],
+    level: (189, -16),
     times: [(16, 51), (76, 51)],
     name: None,
 };
@@ -84,6 +111,8 @@ pub const FULL: Lay = Lay {
     slab: 1,
     seek: (72, 4, 472),
     keys: [(236, 31), (285, 26), (344, 31), (522, 37), (572, 37)],
+    // (over the same keys; the display's plane for the bar begins at its top)
+    level: (267, 0),
     times: [(16, 19), (554, 19)],
     name: Some((16, 58, 212)),
 };
@@ -122,21 +151,24 @@ impl Lay {
     }
 
     /// The key for a touch at (`x`, `y`) on the bar: the whole glass is
-    /// taken, the seek bar's strip above, the nearest key below.
+    /// taken, the nearest key below; the seek bar has its strip above, and
+    /// what no key takes down to the times' letters.
     #[must_use]
     pub fn at(&self, x: u16, y: u16) -> Option<Key> {
         if x >= self.size.0 || y >= self.size.1 {
             return None;
         }
         let (sx, sy, sw) = self.seek;
+        let seek = (x + 12 >= sx && x < sx + sw + 12).then_some(Key::Seek);
         if y < sy + SEEK_H + 3 {
-            return (x + 12 >= sx && x < sx + sw + 12).then_some(Key::Seek);
+            return seek;
         }
-        KEYS.into_iter().find(|&k| {
+        let key = KEYS.into_iter().find(|&k| {
             let r = self.rect(k);
             let near = if r.w < 40 { 9 } else { 7 };
             x + near >= r.x && x < r.right() + near
-        })
+        });
+        key.or(seek.filter(|_| y < sy + SEEK_H + 17))
     }
 
     /// How far along the seek bar `x` is, in thousandths.
@@ -145,6 +177,26 @@ impl Lay {
         let (sx, _, sw) = self.seek;
         let (from, long) = (u32::from(sx) + 9, u32::from(sw) - 18);
         (u32::from(x).saturating_sub(from).min(long) * 1000 / long) as u16
+    }
+
+    /// Whether (`x`, `y`), from the bar's corner, is the volume slider's: a
+    /// finger's room more than is drawn.
+    #[must_use]
+    pub fn on_level(&self, x: i16, y: i16) -> bool {
+        let (l, t) = (self.level.0 as i16, self.level.1);
+        let (up, down, side) = LEVEL_NEAR;
+        (l - side..l + LEVEL.0 as i16 + side).contains(&x)
+            && (t - up..t + LEVEL.1 as i16 + down).contains(&y)
+    }
+
+    /// The volume at `x` of the bar, on the slider's groove; `None` past its
+    /// end (on the number).
+    #[must_use]
+    pub fn level_at(&self, x: u16) -> Option<u8> {
+        let from = self.level.0 + LEVEL_SEEK.0 + 9;
+        let at = x.saturating_sub(from);
+        (at <= LEVEL_LONG + 12)
+            .then(|| (u32::from(at.min(LEVEL_LONG)) * 100 / u32::from(LEVEL_LONG)) as u8)
     }
 
     /// The rows a new time changes.
@@ -207,6 +259,9 @@ pub struct Bar<'a> {
     pub words: [&'a [u8]; 2],
     /// The film's name (the full screen's).
     pub name: &'a [u8],
+    /// The volume slider over it: the volume, and how far it has come up
+    /// (of [`STEPS`]). The page draws it as a picture of its own.
+    pub level: Option<(u8, u8)>,
     /// The key the D-pad is on: ringed. The page draws its own.
     pub ring: Option<Key>,
 }
@@ -226,7 +281,7 @@ impl Bar<'_> {
             out[usize::from(x)] = p;
             out[usize::from(w - 1 - x)] = p;
         }
-        self.seek(y, out);
+        groove(y, out, self.lay.seek, self.part);
         let signs = [
             BACK,
             if self.playing { PAUSE } else { PLAY },
@@ -265,21 +320,59 @@ impl Bar<'_> {
                 }
             }
         }
-    }
-
-    fn seek(&self, y: u16, out: &mut [Argb]) {
-        let (sx, sy, sw) = self.lay.seek;
-        let Some(row) = y.checked_sub(sy).filter(|r| *r < SEEK_H) else {
-            return;
-        };
-        let at = 9 + (u32::from(sw - 18) * u32::from(self.part.min(1000)) / 1000) as u16;
-        let (rest, played) = (pixel(GROOVE, 0, row), pixel(PLAYED, 0, row));
-        for x in 6..sw - 6 {
-            let p = if x < at { played } else { rest };
-            let o = &mut out[usize::from(sx + x)];
-            *o = over(*o, p);
+        if let Some((volume, up)) = self.level
+            && let Ok(row) = u16::try_from(y as i16 - self.lay.level.1)
+            && row < LEVEL.1
+        {
+            let mut of = [0; LEVEL.0 as usize];
+            level_row(row, &mut of, self.fonts, volume, up);
+            let from = usize::from(self.lay.level.0);
+            for (o, p) in out[from..].iter_mut().zip(of) {
+                *o = over(*o, p);
+            }
         }
-        lay_piece(out, BEAD, sx + at - 9, row);
+    }
+}
+
+/// Row `y` of a groove at `(x, top, wide)`, `part` thousandths of it played.
+fn groove(y: u16, out: &mut [Argb], (sx, sy, sw): (u16, u16, u16), part: u16) {
+    let Some(row) = y.checked_sub(sy).filter(|r| *r < SEEK_H) else {
+        return;
+    };
+    let at = 9 + (u32::from(sw - 18) * u32::from(part.min(1000)) / 1000) as u16;
+    let (rest, played) = (pixel(GROOVE, 0, row), pixel(PLAYED, 0, row));
+    for x in 6..sw - 6 {
+        let p = if x < at { played } else { rest };
+        let o = &mut out[usize::from(sx + x)];
+        *o = over(*o, p);
+    }
+    lay_piece(out, BEAD, sx + at - 9, row);
+}
+
+/// Row `y` of the volume slider at `volume`, `up` of [`STEPS`] there, into
+/// `out` ([`LEVEL`] wide).
+pub fn level_row(y: u16, out: &mut [Argb], fonts: &Fonts, volume: u8, up: u8) {
+    let w = LEVEL.0;
+    if y >= LEVEL.1 || out.len() < usize::from(w) {
+        return;
+    }
+    let out = &mut out[..usize::from(w)];
+    out.fill(pixel(LEVEL_SLAB, END, y));
+    for x in 0..END {
+        let p = pixel(LEVEL_SLAB, x, y);
+        out[usize::from(x)] = p;
+        out[usize::from(w - 1 - x)] = p;
+    }
+    groove(y, out, LEVEL_SEEK, u16::from(volume) * 10);
+    let word = crate::films::Line::<8>::NEW.n(volume.into()).s(b"%").0;
+    let long = fonts.ui.width(word.get());
+    let at = ((w - 11).saturating_sub(long), 26, 60);
+    lay_words(out, y, fonts.ui, PALE, at, word.get());
+    if up < STEPS {
+        for p in out {
+            let a = (*p >> 24) * u32::from(up) / u32::from(STEPS);
+            *p = *p & 0x00FF_FFFF | a << 24;
+        }
     }
 }
 

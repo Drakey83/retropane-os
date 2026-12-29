@@ -7,6 +7,8 @@
 //! configuration, whether a program has the port open, and bytes each way.
 //! `cargo xtask usb` finds the port and talks to it.
 //!
+//! Built with `RP_USB_LINK=1` it is the USB speed test instead ([`link`]).
+//!
 //! The top of the screen is the live status (redrawn twice a second); below
 //! it, what the host sent.
 
@@ -15,6 +17,9 @@
 
 /// Sent to the host when a program opens the port.
 pub const BANNER: &str = "RetroPane 26 USB console OK\r\n";
+
+#[cfg(target_os = "none")]
+mod link;
 
 #[cfg(target_os = "none")]
 mod image {
@@ -43,6 +48,9 @@ mod image {
     const STATUS_COLORS: (u16, u16) = (0x0000, 0xFFE0);
 
     fn main() -> ! {
+        if option_env!("RP_USB_LINK").is_some() {
+            super::link::run();
+        }
         // Start-up colours (as in rp-light): a hang leaves the last one on
         // screen. Red: started; green: MMU on; blue: 2700G answered.
         beacon(0xF800, 0xF800);

@@ -67,13 +67,10 @@ impl Speed {
     /// tRP 3, tRCD 3, tRC 9, tDPL 2, refresh every 1557 cycles (15.6 us).
     /// Dell's SDRAM table for the X51v rates the memory to 100 MHz, so this
     /// is its rated maximum (`docs/hw/2700g.md`).
-    // inherited: iv-A9, Dell's LMTIM and LMREFRESH for 99.67 MHz (refresh period never stepped)
-    pub const WM: Self = Self {
-        pll: 0xBB1,
-        lmtype: 0xAC8,
-        lmtim: 0x73392,
-        lmrefresh: 0x615,
-    };
+    /// Worked out from the memory's own ratings by [`Speed::rated`], not
+    /// copied (R1151): the tests hold it to the words Dell's driver leaves.
+    // inherited: iv-A9, the local memory's rated times (tRC 85, tRP and tRCD 25, tRAS 48 ns, 64 ms)
+    pub const WM: Self = Self::rated(0xBB1);
 
     /// The option A (2026-10-15): 13 x 23 / 4 = 74.75 MHz, for `MBXCLK`
     /// divide by 1 (the cores at 74.75 MHz, under the 75 MHz the cores are
@@ -290,9 +287,16 @@ impl Speed {
 /// written by the image (`rp_hal_pxa27x::diag::set_cs3_vlio`: the PXA27x's
 /// memory controller is not this driver's).
 pub type Cs3 = (u32, u32, u32);
-/// CS3 as Windows Mobile leaves it (Dell's tier for 99 MHz and up).
-// inherited: iv-A2 R3, Dell's CS3 tier as Windows Mobile leaves MSC1 (only RDF stepped, rp-cs3bus)
+/// CS3 as Windows Mobile leaves it (Dell's tier for 99 MHz and up): what
+/// goes back whenever RetroPane hands the 2700G on ([`put_back`]).
 pub const CS3_WM: Cs3 = (8, 4, 2);
+/// Ours, the OS's from 99.67 MHz up: every one of the 54 timings the bus
+/// allows was run on the X51v (`rp-cs3bus` run 2, 2026-10-27), and this is
+/// the fastest with a passing timing below it in every field: 1.2 MB in
+/// 31.9 ms against 35.5, no wrong word in 1,572,864 (R3, the ruling
+/// 2026-10-28; `rp_hal_pxa27x::buscheck::DEFAULT`). A faster system clock
+/// only answers the bus sooner.
+pub const CS3_OURS: Cs3 = (7, 3, 1);
 /// Dell's tier for 25-99 MHz, the long one: safe at any clock, so it is
 /// set while the clock moves.
 pub const CS3_LONG: Cs3 = (13, 9, 7);
@@ -435,6 +439,30 @@ pub fn put_back<B: RegisterBus>(
     delay_us(1_000);
     let a = set_speed(bus, Speed::WM, &mut delay_us);
     set_cs3(CS3_WM);
+    a
+}
+
+/// [`put_back`], first and whole, then the picture at full strength on both
+/// planes if a night level had dimmed it: a crash's step. The 2700G may be
+/// stuck by then, so what follows the clock is as little as can be: one read
+/// a table, and its 17 words only where it was dimmed.
+pub fn put_back_lit<B: RegisterBus>(
+    bus: &mut B,
+    delay_us: impl FnMut(u32),
+    set_cs3: impl FnMut(Cs3),
+) -> Option<Applied> {
+    use crate::scanout::{GAMMA_ENTRIES, VIDEO_GAMMA, WM_GAMMA, gamma_dimmed};
+    let a = put_back(bus, delay_us, set_cs3);
+    for (table, normal) in [
+        (crate::reg::GFXGAM0, WM_GAMMA),
+        (crate::reg::VIDGAM0, VIDEO_GAMMA),
+    ] {
+        if gamma_dimmed(bus.read32(table + 4 * (GAMMA_ENTRIES - 1))) {
+            for (k, v) in normal.into_iter().enumerate() {
+                bus.write32(table + 4 * k, v);
+            }
+        }
+    }
     a
 }
 
@@ -631,6 +659,78 @@ impl Gate {
 #[cfg(test)]
 mod tests {
     use super::*;
+    extern crate std;
+    use crate::scanout::{GAMMA_ENTRIES, VIDEO_GAMMA, WM_GAMMA};
+    use std::vec::Vec;
+
+    /// A 2700G whose tables read `tables` and whose other registers hold what
+    /// is written or, `stuck`, read nothing but that value.
+    struct Chip {
+        held: std::collections::BTreeMap<usize, u32>,
+        stuck: Option<u32>,
+        tables: u32,
+        trace: Vec<(bool, usize, u32)>,
+    }
+    fn a_table(at: usize) -> bool {
+        [crate::reg::GFXGAM0, crate::reg::VIDGAM0]
+            .iter()
+            .any(|t| (*t..t + 4 * GAMMA_ENTRIES).contains(&at))
+    }
+    impl RegisterBus for Chip {
+        fn read32(&mut self, at: usize) -> u32 {
+            let v = if a_table(at) {
+                self.tables
+            } else {
+                self.stuck
+                    .unwrap_or_else(|| self.held.get(&at).copied().unwrap_or(0))
+            };
+            self.trace.push((false, at, v));
+            v
+        }
+        fn write32(&mut self, at: usize, v: u32) {
+            self.held.insert(at, v);
+            self.trace.push((true, at, v));
+        }
+    }
+
+    /// After a crash the clock goes back first and whole, whatever the
+    /// picture's tables or a stuck chip answer; then only what was dimmed is
+    /// written (the coordinator's ask, 2026-12-26).
+    #[test]
+    fn a_crash_puts_the_clock_back_before_it_touches_the_picture() {
+        for stuck in [None, Some(0), Some(u32::MAX)] {
+            for tables in [0, 0x0010_1010, 0x00FF_FFFF, u32::MAX] {
+                let run = |lit: bool| {
+                    let mut c = Chip {
+                        held: std::collections::BTreeMap::new(),
+                        stuck,
+                        tables,
+                        trace: Vec::new(),
+                    };
+                    let steps = core::cell::RefCell::new(Vec::new());
+                    let delay = |us| steps.borrow_mut().push((us, 0));
+                    let cs3 = |c: Cs3| steps.borrow_mut().push((c.0, 1));
+                    let a = if lit {
+                        put_back_lit(&mut c, delay, cs3)
+                    } else {
+                        put_back(&mut c, delay, cs3)
+                    };
+                    (a.is_some(), c.trace, steps.into_inner())
+                };
+                let (alone, lit) = (run(false), run(true));
+                assert_eq!((alone.0, &alone.2), (lit.0, &lit.2));
+                assert!(!alone.1.iter().any(|t| a_table(t.1)));
+                let (clock, after) = lit.1.split_at(alone.1.len());
+                assert_eq!(clock, alone.1, "the clock's part first and whole");
+                assert!(after.iter().all(|t| a_table(t.1)));
+                let written: Vec<u32> = after.iter().filter(|t| t.0).map(|t| t.2).collect();
+                let dimmed = tables & 0xFF < 0xF0;
+                let full: Vec<u32> = WM_GAMMA.into_iter().chain(VIDEO_GAMMA).collect();
+                assert_eq!(written, if dimmed { full } else { Vec::new() });
+                assert_eq!(after.len() - written.len(), 2, "one read a table");
+            }
+        }
+    }
 
     /// The cures by rung (ADR-0035 amendment proposed 2026-11-06): on only
     /// at divide 1 above 74.75 MHz; the rung read back from the registers.
@@ -826,6 +926,12 @@ mod tests {
             assert_eq!(s.lmtype >> 10 & 7, 2, "CL2 below 100 MHz");
             assert_eq!(Speed::rated(s.pll), s, "rated gives the known speeds");
         }
+        // What Windows Mobile leaves in the X51v's registers (probe).
+        let wm = Speed::WM;
+        assert_eq!(
+            (wm.pll, wm.lmtype, wm.lmtim, wm.lmrefresh),
+            (0xBB1, 0xAC8, 0x73392, 0x615)
+        );
         // Dell's own 133.25 MHz timing (13 x 41 / 4): CL3, 0x944C2.
         let fast = Speed::rated(41 << 7 | 4 << 4 | 1);
         assert_eq!(fast.khz(), 133_250);

@@ -318,6 +318,38 @@ struct Mapped {
     held: u32,
 }
 
+/// A PS4 controller's reports beside a headset's sound
+/// (`rp_bt::padover::beside_sound_ms`).
+#[derive(Clone, Copy, Debug)]
+pub struct PadAir {
+    /// The radio's pieces its last full report came in (0: none yet).
+    pub parts: u8,
+    /// The interval it was last asked for (ms; 0: never asked).
+    pub set: u8,
+    /// Its reports since the log last took the count.
+    pub reports: u16,
+    /// Its longer packets asked for on this link.
+    asked: bool,
+    /// When the OS's music last passed (ms), if it has.
+    music_at: Option<u32>,
+}
+
+impl PadAir {
+    const NEW: Self = Self {
+        parts: 0,
+        set: 0,
+        reports: 0,
+        asked: false,
+        music_at: None,
+    };
+}
+
+/// HCI_Change_Connection_Packet_Type (Bluetooth 1.2, Vol 2 Part E 7.1.14).
+const CHANGE_PACKET_TYPE: u16 = 0x040F;
+
+/// The music over this long gives the controller its own pace back (ms).
+const PAD_ALONE_MS: u32 = 5_000;
+
 /// The service: the host, its frame and the device on the link.
 pub struct Service {
     /// The host (its bonds loaded by the caller from the card).
@@ -326,6 +358,8 @@ pub struct Service {
     dev: Option<Dev>,
     /// R938: a controller's touchpad as the mouse.
     touch: rp_bt::padover::Touch,
+    /// The controller's share of the air under music.
+    pad_air: PadAir,
     /// Reports read.
     pub reports: u32,
     /// R945, for the log: the controller's full reports read, and the
@@ -410,6 +444,7 @@ impl Service {
             frame: [0; FRAME],
             dev: None,
             touch: rp_bt::padover::Touch::new(),
+            pad_air: PadAir::NEW,
             reports: 0,
             fulls: 0,
             points: 0,
@@ -451,6 +486,7 @@ impl Service {
             frame: @each 0,
             dev: None,
             touch: rp_bt::padover::Touch::new(),
+            pad_air: PadAir::NEW,
             reports: 0,
             fulls: 0,
             points: 0,
@@ -527,6 +563,13 @@ impl Service {
     #[must_use]
     pub fn channel_map(&self) -> [u8; 10] {
         self.coex.map()
+    }
+
+    /// Wi-Fi's channel as the headset's map was made for it (`None` off,
+    /// `Some(0)` on no one channel).
+    #[must_use]
+    pub const fn wifi_channel(&self) -> Option<u8> {
+        self.coex.air()
     }
 
     /// The air ordered between the two radios (R815): while Wi-Fi is
@@ -715,6 +758,69 @@ impl Service {
         {
             s.music_pass(now, full, behind, self.host.freed);
         }
+        self.pad_air.music_at = Some(now);
+        let ms = rp_bt::padover::beside_sound_ms(self.pad_air.parts, false);
+        self.pace_pad(port, ms);
+    }
+
+    /// The controller asked to report every `ms`, if it sends full reports
+    /// (only a PS4 controller's have that setting) and isn't asked that
+    /// already. A radio with no buffer to spare: the next pass.
+    #[inline(never)]
+    fn pace_pad(&mut self, port: &mut Uart, ms: u8) {
+        if self.pad_air.parts == 0 || self.pad_air.set == ms {
+            return;
+        }
+        let pad = self.dev.as_ref().filter(|d| d.kind == Kind::Controller);
+        if self.pad_air.parts > 1
+            && !self.pad_air.asked
+            && let Some(d) = pad
+        {
+            self.pad_air.asked = true;
+            let [h0, h1] = d.link.to_le_bytes();
+            let [t0, t1] = rp_bt::padover::REPORT_PACKETS.to_le_bytes();
+            self.host
+                .command(port, CHANGE_PACKET_TYPE, &[h0, h1, t0, t1]);
+        }
+        if let Some(c) = pad.and_then(|d| d.interrupt.or(d.interrupt_too))
+            && self
+                .host
+                .try_send_on(port, c, &rp_bt::padover::rate_report(ms))
+        {
+            self.pad_air.set = ms;
+        }
+    }
+
+    /// The controller's pace for a game about to take it, with a headset's
+    /// sound beside it; without one, its own.
+    pub fn pad_for_game(&mut self, port: &mut Uart) {
+        let ms = if self.sink.is_some() {
+            rp_bt::padover::beside_sound_ms(self.pad_air.parts, true)
+        } else if self.pad_air.set != 0 {
+            rp_bt::padover::RATE_MS
+        } else {
+            return;
+        };
+        self.pace_pad(port, ms);
+    }
+
+    /// The controller's reports since the last call, for the log.
+    pub fn take_pad_air(&mut self) -> PadAir {
+        let p = self.pad_air;
+        self.pad_air.reports = 0;
+        p
+    }
+
+    /// R878's measure fed from the sound thread as well as the loop.
+    pub fn probe(&mut self, port: &mut Uart, now: u32) {
+        if let Some(s) = self.sink.as_mut() {
+            s.probe_pass(&mut self.host, port, now);
+        }
+    }
+
+    /// The last measure (pieces freed, ms), once.
+    pub fn take_probed(&mut self) -> Option<(u32, u32)> {
+        self.sink.as_mut()?.measured.take()
     }
 
     /// The OS's volume (0-100) for the connected headset (R764): `true`
@@ -949,10 +1055,11 @@ impl Service {
         }
     }
 
-    /// The headset's stream started again (a sound to play).
-    pub fn resume_sound(&mut self, port: &mut Uart) {
+    /// The headset's stream started again (a sound to play: `music`, or a
+    /// chime, which never waits for a measure).
+    pub fn resume_sound(&mut self, port: &mut Uart, music: bool) {
         if let Some(s) = self.sink.as_mut() {
-            s.resume(&mut self.host, port);
+            s.resume(&mut self.host, port, music);
         }
     }
 
@@ -2081,12 +2188,13 @@ impl Service {
             && self.frame.get(1..len).is_some_and(rp_bt::padover::is_full);
         let st = if full {
             self.frame[3] = 1;
-            rp_hid::read(&d.layout, &self.frame[3..13])
+            rp_hid::read_held(&d.layout, &self.frame[3..13], d.keys.last())
         } else {
             let hidp::Msg::Report(r) = hidp::interrupt(&self.frame[..len]) else {
                 return;
             };
-            rp_hid::read(&d.layout, r)
+            // R1127: a media key's report says nothing of the keys held
+            rp_hid::read_held(&d.layout, r, d.keys.last())
         };
         let st = match st {
             Ok(s) => s,
@@ -2102,7 +2210,12 @@ impl Service {
         if gap <= 1_000 {
             self.rep_gap = self.rep_gap.max(gap);
         }
-        self.streams = gap < 50;
+        // (a full report always streams, however slowly it was asked to)
+        self.streams = gap < 50 || full;
+        if full {
+            self.pad_air.parts = self.host.frame_parts;
+            self.pad_air.reports = self.pad_air.reports.saturating_add(1);
+        }
         self.last_rep = now;
         // R938: a controller's first report: its full one asked for
         // (feature report 5 read: a PS4 controller's touchpad comes only in
@@ -2113,6 +2226,11 @@ impl Service {
         {
             d.asked_full = true;
             self.touch = rp_bt::padover::Touch::new();
+            // (a new link: the controller's own pace until asked)
+            self.pad_air = PadAir {
+                music_at: self.pad_air.music_at,
+                ..PadAir::NEW
+            };
             // (0x05, its calibration as Linux's hid-playstation reads it over
             // Bluetooth: kit de482bca's 0x02, the USB one's ID, came just
             // before both drops)
@@ -2129,6 +2247,11 @@ impl Service {
             // stopped; today-0188, with no report sent to it, read 13150)
         }
         self.fulls += u32::from(full);
+        let alone = self
+            .pad_air
+            .music_at
+            .is_none_or(|t| now.wrapping_sub(t) > PAD_ALONE_MS);
+        let give_back = alone && self.pad_air.set > rp_bt::padover::RATE_MS;
         // R945: an unset report (all four sticks at 0, the PS4 controller's
         // first) is no push up-left: kit c8a72c78 read it as Up
         let axes = if full {
@@ -2150,6 +2273,9 @@ impl Service {
                 buttons,
             });
         }
+        if d.kind == Kind::Controller && !unset {
+            d.keys.hold(&st);
+        }
         if unset {
         } else if let (Kind::Controller, Some(m)) = (d.kind, self.map.as_mut()) {
             mapped(d, m, &st, now, act);
@@ -2157,6 +2283,9 @@ impl Service {
             pad(d, &st, now, act);
         } else {
             d.keys.report(&st, now, act);
+        }
+        if give_back {
+            self.pace_pad(port, rp_bt::padover::RATE_MS);
         }
     }
 

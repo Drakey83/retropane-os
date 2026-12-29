@@ -249,6 +249,8 @@ pub struct List {
     /// At rest with more below (R809): the screen row its window ends on,
     /// and the key under it naming what comes next.
     more: Option<(u16, crate::Rect)>,
+    /// How far a tap on that key moves on (px).
+    on: u16,
     /// The window's lower rows under what stands over the page (the
     /// keyboard): the content scrolls that much further, so its last rows
     /// come up past it.
@@ -298,6 +300,7 @@ impl List {
             down: None,
             dragging: false,
             more: None,
+            on: 0,
             under_kb: 0,
             content: 0,
             fades: false,
@@ -354,6 +357,12 @@ impl List {
                 self.dragging = was;
                 Answer::Nothing
             }
+            // A new touch elsewhere: the last one's lift was lost (off the
+            // page), and this one isn't the list's.
+            Event::PenDown { .. } if self.down.is_some() => {
+                self.let_go(ms);
+                Answer::Not
+            }
             Event::PenMove { x, y } if self.down.is_some() => {
                 let (x0, y0) = self.down.unwrap_or((x, y));
                 // Up and down only: a sideways swipe stays the row's (Tasks'
@@ -380,7 +389,7 @@ impl List {
                 if x < x0 || x >= x1 {
                     return Answer::Nothing;
                 }
-                self.scroll.glide(i32::from(end.saturating_sub(view.y)), ms);
+                self.scroll.glide(i32::from(self.on), ms);
                 Answer::Moved
             }
             Event::PenUp { x, y } if self.down.is_some() => {
@@ -428,7 +437,6 @@ impl List {
     /// rest the last row's card runs on under the key and fades there, no
     /// words cut. Moving, the 3D core lays the backdrop it already holds
     /// over the edge: no row drawn for it.
-    #[inline(never)]
     pub fn close(
         &mut self,
         f: &mut crate::Frame,
@@ -437,20 +445,8 @@ impl List {
         outer: crate::Rect,
     ) {
         self.more = None;
-        let whole = whole_tiles(view);
-        let shown = whole.intersect(&outer);
-        let win = shown;
-        // Under the keyboard (the page is cut at its top): those rows are
-        // still to come, from this very frame on.
-        let hid = if shown.is_empty() {
-            0
-        } else {
-            whole.bottom() - shown.bottom()
-        };
-        if hid != self.under_kb {
-            self.under_kb = hid;
-            self.fit(self.content, whole.h);
-        }
+        let win = self.shown(view, outer);
+        let shown = win;
         let left = self.scroll.max() - self.offset();
         let dim = f.dim_behind(shown);
         let gone = |px: i32| px.clamp(0, i32::from(crate::FADE_H.min(shown.h / 4))) as u16;
@@ -460,7 +456,7 @@ impl List {
             dim,
             up: true,
         };
-        if self.fades || self.dragging || self.moving() || left <= END_PX || win.h < 4 * CUE_H {
+        if !self.rests(win) {
             f.push(crate::Cmd::Clip { r: outer });
             if over > 0 {
                 f.push(top);
@@ -474,7 +470,9 @@ impl List {
             }
             return;
         }
-        let (end, next) = f.list_rest(win.bottom() - CUE_H, cx.fonts.label);
+        let limit = win.bottom() - CUE_H;
+        let (end, next) = f.list_rest(limit, cx.fonts.label);
+        self.on = end.saturating_sub(view.y);
         // The glass cut there, drawn on past it and faded.
         let mut glass = [None; 4];
         let n = f.glass_at(end, &mut glass);
@@ -500,8 +498,33 @@ impl List {
             b[..n].copy_from_slice(&t[..n]);
             n
         });
-        let words = if n == 0 { b"MORE" } else { &b[..n] };
+        let words: &[u8] = if n == 0 { b"MORE" } else { &b[..n] };
         self.more = Some((end, crate::kit::more_key(f, cx, win, end, words)));
+    }
+
+    /// The part of window `view` inside `outer`, the content's end kept
+    /// within reach of it.
+    fn shown(&mut self, view: crate::Rect, outer: crate::Rect) -> crate::Rect {
+        let whole = whole_tiles(view);
+        let shown = whole.intersect(&outer);
+        // Under the keyboard (the page is cut at its top): those rows are
+        // still to come, from this very frame on.
+        let hid = if shown.is_empty() {
+            0
+        } else {
+            whole.bottom() - shown.bottom()
+        };
+        if hid != self.under_kb {
+            self.under_kb = hid;
+            self.fit(self.content, whole.h);
+        }
+        shown
+    }
+
+    /// Whether the more-below key stands under the list now.
+    fn rests(&self, shown: crate::Rect) -> bool {
+        let left = self.scroll.max() - self.offset();
+        !(self.fades || self.dragging || self.moving() || left <= END_PX || shown.h < 4 * CUE_H)
     }
 
     /// Whether the screen's row `y` is under the list's last whole row (the
@@ -552,7 +575,11 @@ impl List {
     /// tall (the D-pad's row), moving only as far as needed.
     pub fn show(&mut self, top: i32, h: i32, view_h: i32) {
         let off = self.offset();
-        let view_h = view_h - i32::from(self.under_kb);
+        // the window as shown, as [`Self::reveal`]'s (its whole tiles: up
+        // to 15 px of the row the D-pad was on lay under the more-below
+        // key, and a tap there was the key's, R689)
+        let view_h = i32::from(whole_tiles(crate::Rect::new(0, 0, 1, view_h.max(0) as u16)).h)
+            - i32::from(self.under_kb);
         if top < off {
             self.scroll.set(top);
         } else if top + h > self.foot(off + view_h, self.scroll.max() - off) {

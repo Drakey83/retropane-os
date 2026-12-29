@@ -16,6 +16,7 @@
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
+use rp_app::did;
 use rp_app::kit::{self, DIM, FOCUS, Focus, Hits, tint};
 use rp_app::radio;
 use rp_app::scroll::{Answer, List};
@@ -2787,6 +2788,8 @@ impl Wireless {
                 self.wifi_going = Some(self.wifi);
                 self.ask(radio::Ask::WifiPower(self.wifi));
                 if self.wifi {
+                    // (its list wants every channel: ADR-0041 R16)
+                    self.ask(radio::Ask::WifiScan);
                     self.scan_begins();
                     self.scanning = true;
                 } else {
@@ -3456,6 +3459,7 @@ impl Program for Wireless {
     }
 
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
+        let _by = did::by(&e);
         if let Event::Key(k) = e {
             return self.key(k);
         }
@@ -3796,12 +3800,11 @@ impl Wireless {
 
     /// Scan: the networks heard again, Wi-Fi switched on first if off.
     fn rescan(&mut self) {
-        if self.wifi {
-            self.ask(radio::Ask::WifiScan);
-        } else {
+        if !self.wifi {
             self.wifi = true;
             self.ask(radio::Ask::WifiPower(true));
         }
+        self.ask(radio::Ask::WifiScan);
         self.scan_begins();
         self.scanning = true;
     }
@@ -3843,6 +3846,32 @@ impl Wireless {
     fn ask(&mut self, a: radio::Ask) {
         if let Some(s) = self.asks.iter_mut().find(|s| s.is_none()) {
             *s = Some(a);
+            // (What the radio is told; what it answers is marked in
+            // `radio_note`.)
+            use radio::Ask as A;
+            match a {
+                A::Power(_) => did::did(did::w(24)),
+                A::WifiPower(_) => did::did(did::w(1)),
+                A::WifiScan => did::did(did::w(4)),
+                A::WifiForget { .. } => did::did(did::w(7)),
+                A::WifiSave { hidden, .. } => {
+                    did::did(did::b(6));
+                    if hidden {
+                        did::did(did::w(8));
+                    }
+                }
+                A::WifiAddress { set, .. } if set.by_hand => {
+                    did::did(did::w(12));
+                    did::did(did::w(13));
+                }
+                A::WifiRenew => did::did(did::w(19)),
+                A::WifiDoze(_) => did::did(did::w(21)),
+                A::Rename { .. } => did::did(did::w(27)),
+                A::Services { .. } => did::did(did::w(30)),
+                A::Forget(_) => did::did(did::w(29)),
+                A::TestSound => did::did(did::b(3)),
+                _ => {}
+            }
         }
     }
 
@@ -3886,6 +3915,41 @@ impl Wireless {
 
     /// The radios' word, as the OS's radio service sends it.
     pub fn radio_note(&mut self, n: radio::Note) {
+        {
+            use radio::Note as N;
+            match n {
+                N::Radios { .. } => did::shown(did::w(1)),
+                N::Found { paired, .. } => did::shown(if paired { did::w(28) } else { did::w(26) }),
+                N::Paired => did::did(did::w(26)),
+                N::Forgot => did::did(did::w(29)),
+                N::Net { .. } => {
+                    did::shown(did::w(2));
+                    did::shown(did::b(2));
+                    did::shown(did::w(9));
+                }
+                N::WifiJoined { .. } => did::did(if self.trying.is_some() {
+                    did::w(5)
+                } else {
+                    did::w(3)
+                }),
+                N::WifiLeft => {
+                    did::did(did::w(6));
+                    did::did(did::b(5));
+                }
+                N::WifiRefused(radio::WifiWhy::LowBattery) => did::did(did::w(22)),
+                N::WifiInfo(_) => {
+                    for r in [14, 15, 16, 18, 23] {
+                        did::shown(did::w(r));
+                    }
+                }
+                N::WifiPinged { done: true, .. } => did::did(did::w(20)),
+                N::WifiChecked { .. } => {
+                    did::did(did::b(4));
+                    did::did(did::w(17));
+                }
+                _ => {}
+            }
+        }
         match n {
             radio::Note::Radios { wifi, bt } => {
                 self.radios(wifi, bt);
@@ -3955,6 +4019,9 @@ impl Wireless {
                     }
                 }
                 self.found(d);
+                if paired && connected && matches!(kind, Kind::Headset) {
+                    did::did(did::w(32));
+                }
                 self.connect_paired(id);
             }
             radio::Note::Services { id, off } => {

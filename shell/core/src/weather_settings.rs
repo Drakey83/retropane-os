@@ -256,9 +256,15 @@ impl Shell {
         self.items().1
     }
 
-    /// Whether the screen up has the keyboard.
+    /// Whether one of the shell's own fields is typed in (not under a
+    /// desktop's Start menu, whose find line has the keys then).
+    pub(crate) fn field_screen(&self) -> bool {
+        matches!(self.screen, Screen::AddPlace | Screen::KeyEntry) && !self.desk_start
+    }
+
+    /// Whether the screen up has the keyboard, not put away.
     pub(crate) fn has_keyboard(&self) -> bool {
-        matches!(self.screen, Screen::AddPlace | Screen::KeyEntry)
+        self.field_screen() && !self.kb_away
     }
 
     /// Opens a screen below the Weather app.
@@ -276,6 +282,8 @@ impl Shell {
         self.anim = None;
         self.removing = false;
         self.gesture = super::Gesture::None;
+        self.kb_away = false;
+        self.sizes_let_go();
         if s == Screen::Alert {
             self.alert_scroll = super::motion::Scroll::new(self.alert_max());
         }
@@ -285,6 +293,7 @@ impl Shell {
                 size: self.system.keys,
                 ..keyboard::Keyboard::default()
             };
+            self.kb_alphabets();
             self.keys_let_go();
             self.n_found = 0;
             self.search_at = None;
@@ -309,6 +318,14 @@ impl Shell {
             self.dirty(Rect::new(0, 0, W, H));
             return;
         }
+        // The band's menu up: back closes it, as every app's.
+        if self.screen == Screen::Weather && core::mem::take(&mut self.weather_menu) {
+            if self.focus.is_some() {
+                self.focus = Some(Target::More);
+            }
+            self.dirty(Rect::new(0, 0, W, H));
+            return;
+        }
         match self.screen {
             Screen::AddPlace if self.wset.n_places > 2 => self.open(Screen::WeatherPlaces),
             Screen::WeatherPlaces | Screen::AddPlace | Screen::WeatherFrom => {
@@ -319,6 +336,8 @@ impl Shell {
                 self.open_weather();
                 self.settle();
             }
+            // A day open: 10 Day, which it was opened from.
+            Screen::Weather if self.days.open.is_some() => self.close_day(),
             Screen::Weather => self.go_today(),
             Screen::Today => {}
             Screen::Program => self.go_today(),
@@ -376,7 +395,13 @@ impl Shell {
                 self.dirty(Rect::new(0, 0, W, H));
             }
             (_, Item::LivingSky) => {
-                self.wset.living_sky = !self.wset.living_sky;
+                // large clouds, small ones, off (R1274)
+                let s = &mut self.wset;
+                (s.living_sky, s.small_clouds) = match (s.living_sky, s.small_clouds) {
+                    (true, false) => (true, true),
+                    (true, true) => (false, false),
+                    (false, _) => (true, false),
+                };
                 self.settings_changed(false);
             }
             (_, Item::Units) => {
@@ -462,6 +487,8 @@ impl Shell {
         let before = self.kb;
         match self.kb.press(cap) {
             Cap::Char(c) => self.type_bytes(&[c]),
+            Cap::Letter(c) => self.type_bytes(c.encode_utf8(&mut [0; 4]).as_bytes()),
+            Cap::Alphabet => self.kb_turned(),
             // a held DEL's lift: its deletes are made (R1026)
             Cap::Delete if core::mem::take(&mut self.del_swallow) => {}
             Cap::Delete => rp_app::words::rub(&self.typed, &mut self.typed_n),
@@ -701,7 +728,12 @@ impl Shell {
             }
             Item::Forecast => {
                 f.text(r.x + 12, base, ui, TEXT, b"Forecast");
-                right(f, s.provider.short().as_bytes(), DIM);
+                let v = if self.stood_in() {
+                    "Open-Meteo for now"
+                } else {
+                    s.provider.short()
+                };
+                right(f, v.as_bytes(), DIM);
                 chevron(f);
             }
             Item::Station => {
@@ -748,11 +780,15 @@ impl Shell {
             }
             Item::LivingSky => {
                 f.text(r.x + 12, base, ui, TEXT, b"Living sky");
-                // A two-way switch, the setting lit, as Appearance's.
-                let mut x = r.x + r.w - 12 - 2 * 58;
-                for (on, name) in [(true, b"On" as &[u8]), (false, b"Off")] {
+                // The setting lit, as Appearance's.
+                let now = match (s.living_sky, s.small_clouds) {
+                    (false, _) => 2,
+                    (true, small) => u8::from(small),
+                };
+                let mut x = r.x + r.w - 12 - 3 * 58;
+                for (k, name) in [(0, b"Large" as &[u8]), (1, b"Small"), (2, b"Off")] {
                     let seg = Rect::new(x, r.y + 7, 58, r.h - 14);
-                    let lit = on == s.living_sky;
+                    let lit = k == now;
                     self.own_segment(f, seg, lit);
                     centre_in(f, seg, label, if lit { ON_TEXT } else { DIM }, name);
                     x += 58;
@@ -1186,10 +1222,14 @@ impl Shell {
 
     /// The keyboard, its pressed key and focus.
     fn keyboard_scene(&self, f: &mut Frame) {
+        if !self.field_screen() {
+            return;
+        }
         self.with_keys(|kb, face| {
             kb.draw(f, face);
             kb.draw_over(f, face);
         });
+        self.sizes_scene(f);
     }
 
     /// T2: the field, Near your dock PC, the matches, the keyboard.

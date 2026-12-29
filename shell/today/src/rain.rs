@@ -291,8 +291,39 @@ impl<'a> Store<'a> {
 }
 
 /// Band pictures at most (each up to [`SLOTS_PER_PIC`] bands: a picture is
-/// at most 2048 rows).
-pub const PICS: usize = 3;
+/// at most 2048 rows): [`PICS_A_ROUND`] for each of [`ROUNDS`].
+pub const PICS: usize = PICS_A_ROUND * ROUNDS;
+/// Band pictures one round adds at most.
+pub const PICS_A_ROUND: usize = 2;
+/// Radar's room is taken a round at a time, the next only once the rain has
+/// filled what it has: what is free, then what a page of Weather's gives up
+/// ([`page_lent`]). A page not borrowed is there at once as Radar is left.
+pub const ROUNDS: usize = 4;
+/// Bytes of 2700G memory a band slot takes.
+pub const SLOT_BYTES: u32 = BAND_H as u32 * VIEW_W as u32 * 2;
+
+/// The page whose picture round `r` takes: Hourly (57 slots' worth, and the
+/// largest), 10 Day (16), and last Now (16), where Radar is mostly left for
+/// (3 times of 4 in the X51v's log today-0303).
+#[must_use]
+pub const fn page_lent(r: usize) -> Option<usize> {
+    match r {
+        1 => Some(1),
+        2 => Some(2),
+        3 => Some(0),
+        _ => None,
+    }
+}
+
+/// How many slots the next band picture is asked for, `want` still wanted
+/// and `largest` bytes the largest block free: 0 when it isn't worth one
+/// (six bands, or all that is wanted).
+#[must_use]
+pub fn pic_slots(want: u16, largest: u32) -> u16 {
+    let fits = u16::try_from(largest / SLOT_BYTES).unwrap_or(u16::MAX);
+    let n = want.min(SLOTS_PER_PIC).min(fits);
+    if n >= want.min(6) { n } else { 0 }
+}
 /// Band slots in one picture (48 x 42 = 2,016 rows).
 pub const SLOTS_PER_PIC: u16 = 48;
 /// Band slots wanted: every band of every frame.
@@ -418,6 +449,28 @@ pub fn row565(map: &[u32], rain: &[u32], look: Look, out: &mut [u32]) {
     for (i, w) in out.iter_mut().enumerate().take(VIEW_W / 2) {
         *w = u32::from(px(2 * i)) | u32::from(px(2 * i + 1)) << 16;
     }
+}
+
+/// The desktop widget's picture ([`rp_app::kit::RADAR_PIC`]): the middle of
+/// the view, `rain` over `map` in `look` (none: the map alone), RGB565, the
+/// low byte first. False if `out` is too short.
+#[must_use]
+pub fn widget(map: &[u32], rain: Option<&[u32]>, look: Look, out: &mut [u8]) -> bool {
+    let (w, h) = rp_app::kit::RADAR_PIC;
+    let (w, h) = (usize::from(w), usize::from(h));
+    let (left, top) = ((VIEW_W - w) / 2, (VIEW_H - h) / 2);
+    let Some(out) = out.get_mut(..w * h * 2) else {
+        return false;
+    };
+    for (y, row) in out.chunks_exact_mut(w * 2).enumerate() {
+        let at = (top + y) * VIEW_W + left;
+        for (x, px) in row.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let m = map.get(at + x).copied().unwrap_or(0);
+            let c = rain.and_then(|r| r.get(at + x)).copied().unwrap_or(0);
+            *px = rp_mbx_render::to565(rain_over(m, c, look)).to_le_bytes();
+        }
+    }
+    true
 }
 
 /// Areas a loop step redraws at most.
@@ -689,6 +742,48 @@ mod tests {
         assert!(covered >= 10, "every band's rain inside an area");
     }
 
+    /// The X51v's own rains (today-0303) against its own room (1.6 MB free,
+    /// Hourly's picture 2,296,320 bytes, the others' 658,560): the light
+    /// one, which filled 56 slots, now borrows Hourly's alone; the heavy one
+    /// ends with as much room as before (119).
+    #[test]
+    fn pages_are_borrowed_only_as_the_rain_fills_the_room() {
+        let blocks = [1_620_000u32, 2_296_320, 658_560, 658_560];
+        let rounds = |needed: u16| {
+            let mut p: BandPool<u8> = BandPool::new();
+            let mut lent = 0u8;
+            for (r, mut left) in blocks.into_iter().enumerate() {
+                if r > 0 && p.total() >= needed {
+                    break;
+                }
+                lent |= page_lent(r).map_or(0, |i| 1 << i);
+                for _ in 0..PICS_A_ROUND {
+                    let n = pic_slots(SLOTS - p.total(), left);
+                    if n == 0 {
+                        break;
+                    }
+                    assert!(p.add(0, n));
+                    left -= u32::from(n) * SLOT_BYTES;
+                }
+            }
+            (lent, p.total())
+        };
+        assert_eq!(rounds(0), (0, 40));
+        assert_eq!(rounds(40).0, 0, "no page");
+        assert_eq!(rounds(56), (0b010, 96), "Hourly's");
+        let (lent, room) = rounds(118);
+        assert!(lent == 0b111 && room >= 119, "{lent:#b} {room}");
+    }
+
+    #[test]
+    fn a_band_picture_is_as_large_as_fits_and_never_a_scrap() {
+        assert_eq!(pic_slots(143, 10_000_000), 48);
+        assert_eq!(pic_slots(143, SLOT_BYTES * 21 + 5), 21);
+        assert_eq!(pic_slots(143, SLOT_BYTES * 5), 0);
+        assert_eq!(pic_slots(3, SLOT_BYTES * 5), 3, "the last few");
+        assert_eq!((pic_slots(0, SLOT_BYTES), pic_slots(3, 0)), (0, 0));
+    }
+
     #[test]
     fn the_band_pool_hands_out_each_slot_once_and_takes_it_back() {
         let mut p: BandPool<u8> = BandPool::new();
@@ -710,9 +805,13 @@ mod tests {
         assert_eq!(p.take(), Some(b));
         p.give(SLOTS_PER_PIC - 1);
         assert_eq!(p.free(), 47, "a slot that isn't one is never handed out");
-        assert!(p.add(1, 1));
-        assert!(!p.add(2, 1), "three pictures at most");
-        assert_eq!(p.take_pics(), [Some(7), Some(9), Some(1)]);
+        for h in 2..PICS {
+            assert!(p.add(h as u8, 1));
+        }
+        assert!(!p.add(2, 1), "no more than its places");
+        let all = p.take_pics();
+        assert_eq!((all[0], all[1], all[2]), (Some(7), Some(9), Some(2)));
+        assert!(all.iter().all(Option::is_some));
         assert_eq!((p.total(), p.take()), (0, None));
     }
 

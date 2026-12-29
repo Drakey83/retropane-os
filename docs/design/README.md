@@ -48,7 +48,10 @@ customary", "24-hour"), never for a country or a continent (2026-10-30).
 | [clock-selftest.md](clock-selftest.md) | **Voted (2026-10-22: all four as recommended; ADR-0035 proposed):** the per-device 2700G clock self-test: the ladder of settings, the test each runs, a hang counted as a failure, the choice, the guard while running, re-tests, four questions |
 | [accents.md](accents.md) | **Plan (2026-12-25):** letters with accents typed, stored and shown in every app; all of Europe's Latin alphabets |
 | [usb-in-a-game.md](usb-in-a-game.md) | **Design (2026-12-25), no code:** a USB keyboard, mouse or controller in a game (ADR-0033), read by the OS while the game plays; one unplugged can come back (the B) |
+| [legacysync-as-it-runs.md](legacysync-as-it-runs.md) | **LegacySync while the X51v runs (R827, 2026-12-25):** the X51v's screen live from the recorder's own stream; files and updates held apart |
+| [legacysync-dock.md](legacysync-dock.md) | **The dock's internet from LegacySync (R1141, 2026-12-25):** nothing to start by hand; compared with a USB network adapter; how the port is shared with the developer's tools |
 | [peripherals.md](peripherals.md) | Keyboards, mice and headsets over USB and Bluetooth: the requirement and the hardware questions; the design is [ADR-0033](../adr/0033-keyboards-mice-headsets.md) |
+| [start-stop.md](start-stop.md) | **Startup and shutdown, a sound and a screen each (R860)**: three sound pairs to pick from, how the OS starts and stops today, how the sounds play without slowing either |
 | [mockups/](mockups/README.md) | Images of the Today screen with the default weather icons (VClouds'), an icon sheet, the five optional packs, and their credits and licences |
 
 **Mock-ups:** the concept canvas, private to the user (Claude artifact,

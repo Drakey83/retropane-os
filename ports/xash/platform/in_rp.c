@@ -253,7 +253,11 @@ With -rpendshot the last frame is written to the card first (vid_rp.c),
 once, where it cannot disturb a frame being timed.
 */
 void RP_LastShot( void );
+#ifdef RP_NO_BOT // the game as shipped: the test player is left out (xash.rs `shipped`)
+static void RP_Bot( void ) { }
+#else
 void RP_Bot( void ); // bot_rp.c (R737)
+#endif
 int RP_TapePlaying( void ); // tape_rp.c (K13): a taped replay, its words its own
 /* ref_rp (the renderer's module, ref/soft r_emit.c), through two of its
    settings: `rp_gpu` is 1 while the 2700G draws the frames; the end shot
@@ -612,6 +616,56 @@ static void RP_Walk( uint64_t played_us )
 	}
 }
 
+/* R682 (the pick): the picture the ring's Games card shows is the frame the
+   play is left at, and the engine's quit comes with its menu over it. So
+   the player's quit first puts the menu away and draws two frames of play,
+   says so (`rp-left:`: the runner makes the picture as the chip is given
+   back), and only then quits, by the engine's own other word for it. Rule
+   0: a console keeps the picture its quit menu is drawn over, or asks
+   every game to save one. A scripted run and a quit outside play quit at
+   once, their picture left alone. */
+static int rp_leaving;
+
+static qboolean RP_Scripted( void )
+{
+	return RP_Parm( "-rpwalk" ) || RP_Parm( "-rpcascade" ) || RP_Parm( "-rpfight" ) || RP_Parm( "-rpbot" )
+		|| RP_Parm( "-rpdemoshots" ) || RP_Seconds( "-rpend" ) || RP_Seconds( "-rplimit" ) || RP_TapePlaying( );
+}
+
+static void RP_Quit_f( void )
+{
+	if( rp_leaving )
+		return;
+	if( !CL_Active( ) || cls.demoplayback || RP_Scripted( ))
+	{
+		Cbuf_AddText( "exit\n" );
+		return;
+	}
+	rp_leaving = 1;
+	UI_SetActiveMenu( false );
+}
+
+static void RP_Leave( void )
+{
+	static int taken;
+
+	if( !taken )
+	{
+		/* (the engine's own "quit" is there by the first frame; "exit" is
+		   the same command and stays its) */
+		taken = 1;
+		Cmd_RemoveCommand( "quit" );
+		Cmd_AddRestrictedCommand( "quit", RP_Quit_f, "leave the game, its last frame kept as its picture" );
+	}
+	if( rp_leaving > 0 && ++rp_leaving > 3 )
+	{
+		rp_leaving = -1;
+		if( CL_Active( ))
+			fprintf( stderr, "rp-left: the play is left at this frame\n" );
+		Cbuf_AddText( "exit\n" );
+	}
+}
+
 static void RP_End( void )
 {
 	static int      state = -1; // 0: before the map plays, 1: it plays, 2: ending, 3: waiting for the frame drawn both ways
@@ -622,6 +676,7 @@ static void RP_End( void )
 	const char      *why = NULL;
 	int             tape_may;
 
+	RP_Leave( );
 	/* K13: the taped run (tape_rp.c) every frame, first: its clock, its
 	   segments' saves and loads, its commands; whether the bot may play */
 	{

@@ -11,6 +11,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+use rp_app::did;
 use rp_app::kit::{self, DIM, LATE, TEXT, tint};
 use rp_app::menu::{self, Menu, Setting};
 use rp_app::{Ctx, Event, Field, Frame, Key, MARGIN, Pic, Program, Rect, Reply, Text, W, WIDE};
@@ -25,7 +26,9 @@ pub use files::Screen as FilesScreen;
 pub const ADD_LINE: Rect = Rect::new(MARGIN, kit::CONTENT.y, WIDE, 40);
 
 /// Tasks a view holds.
-pub const MAX: usize = 64;
+pub const MAX: usize = 255;
+/// The days back the done ones are counted, for the week and the streak.
+const PAST: usize = 1024;
 
 /// A list: a name and its colour.
 #[derive(Clone, Copy, Debug)]
@@ -69,9 +72,6 @@ pub struct Task {
     pub steps: (u8, u8),
     /// It repeats.
     pub repeats: bool,
-    /// A repeating task's past completions (it moves on to its next day
-    /// when ticked, so these count its done days).
-    pub log: Log,
     /// The day it starts (days from 1970), if any: shown while ahead.
     pub start: Option<i32>,
     /// Private: its title kept to this app (`tag::PRIVATE`).
@@ -208,7 +208,15 @@ pub struct Tasks {
     /// What the last DONE added, for the run log ([`Program::log`]).
     said: &'static str,
     n_lists: usize,
+    /// The open ones, then the newest done, and how many done ones there
+    /// was no room for.
     tasks: [Option<Task>; MAX],
+    n_old: u32,
+    /// The day counted from, how many were done on it and each of the six
+    /// before, and a bit for each day back something was done.
+    done_from: i32,
+    done_week: [u16; 7],
+    done_days: [u32; PAST / 32],
     /// The store's change count the lists and tasks were copied at.
     seen: Option<u32>,
     /// Where each open task's round box was drawn, to tick it by a tap.
@@ -252,6 +260,9 @@ pub struct Tasks {
     view: View,
     line: [u8; 64],
     line_n: usize,
+    /// Why the line was not added, shown while it stands as it was typed
+    /// (its length then).
+    refused: (usize, &'static [u8]),
     ring: [Option<Pic>; 8],
     full: [Option<Pic>; 8],
     painted: bool,
@@ -483,7 +494,11 @@ macro_rules! tasks_start {
             lists: first_rows($lists),
             said: "",
             n_lists: $lists.len().clamp(1, 8),
-            tasks: [None; MAX],
+            tasks: @each None,
+            n_old: 0,
+            done_from: 0,
+            done_week: [0; 7],
+            done_days: [0; PAST / 32],
             seen: None,
             boxes: [(Rect::new(0, 0, 0, 0), 0); 12],
             n_boxes: 0,
@@ -517,6 +532,7 @@ macro_rules! tasks_start {
             view: View::Home,
             line: [0; 64],
             line_n: 0,
+            refused: (0, b""),
             ring: [None; 8],
             full: [None; 8],
             painted: false,
@@ -551,6 +567,15 @@ macro_rules! tasks_start {
     };
 }
 
+/// Why the store did not take a typed task, for the user.
+const fn not_added(e: rp_pim::store::Error) -> &'static [u8] {
+    match e {
+        rp_pim::store::Error::Full => b"Not added: no room, remove some first",
+        rp_pim::store::Error::Loading => b"Not added yet: still reading the card",
+        _ => b"Not added: try again",
+    }
+}
+
 impl Tasks {
     /// No tasks yet.
     #[must_use]
@@ -573,7 +598,7 @@ impl Tasks {
         let Some(cell) = cx.pim else { return };
         let Ok(guard) = cell.try_borrow() else { return };
         let Some(store) = guard.as_ref() else { return };
-        if self.seen == Some(store.changes()) {
+        if self.seen == Some(store.changes()) && self.done_from == cx.now.day {
             return;
         }
         self.seen = Some(store.changes());
@@ -591,42 +616,79 @@ impl Tasks {
         if n > 0 {
             self.n_lists = n;
         }
-        self.tasks = [None; MAX];
-        for (k, r) in store
-            .all(Kind::Task)
-            .filter(|r| r.num(tag::PARENT).is_none())
-            .take(MAX)
-            .enumerate()
-        {
-            let steps = store
-                .all(Kind::Task)
-                .filter(|c| c.num(tag::PARENT) == Some(r.id));
-            let (mut done, mut of) = (0u8, 0u8);
-            for c in steps {
-                of = of.saturating_add(1);
+        self.tasks.fill(None);
+        self.n_old = 0;
+        self.done_from = cx.now.day;
+        self.done_week = [0; 7];
+        self.done_days = [0; PAST / 32];
+        let mut n = 0;
+        // The open ones first, whatever has been done over the years; then
+        // the done ones, the oldest giving way.
+        for want_done in [false, true] {
+            for r in store.all(Kind::Task) {
+                let done = r.num(tag::DONE).map(|m| (m / 1440) as i32);
+                if r.num(tag::PARENT).is_some() || done.is_some() != want_done {
+                    continue;
+                }
+                // A repeating task moves on to its next day when ticked:
+                // its log has the days it was done.
+                let log = Log::of(r.text(tag::DONE_LOG));
+                for d in done
+                    .filter(|&d| !log.has(d))
+                    .into_iter()
+                    .chain(log.days[..usize::from(log.n)].iter().map(|&d| i32::from(d)))
+                {
+                    let back = usize::try_from(cx.now.day - d).unwrap_or(PAST);
+                    if back < PAST {
+                        self.done_days[back / 32] |= 1 << (back % 32);
+                    }
+                    if let Some(w) = self.done_week.get_mut(back) {
+                        *w += 1;
+                    }
+                }
+                let k = if n < MAX {
+                    n += 1;
+                    n - 1
+                } else {
+                    self.n_old += 1;
+                    let old = (0..MAX)
+                        .filter(|&k| self.tasks[k].is_some_and(|t| t.done))
+                        .min_by_key(|&k| self.tasks[k].and_then(|t| t.done_day));
+                    match old {
+                        Some(k) if self.tasks[k].and_then(|t| t.done_day) < done => k,
+                        _ => continue,
+                    }
+                };
+                let list = r
+                    .num(tag::LIST)
+                    .and_then(|id| self.lists[..self.n_lists].iter().position(|l| l.id == id))
+                    .unwrap_or(0) as u8;
+                self.tasks[k] = Some(Task {
+                    id: r.id,
+                    title: Text::of(r.text(tag::TITLE)),
+                    due: r.num(tag::DUE).map(|d| d as i32),
+                    time: r.num(tag::REMIND_AT).map(|m| (m % date::DAY_MIN) as u16),
+                    flag: r.num(tag::PRIORITY).unwrap_or(0).min(3) as u8,
+                    list,
+                    done: done.is_some(),
+                    done_day: done,
+                    steps: (0, 0),
+                    repeats: r.num(tag::REPEAT).is_some(),
+                    start: r.num(tag::START_DAY).map(|d| d as i32),
+                    private: r.num(tag::PRIVATE).is_some(),
+                });
+            }
+        }
+        // Their steps, counted in one pass.
+        for c in store.all(Kind::Task) {
+            if let Some(up) = c.num(tag::PARENT)
+                && let Some(t) = self.tasks.iter_mut().flatten().find(|t| t.id == up)
+            {
+                t.steps.1 = t.steps.1.saturating_add(1);
                 if c.num(tag::DONE).is_some() {
-                    done = done.saturating_add(1);
+                    t.steps.0 = t.steps.0.saturating_add(1);
                 }
             }
-            let list = r
-                .num(tag::LIST)
-                .and_then(|id| self.lists[..self.n_lists].iter().position(|l| l.id == id))
-                .unwrap_or(0) as u8;
-            self.tasks[k] = Some(Task {
-                id: r.id,
-                title: Text::of(r.text(tag::TITLE)),
-                due: r.num(tag::DUE).map(|d| d as i32),
-                time: r.num(tag::REMIND_AT).map(|m| (m % date::DAY_MIN) as u16),
-                flag: r.num(tag::PRIORITY).unwrap_or(0).min(3) as u8,
-                list,
-                done: r.num(tag::DONE).is_some(),
-                done_day: r.num(tag::DONE).map(|m| (m / 1440) as i32),
-                steps: (done, of),
-                repeats: r.num(tag::REPEAT).is_some(),
-                log: Log::of(r.text(tag::DONE_LOG)),
-                start: r.num(tag::START_DAY).map(|d| d as i32),
-                private: r.num(tag::PRIVATE).is_some(),
-            });
         }
     }
 
@@ -743,21 +805,41 @@ impl Tasks {
         };
         // A step of the task whose actions show: its title and its task.
         let parent = self.revealed.map(u32::to_le_bytes);
-        let ok = match &parent {
-            Some(p) => store
-                .put(
-                    Kind::Task,
-                    None,
-                    &[(tag::TITLE, &clean[..cn]), (tag::PARENT, p)],
-                )
-                .is_ok(),
-            None => store.put(Kind::Task, None, &fields).is_ok(),
+        let put = match &parent {
+            Some(p) => store.put(
+                Kind::Task,
+                None,
+                &[(tag::TITLE, &clean[..cn]), (tag::PARENT, p)],
+            ),
+            None => store.put(Kind::Task, None, &fields),
         };
+        let ok = put.is_ok();
+        self.refused = (self.line_n, put.err().map_or(b"", not_added));
         self.said = if ok {
             "added"
         } else {
             "not added: the store refused it (full, or still reading the card)"
         };
+        if ok && parent.is_some() {
+            did::stored(did::b(7));
+        } else if ok {
+            for (row, yes) in [
+                (did::w(1), true),
+                (did::b(3), q.day.is_some() || repeat.is_some() || flag > 0),
+                (did::w(2), flag > 0),
+                (did::b(6), flag > 0),
+                (did::w(3), q.day.is_some()),
+                (did::w(5), repeat.is_some()),
+                (did::b(8), repeat.is_some()),
+                (did::w(6), at.is_some()),
+                (did::w(7), at.is_some() && q.time.is_none()),
+                (did::w(10), list_id != 0),
+            ] {
+                if yes {
+                    did::stored(row);
+                }
+            }
+        }
         if ok {
             self.seen = None;
             self.line_n = 0;
@@ -912,7 +994,9 @@ impl Tasks {
         {
             match renaming.and_then(|i| self.lists.get(usize::from(i))) {
                 Some(l) => {
-                    let _ = store.change(l.id, &[(tag::NAME, &name[..n])]);
+                    if store.change(l.id, &[(tag::NAME, &name[..n])]).is_ok() {
+                        did::stored(did::b(2));
+                    }
                 }
                 None if self.n_lists < self.lists.len() => {
                     let c = (self.n_lists as u32 % 8).to_le_bytes();
@@ -1202,6 +1286,21 @@ impl Tasks {
         }
         if store.change(id, &[(which, value.unwrap_or(&[]))]).is_ok() {
             self.seen = None;
+            for (field, row) in [
+                (tag::DONE, did::w(8)),
+                (tag::DONE, did::b(4)),
+                (tag::DUE, did::w(3)),
+                (tag::START_DAY, did::w(4)),
+                (tag::REPEAT, did::w(5)),
+                (tag::REPEAT, did::b(8)),
+                (tag::REMIND_AT, did::w(6)),
+                (tag::PRIVATE, did::w(12)),
+                (tag::NOTE, did::w(13)),
+            ] {
+                if field == which {
+                    did::stored(row);
+                }
+            }
         }
     }
 
@@ -1236,61 +1335,12 @@ impl Tasks {
         let Some(store) = guard.as_mut() else {
             return false;
         };
-        let today = cx.now.day;
-        let Some(r) = store.get(id) else { return false };
-        let due = r.num(tag::DUE).map_or(today, |d| d as i32);
-        let time = r.num(tag::REMIND_AT).map(|m| m % date::DAY_MIN);
-        let log = Log::of(r.text(tag::DONE_LOG));
-        let Some(rule) = r
-            .num(tag::REPEAT)
-            .and_then(|v| rp_pim::repeat::Rule::unpack(v, due))
-        else {
+        if !rp_pim::todo::roll(store, id, cx.now.day) {
             return false;
-        };
-        let Some(next) = rule.next_after(due, due, today) else {
-            return false;
-        };
-        // The rule kept from its new day (its end stays the same day:
-        // `pack` counts it from the day it is given). The new day is one
-        // of its days, so the every-N beat stays the same. On its last
-        // day it is a plain task (an end on the start day packs as none).
-        let packed = rule.pack(next).to_le_bytes();
-        let packed: &[u8] = if rule.until == Some(next) {
-            &[]
-        } else {
-            &packed
-        };
-        let (log, log_n) = log.with(today);
-        let day = (next as u32).to_le_bytes();
-        let at = time.map(|m| (date::start_of(next) + m).to_le_bytes());
-        let mut fields: [(u8, &[u8]); 4] = [
-            (tag::DUE, &day),
-            (tag::REPEAT, packed),
-            (tag::DONE_LOG, &log[..log_n]),
-            (tag::REMIND_AT, &[]),
-        ];
-        let n = match &at {
-            Some(a) => {
-                fields[3].1 = a;
-                4
-            }
-            None => 3,
-        };
-        if store.change(id, &fields[..n]).is_err() {
-            return false;
-        }
-        // Its steps open again for the next time.
-        loop {
-            let step = store
-                .all(Kind::Task)
-                .find(|r| r.num(tag::PARENT) == Some(id) && r.num(tag::DONE).is_some())
-                .map(|r| r.id);
-            match step {
-                Some(s) if store.change(s, &[(tag::DONE, &[])]).is_ok() => {}
-                _ => break,
-            }
         }
         self.seen = None;
+        did::stored(did::w(8));
+        did::stored(did::w(5));
         true
     }
 
@@ -1314,6 +1364,7 @@ impl Tasks {
                 }
                 if store.remove(id).is_ok() {
                     self.seen = None;
+                    did::stored(did::w(15));
                 }
             }
             return;
@@ -1386,28 +1437,19 @@ impl Tasks {
     /// drawn is a target.
     fn home(&mut self, f: &mut Frame, cx: &Ctx) {
         self.hits.clear();
+        did::shown(did::b(1));
         let t = tint::TASKS;
         let (ui, label) = (cx.fonts.ui, cx.fonts.label);
         let today = cx.now.day;
         let (due, _, late, _) = self.counts(today);
-        let done_on = |day: i32| {
-            self.tasks
-                .iter()
-                .flatten()
-                .filter(|t| t.done_day == Some(day) || t.log.has(day))
-                .count() as u32
-        };
-        let done_today = done_on(today);
+        let done_today = u32::from(self.done_week[0]);
         let of = due + done_today;
-        let week: u32 = (0..7).map(|k| done_on(today - k)).sum();
+        let week: u32 = self.done_week.iter().map(|&n| u32::from(n)).sum();
         // The streak: days in a row with something done, up to today (or
         // yesterday, while today is still open).
-        let mut streak = 0u32;
-        let mut day = if done_today > 0 { today } else { today - 1 };
-        while streak < 999 && done_on(day) > 0 {
-            streak += 1;
-            day -= 1;
-        }
+        let on = |back: usize| self.done_days[back / 32] & 1 << (back % 32) != 0;
+        let from = usize::from(done_today == 0);
+        let streak = (from..PAST).take_while(|&k| on(k)).count().min(999) as u32;
         // Today's open ones: the late first (the hero names the next, the
         // grouped card holds three).
         let mut open = [None; 3];
@@ -1765,6 +1807,7 @@ impl Tasks {
         self.seen = None;
         self.revealed = Some(new);
         self.said = "copied";
+        did::stored(did::w(14));
         true
     }
 
@@ -1870,8 +1913,15 @@ impl Tasks {
         };
         let find = self.find;
         // No line under the title: both only said what the page is (R663,
-        // the community's useless subtitles/taglines; 2026-12-11).
-        let (name, sub): (&[u8], &[u8]) = if find { (b"Search", b"") } else { (name, b"") };
+        // the community's useless subtitles/taglines; 2026-12-11). (Why a
+        // typed line was refused is no tagline: it is said there.)
+        let (name, sub): (&[u8], &[u8]) = if find {
+            (b"Search", b"")
+        } else if self.line_n > 0 && self.refused.0 == self.line_n {
+            (name, self.refused.1)
+        } else {
+            (name, b"")
+        };
         // (A copy: the line is read while the rows are recorded.)
         let (typed, typed_n) = (self.line, self.line_n);
         let q = &typed[..typed_n];
@@ -2010,6 +2060,13 @@ impl Tasks {
             }
             let r = Rect::new(MARGIN, y, WIDE, 46);
             kit::panel(f, cx, r);
+            if find && typed_n > 0 {
+                did::did(did::b(13));
+                did::did(did::w(17));
+            }
+            if self.prefs[3] != 0 {
+                did::shown(did::w(11));
+            }
             let ci = self.colour_index(t.list);
             // A tick in motion: the box fills over five frames (150 ms),
             // then the task moves to the done group.
@@ -2489,6 +2546,7 @@ impl Program for Tasks {
                 (t, ring, tone.min(5))
             };
             self.pick_at = menu::alert_page(f, cx, tint::TASKS, title.get(), None, ring, tone);
+            self.focus.ring(f, self.pick_at.targets());
             return;
         }
         if !self.prefs_read {
@@ -2568,6 +2626,7 @@ impl Program for Tasks {
     }
 
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
+        let _by = did::by(&e);
         // A repeat waiting for its typed phrase (the sheet's Typed...) is
         // dropped once the keyboard is put away without it: the next line
         // typed is a new task again, not that task's repeat.
@@ -2610,21 +2669,22 @@ impl Program for Tasks {
             return match e {
                 Event::Key(Key::SoftLeft | Key::SoftRight | Key::App) => {
                     self.alert_pick = None;
+                    self.focus.clear();
                     Reply::Redraw
                 }
-                Event::PenUp { x, y } => match self.pick_at.at(x, y) {
-                    Some(menu::AlertTap::Ring(r)) => {
+                _ => match self.pick_at.event(e, &mut self.focus) {
+                    Ok(menu::AlertTap::Ring(r)) => {
                         self.set_field(cx, id, tag::RING, Some(&[r]));
                         Reply::Redraw
                     }
-                    Some(menu::AlertTap::Tone(k)) => {
+                    Ok(menu::AlertTap::Tone(k)) => {
                         self.set_field(cx, id, tag::TONE, Some(&[k]));
                         self.sound = Some(k);
                         Reply::Redraw
                     }
-                    _ => Reply::Nothing,
+                    Ok(menu::AlertTap::When(_)) => Reply::Nothing,
+                    Err(r) => r,
                 },
-                _ => Reply::Nothing,
             };
         }
         if !self.typing {
@@ -2785,6 +2845,7 @@ impl Program for Tasks {
                     }
                     if self.time_keys[1].contains_point(x, y) {
                         self.alert_pick = Some(id);
+                        self.focus.clear();
                         return Reply::Redraw;
                     }
                     if self.time_keys[0].contains_point(x, y) {
@@ -2802,6 +2863,7 @@ impl Program for Tasks {
                     self.line_n = 0;
                     if let Some(a) = self.actions.iter().position(|r| r.contains_point(x, y)) {
                         self.act(cx, id, a as u8);
+                        did::did(did::b(5));
                     }
                     return Reply::Redraw;
                 }
@@ -2809,6 +2871,7 @@ impl Program for Tasks {
                 // The done ones shown, or folded away.
                 if self.done_row.is_some_and(|r| r.contains_point(x, y)) {
                     self.show_done = !self.show_done;
+                    did::did(did::w(9));
                     self.first = 0;
                     self.n_pages = 0;
                     return Reply::Redraw;
@@ -2817,6 +2880,7 @@ impl Program for Tasks {
                 if let Some((x0, id)) = press {
                     let dx = i32::from(x) - i32::from(x0);
                     if dx >= 70 {
+                        did::did(did::b(5));
                         self.ticking = Some((id, 0));
                         return Reply::Animate;
                     }

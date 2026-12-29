@@ -81,8 +81,16 @@ const HIDE_MS: [u32; 3] = [3_000, 5_000, 10_000];
 /// film's rows.
 const NOTE_MS: u32 = 6000;
 const NOTE: u16 = 60;
-/// The sound's level on the seek bar goes this long after its last change.
+/// The volume slider goes this long after it came up or a key moved it, and
+/// after the stylus let it go; it fades in and out in so many ms.
 const SOUND_MS: u32 = 3_000;
+const LET_GO_MS: u32 = 1_000;
+const FADE_MS: u32 = 200;
+/// The stylus on the sound's key takes the slider with it past so many px.
+const PULL: u16 = 6;
+/// The film's lowest rows on the page the slider lies over: the display
+/// shows the film over the page, so it is that much shorter meanwhile.
+const FOOT: u16 = (FILM.y + FILM.h).wrapping_add_signed(-(BAR.y as i16) - bar::PAGE.level.1);
 /// The film asked how it stands: while it plays or changes, and else.
 const LOOK_MS: u32 = 200;
 /// Left and right on the seek bar.
@@ -123,8 +131,11 @@ enum Say {
     Full(bool),
     Bar(bool),
     Room(u16),
+    Foot(u16),
     After(u8),
     Seek(u32),
+    /// ... the stylus still on the bar.
+    Drag(u32),
     Go(bool),
     State,
 }
@@ -137,8 +148,10 @@ impl Say {
             Self::Full(on) => (b"full ", on.into()),
             Self::Bar(on) => (b"bar ", on.into()),
             Self::Room(rows) => (b"room ", rows.into()),
+            Self::Foot(rows) => (b"foot ", rows.into()),
             Self::After(k) => (b"after ", k.into()),
             Self::Seek(ms) => (b"seek ", ms),
+            Self::Drag(ms) => (b"drag ", ms),
             Self::Go(on) => (b"go ", on.into()),
             Self::State => return Text::of(b"state"),
         };
@@ -160,6 +173,9 @@ struct Made {
     bar: Option<Pic>,
     /// What the bar's picture shows, so it is painted once a change.
     shows: Option<Shows>,
+    /// The volume slider's, and the volume and the step it shows.
+    level: Option<Pic>,
+    level_shows: (u8, u8),
     small: [Option<(u8, Pic)>; PICTURES],
     at: usize,
 }
@@ -167,11 +183,23 @@ struct Made {
 /// All that a bar's look depends on.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Shows {
+    /// The volume slider over the bar (the full screen's).
+    level: Option<(u8, u8)>,
     part: u16,
     playing: bool,
     words: [Text<8>; 2],
     ring: Option<BarKey>,
     name: Text<48>,
+}
+
+/// The volume slider while it is up (finding 15).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Sound {
+    /// When it began to come up, and when it begins to go (ms).
+    from: u32,
+    until: u32,
+    /// The stylus on it: where it took hold, and the volume there.
+    grip: Option<(u16, u8)>,
 }
 
 /// The app.
@@ -193,8 +221,14 @@ pub struct Videos {
     list: List,
     /// The place under the stylus on the seek bar, in thousandths.
     drag: Option<u16>,
-    /// The seek bar shows the sound's level, since then.
-    sound: Option<u32>,
+    /// The film waits, told of a drag: it goes on at the next seek.
+    held: bool,
+    /// The volume slider, while it is up; the stylus down on the sound's key
+    /// (where), which may pull it.
+    sound: Option<Sound>,
+    pull: Option<u16>,
+    /// No fades (Settings' Movement).
+    still: bool,
     /// Since when the page says why there is no full screen.
     noted: Option<u32>,
     volume: u8,
@@ -214,6 +248,8 @@ pub struct Videos {
     set_focus: Option<usize>,
     /// The film's free rows ([`Videos::room`]) as last told.
     roomed: u16,
+    /// And its rows under the slider.
+    footed: u16,
     /// The setting for a film's end as last told: the player goes by it
     /// while this app is minimized and hears of no end.
     after: u8,
@@ -242,7 +278,10 @@ pub fn make_in(slot: &mut core::mem::MaybeUninit<Videos>, system: System) -> &mu
         down: None,
         list: List::new(),
         drag: None,
+        held: false,
         sound: None,
+        pull: None,
+        still: false,
         noted: None,
         volume: if system.muted { 0 } else { system.volume },
         change: None,
@@ -257,10 +296,13 @@ pub fn make_in(slot: &mut core::mem::MaybeUninit<Videos>, system: System) -> &mu
         set_rows: [Rect::new(0, 0, 0, 0); SETTINGS.len()],
         set_focus: None,
         roomed: FILM.h,
+        footed: 0,
         after: 0,
         made: RefCell::new(Made {
             bar: None,
             shows: None,
+            level: None,
+            level_shows: (0, 0),
             small: [None; PICTURES],
             at: 0,
         }),
@@ -303,9 +345,7 @@ impl Videos {
     /// Where the film is to be shown (ms): under the stylus at once.
     fn at(&self) -> u32 {
         match (self.drag, self.wants.seek) {
-            (Some(part), _) if self.sound.is_none() => {
-                (u64::from(self.state.length) * u64::from(part) / 1000) as u32
-            }
+            (Some(part), _) => (u64::from(self.state.length) * u64::from(part) / 1000) as u32,
             (_, Some(to)) => to,
             _ => self.state.at,
         }
@@ -323,10 +363,7 @@ impl Videos {
     }
 
     fn shows(&self, ring: Option<BarKey>) -> Shows {
-        let (part, words) = if self.sound.is_some() {
-            let level = Line::NEW.n(self.volume.into()).s(b"%").0;
-            (u16::from(self.volume) * 10, [level, Text::of(b"Sound")])
-        } else if self.state.length > 0 {
+        let (part, words) = if self.state.length > 0 {
             let at = self.at().min(self.state.length);
             let part = u64::from(at) * 1000 / u64::from(self.state.length);
             let time = |ms: u32| Line::NEW.time(ms / 1000).0;
@@ -335,6 +372,12 @@ impl Videos {
             (0, [Text::EMPTY; 2])
         };
         Shows {
+            // (the page's is a picture of its own: `draw_level`)
+            level: self
+                .full
+                .then(|| self.level_up())
+                .flatten()
+                .map(|up| (self.volume, up)),
             part,
             playing: self.plays(),
             words,
@@ -355,9 +398,7 @@ impl Videos {
     }
 
     fn open(&mut self, n: u8) {
-        if let Some(f) = self.films.film(n)
-            && !matches!(f.known, Known::No(_))
-        {
+        if self.films.film(n).is_some() {
             self.wants = Wants {
                 open: Some(n),
                 ..Wants::default()
@@ -383,13 +424,13 @@ impl Videos {
     }
 
     fn seek_by(&mut self, on: bool) {
-        if self.sound.is_some() {
-            let to = i16::from(self.volume) + if on { 5 } else { -5 };
-            self.set_volume(to.clamp(0, 100) as u8);
-        } else if self.on() {
+        if self.on() {
             let at = self.at();
             let to = if on {
-                (at + STEP_MS).min(self.state.length)
+                match self.state.length {
+                    0 => at + STEP_MS,
+                    l => (at + STEP_MS).min(l),
+                }
             } else {
                 at.saturating_sub(STEP_MS)
             };
@@ -397,8 +438,97 @@ impl Videos {
         }
     }
 
+    /// The volume slider up (again: it begins to go anew), `grip`: held by
+    /// the stylus.
+    fn show_level(&mut self, grip: Option<(u16, u8)>) {
+        let now = self.ms;
+        // (caught as it goes: it comes back from there)
+        let up = self.level_up().map_or(0, u32::from);
+        self.sound = Some(Sound {
+            from: now.wrapping_sub(FADE_MS * up / u32::from(bar::STEPS)),
+            until: now.wrapping_add(SOUND_MS),
+            grip,
+        });
+    }
+
+    /// How far the slider is up, of [`bar::STEPS`]; `None`: it isn't, or has
+    /// gone.
+    fn level_up(&self) -> Option<u8> {
+        let s = self.sound?;
+        let all = bar::STEPS;
+        let step = |ms: u32| (ms.min(FADE_MS) * u32::from(all) / FADE_MS) as u8;
+        let past = self.ms.wrapping_sub(s.until);
+        let going = s.grip.is_none() && past < u32::MAX / 2;
+        match (self.still, going) {
+            (true, true) => None,
+            (true, false) => Some(all),
+            (false, true) => (past < FADE_MS).then(|| all - step(past)),
+            (false, false) => Some(step(self.ms.wrapping_sub(s.from))),
+        }
+    }
+
+    /// Whether the slider is coming or going now.
+    fn level_moves(&self) -> bool {
+        self.level_up().is_some_and(|up| up < bar::STEPS)
+    }
+
+    /// The stylus on the slider or, from the sound's key, pulling it: `lay`
+    /// the bar, (`x`, `y`) from its corner. `None`: not its event.
+    fn level_pen(&mut self, lay: &Lay, e: Event, (x, y): (i16, i16)) -> Option<bool> {
+        let at = x.max(0) as u16;
+        match e {
+            Event::PenDown { .. } => {
+                self.pull = None;
+                let on_key = |s: &Self| {
+                    u16::try_from(y).is_ok_and(|y| x >= 0 && lay.at(at, y) == Some(BarKey::Sound))
+                        && !s.menu.is_open()
+                };
+                if self.sound.is_some() {
+                    if lay.on_level(x, y) {
+                        let v = lay.level_at(at).unwrap_or(self.volume);
+                        self.show_level(Some((at, v)));
+                        self.set_volume(v);
+                        (self.down, self.focus) = (None, None);
+                        return Some(true);
+                    }
+                    // (its own key puts it away as it lifts)
+                    if !on_key(self) {
+                        self.sound = None;
+                    }
+                }
+                if on_key(self) {
+                    self.pull = Some(at);
+                }
+                None
+            }
+            Event::PenMove { .. } => {
+                if let Some(from) = self.pull
+                    && at.abs_diff(from) > PULL
+                {
+                    self.pull = None;
+                    self.down = None;
+                    self.show_level(Some((from, self.volume)));
+                }
+                let (from, v) = self.sound?.grip?;
+                let long = i32::from(bar::LEVEL_LONG);
+                let to = i32::from(v) + (i32::from(at) - i32::from(from)) * 100 / long;
+                let to = to.clamp(0, 100) as u8;
+                let news = to != self.volume;
+                self.set_volume(to);
+                Some(news)
+            }
+            Event::PenUp { .. } => {
+                self.pull = None;
+                let s = self.sound.as_mut()?;
+                s.grip.take()?;
+                s.until = self.ms.wrapping_add(LET_GO_MS);
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+
     fn set_volume(&mut self, v: u8) {
-        self.sound = Some(self.ms);
         if v != self.volume {
             self.volume = v;
             self.change = Some(Change::Volume(v));
@@ -408,12 +538,24 @@ impl Videos {
     /// The seek bar taken at `part` of its length.
     fn seek_at(&mut self, part: u16) {
         self.drag = Some(part);
-        if self.sound.is_some() {
-            self.set_volume(((part + 5) / 10) as u8);
-        } else if self.on() {
+        if self.on() && self.state.length > 0 {
+            // (of a length not known no place can be told: not the start)
             let to = u64::from(self.state.length) * u64::from(part) / 1000;
             self.wants.seek = Some(to as u32);
         }
+    }
+
+    /// The stylus off the seek bar: the film goes on from the very place
+    /// (it waits while it is held). Whether it was on it.
+    fn lift(&mut self) -> bool {
+        let Some(part) = self.drag.take() else {
+            return false;
+        };
+        if self.on() && self.state.length > 0 {
+            let to = u64::from(self.state.length) * u64::from(part) / 1000;
+            self.wants.seek = Some(to as u32);
+        }
+        true
     }
 
     fn set_full(&mut self, on: bool) {
@@ -425,14 +567,16 @@ impl Videos {
         }
         self.full = false;
         self.wants.full = Some(false);
-        (self.drag, self.down, self.sound) = (None, None, None);
+        self.lift();
+        (self.down, self.sound) = (None, None);
     }
 
     fn begin_full(&mut self) {
         self.full = true;
         self.noted = None;
         self.wants.full = Some(true);
-        (self.drag, self.down, self.sound) = (None, None, None);
+        self.lift();
+        (self.down, self.sound) = (None, None);
         (self.bar_up, self.touched) = (true, self.ms);
         self.wants.bar = Some(true);
         self.painted = None;
@@ -446,10 +590,11 @@ impl Videos {
             Spot::Film => {}
             Spot::More => self.menu.open(),
             Spot::Row(n) => {
-                let bad = |f: &Film| matches!(f.known, Known::No(_));
-                if self.films.film(n).is_some_and(|f| !bad(f)) {
+                // (one refused is tried again, and the page says why not)
+                if let Some(f) = self.films.film(n) {
+                    let bad = matches!(f.known, Known::No(_));
                     self.open(n);
-                    if self.prefs[1] == 1 {
+                    if self.prefs[1] == 1 && !bad {
                         self.begin_full();
                     }
                 }
@@ -468,10 +613,9 @@ impl Videos {
                 }
             }
             Spot::Bar(BarKey::Sound) => {
-                self.sound = match self.sound {
-                    Some(_) => None,
-                    None => Some(self.ms),
-                };
+                if self.sound.take().is_none() {
+                    self.show_level(None);
+                }
             }
             Spot::Bar(BarKey::Whole) => self.set_full(!self.full),
         }
@@ -484,6 +628,18 @@ impl Videos {
             self.focus = Some(Spot::Bar(BarKey::Go));
             return true;
         };
+        // The slider up: the arrows are the volume's (finding 15); up or
+        // down leaves it.
+        if self.sound.is_some() {
+            if let Key::Left | Key::Right = k {
+                let by = if k == Key::Right { 5 } else { -5 };
+                let to = (i16::from(self.volume) + by).clamp(0, 100) as u8;
+                self.show_level(None);
+                self.set_volume(to);
+                return true;
+            }
+            self.sound = None;
+        }
         let row = |s: &Self, n: u8| (0..s.others()).find(|&k| s.other(k).is_some_and(|f| f.n == n));
         let to = match (at, k) {
             (Spot::Bar(BarKey::Seek), Key::Left | Key::Right) => {
@@ -534,6 +690,9 @@ impl Videos {
 
     /// The spot of the page under a touch.
     fn under(&self, x: u16, y: u16) -> Option<Spot> {
+        if (BAR.y - bar::OVER..BAR.y).contains(&y) {
+            return bar::PAGE.at(x.checked_sub(BAR.x)?, 0).map(Spot::Bar);
+        }
         if FILM.contains_point(x, y) {
             return Some(Spot::Film);
         }
@@ -583,7 +742,7 @@ impl Videos {
             }
             Event::PenUp { .. } => {
                 let down = self.down.take();
-                if self.drag.take().is_some() {
+                if self.lift() {
                     return true;
                 }
                 if let Some(s) = down.filter(|_| spot == down) {
@@ -646,8 +805,18 @@ impl Videos {
     fn page_event(&mut self, e: Event, _cx: &Ctx) -> bool {
         match e {
             Event::PenDown { x, y } | Event::PenMove { x, y } | Event::PenUp { x, y } => {
+                if let Event::PenDown { .. } = e {
+                    // (a touch before it may have lifted off the page)
+                    self.list.let_go(self.ms);
+                    self.lift();
+                }
                 let listed = VIEW.contains_point(x, y) || self.list.scroll.held();
-                if listed && self.drag.is_none() {
+                let sounds = self.pull.is_some() || self.sound.is_some_and(|s| s.grip.is_some());
+                if listed && self.drag.is_none() && !(sounds && !matches!(e, Event::PenDown { .. }))
+                {
+                    if let Event::PenDown { .. } = e {
+                        self.sound = None;
+                    }
                     match self.list.event(e, VIEW, self.ms) {
                         Answer::Moved => {
                             self.down = None;
@@ -672,6 +841,10 @@ impl Videos {
                         return self.down.is_some();
                     }
                     return false;
+                }
+                let off = (x as i16 - BAR.x as i16, y as i16 - BAR.y as i16);
+                if let Some(drew) = self.level_pen(&bar::PAGE, e, off) {
+                    return drew;
                 }
                 let at = (x.saturating_sub(BAR.x), y.saturating_sub(BAR.y));
                 self.pen(&bar::PAGE, e, Some(at), self.under(x, y))
@@ -722,12 +895,16 @@ impl Videos {
                 let (hx, hy) = (639 - i32::from(y.min(639)), i32::from(x));
                 let off = (hx - i32::from(FULL_AT.1), hy - i32::from(FULL_AT.0));
                 let at = (off.0.clamp(0, i32::from(u16::MAX)) as u16, off.1);
-                let spot = u16::try_from(off.1)
+                let on_bar = off.1 >= -i32::from(bar::OVER);
+                let near = (off.0 as i16, off.1 as i16);
+                if self.level_pen(&bar::FULL, e, near).is_some() {
+                    return;
+                }
+                let spot = u16::try_from(off.1.max(0))
                     .ok()
-                    .filter(|_| off.0 >= 0)
+                    .filter(|_| on_bar && off.0 >= 0)
                     .and_then(|y| bar::FULL.at(at.0, y))
                     .map(Spot::Bar);
-                let on_bar = off.1 >= 0;
                 let _ = self.pen(&bar::FULL, e, Some((at.0, 0)), spot);
                 // A tap on the film puts the bar away.
                 if begins && !on_bar && self.plays() {
@@ -768,12 +945,16 @@ impl Videos {
 
     /// The clock's step: whether what is shown changed.
     fn tick(&mut self) -> bool {
-        if let Some(since) = self.sound
-            && self.drag.is_none()
-            && self.ms.wrapping_sub(since) > SOUND_MS
-        {
-            self.sound = None;
-            return true;
+        if self.sound.is_some() {
+            let up = self.level_up();
+            if up.is_none() {
+                self.sound = None;
+            }
+            // (its bar stays under it)
+            self.touched = self.ms;
+            if up.is_none() || !self.full && self.made.borrow().level_shows.1 != up.unwrap_or(0) {
+                return true;
+            }
         }
         if self
             .noted
@@ -806,7 +987,12 @@ impl Videos {
         }
         let rows = match self.painted {
             Some(was) if (was.playing, was.ring, was.name) == (shows.playing, ring, shows.name) => {
-                bar::FULL.strip()
+                let s = bar::FULL.strip();
+                if was.level == shows.level {
+                    s
+                } else {
+                    0..s.end.max(bar::LEVEL.1)
+                }
             }
             _ => 0..bar::FULL.size.1,
         };
@@ -875,6 +1061,45 @@ impl Videos {
             f.push(Cmd::Pic {
                 x: BAR.x,
                 y: BAR.y as i16,
+                pic,
+            });
+        }
+    }
+
+    /// The volume slider over the page's bar and the film's lowest rows: a
+    /// picture of its own, painted as it changes.
+    fn draw_level(&self, f: &mut Frame, cx: &Ctx) {
+        let mut m = self.made.borrow_mut();
+        let Some(pics) = cx.pics else { return };
+        let Some(up) = self.level_up() else {
+            if let Some(p) = m.level.take() {
+                pics.free(p);
+            }
+            m.level_shows = (0, 0);
+            return;
+        };
+        let (w, h) = bar::LEVEL;
+        let live = m.level.filter(|p| pics.is_live(*p));
+        let shows = (self.volume, up);
+        let pic = match live {
+            Some(p) if m.level_shows == shows => Some(p),
+            Some(p) => pics.renew(p),
+            None => pics.alloc(w, h),
+        };
+        if (live.is_none() || m.level_shows != shows)
+            && let Some(p) = pic
+        {
+            pics.write(p, |px| {
+                for (y, out) in px.chunks_exact_mut(w.into()).take(h.into()).enumerate() {
+                    bar::level_row(y as u16, out, cx.fonts, shows.0, up);
+                }
+            });
+        }
+        (m.level, m.level_shows) = (pic, shows);
+        if let Some(pic) = pic {
+            f.push(Cmd::Pic {
+                x: BAR.x + bar::PAGE.level.0,
+                y: BAR.y as i16 + bar::PAGE.level.1,
                 pic,
             });
         }
@@ -1078,17 +1303,31 @@ impl Videos {
         }
     }
 
+    /// The film's lowest rows the slider lies over, which it lends.
+    fn foot(&self) -> u16 {
+        if self.sound.is_some() && !self.full && self.page.is_none() {
+            FOOT
+        } else {
+            0
+        }
+    }
+
     /// The next word to say, the order they are said in.
     fn next(&self) -> Option<Say> {
         let w = &self.wants;
         let room = self.room();
+        let on = self.drag.is_some();
+        let foot = self.foot();
         w.open
             .map(Say::Open)
             .or(w.last.then_some(Say::Last))
             .or(w.full.map(Say::Full))
             .or(w.bar.map(Say::Bar))
             .or((room != self.roomed).then_some(Say::Room(room)))
-            .or(w.seek.map(Say::Seek))
+            .or((foot != self.footed).then_some(Say::Foot(foot)))
+            .or(w.seek.map(if on { Say::Drag } else { Say::Seek }))
+            // (however the drag ended: the film waits for this)
+            .or((self.held && !on).then_some(Say::Seek(self.state.at)))
             .or(w.go.map(Say::Go))
             .or((self.prefs[0] != self.after).then_some(Say::After(self.prefs[0])))
             .or((self.ms.wrapping_sub(self.looked) >= LOOK_MS).then_some(Say::State))
@@ -1112,7 +1351,8 @@ impl Videos {
             return Reply::Wait;
         }
         let r = if drew { Reply::Redraw } else { Reply::Nothing };
-        Reply::moving(tick, r, self.list.moving(), self.waits())
+        let moves = self.list.moving() || self.level_moves();
+        Reply::moving(tick, r, moves, self.waits())
     }
 }
 
@@ -1122,6 +1362,7 @@ fn bar_of<'a>(lay: &'static Lay, cx: &'a Ctx, shows: &'a Shows) -> Bar<'a> {
         lay,
         fonts: cx.fonts,
         part: shows.part,
+        level: shows.level,
         playing: shows.playing,
         words: [shows.words[0].get(), shows.words[1].get()],
         name: shows.name.get(),
@@ -1144,7 +1385,7 @@ impl Program for Videos {
     }
 
     fn quick(&self) -> bool {
-        self.list.moving()
+        self.list.moving() || self.level_moves()
     }
 
     fn whole(&self) -> bool {
@@ -1159,7 +1400,9 @@ impl Program for Videos {
         (self.asked, self.out, self.known) = (false, None, false);
         (self.full, self.page) = (false, None);
         self.menu.close();
-        (self.roomed, self.after) = (FILM.h, 0);
+        // (the player may still have the slider's rows: told anew)
+        (self.roomed, self.footed, self.after) = (FILM.h, u16::MAX, 0);
+        (self.sound, self.pull) = (None, None);
         if intent == rp_app::INTENT_SETTINGS {
             self.show_settings();
         }
@@ -1231,6 +1474,7 @@ impl Program for Videos {
         self.draw_film(f, cx);
         self.draw_bar(f, cx);
         self.draw_list(f, cx);
+        self.draw_level(f, cx);
         match self.focus {
             // (the film's plane lies over the page: the ring round it)
             Some(Spot::Film) => kit::focus_ring(f, FILM_RING),
@@ -1247,6 +1491,7 @@ impl Program for Videos {
 
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
         self.ms = cx.ms;
+        self.still = !cx.motion.moves(rp_app::system::Cause::Hand);
         let tick = e == Event::Tick;
         if self.full {
             if tick {
@@ -1274,7 +1519,10 @@ impl Program for Videos {
             match self.menu.event(e) {
                 menu::Answer::Not => self.page_event(e, cx),
                 menu::Answer::Nothing => false,
-                menu::Answer::Redraw => true,
+                menu::Answer::Redraw => {
+                    self.sound = None;
+                    true
+                }
                 menu::Answer::Picked(p) => {
                     self.show(p);
                     true
@@ -1299,13 +1547,17 @@ impl Program for Videos {
         let w = &mut self.wants;
         match say {
             // (a film opened is the last one's place taken)
-            Say::Open(_) => (w.open, w.last) = (None, false),
+            Say::Open(_) => (w.open, w.last, self.held) = (None, false, false),
             Say::Last => w.last = false,
             Say::Full(_) => w.full = None,
             Say::Bar(_) => w.bar = None,
             Say::Room(r) => self.roomed = r,
+            Say::Foot(r) => self.footed = r,
             Say::After(k) => self.after = k,
-            Say::Seek(_) => w.seek = None,
+            Say::Seek(_) | Say::Drag(_) => {
+                w.seek = None;
+                self.held = matches!(say, Say::Drag(_));
+            }
             Say::Go(_) => w.go = None,
             Say::State => {}
         }

@@ -116,6 +116,7 @@ pub fn out_dir(root: &Path) -> PathBuf {
 /// A download failed, or a file did not compile.
 pub fn build(root: &Path) -> Result<(), String> {
     let tc = cc::toolchain(root)?;
+    crate::xash::prepare_all(root)?;
     let libc = cc::libc_for(root, &tc, &cc::PC)?;
     cc::program(root, &tc, &libc, "rpcxx", &root.join("ports/libc"))?;
     let out = out_dir(root);

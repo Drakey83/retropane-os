@@ -15,7 +15,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::capture::crop::Cut;
+use crate::capture::smaller::To;
 use crate::desk::{self, Play, Seen, Settings, Soloist};
+use crate::dock::Docked;
+use crate::screen::Screen;
 use crate::spotify::auth::{self, Kept};
 use crate::spotify::player;
 use crate::spotify::service::Service;
@@ -80,8 +83,17 @@ pub fn run(hidden: bool) -> Result<(), String> {
     let hub = Arc::new(Service::new(places.own.clone(), soloist));
     hub.set_kbps(set.kbps);
     hub.set_plays(set.plays as u8);
+    // The Axim opens in Tiles in Explorer (R66).
+    crate::tiles::watch();
     let data = places.own.join("page");
     let tried = places.tried.is_some();
+    let docked = Arc::new(Docked::default());
+    if !tried {
+        // (before the page, and whether or not it ever shows: the dock's
+        // internet is nothing's but the cable's to wait on, R1141)
+        let (own, docked) = (places.own.clone(), docked.clone());
+        std::thread::spawn(move || crate::dock::run(&own, &docked));
+    }
     let desk = Desk {
         work: Work::start(places.clone(), &set, hub.live().clone()),
         hub,
@@ -92,6 +104,9 @@ pub fn run(hidden: bool) -> Result<(), String> {
         here: false,
         ask_id: false,
         serving: false,
+        docked,
+        screen: Arc::default(),
+        looks: true,
     };
     frame::run(PAGE.to_string(), &data, Box::new(desk), hidden, tried)
 }
@@ -108,6 +123,12 @@ struct Desk {
     here: bool,
     ask_id: bool,
     serving: bool,
+    /// The X51v on the dock's cable.
+    docked: Arc<Docked>,
+    /// R827: the X51v's screen as it comes, and whether the page that shows
+    /// it is the one open.
+    screen: Arc<Screen>,
+    looks: bool,
 }
 
 /// A page of the web's, or a file, shown by what the owner opens it with.
@@ -132,13 +153,19 @@ fn explorer(at: &std::path::Path, picked: bool) {
 
 impl Desk {
     /// Spotify served to the X51v, its word of failure kept for the page.
-    fn serve(&mut self) {
+    fn serve(&mut self, to: &Window) {
         if self.serving || self.places.tried.is_some() {
             return;
         }
         self.serving = true;
         let (hub, own) = (self.hub.clone(), self.places.own.clone());
         let share = self.work.share();
+        let (live, screen, h) = (
+            self.hub.live().clone(),
+            self.screen.clone(),
+            to.handle() as usize,
+        );
+        std::thread::spawn(move || screen.run(&live, &|_| frame::hail(h)));
         std::thread::spawn(move || {
             let served = home::key(&own).and_then(|key| {
                 home::address(&own, &key, None)?;
@@ -169,7 +196,11 @@ impl Desk {
             (how, at.display().to_string())
         });
         Seen {
-            heard: self.hub.heard(),
+            heard: if self.docked.here() {
+                Some(0)
+            } else {
+                self.hub.heard()
+            },
             app: kept.is_some(),
             days: kept.map(|k| k.days_left(auth::now())),
             soloist: match (w.soloist, w.soloist_here, w.soloist_found) {
@@ -199,7 +230,6 @@ impl Desk {
             wrong: w.wrong,
             backs: w.backs,
             battery: self.hub.battery(),
-            screen: None,
             receiving: inc.0,
             making: inc.1,
             render: crate::capture::rendering(),
@@ -257,8 +287,9 @@ impl frame::Desk for Desk {
             "min" | "max" | "close" | "drag" | "top" => to.bar(verb),
             "ready" => {
                 self.told.clear();
-                self.serve();
+                self.serve(to);
             }
+            "looks" => self.looks = rest == "1",
             "play" => self.play(&Do::Resume),
             "pause" => self.play(&Do::Pause),
             "next" => self.play(&Do::Next),
@@ -316,6 +347,14 @@ impl frame::Desk for Desk {
                         window: [l, t, wide, high],
                     };
                     self.work.ask(Job::Crop(name.into(), cut));
+                }
+            }
+            // R1270: "<MB, or best> <name>"
+            "smaller" => {
+                if let Some((to, name)) = rest.split_once(' ')
+                    && let Some(to) = To::read(to)
+                {
+                    self.work.smaller(name.into(), to);
                 }
             }
             // R1079: the videos ticked, by name
@@ -416,6 +455,8 @@ impl frame::Desk for Desk {
             to.ball(here, tip);
             self.ball = Some((here, tip));
         }
+        // R827: the X51v sends its screen while this page shows it, no more
+        self.hub.live().look(self.looks && to.open());
         if !to.seen() {
             return;
         }
@@ -432,6 +473,12 @@ impl frame::Desk for Desk {
         if key != self.told {
             to.tell(&desk::page(&s));
             self.told = key;
+        }
+    }
+
+    fn live(&mut self, to: &Window) {
+        if let Some(url) = self.screen.take() {
+            to.tell(&format!("{{\"live\":\"{url}\"}}"));
         }
     }
 

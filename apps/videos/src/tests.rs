@@ -51,6 +51,7 @@ static LOOK: Look = Look {
     key: &ART,
     key_down: &ART,
     on: &ART,
+    blank: &ART,
 };
 
 /// The app and the shell that answers it.
@@ -92,6 +93,7 @@ impl Rig {
             pim: None,
             ms: 10_000,
             levels: None,
+            motion: rp_app::system::Motion::Full,
         };
         Self {
             app: make_in(Box::leak(Box::new_uninit()), System::DEFAULT),
@@ -272,6 +274,36 @@ fn the_pages_bar_moves_on_once_it_has_been_shown() {
     assert!(shown(&mut r) != later, "its key");
 }
 
+/// R1111: the log grades what a page moves by itself where the page says it
+/// moves ([`Program::quick`]). A film playing and a list filling with its
+/// pictures don't: a film has its own pace.
+#[test]
+fn a_playing_film_and_a_filling_list_are_no_movement_of_the_page() {
+    let mut r = Rig::new();
+    for _ in 0..40 {
+        // The list as it fills, one answer a step.
+        if let Some(a) = r.app.card_ask() {
+            let said = if a.what == b"CARDFILMS" {
+                r.list.clone().into_bytes()
+            } else {
+                vec![0x55; 10368]
+            };
+            r.app.net_answer(true, &said, &r.cx);
+        }
+        r.cx.ms += 30;
+        r.event(Event::Tick);
+        r.draw();
+        assert!(!r.app.quick(), "a list filling");
+    }
+    r.serve();
+    r.state = r.state.replacen('h', "p", 1);
+    for _ in 0..100 {
+        r.wait(30);
+        r.draw();
+        assert!(!r.app.quick(), "a film playing");
+    }
+}
+
 #[test]
 fn what_is_read_once_is_not_asked_again() {
     let mut r = Rig::opened();
@@ -334,17 +366,18 @@ fn a_drag_on_the_seek_bar_shows_its_time_at_once_and_asks_for_the_newest() {
     let want = String::from_utf8(want.0.get().to_vec()).unwrap();
     assert!(w.contains(&want), "{want}: {w:?}");
     r.serve();
-    assert_eq!(r.said, [std::format!("seek {ms}")]);
+    assert_eq!(r.said, [std::format!("drag {ms}")]);
     r.event(Event::PenUp { x: 239, y });
     r.serve();
-    assert_eq!(r.said.len(), 1, "the lift asks for nothing more");
+    assert_eq!(r.said[1..], [std::format!("seek {ms}")], "let go there");
 }
 
 #[test]
-fn a_film_that_cant_play_is_not_opened_and_one_that_can_is() {
+fn a_tap_on_any_film_opens_it_one_refused_before_too() {
     let mut r = Rig::opened();
     r.tap(200, VIEW.y + ROW + 30);
-    assert!(r.said.is_empty());
+    assert_eq!(r.said, ["open 3"], "tried again");
+    let mut r = Rig::opened();
     r.tap(200, VIEW.y + 30);
     assert_eq!(r.said, ["open 0"]);
 }
@@ -513,7 +546,7 @@ fn a_drag_in_full_screen_follows_the_stylus_up_the_panel() {
     r.event(Event::PenMove { x, y });
     r.event(Event::PenUp { x, y });
     r.serve();
-    assert_eq!(r.said, ["seek 0", "seek 760000"]);
+    assert_eq!(r.said, ["drag 0", "seek 760000"]);
     // Only the strip with the seek bar and the times was sent again.
     assert!(!r.bars.is_empty());
     for (rows, bytes) in &r.bars {
@@ -523,17 +556,171 @@ fn a_drag_in_full_screen_follows_the_stylus_up_the_panel() {
 }
 
 #[test]
-fn the_sound_is_on_the_seek_bar_for_a_while() {
+fn the_volume_slider_comes_for_a_tap_and_goes_by_itself() {
     let mut r = Rig::opened();
     let (x, y) = page_key(BarKey::Sound);
     r.tap(x, y);
-    let seek = bar::PAGE.rect(BarKey::Seek);
-    let at = BAR.x + seek.x + 9 + (seek.w - 18) / 4;
-    r.tap(at, BAR.y + seek.y + 5);
+    assert_eq!(r.said, ["foot 10"], "the film lends the rows under it");
+    r.said.clear();
+    r.wait(300);
+    let (at, up) = level(25);
+    r.tap(at, up);
     assert_eq!(r.app.change(), Some(Change::Volume(25)));
     assert!(r.said.is_empty(), "the film stays where it is");
-    r.wait(3_300);
+    r.wait(900);
+    assert_eq!(
+        r.app.level_up(),
+        Some(bar::STEPS),
+        "a second after the lift"
+    );
+    r.wait(400);
+    assert!(r.app.sound.is_none(), "and gone");
+    assert_eq!(r.said, ["foot 0"], "the film has its rows again");
+    // untouched it goes after three
+    r.tap(x, y);
+    r.wait(2_900);
+    assert!(r.app.sound.is_some());
+    r.wait(400);
     assert!(r.app.sound.is_none());
+}
+
+/// Where volume `v` is on the page's slider.
+fn level(v: u16) -> (u16, u16) {
+    let x = BAR.x + bar::PAGE.level.0 + 11 + 9 + (v * bar::LEVEL_LONG).div_ceil(100);
+    (x, BAR.y - 4)
+}
+
+/// Pressed on the speaker and pulled in one go: the volume goes from where
+/// it was, and never leaps to where the finger is.
+#[test]
+fn the_speaker_pulls_the_slider_and_the_finger_holds_it() {
+    let mut r = Rig::opened();
+    let was = r.app.volume;
+    let (x, y) = page_key(BarKey::Sound);
+    r.event(Event::PenDown { x, y });
+    r.event(Event::PenMove { x: x - 3, y });
+    assert!(r.app.sound.is_none(), "a finger's tremble is a tap");
+    r.event(Event::PenMove { x: x - 31, y });
+    assert_eq!(r.app.volume, was - 20);
+    r.wait(6_000);
+    assert!(r.app.sound.is_some(), "held, it stays");
+    r.event(Event::PenMove { x: x - 62, y: 600 });
+    assert_eq!(r.app.volume, was - 40, "off it too, over the list");
+    r.event(Event::PenUp { x: x - 62, y: 600 });
+    r.wait(1_300);
+    assert!(r.app.sound.is_none());
+    assert!(!r.app.list.scroll.held(), "the list never had it");
+}
+
+/// What the slider covers takes no touch; what it leaves of Pause does.
+#[test]
+fn under_the_slider_nothing_is_tapped_and_round_it_all_is() {
+    let mut r = Rig::opened();
+    let (sx, sy) = page_key(BarKey::Sound);
+    r.tap(sx, sy);
+    r.said.clear();
+    let go = bar::PAGE.rect(BarKey::Go);
+    r.tap(BAR.x + go.x + 25, BAR.y + 22);
+    assert!(r.said.is_empty(), "its foot is the slider's");
+    r.wait(100);
+    r.tap(BAR.x + go.x + 25, BAR.y + go.bottom() - 6);
+    assert!(r.said.contains(&"go 1".into()), "{:?}", r.said);
+    assert!(
+        r.app.sound.is_none(),
+        "a tap beside it puts it away at once"
+    );
+    // the time bar beside it
+    r.tap(sx, sy);
+    r.said.clear();
+    r.tap(BAR.x + 60, BAR.y + 8);
+    assert!(
+        r.said.iter().any(|s| s.starts_with("seek ")),
+        "{:?}",
+        r.said
+    );
+    assert!(r.app.sound.is_none());
+    // its key again puts it away
+    r.tap(sx, sy);
+    r.tap(sx, sy);
+    assert!(r.app.sound.is_none());
+    // the number is no place on the groove
+    r.tap(sx, sy);
+    let v = r.app.volume;
+    r.tap(BAR.x + bar::PAGE.level.0 + 220, BAR.y - 4);
+    assert_eq!(r.app.volume, v);
+}
+
+/// It fades in and out by steps; with no movement it is there and gone.
+#[test]
+fn the_slider_fades_unless_nothing_may_move() {
+    let mut r = Rig::opened();
+    let (x, y) = page_key(BarKey::Sound);
+    r.tap(x, y);
+    let mut ups = vec![];
+    for _ in 0..8 {
+        ups.push(r.app.level_up().unwrap());
+        assert_eq!(r.app.quick(), ups.last() < Some(&bar::STEPS));
+        r.wait(30);
+    }
+    assert!(
+        ups.is_sorted() && ups[0] == 0 && ups[7] == bar::STEPS,
+        "{ups:?}"
+    );
+    r.tap(x, y);
+    r.cx.motion = rp_app::system::Motion::None;
+    r.tap(x, y);
+    assert_eq!(r.app.level_up(), Some(bar::STEPS));
+    r.wait(2_970);
+    assert_eq!(r.app.level_up(), Some(bar::STEPS));
+    r.wait(60);
+    assert!(r.app.sound.is_none());
+}
+
+/// The full screen's: over the same keys, on the bar's own plane.
+#[test]
+fn the_full_screen_s_slider_lies_on_its_bar() {
+    let mut r = Rig::opened();
+    r.app.set_full(true);
+    r.serve();
+    r.app.focus = Some(Spot::Bar(BarKey::Sound));
+    r.app.act(Spot::Bar(BarKey::Sound));
+    r.wait(300);
+    assert_eq!(
+        r.app.painted.unwrap().level,
+        Some((r.app.volume, bar::STEPS))
+    );
+    assert!(
+        !r.said.iter().any(|s| s.starts_with("foot")),
+        "{:?}",
+        r.said
+    );
+    let rows = bar::FULL.level.1 + bar::LEVEL.1 as i16;
+    assert!(bar::FULL.level.1 >= 0 && rows <= bar::FULL.size.1 as i16);
+    r.wait(3_300);
+    assert_eq!(r.app.painted.unwrap().level, None);
+    assert!(r.app.bar_up, "its bar stays under it");
+}
+
+/// Finding 15: with the Sound key's level up, the D-pad on it moves the
+/// volume, never the film.
+#[test]
+fn the_d_pad_on_the_sound_key_is_the_volumes() {
+    let mut r = Rig::opened();
+    let (x, y) = page_key(BarKey::Sound);
+    r.tap(x, y);
+    r.app.focus = Some(Spot::Bar(BarKey::Sound));
+    assert!(r.app.sound.is_some(), "its level is up");
+    r.key(Key::Right);
+    let Some(Change::Volume(up)) = r.app.change() else {
+        panic!("no change of the volume");
+    };
+    r.key(Key::Left);
+    let Some(Change::Volume(down)) = r.app.change() else {
+        panic!("no change of the volume");
+    };
+    assert!(up > down, "{up}, {down}");
+    assert_eq!(r.said, ["foot 10"], "the film stays where it is");
+    assert_eq!(r.app.focus, Some(Spot::Bar(BarKey::Sound)));
 }
 
 #[test]
@@ -655,4 +842,102 @@ fn a_full_screen_that_cant_be_had_says_so_while_the_film_plays_on() {
     r.wait(NOTE_MS + 600);
     assert!(!r.words().contains(&why.into()));
     assert_eq!(r.said.last().unwrap(), &std::format!("room {}", FILM.h));
+}
+
+/// A stroke as a hand makes one: across, wandering up and down, from `y`.
+fn stroke(r: &mut Rig, y: u16) {
+    r.said.clear();
+    for k in 0..=20u16 {
+        let (x, y) = (100 + 10 * k, y + [0, 3, 7, 4, 11, 6, 2][usize::from(k) % 7]);
+        r.event(if k == 0 {
+            Event::PenDown { x, y }
+        } else {
+            Event::PenMove { x, y }
+        });
+        r.serve();
+    }
+    r.event(Event::PenUp { x: 300, y });
+    r.serve();
+}
+
+/// The user on the X51v, kit 21. The bar took the stylus over 22 rows:
+/// begun a little over it a stroke did nothing, or was a tap on the film.
+#[test]
+fn a_crooked_stroke_begun_near_the_bar_drags_it() {
+    let line = BAR.y + 10;
+    for y in line - 24..line + 24 {
+        let mut r = Rig::opened();
+        stroke(&mut r, y);
+        assert!(
+            r.said.iter().filter(|s| s.starts_with("drag ")).count() > 10,
+            "begun at {y}, the bar at {line}: {:?}",
+            r.said
+        );
+        let end = r.said.last().unwrap();
+        assert!(end.starts_with("seek "), "let go: {end}");
+        assert!(r.said.iter().all(|s| s.starts_with("drag ") || s == end));
+    }
+    // The film keeps the rest of its rows.
+    let mut r = Rig::opened();
+    r.tap(240, line - 30);
+    assert_eq!(r.said, ["full 1", "bar 1"]);
+}
+
+/// A lift off the page never reaches the app: the next touch is a new one.
+#[test]
+fn a_touch_that_lost_its_lift_takes_nothing_from_the_next() {
+    let more = rp_app::menu::MORE;
+    for (x, y) in [
+        (200, VIEW.y + 30),
+        (more.x + 9, more.y + 9),
+        (200, BAR.y + 10),
+    ] {
+        let mut r = Rig::opened();
+        r.event(Event::PenDown { x, y });
+        r.serve();
+        stroke(&mut r, BAR.y + 10);
+        assert!(
+            r.said.iter().any(|s| s.starts_with("drag ")),
+            "{:?}",
+            r.said
+        );
+        assert!(r.said.last().unwrap().starts_with("seek "));
+    }
+}
+
+/// The film waits while it is dragged: however that ends, it is let go on.
+#[test]
+fn a_drag_that_ends_another_way_lets_the_film_go_on() {
+    let start = || {
+        let mut r = Rig::opened();
+        r.event(Event::PenDown {
+            x: 200,
+            y: BAR.y + 10,
+        });
+        r.serve();
+        assert!(r.said.last().unwrap().starts_with("drag "));
+        r.said.clear();
+        r
+    };
+    let mut r = start();
+    r.key(Key::SoftRight);
+    assert!(
+        r.said.iter().any(|s| s.starts_with("seek ")),
+        "{:?}",
+        r.said
+    );
+    // The sound's level comes up on the bar in the middle of it.
+    let mut r = start();
+    r.app.ms = r.cx.ms;
+    r.app.show_level(None);
+    r.event(Event::PenUp {
+        x: 200,
+        y: BAR.y + 10,
+    });
+    r.serve();
+    assert!(
+        r.said.iter().any(|s| s.starts_with("seek ")),
+        "{:?}",
+        r.said
+    );
 }

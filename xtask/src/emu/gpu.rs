@@ -3,6 +3,47 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
+/// `rp-mbx` built with `RP_MBX_RATES` or `RP_MBX_SCROLL` (R1151): Windows
+/// Mobile's fill and copy test, or the torn-picture scroll, at its clock and
+/// at the OS's, back by itself. The figures are the device's to give (the
+/// emulator keeps no checksum of the display); here the clock must step and
+/// every figure come.
+fn mbx_alone(
+    root: &Path,
+    loader: &Path,
+    flag: &str,
+    (line, want): (&str, usize),
+    end: &str,
+) -> Result<(), String> {
+    let image = variant_image(root, "rp-mbx", (flag, "1"))?;
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let output = boot(
+        root,
+        &Boot {
+            image: loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: None,
+            steps: &[],
+            extra: &[],
+            input: Some((&rp_loadproto::frame(&payload), "RPL END")),
+            during: None,
+            then: None,
+            timeout: Duration::from_secs(240),
+        },
+    )?;
+    let log = output
+        .rsplit_once("RPL LOG")
+        .map(|(_, l)| l)
+        .ok_or_else(|| format!("mbx {end}: no run log"))?;
+    let got = log.lines().filter(|l| l.starts_with(line)).count();
+    if crashed(log) || got != want || !log.contains(&format!("RETROPANE-MBX-2D: {end}")) {
+        return Err(format!("mbx {end}: {got} of {want} figures:{log}"));
+    }
+    eprintln!("    mbx {end} OK: run log:{log}");
+    Ok(())
+}
+
 /// The GPU test image (rp-mbx, item 69): the loader starts it; its fills
 /// go through the emulated MBX 2D engine (retropane-qemu rp-v0.12.0 on),
 /// so its own read-back checks must pass, and the picture it leaves up
@@ -116,6 +157,8 @@ pub fn boot_loader_mbx(root: &Path) -> Result<(), String> {
     if crashed(log) || log.contains("did not return") {
         return Err(format!("mbx: didn't return cleanly:{log}"));
     }
+    mbx_alone(root, &loader, "RP_MBX_RATES", ("RATE ", 4), "rates done")?;
+    mbx_alone(root, &loader, "RP_MBX_SCROLL", ("TEARS ", 2), "scroll done")?;
     for l in log.lines().filter(|l| {
         l.starts_with("dma:")
             || l.starts_with("probe:")
@@ -3014,6 +3057,86 @@ pub fn boot_loader_tabench(root: &Path) -> Result<(), String> {
         "    tabench OK: the binner drew all six sets repeatably on the modelled 3D core; all 30 TA ways said done every frame and drew exactly the binner's picture (the fork's TA, as the X51v's run 9); back at the loader on a button press"
     );
     boot_loader_tabench_isolate(root)
+}
+
+/// `rp-tabench` built with `RP_TABENCH_WM` (R1151, docs/drivers/3d.toml):
+/// Windows Mobile's textured and 2,000-triangle scenes at its clock and at
+/// the OS's, each frame's picture the same, back by itself. The times are
+/// the X51v's to give.
+pub fn boot_loader_tabench_wm(root: &Path) -> Result<(), String> {
+    if !device_has(root, "intel-2700g", "mbx-ta") {
+        return Err("tabench wm: this emulator release has no tile accelerator".into());
+    }
+    let loader = emu_dir(root)?.join("rp-loader.bin");
+    crate::sdkit::raw_binary(&crate::arm_release(root).join("rp-loader"), &loader)?;
+    tabench_alone(
+        root,
+        &loader,
+        &[("RP_TABENCH_WM", "1")],
+        &["Windows Mobile's 3D scenes, 4 of 4 timed with the same picture"],
+    )?;
+    // R1151: Dell's unexplained words; which matter is the X51v's to say.
+    // One load with the frame straight into the screen (2026-12-26). The
+    // frame drawn straight into the screen holds the picture the off-screen
+    // one does. Whether it shows whole is the X51v's to say: the emulator's
+    // render takes many refreshes.
+    tabench_alone(
+        root,
+        &loader,
+        &[("RP_TABENCH_DIRECT", "1"), ("RP_TABENCH_WORDS", "1")],
+        &[
+            "straight into the screen, small and covered triangles, 14 of 14 right",
+            "120 of 120 of Dell's words asked",
+            "DONE - PASS",
+        ],
+    )?;
+    // R1151: which pixels come out wrong at which clock. The emulator's core
+    // draws the same at all of them, so here every frame must be right and
+    // the pixel changed by hand seen.
+    tabench_alone(
+        root,
+        &loader,
+        &[("RP_TABENCH_SPOT", "1")],
+        &[
+            "one pixel changed by hand, 1 counted: seen",
+            "SPOT: 16 of 16 settings asked, 16 right in every frame",
+            "DONE - ANSWERED",
+        ],
+    )
+}
+
+fn tabench_alone(
+    root: &Path,
+    loader: &Path,
+    flags: &[(&str, &str)],
+    ends: &[&str],
+) -> Result<(), String> {
+    let image = variant_image_envs(root, "rp-tabench", flags)?;
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let output = boot(
+        root,
+        &Boot {
+            image: loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: None,
+            steps: &[],
+            extra: &[],
+            input: Some((&rp_loadproto::frame(&payload), "RPL END")),
+            during: None,
+            then: None,
+            timeout: Duration::from_secs(600),
+        },
+    )?;
+    let log = output
+        .rsplit_once("RPL LOG")
+        .map(|(_, l)| l)
+        .ok_or("tabench: no run log")?;
+    if crashed(log) || log.contains("did not return") || ends.iter().any(|e| !log.contains(e)) {
+        return Err(format!("tabench {flags:?}: {ends:?} wanted:{log}"));
+    }
+    eprintln!("    tabench {flags:?} OK: run log:{log}");
+    Ok(())
 }
 
 /// Run 8 of rp-tabench (`RP_TABENCH_ISOLATE=1`, audit C81: the first render after a set-up): every way's

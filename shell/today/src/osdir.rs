@@ -15,6 +15,9 @@ use rp_fat::AnyVolume;
 use rp_hal_pxa27x::rt;
 use rp_hal_x51v::devices::RunLog;
 use rp_player::radiodir::{self as dir, Head, Kind, List, Reader, Writer};
+use rp_player::radionew::{self, Changes, Ids, Next, Update};
+use rp_today::claimed::{self, Claim, Of};
+use rp_today::listram;
 use rp_today::stream::Now;
 
 use crate::image::Card;
@@ -35,6 +38,8 @@ const FOUND_PATH: &str = "RetroPane/Radio/found.rpd";
 enum What {
     List(List),
     Find,
+    /// R1055: the stations changed since the catalog was made.
+    News,
 }
 
 impl What {
@@ -43,33 +48,45 @@ impl What {
             Self::List(List::Popular) => 0,
             Self::List(List::Genres) => 1,
             Self::List(List::Places) => 2,
-            Self::Find => 3,
+            // (the news has no index of its own: never a slot)
+            Self::Find | Self::News => 3,
         }
     }
     const fn path(self) -> &'static str {
         match self {
             Self::List(l) => l.path(),
             Self::Find => FOUND_PATH,
+            Self::News => radionew::PATH,
         }
     }
     const fn parts(self) -> u8 {
         match self {
             Self::List(l) => l.parts(),
-            Self::Find => 1,
+            Self::Find | Self::News => 1,
         }
     }
     const fn per_part(self) -> usize {
         match self {
             Self::List(l) => l.per_part(),
-            Self::Find => dir::FOUND,
+            Self::Find | Self::News => dir::FOUND,
         }
     }
     const fn most(self) -> usize {
         match self {
             Self::List(l) => l.most(),
             Self::Find => dir::HEAD + dir::LINE_MAX * dir::FOUND,
+            Self::News => radionew::ROOM,
         }
     }
+}
+
+/// Where the list being read is written.
+#[derive(Clone, Copy)]
+enum Space {
+    /// (its own from the first pass on: a read takes minutes, and other
+    /// files are put on the card meanwhile, R1162)
+    Card(Claim),
+    Ram(usize),
 }
 
 /// A country's code and its name, as the places list reads them first.
@@ -88,7 +105,7 @@ struct Fetch {
     kept: usize,
     reader: Reader,
     writer: Writer,
-    staged: Option<rp_today::claimed::Claim>,
+    staged: Option<Space>,
     places: [Place; dir::PLACES],
     n_places: u8,
     /// A search's words.
@@ -149,6 +166,8 @@ struct Dir {
     /// R1055: the catalog's header, once looked for this run.
     cat: Option<dir::Catalog>,
     cat_looked: bool,
+    /// No card is in: the lists are RAM's.
+    ram: bool,
 }
 
 const IDLE: Dir = Dir {
@@ -168,11 +187,135 @@ const IDLE: Dir = Dir {
     gone_day: 0,
     cat: None,
     cat_looked: false,
+    ram: false,
 };
 
 /// The directory's state, used with interrupts on (its passes read the
 /// card and the Wi-Fi: [`Lent`]).
 static D: Lent<Dir> = Lent::new();
+
+/// Where the lists are kept: the card, or with none in, RAM.
+enum Home<'a> {
+    Card(&'a mut Card, u32),
+    /// (the installed set is there all the same: [`crate::osrom`])
+    Ram(Option<(&'a mut Card, u32)>),
+}
+
+impl<'a> Home<'a> {
+    fn of(card: Option<(&'a mut Card, u32)>) -> Self {
+        // (the emulator's run with no card: Music's own program is on it
+        // until the OS is in ROM, so only the radio is told there is none)
+        const NONE: bool = option_env!("RP_TODAY_RADIO_NO_CARD").is_some();
+        match card {
+            Some((c, s)) if !NONE => Self::Card(c, s),
+            set => Self::Ram(set),
+        }
+    }
+
+    /// Where the installed set is read from.
+    fn set(&mut self) -> Option<(&mut Card, u32)> {
+        match self {
+            Self::Card(c, s) | Self::Ram(Some((c, s))) => Some((&mut **c, *s)),
+            Self::Ram(None) => None,
+        }
+    }
+}
+
+/// The lists' room in RAM ([`rp_today::listram`]).
+enum Room {
+    /// Not made yet, or refused by the kernel.
+    None,
+    /// The kernel's until a list is asked for with no card.
+    Lent(rp_kernel_os::PoolLoan),
+    Held(&'static mut [u8]),
+}
+
+static ROOM: rt::Global<Room> = rt::Global::new(Room::None);
+
+/// The lists' room, whole pages of the pool, lent to the kernel until it is
+/// wanted.
+pub fn give(words: &'static mut [u32]) {
+    let lent = rp_kernel_os::pool_loan(words);
+    if let Err(why) = &lent {
+        let _ = rp_logln!(RunLog, "radio: the lists' room refused: {why}");
+    }
+    ROOM.with(|r| *r = lent.map_or(Room::None, Room::Lent));
+}
+
+/// The lists' room taken back from the kernel: `false` while memory is
+/// short (tried again at the next ask).
+fn hold_room() -> bool {
+    let (now, ok) = match ROOM.with(|r| core::mem::replace(r, Room::None)) {
+        Room::Lent(l) => match rp_kernel_os::pool_reclaim(l) {
+            Ok(w) => (Room::Held(rp_hal_mem::words_as_bytes_mut(w)), true),
+            Err(l) => (Room::Lent(l), false),
+        },
+        r => {
+            let held = matches!(r, Room::Held(_));
+            (r, held)
+        }
+    };
+    ROOM.with(|r| *r = now);
+    ok
+}
+
+/// A card is in: the lists' room the kernel's again.
+fn lend_room() {
+    match ROOM.with(|r| core::mem::replace(r, Room::None)) {
+        Room::Held(b) => {
+            if let Some(w) = rp_hal_mem::bytes_as_words_mut(b) {
+                give(w);
+            }
+        }
+        other => ROOM.with(|r| *r = other),
+    }
+}
+
+/// `f` with the lists' room (empty while it is the kernel's), interrupts
+/// on, as [`crate::osradio::with_body`].
+fn with_room<T>(f: impl FnOnce(&mut [u8]) -> T) -> T {
+    match ROOM.with(|r| core::mem::replace(r, Room::None)) {
+        Room::Held(b) => {
+            let t = f(b);
+            ROOM.with(|r| *r = Room::Held(b));
+            t
+        }
+        other => {
+            ROOM.with(|r| *r = other);
+            f(&mut [])
+        }
+    }
+}
+
+/// List `what`'s room there: its first, short read has its own, shown while
+/// the whole one is written.
+const fn ram_slot(what: What, short: bool) -> usize {
+    what.slot() + if short { 4 } else { 0 }
+}
+
+/// A card went in or came out: what was known of the other's lists is
+/// forgotten, and a read under way let go.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn at_home(d: &mut Dir, home: &Home<'_>) {
+    let ram = matches!(home, Home::Ram(_));
+    if d.ram == ram {
+        return;
+    }
+    d.ram = ram;
+    if core::mem::take(&mut d.on) {
+        crate::osradio::fetch_done();
+    }
+    d.fetch.staged = None;
+    d.heads.fill(Head::new());
+    d.looked = [false; 4];
+    d.found.1 = 0;
+    (d.cat, d.cat_looked) = (None, false);
+    d.failed = None;
+    if !ram {
+        lend_room();
+    }
+}
 /// Whether a list is being read, kept apart: asked by the Wi-Fi while a
 /// pass has the state.
 static READING: rt::Global<bool> = rt::Global::new(false);
@@ -253,11 +396,10 @@ pub fn take(
         if core::mem::take(&mut d.other) {
             return why(out, b"Sleeves come with LegacySync");
         }
-        let Some((card, start)) = card else {
-            return why(out, b"No card: the stations are kept on it");
-        };
+        let home = &mut Home::of(card);
+        at_home(d, home);
         rp_hal_x51v::cardsink::settle_sd();
-        pump(d, card, start, now);
+        pump(d, home, now);
         let mut q = [0u8; 200];
         let qn = usize::from(d.ask_n);
         q[..qn].copy_from_slice(&d.ask[..qn]);
@@ -270,14 +412,31 @@ pub fn take(
         };
         let words = &words[..wn];
         // R1055: a search answered from the catalog kept here, offline
-        if what == What::Find && &d.found.0[..usize::from(d.found.1)] != words {
-            find_local(d, card, start, words);
+        if what == What::Find
+            && &d.found.0[..usize::from(d.found.1)] != words
+            && let Home::Card(card, start) = home
+        {
+            find_local(d, card, *start, words);
         }
-        let has = load(d, what, card, start);
+        // R1121: else in the installed set, which needs neither a card nor
+        // a network
+        if what == What::Find
+            && &d.found.0[..usize::from(d.found.1)] != words
+            && let Some(n) = from_rom(home, crate::osrom::Ask::Find(words), q, from, out)
+        {
+            return Some(Ok(n));
+        }
+        let has = load(d, what, home);
+        // R1121: a list not read yet is the installed set's meanwhile
+        let rom = match what {
+            What::List(l) if !has => from_rom(home, crate::osrom::Ask::List(l), q, from, out),
+            _ => None,
+        };
         let fresh =
             has && {
                 let (t, h) = (today(), &d.heads[what.slot()]);
-                h.day != dir::SHORT_DAY && (t == 0 || h.day + 1 > t)
+                // (RAM's are this session's: never asked twice)
+                h.day != dir::SHORT_DAY && (d.ram || t == 0 || h.day + 1 > t)
             } && (what != What::Find || &d.found.0[..usize::from(d.found.1)] == words);
         // R1052 (today-0265: a search waited 22 s behind the Genres read
         // ahead): what Music asks now goes first; the other read is let go
@@ -299,11 +458,14 @@ pub fn take(
             let at = core::mem::take(&mut d.failed_at);
             match d.failed.take() {
                 // (said once: the next touch asks again)
-                Some(said) if usize::from(at) == what.slot() + 1 && !has => {
+                Some(said) if usize::from(at) == what.slot() + 1 && !has && rom.is_none() => {
                     return why(out, said);
                 }
-                _ => start_read(d, what, words, !has),
+                _ => start_read(d, what, words, !has && rom.is_none()),
             }
+        }
+        if rom.is_some() {
+            return rom.map(Ok);
         }
         if !has || !(fresh || what != What::Find) {
             d.polled = now as u32;
@@ -311,7 +473,7 @@ pub fn take(
         }
         // (stale, the list kept is shown while the new one is read)
         let (len_at, body) = out.split_at_mut(4);
-        let n = answer(d, what, q, words, card, start, body)?;
+        let n = answer(d, what, q, words, home, body)?;
         let from = from.min(n);
         body.copy_within(from..n, 0);
         len_at.copy_from_slice(&(n as u32).to_le_bytes());
@@ -321,9 +483,27 @@ pub fn take(
     r.flatten()
 }
 
+/// The page `q` asks for from the installed set (R1121), as [`take`] gives
+/// one: its length and its bytes from `from` on.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn from_rom(
+    home: &mut Home<'_>,
+    ask: crate::osrom::Ask<'_>,
+    q: &[u8],
+    from: usize,
+    out: &mut [u8],
+) -> Option<usize> {
+    let (len_at, body) = out.split_at_mut_checked(4)?;
+    let n = crate::osrom::page(home.set()?, ask, q, body)?;
+    let from = from.min(n);
+    body.copy_within(from..n, 0);
+    len_at.copy_from_slice(&(n as u32).to_le_bytes());
+    Some(4 + n - from)
+}
+
 /// The answer to `q` from list `what`'s file (index `h`) into `out`: its
 /// length, `None` if the card couldn't give it.
-#[allow(clippy::too_many_arguments)]
 #[inline(never)]
 #[cfg_attr(target_os = "none", optimize(size))]
 fn answer(
@@ -331,31 +511,31 @@ fn answer(
     what: What,
     q: &[u8],
     words: &[u8],
-    card: &mut Card,
-    start: u32,
+    home: &mut Home<'_>,
     out: &mut [u8],
 ) -> Option<usize> {
-    let mut v = AnyVolume::mount(&mut *card, start).ok()?;
-    let (path, h) = (what.path(), &d.heads[what.slot()]);
-    rp_today::cardread::with(|scratch| {
-        let mut read = |off: u32, b: &mut [u8]| {
-            let mut at = 0;
-            let _ = v.read_range(path, u64::from(off), b.len() as u64, scratch, &mut |c| {
-                let k = c.len().min(b.len() - at);
-                b[at..at + k].copy_from_slice(&c[..k]);
-                at += k;
-            });
-            at
-        };
-        match what {
-            What::List(_) => dir::page(h, q, &mut read, out).ok(),
-            What::Find => {
-                let places = Some(&d.heads[2]).filter(|h| h.total > 0);
-                let k = dir::found_page(h, words, q, &mut read, places, out);
-                (k > 0).then_some(k)
-            }
+    let h = &d.heads[what.slot()];
+    let mut from = |read: &mut dyn FnMut(u32, &mut [u8]) -> usize| match what {
+        What::List(_) => dir::page(h, q, read, out).ok(),
+        What::Find => {
+            let places = Some(&d.heads[2]).filter(|h| h.total > 0);
+            let k = dir::found_page(h, words, q, read, places, out);
+            (k > 0).then_some(k)
         }
-    })
+        What::News => None,
+    };
+    match home {
+        Home::Card(card, start) => {
+            let mut v = AnyVolume::mount(&mut **card, *start).ok()?;
+            rp_today::cardread::with(|scratch| {
+                from(&mut |off, b| read_at(&mut v, what.path(), off, b, scratch))
+            })
+        }
+        Home::Ram(_) => with_room(|room| {
+            let slot = ram_slot(what, h.day == dir::SHORT_DAY);
+            from(&mut |off, b| listram::read(room, slot, off, b))
+        }),
+    }
 }
 
 /// R1055: `words` searched in the catalog kept where the OS lives, its
@@ -369,19 +549,7 @@ fn find_local(d: &mut Dir, card: &mut Card, start: u32, words: &[u8]) -> bool {
     let Ok(mut v) = AnyVolume::mount(&mut *card, start) else {
         return false;
     };
-    if !core::mem::replace(&mut d.cat_looked, true) {
-        let mut b = [0u8; 512];
-        let mut at = 0;
-        let _ = rp_today::cardread::with(|scratch| {
-            v.read_range(dir::CATALOG, 0, 512, scratch, &mut |c| {
-                let k = c.len().min(512 - at);
-                b[at..at + k].copy_from_slice(&c[..k]);
-                at += k;
-            })
-        });
-        d.cat = dir::Catalog::read(&b[..at]);
-    }
-    let Some(c) = d.cat else {
+    let Some(c) = catalog(d, &mut v) else {
         return false;
     };
     let path = What::Find.path();
@@ -399,22 +567,14 @@ fn find_local(d: &mut Dir, card: &mut Card, start: u32, words: &[u8]) -> bool {
         let vol = core::cell::RefCell::new((&mut v, scratch));
         let mut read = |off: u32, b: &mut [u8]| {
             reads += 1;
-            let mut at = 0;
             let (v, scratch) = &mut *vol.borrow_mut();
-            let _ = v.read_range(
-                dir::CATALOG,
-                u64::from(off),
-                b.len() as u64,
-                scratch,
-                &mut |ch| {
-                    let k = ch.len().min(b.len() - at);
-                    b[at..at + k].copy_from_slice(&ch[..k]);
-                    at += k;
-                },
-            );
-            at
+            read_at(v, dir::CATALOG, off, b, scratch)
         };
-        dir::search(&c, words, &mut read, &mut |line| {
+        let mut read_new = |off: u32, b: &mut [u8]| {
+            let (v, scratch) = &mut *vol.borrow_mut();
+            read_at(v, radionew::PATH, off, b, scratch)
+        };
+        let mut each = |line: &[u8]| {
             let g = {
                 let mut f = line.split(|&x| x == b'\t');
                 let _ = (f.next(), f.next(), f.next());
@@ -426,7 +586,23 @@ fn find_local(d: &mut Dir, card: &mut Card, start: u32, words: &[u8]) -> bool {
                 })
             });
             ok
-        })
+        };
+        // R1055: with what changed since the catalog was made
+        let n = N.with(News::none, |n| {
+            let h = n.head.filter(|h| h.total > 0)?;
+            Some(radionew::search(
+                &c,
+                (&h, &n.ids),
+                words,
+                &mut read,
+                &mut read_new,
+                &mut each,
+            ))
+        });
+        match n.flatten() {
+            Some(n) => n,
+            None => dir::search(&c, words, &mut read, &mut each),
+        }
     });
     let day = today();
     let len = ok
@@ -461,6 +637,230 @@ fn find_local(d: &mut Dir, card: &mut Card, start: u32, words: &[u8]) -> bool {
     true
 }
 
+/// `path`'s bytes at `off` into `b`: how many came.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn read_at(
+    v: &mut AnyVolume<&mut Card>,
+    path: &str,
+    off: u32,
+    b: &mut [u8],
+    scratch: &mut [u8],
+) -> usize {
+    let mut at = 0;
+    let want = b.len() as u64;
+    let _ = v.read_range(path, u64::from(off), want, scratch, &mut |c| {
+        let k = c.len().min(b.len() - at);
+        b[at..at + k].copy_from_slice(&c[..k]);
+        at += k;
+    });
+    at
+}
+
+/// R1055: the catalog's header, and with it what changed since it was
+/// made: looked for once a run.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn catalog(d: &mut Dir, v: &mut AnyVolume<&mut Card>) -> Option<dir::Catalog> {
+    if !core::mem::replace(&mut d.cat_looked, true) {
+        let mut b = [0u8; 512];
+        rp_today::cardread::with(|scratch| {
+            let at = read_at(v, dir::CATALOG, 0, &mut b, scratch);
+            d.cat = dir::Catalog::read(&b[..at]);
+            let Some(c) = d.cat else { return };
+            let at = read_at(v, radionew::PATH, 0, &mut b, scratch);
+            N.with(News::none, |n| {
+                n.head = Changes::read(&b[..at], &c).or_else(|| Changes::none(&c));
+                let Some(h) = n.head else { return };
+                let mut read = |off: u32, b: &mut [u8]| read_at(v, radionew::PATH, off, b, scratch);
+                if !n.ids.load(&h, &mut read) {
+                    n.head = Changes::none(&c);
+                }
+            });
+        });
+    }
+    d.cat
+}
+
+/// R1055: what changed since the catalog was made (its file's header and
+/// stations, 2 KB), and today's reading of it (2 KB, its news in the
+/// answers' room, which is nobody's while the connection is ours).
+struct News {
+    head: Option<Changes>,
+    ids: Ids,
+    up: Update,
+    over: bool,
+    /// Asked again from this moment on (ms).
+    next: u64,
+}
+
+impl News {
+    const fn none() -> Self {
+        Self {
+            head: None,
+            ids: Ids::new(),
+            up: Update::new(),
+            over: false,
+            next: 0,
+        }
+    }
+}
+
+static N: Lent<News> = Lent::new();
+/// The changes are asked for once a day, and after a failure not for this
+/// long (ms).
+const NEWS_DAY: u64 = 24 * 3_600_000;
+const NEWS_AGAIN: u64 = 30 * 60_000;
+
+/// R1055: the day's changes read on, as [`pump`] reads a list (nobody
+/// waits on them: a failure is only logged, and asked again later).
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn pump_news(d: &mut Dir, card: &mut Card, start: u32, now: u64) {
+    let f = &mut d.fetch;
+    let Some(links) = f.links else {
+        let mut url = [0u8; 200];
+        let n = radionew::address(usize::from(d.mirror), &mut url);
+        if let Some(l) = crate::osradio::fetch(&url[..n]) {
+            (f.links, f.began, f.since) = (Some(l), false, now);
+            f.reader = Reader::new();
+            N.with(News::none, |n| (n.up, n.over) = (Update::new(), false));
+        } else if now.saturating_sub(f.since) > BUSY_MS {
+            end_news(d, Err("the connection is busy"), now);
+        }
+        return;
+    };
+    let mut buf = [0u8; 1024];
+    let mut read = 0;
+    while read < PASS {
+        match crate::osradio::fetched(links, &mut buf) {
+            Some((0, Now::Connecting)) if !f.began => {
+                if now.saturating_sub(f.since) > PART_MS {
+                    d.mirror = (d.mirror + 1) % dir::MIRRORS.len() as u8;
+                    return end_news(d, Err("no answer"), now);
+                }
+                return;
+            }
+            Some((0, Now::Playing)) => return,
+            Some((n, Now::Playing)) => {
+                f.began = true;
+                read += n;
+                if !news_bytes(d.cat, &mut f.reader, &buf[..n], card, start) {
+                    return end_news(d, Err("the catalog can't be read"), now);
+                }
+                let over = N.with(News::none, |n| n.over).unwrap_or(true);
+                if over || f.reader.done() {
+                    crate::osradio::fetch_done();
+                    let kept = keep_news(card, start).ok_or("not kept");
+                    return end_news(d, kept, now);
+                }
+            }
+            _ => {
+                d.mirror = (d.mirror + 1) % dir::MIRRORS.len() as u8;
+                return end_news(d, Err("the answer broke off"), now);
+            }
+        }
+    }
+}
+
+/// The changes' reading ended: `Ok` with the file kept.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn end_news(d: &mut Dir, r: Result<Changes, &str>, now: u64) {
+    d.on = false;
+    crate::osradio::fetch_done();
+    N.with(News::none, |n| {
+        n.next = now + if r.is_ok() { NEWS_DAY } else { NEWS_AGAIN };
+        match r {
+            Ok(h) => {
+                let _ = rp_logln!(
+                    RunLog,
+                    "radio: {} stations looked at, {} news since the catalog, {} kept beside it{}, at {now} ms (R1055)",
+                    n.up.looked,
+                    n.up.news(),
+                    h.total,
+                    if n.up.full { " (no room for all)" } else { "" }
+                );
+            }
+            Err(why) => {
+                let _ = rp_logln!(
+                    RunLog,
+                    "radio: the stations' changes not read at {now} ms: {why} (R1055)"
+                );
+            }
+        }
+    });
+    // (a search kept is asked of the new file)
+    d.found.1 = 0;
+}
+
+/// The changes' next `bytes`: false if the catalog couldn't be read.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn news_bytes(
+    cat: Option<dir::Catalog>,
+    reader: &mut Reader,
+    bytes: &[u8],
+    card: &mut Card,
+    start: u32,
+) -> bool {
+    let Some(c) = cat else { return false };
+    let Ok(mut v) = AnyVolume::mount(&mut *card, start) else {
+        return false;
+    };
+    crate::osradio::with_body(|room| {
+        N.with(News::none, |n| {
+            let Some(h) = n.head else { return false };
+            let mut ok = !room.is_empty();
+            rp_today::cardread::with(|scratch| {
+                let mut read =
+                    |off: u32, b: &mut [u8]| read_at(&mut v, dir::CATALOG, off, b, scratch);
+                reader.feed(bytes, &mut |r| {
+                    if ok && !n.over {
+                        let next = n.up.station(r, &c, &h, &n.ids, &mut read, room);
+                        ok = next != Next::Failed;
+                        n.over = next == Next::Over;
+                    }
+                });
+            });
+            ok
+        })
+        .unwrap_or(false)
+    })
+}
+
+/// The changes' file written whole in this one pass (at most 64 KB) and
+/// linked in the old one's place: its header.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn keep_news(card: &mut Card, start: u32) -> Option<Changes> {
+    let mut v = AnyVolume::mount(&mut *card, start).ok()?;
+    let path = radionew::PATH;
+    crate::osradio::with_body(|room| {
+        N.with(News::none, |n| {
+            let old = n.head?;
+            rp_today::cardread::with(|scratch| {
+                let mut st = v.stage(path, radionew::ROOM, scratch).ok()?;
+                let vol = core::cell::RefCell::new((&mut v, &mut *scratch));
+                let (new, len) = n.up.file(
+                    &old,
+                    &mut |off, b| {
+                        let (v, scratch) = &mut *vol.borrow_mut();
+                        read_at(v, path, off, b, scratch)
+                    },
+                    room,
+                    &mut |at, b| vol.borrow_mut().0.stage_write(&st, at, b).is_ok(),
+                )?;
+                st.shorten(len).ok()?;
+                v.commit(path, st, scratch).ok()?;
+                n.head = Some(new);
+                let mut read = |off: u32, b: &mut [u8]| read_at(&mut v, path, off, b, scratch);
+                n.ids.load(&new, &mut read).then_some(new)
+            })
+        })?
+    })
+}
+
 /// R1055: the offline search's file writer (its sector buffer kept off
 /// the stack).
 static FIND_W: rt::Global<Writer> = rt::Global::new(Writer::new(false));
@@ -468,11 +868,13 @@ static FIND_W: rt::Global<Writer> = rt::Global::new(Writer::new(false));
 /// List `what`'s index off the card, read once a run (and kept as written).
 #[inline(never)]
 #[cfg_attr(target_os = "none", optimize(size))]
-fn load(d: &mut Dir, what: What, card: &mut Card, start: u32) -> bool {
+fn load(d: &mut Dir, what: What, home: &mut Home<'_>) -> bool {
     let k = what.slot();
-    if !core::mem::replace(&mut d.looked[k], true) {
+    if let Home::Card(card, start) = home
+        && !core::mem::replace(&mut d.looked[k], true)
+    {
         let mut b = [0u8; dir::HEAD];
-        let at = read_head(what, card, start, &mut b);
+        let at = read_head(what, card, *start, &mut b);
         // (none read, or not one: the head stays empty, `Head::new`)
         if !d.heads[k].read_into(&b[..at]) {
             d.heads[k] = Head::new();
@@ -516,22 +918,27 @@ fn start_read(d: &mut Dir, what: What, words: &[u8], short: bool) {
     let n = words.len().min(w.len());
     w[..n].copy_from_slice(&words[..n]);
     d.on = true;
-    d.fetch = Fetch {
-        what,
-        part: 0,
-        tries: 0,
-        links: None,
-        began: false,
-        since: 0,
-        kept: 0,
-        reader: Reader::new(),
-        writer: Writer::new(matches!(what, What::List(List::Genres | List::Places))),
-        staged: None,
-        places: [([0; 2], [0; 32], 0); dir::PLACES],
-        n_places: 0,
-        words: (w, n as u8),
-        short: short && what != What::Find,
-    };
+    if d.ram && what == What::Find {
+        // (written over in place: the last search's is gone)
+        d.found.1 = 0;
+    }
+    let short = short && what != What::Find;
+    let f = &mut d.fetch;
+    // (the first page's read named the places a moment ago: the whole
+    // list's starts from them, never asking for the names again)
+    let places = What::List(List::Places);
+    let named = what == places && f.what == places && !short && f.short && f.part > 0;
+    if !named {
+        f.places.fill(([0; 2], [0; 32], 0));
+        f.n_places = 0;
+    }
+    (f.what, f.part, f.tries) = (what, u8::from(named), 0);
+    (f.links, f.began, f.since, f.kept) = (None, false, 0, 0);
+    f.reader = Reader::new();
+    f.writer = Writer::new(matches!(what, What::List(List::Genres | List::Places)));
+    f.staged = None;
+    f.words = (w, n as u8);
+    f.short = short;
 }
 
 /// The read ended: `why`, or done (its file linked, its index kept).
@@ -578,76 +985,120 @@ fn end(d: &mut Dir, why: Option<&'static [u8]>, now: u64) {
 /// loop's still passes (`step`).
 #[inline(never)]
 #[cfg_attr(target_os = "none", optimize(size))]
-fn pump(d: &mut Dir, card: &mut Card, start: u32, now: u64) {
+fn pump(d: &mut Dir, home: &mut Home<'_>, now: u64) {
     if !d.on {
         return;
     }
-    let f = &mut d.fetch;
-    let Ok(mut v) = AnyVolume::mount(&mut *card, start) else {
-        return end(d, Some(b"The card can't be read"), now);
-    };
-    if f.staged.is_none() {
-        let st = rp_today::cardread::with(|scratch| {
-            // (its space its own from here on: a read takes minutes, and
-            // other files are put on the card meanwhile, R1162)
-            rp_today::claimed::claim(
-                &mut v,
-                rp_today::claimed::Of::Radio,
-                f.what.path(),
-                f.what.most(),
-                scratch,
-            )
-        });
-        match st {
-            Ok(s) => (f.staged, f.since) = (Some(s), now),
-            Err(_) => return end(d, Some(b"The card has no room for the stations"), now),
+    if d.fetch.what == What::News {
+        // (only a card's catalog has news: `ahead`)
+        return match home {
+            Home::Card(card, start) => pump_news(d, card, *start, now),
+            Home::Ram(_) => d.on = false,
+        };
+    }
+    if d.fetch.staged.is_none() {
+        match space(d.fetch.what, d.fetch.short, home) {
+            Ok(s) => (d.fetch.staged, d.fetch.since) = (Some(s), now),
+            Err(why) => return end(d, Some(why), now),
         }
     }
-    let Some(links) = f.links else {
-        let mut url = [0u8; 200];
-        let place = f
-            .places
-            .get(usize::from(f.part).wrapping_sub(1))
-            .map_or(&[][..], |p| &p.0[..]);
-        let n = match f.what {
-            What::List(l) => {
-                dir::address(l, f.part, usize::from(d.mirror), place, f.short, &mut url)
-            }
-            What::Find => dir::find_address(
-                &f.words.0[..usize::from(f.words.1)],
-                usize::from(d.mirror),
-                &mut url,
-            ),
+    match d.fetch.links {
+        Some(links) => take_in(d, home, links, now),
+        None => ask_part(d, now),
+    }
+}
+
+/// Room for `what` in its home, claimed. (Three jobs, three functions: a
+/// mounted volume and a read's buffer are over a kilobyte of frame each,
+/// the stack rule's 4 KB in one.)
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn space(what: What, short: bool, home: &mut Home<'_>) -> Result<Space, &'static [u8]> {
+    let Home::Card(card, start) = home else {
+        return if hold_room() {
+            Ok(Space::Ram(ram_slot(what, short)))
+        } else {
+            Err(b"Not enough memory for the stations: close an app")
         };
-        if n == 0 {
-            return end(d, Some(b"That search is too long"), now);
-        }
-        match crate::osradio::fetch(&url[..n]) {
-            Some(l) => {
-                (f.links, f.began, f.since, f.kept) = (Some(l), false, now, 0);
-                f.reader = Reader::new();
-            }
-            // (a station or LegacySync has the connection: the read waits)
-            None if now.saturating_sub(f.since) > BUSY_MS => {
-                return end(
-                    d,
-                    Some(b"A station has the connection: the stations come once it stops"),
-                    now,
-                );
-            }
-            None => {}
-        }
-        return;
     };
+    let Ok(mut v) = AnyVolume::mount(&mut **card, *start) else {
+        return Err(b"The card can't be read");
+    };
+    rp_today::cardread::with(|scratch| {
+        claimed::claim(&mut v, Of::Radio, what.path(), what.most(), scratch)
+    })
+    .map(Space::Card)
+    .map_err(|_| &b"The card has no room for the stations"[..])
+}
+
+/// The next part asked of the directory.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn ask_part(d: &mut Dir, now: u64) {
+    let f = &mut d.fetch;
+    let mut url = [0u8; 200];
+    let place = f
+        .places
+        .get(usize::from(f.part).wrapping_sub(1))
+        .map_or(&[][..], |p| &p.0[..]);
+    let n = match f.what {
+        What::List(l) => dir::address(l, f.part, usize::from(d.mirror), place, f.short, &mut url),
+        What::Find => dir::find_address(
+            &f.words.0[..usize::from(f.words.1)],
+            usize::from(d.mirror),
+            &mut url,
+        ),
+        What::News => 0,
+    };
+    if n == 0 {
+        return end(d, Some(b"That search is too long"), now);
+    }
+    match crate::osradio::fetch(&url[..n]) {
+        Some(l) => {
+            (f.links, f.began, f.since, f.kept) = (Some(l), false, now, 0);
+            f.reader = Reader::new();
+        }
+        // (a station or LegacySync has the connection: the read waits)
+        None if now.saturating_sub(f.since) > BUSY_MS => {
+            return end(
+                d,
+                Some(b"A station has the connection: the stations come once it stops"),
+                now,
+            );
+        }
+        None => {}
+    }
+}
+
+/// What came of the part asked for, read into lines and written.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn take_in(d: &mut Dir, home: &mut Home<'_>, links: u32, now: u64) {
+    match home {
+        Home::Card(card, start) => match AnyVolume::mount(&mut **card, *start) {
+            Ok(mut v) => take_to(d, Some(&mut v), links, now),
+            Err(_) => end(d, Some(b"The card can't be read"), now),
+        },
+        Home::Ram(_) => take_to(d, None, links, now),
+    }
+}
+
+/// [`take_in`] with the card's volume mounted: borrowed, so its two
+/// sectors of buffers stay in one frame.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn take_to(d: &mut Dir, mut v: Option<&mut AnyVolume<&mut Card>>, links: u32, now: u64) {
+    let f = &mut d.fetch;
     let staged = f.staged.as_ref().copied();
-    let mut put = |sector: u32, b: &[u8]| {
-        staged
-            .as_ref()
-            .is_some_and(|s| rp_today::claimed::piece(&mut v, s, sector, b).is_ok())
+    let mut put = |sector: u32, b: &[u8]| match (&staged, &mut v) {
+        (Some(Space::Card(s)), Some(v)) => claimed::piece(v, s, sector, b).is_ok(),
+        (Some(Space::Ram(slot)), _) => with_room(|r| listram::write(r, *slot, sector, b)),
+        _ => false,
     };
     // (1 KB a read, so the pass's frame keeps under the stack rule's 4 KB)
     let mut buf = [0u8; 1024];
     let mut read = 0;
+    let f_short = f.short;
     let (mut full, mut retry) = (false, false);
     while read < PASS {
         match crate::osradio::fetched(links, &mut buf) {
@@ -671,6 +1122,22 @@ fn pump(d: &mut Dir, card: &mut Card, start: u32, now: u64) {
                 } = f;
                 let (what, part) = (*what, *part);
                 let per = what.per_part();
+                // (RAM's room is shared among the parts, the countries'
+                // own list the first of the places')
+                let share = match (staged, what) {
+                    (Some(Space::Ram(slot)), What::List(List::Places)) => {
+                        let parts = if f_short {
+                            usize::from(dir::SHORT_PLACES)
+                        } else {
+                            dir::PLACES
+                        };
+                        Some((slot, usize::from(part).saturating_sub(1), parts))
+                    }
+                    (Some(Space::Ram(slot)), w) => {
+                        Some((slot, usize::from(part), usize::from(w.parts())))
+                    }
+                    _ => None,
+                };
                 let name = places
                     .get(usize::from(part).wrapping_sub(1))
                     .map(|p| (p.1, p.2));
@@ -692,6 +1159,10 @@ fn pump(d: &mut Dir, card: &mut Card, start: u32, now: u64) {
                         return;
                     }
                     if *kept >= per || full {
+                        return;
+                    }
+                    if share.is_some_and(|(s, p, n)| !listram::fits(s, p, n, writer.bytes())) {
+                        *kept = per;
                         return;
                     }
                     let kind = match what {
@@ -774,19 +1245,17 @@ fn pump(d: &mut Dir, card: &mut Card, start: u32, now: u64) {
     // every part read: the index, the file cut to its length and linked
     let day = if f.short { dir::SHORT_DAY } else { today() };
     let staged = f.staged.take();
-    let len = f.writer.finish(day, &mut |sector, b| {
-        staged
-            .as_ref()
-            .is_some_and(|s| rp_today::claimed::piece(&mut v, s, sector, b).is_ok())
-    });
-    let (Some(len), Some(mut s)) = (len, staged) else {
+    let Some(len) = f.writer.finish(day, &mut put) else {
         return end(d, Some(b"The station directory gave no stations"), now);
     };
     let path = f.what.path();
-    let linked = s.shorten(len).is_ok()
-        && rp_today::cardread::with(|scratch| {
-            rp_today::claimed::link(&mut v, s, path, scratch).is_ok()
-        });
+    let linked = match (staged, v) {
+        (Some(Space::Card(mut c)), Some(v)) => {
+            c.shorten(len).is_ok()
+                && rp_today::cardread::with(|scratch| claimed::link(v, c, path, scratch).is_ok())
+        }
+        _ => true,
+    };
     end(
         d,
         (!linked).then_some(&b"The card couldn't keep the stations"[..]),
@@ -805,6 +1274,59 @@ fn part_done(f: &Fetch) -> bool {
         w => w.per_part(),
     };
     f.reader.done() || f.kept >= most
+}
+
+/// The installed set's list timed (`RP_TODAY_RADIO_TIME`, a test image
+/// only): three pages, then searches, each beside the same one in the card's
+/// catalog, one a pass. The log has each one's time.
+const TIMED: bool = option_env!("RP_TODAY_RADIO_TIME").is_some();
+const TIMES: [&str; 12] = [
+    "r=popular",
+    "r=genres&at=Jazz",
+    "r=places&from=300",
+    "radio",
+    "kexp",
+    "bbc radio",
+    "ra",
+    "de",
+    "fm",
+    "jazz",
+    "classical",
+    "smooth jazz",
+];
+static TIME_AT: rt::Global<usize> = rt::Global::new(0);
+
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn time_one(home: &mut Home<'_>, now: u64) {
+    if now < 20_000 {
+        return;
+    }
+    let k = TIME_AT.with(|k| core::mem::replace(k, *k + 1));
+    let Some(q) = TIMES.get(k).map(|q| q.as_bytes()) else {
+        if k == TIMES.len() {
+            let _ = rp_logln!(RunLog, "radio: the lists timed (R1121)");
+            crate::osrom::let_go();
+        }
+        return;
+    };
+    let ask = dir::list_of(q).map_or(crate::osrom::Ask::Find(q), crate::osrom::Ask::List);
+    let n = crate::osradio::with_body(|room| {
+        let n = crate::osrom::page(home.set()?, ask, q, room)?;
+        // (what a page holds, for the run's judge)
+        Some((n, room[..n].iter().filter(|&&c| c == b'\n').count()))
+    });
+    let _ = rp_logln!(
+        RunLog,
+        "radio: timed \"{}\": {:?} bytes and lines (R1121)",
+        core::str::from_utf8(q).unwrap_or("?"),
+        n
+    );
+    if let Home::Card(card, start) = home
+        && dir::list_of(q).is_none()
+    {
+        D.with(idle, |d| find_local(d, card, *start, q));
+    }
 }
 
 /// Whether a list is being read, noted after a pass.
@@ -862,17 +1384,24 @@ static GONE: rt::Global<bool> = rt::Global::new(false);
 /// The loop's pass while nothing moves: a read under way moved on.
 #[inline(never)]
 #[cfg_attr(target_os = "none", optimize(size))]
-pub fn step(card: &mut Card, start: u32, now: u64) {
+pub fn step(card: Option<(&mut Card, u32)>, now: u64) {
+    let home = &mut Home::of(card);
     // R1055: a station gone (its name no more, or its server saying so):
     // the lists read again at once, never on "no network"
     let gone = matches!(
         crate::osradio::now(),
         Now::Failed(rp_today::stream::Why::Lookup | rp_today::stream::Why::Refused(404 | 410))
     );
+    if TIMED {
+        time_one(home, now);
+    } else if !local() {
+        crate::osrom::let_go();
+    }
     let fresh_gone = GONE.with(|g| !core::mem::replace(g, gone) && gone);
     D.with(idle, |d| {
+        at_home(d, home);
         let day = today() + 1;
-        if fresh_gone && d.gone_day != day {
+        if fresh_gone && !d.ram && d.gone_day != day {
             // (once a day: today-0271, every station gone since sent all
             // three lists, about 50 parts, to be read again, and Spotify
             // had no turn on the connection)
@@ -888,9 +1417,9 @@ pub fn step(card: &mut Card, start: u32, now: u64) {
         }
         if d.on {
             rp_hal_x51v::cardsink::settle_sd();
-            pump(d, card, start, now);
+            pump(d, home, now);
         } else if d.local && d.failed.is_none() && !crate::osradio::active() {
-            ahead(d, card, start);
+            ahead(d, home, now);
         }
     });
     note_reading();
@@ -902,17 +1431,38 @@ pub fn step(card: &mut Card, start: u32, now: u64) {
 /// station plays is the card's.
 #[inline(never)]
 #[cfg_attr(target_os = "none", optimize(size))]
-fn ahead(d: &mut Dir, card: &mut Card, start: u32) {
+fn ahead(d: &mut Dir, home: &mut Home<'_>, now: u64) {
     let t = today();
     for l in [List::Popular, List::Genres, List::Places] {
         let what = What::List(l);
         rp_hal_x51v::cardsink::settle_sd();
-        let has = load(d, what, card, start);
+        let has = load(d, what, home);
         let day = d.heads[what.slot()].day;
-        let fresh = has && day != dir::SHORT_DAY && (t == 0 || day + 1 > t);
+        let fresh = has && day != dir::SHORT_DAY && (d.ram || t == 0 || day + 1 > t);
         if !fresh {
             start_read(d, what, &[], !has);
             return;
         }
+    }
+    // R1055: then, once a day, what changed since the catalog was made
+    if N.with(News::none, |n| now < n.next).unwrap_or(true) {
+        return;
+    }
+    if !(crate::oswifi::is_on() || crate::osradio::is_docked()) {
+        return;
+    }
+    let Home::Card(card, start) = home else {
+        return;
+    };
+    let Ok(mut v) = AnyVolume::mount(&mut **card, *start) else {
+        return;
+    };
+    let there =
+        catalog(d, &mut v).is_some() && N.with(News::none, |n| n.head.is_some()).unwrap_or(false);
+    if there {
+        start_read(d, What::News, &[], false);
+        d.fetch.since = now;
+    } else {
+        N.with(News::none, |n| n.next = now + NEWS_DAY);
     }
 }

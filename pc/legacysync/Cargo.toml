@@ -30,6 +30,7 @@ rp-ce-setup = { path = "../../personality/ce/setup" }
 # code), made a video.
 rp-capture = { path = "../../services/capture", features = ["alloc"] }
 rp-player = { path = "../../shell/player" }
+rp-hal-mem = { path = "../../hal/mem" }
 rp-draw = { path = "../../drivers/draw" }
 rp-app = { path = "../../apps/api" }
 rp-today = { path = "../../shell/today" }
@@ -52,6 +53,8 @@ rp-drv-mbx3d = { path = "../../drivers/mbx3d" }
 rp-drv-blit2d = { path = "../../drivers/blit2d" }
 # A played frame kept small until the video takes it (pack_frame).
 rp-lz4 = { path = "../../lib/lz4" }
+# An old program's recording, answered by the X51v's own functions (R1351).
+rp-ce = { path = "../../personality/ce/host" }
 rp-audio = { path = "../../services/audio" }
 # Spotify's sign-in (PKCE's SHA-256, K12c).
 rp-crypto = { path = "../../lib/crypto" }
@@ -59,14 +62,22 @@ rp-crypto = { path = "../../lib/crypto" }
 # its notes.
 rp-pim = { path = "../../shell/pim" }
 rp-app-notes = { path = "../../apps/notes" }
+# A film's place on its page and its bar, as the X51v draws them.
+rp-app-videos = { path = "../../apps/videos" }
+# The dock's forecasts translated for the X51v (R143, R1141).
+serde_json = "1"
 # The one connection to the X51v (K12).
 rp-hublink = { path = "../../lib/hublink" }
 
 [dev-dependencies]
+rp-ce = { path = "../../personality/ce/host", features = ["pretend"] }
+rp-ce-api = { path = "../../personality/ce/api" }
 # the hub's AAC stream checked by the decoder the X51v plays it with
 rp-aac = { path = "../../lib/aac" }
 # The wallpaper packed as the build packs it (R573's replay test).
 rp-inflate = { path = "../../lib/inflate", features = ["pack"] }
+# A map packed as the relay packs it (the radar in a recording, finding 31).
+rp-weather = { path = "../../shell/weather", features = ["pc"] }
 
 [lints]
 workspace = true

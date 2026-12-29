@@ -28,12 +28,13 @@
 //! fade before it draws (a tap during the fade answers at once, the 50 ms
 //! promise first).
 
-use rp_drv_mbx_display::layers::{Blend, Layer, Slot, VideoFormat, VideoPlane, reg as lreg};
+use rp_drv_mbx_display::layers::reg as lreg;
 use rp_hal_api::RegisterBus;
 use rp_mbx_render::LocalMem;
 use rp_mbx3d_render::Clock;
 
-use crate::{Graphics, Job, Step};
+use crate::fly::{FLY_US, Fly};
+use crate::{ClientId, Graphics, Handle, Job, Step};
 
 /// The fade's length (ui.md L4), us.
 pub const FADE_US: u32 = 250_000;
@@ -69,11 +70,16 @@ pub enum NoFade {
 /// starting and stopping on a step; in whole steps of the 8-bit alpha.
 #[must_use]
 pub fn alpha_at(t: u32) -> u8 {
-    if t >= FADE_US {
+    alpha_of(t, FADE_US)
+}
+
+/// [`alpha_at`] in a fade `len` us long.
+fn alpha_of(t: u32, len: u32) -> u8 {
+    if t >= len {
         return 0;
     }
     // s in 1/65536ths; s^2 (3 - 2s) in the same.
-    let s = (u64::from(t) << 16) / u64::from(FADE_US);
+    let s = (u64::from(t) << 16) / u64::from(len);
     let eased = (((s * s) >> 16) * (3 * 65_536 - 2 * s)) >> 16;
     (255 - (eased * 255 + 32_768) / 65_536) as u8
 }
@@ -113,28 +119,67 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         // graphics plane's. The stream goes on with the new frame's flip
         // ([`Self::fade_rise`]): switched on here, whatever the line, it
         // showed one mixed refresh (night-2700g-ends2: 8 of 8).
-        let plane = VideoPlane::new(
-            VideoFormat::Rgb565,
-            rp_mbx_render::W,
-            rp_mbx_render::H,
-            self.two_d.front(),
-        );
-        let over = Layer {
-            slot: Slot::Middle,
-            blend: Blend::Global(255),
-        };
-        let (e, _) = self.two_d.parts();
-        let gamma = e.regs.read32(rp_drv_mbx_display::reg::GSCTRL) & 1 << 26 != 0;
-        let v = e.regs.read32(lreg::VSCADR);
-        e.regs.write32(lreg::VSCADR, v & !(1 << 31));
-        let c = e.regs.read32(lreg::VOVRCLK);
-        e.regs.write32(lreg::VOVRCLK, c | 1);
-        for (offset, value) in plane.registers(over, gamma) {
-            let off = if offset == lreg::VSCADR { 1 << 31 } else { 0 };
-            e.regs.write32(offset, value & !off);
-        }
+        let at = self.two_d.front();
+        crate::glide::plane_over(&mut self.two_d.parts().0.regs, at);
         self.fade = Some(Fade::Armed);
+        (self.fly, self.fade_steps) = (None, 0);
+        self.faded = self.two_d.front();
         Ok(())
+    }
+
+    /// The fade begun carries a card flying off (R1197, a flick to Today;
+    /// [`crate::fly`]): `card` of the old picture goes up from its place as
+    /// the picture fades, never above row `top`, let go at `v` rows a
+    /// second, and client `c`'s picture `under` (its first pixel the one
+    /// under the card's) is what it uncovers. The fade is [`FLY_US`] long.
+    /// Keep `under` until [`Self::fading`] is over. `false`: no fade waits
+    /// for its frame, or `under` is not the client's.
+    pub fn fade_fly(
+        &mut self,
+        c: ClientId,
+        under: Handle,
+        card: rp_draw::Rect,
+        top: u16,
+        v: u32,
+    ) -> bool {
+        let Ok(t) = self.texture(c, under) else {
+            return false;
+        };
+        let ready = self.fade == Some(Fade::Armed);
+        if ready {
+            self.fly = Some(Fly::new(card, top, v, (t.at, t.side() * 2)));
+        }
+        ready
+    }
+
+    /// `frame`'s areas drawn on in the picture that fades (R1197: the bars
+    /// going on to the switcher's after a short flick to Today). Call it
+    /// just after a step of [`Self::fade_poll`]: the step's copies go
+    /// first, and what is drawn here lands well before the next. `false`:
+    /// no fade runs, or the last one drawn is still on its way.
+    ///
+    /// Rule 0: a phone keeps the old window's layer alive to finish its
+    /// bars. The picture that fades is the renderer's own back one, drawn
+    /// whole again after anyway, so ours goes on in it: no layer, no
+    /// memory, the same steps and pixels as under the finger.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    pub fn fade_draw(&mut self, frame: &rp_draw::Frame) -> bool {
+        matches!(self.fade, Some(Fade::Fading(_)))
+            && self.job == Job::None
+            && self.two_d.draw_over(frame, self.faded)
+    }
+
+    /// The refreshes the last fade has changed.
+    #[must_use]
+    pub const fn fade_steps(&self) -> u32 {
+        self.fade_steps
+    }
+
+    /// Whether the fade running carries a card.
+    #[must_use]
+    pub const fn flying(&self) -> bool {
+        self.fade.is_some() && self.fly.is_some()
     }
 
     /// Whether a fade is running (the caller polls [`Self::fade_poll`]).
@@ -165,7 +210,14 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         {
             return Some(t);
         }
-        let a = alpha_at(clock.now_us().wrapping_sub(since));
+        if self.held_first(clock) && !self.fading() {
+            return None;
+        }
+        let t = clock.now_us().wrapping_sub(since);
+        let a = match self.fly {
+            Some(_) => alpha_of(t, FLY_US),
+            None => alpha_at(t),
+        };
         if a == 0 {
             self.fade_end();
             return None;
@@ -174,6 +226,15 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         let v = e.regs.read32(lreg::VBBASE);
         e.regs
             .write32(lreg::VBBASE, (v & 0x00FF_FFFF) | u32::from(a) << 24);
+        self.fade_steps += 1;
+        // (begun in the blanking, the copies stay ahead of the scan)
+        if let Some(f) = self.fly.as_mut()
+            && let Some(m) = f.step(t)
+        {
+            let under = (f.under.0 as usize, f.under.1 as i32);
+            self.two_d
+                .lift_card(self.faded, m.card, m.strip, under, m.under);
+        }
         // The next blanking, a refresh on.
         Some(self.when_line(start, clock))
     }
@@ -235,6 +296,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
     #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
     pub fn fade_end(&mut self) {
+        self.fly = None;
         if self.fade.take().is_some() {
             let (e, _) = self.two_d.parts();
             rp_drv_mbx_display::video_hide(&mut e.regs);
@@ -267,9 +329,7 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
     /// and flips at once.
     pub(crate) fn fade_rise(&mut self) {
         if self.fade == Some(Fade::Drawn) {
-            let (e, _) = self.two_d.parts();
-            let v = e.regs.read32(lreg::VSCADR);
-            e.regs.write32(lreg::VSCADR, v | 1 << 31);
+            crate::glide::plane_on(&mut self.two_d.parts().0.regs);
         }
     }
 
@@ -303,8 +363,25 @@ impl<R: RegisterBus, M: LocalMem> Graphics<'_, R, M> {
         {
             return Some(t);
         }
-        self.two_d.depth_tick();
+        if !self.held_first(clock) {
+            self.two_d.depth_tick();
+        }
         Some(self.when_line(start, clock))
+    }
+
+    /// On the flip lines for a step of a fade: a frame held for them (or
+    /// the planes' clearing) goes first, whichever look met them. Left to
+    /// its own look at a pass's start it could miss every blanking, as this
+    /// look, further on in the pass, took each one: 88 running on the X51v
+    /// (finding 24). `true` if one was held: a flip writes the alphas too.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    fn held_first<C: Clock>(&mut self, clock: &mut C) -> bool {
+        let held = matches!(self.job, Job::Flip { posted: None, .. } | Job::Clear);
+        if held {
+            self.poll_job(clock);
+        }
+        held
     }
 
     /// The next frame is the fade's (drawn whole by 2D, no scene).

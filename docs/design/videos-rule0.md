@@ -110,7 +110,9 @@ Stop in Classic's list.
 - **D-pad** in full screen is turned with the picture. Left and right on
   the seek bar step 10 s; on the page they walk the keys.
 - **Seeks:** a drag shows its time at once and moves the film when the
-  decoder is free, the newest place only.
+  decoder is free, the newest place only. A picture not there after a second
+  is not waited for: the sound goes on from the place, the pictures catch up
+  (ADR-0042 B13).
 - **Left:** minimized, a film that plays is heard on (above); closed, it
   stops and its place is kept, and opened again it starts there. Locked with
   the app in front, it is held up. A game stops it first and has its memory
@@ -129,37 +131,37 @@ Stop in Classic's list.
 
 ## Build list
 
-| Item | From | Status | Code |
-|---|---|---|---|
-| Page B, edge to edge, light and dark | 2026-12-25 | built | apps/videos/src/lib.rs, apps/videos/src/bar.rs |
-| Full screen 1, one glass bar, the X51v held turned | 2026-12-25 | built | apps/videos/src/lib.rs, apps/videos/src/bar.rs |
-| The other films of both cards, found by themselves, a picture and the length read once | sheet | built | shell/player/src/films.rs, apps/videos/src/films.rs |
-| A film that can't play says why on its row | sheet | built | apps/videos/src/films.rs, shell/player/src/films.rs |
-| D-pad and stylus reach everything, turned with the picture in full screen | 2026-12-03 | built | apps/videos/src/lib.rs, shell/core/src/whole.rs |
-| A film takes up where it was left | sheet | built | shell/player/src/films.rs |
-| A drag moves the film to the newest place only | sheet | built | shell/player/src/film.rs |
-| The three-dot menu, Settings and About | 2026-12-18 | built | apps/videos/src/lib.rs |
+| Item | From | Status | Code | Id | Level | Proof |
+|---|---|---|---|---|---|---|
+| Page B, edge to edge, light and dark | 2026-12-25 | built | apps/videos/src/lib.rs, apps/videos/src/bar.rs | b1 | code | test xtask/src/conformance.rs:every_app_has_its_own_light_look |
+| Full screen 1, one glass bar, the X51v held turned | 2026-12-25 | built | apps/videos/src/lib.rs, apps/videos/src/bar.rs | b2 | code | test apps/videos/src/tests.rs:the_film_itself_tapped_is_the_whole_screen |
+| The other films of both cards, found by themselves, a picture and the length read once | sheet | built | shell/player/src/films.rs, apps/videos/src/films.rs | b3 | code | test shell/player/src/films_tests.rs::films_are_found_wherever_they_lie_on_both_cards |
+| A film that can't play says why on its row | sheet | built | apps/videos/src/films.rs, shell/player/src/films.rs | b4 | code | test shell/player/src/reel_tests.rs::a_film_that_cannot_play_says_why_and_is_not_tried_again |
+| D-pad and stylus reach everything, turned with the picture in full screen | 2026-12-03 | built | apps/videos/src/lib.rs, shell/core/src/whole.rs | b5 | code | test apps/videos/src/tests.rs:the_d_pad_reaches_everything_on_the_page |
+| A film takes up where it was left | sheet | built | shell/player/src/films.rs | b6 | code | test shell/player/src/reel_tests.rs::a_film_is_left_where_it_was_and_goes_on_there |
+| A drag moves the film to the newest place only | sheet | built | shell/player/src/film.rs | b7 | code | test apps/videos/src/tests.rs::a_drag_on_the_seek_bar_shows_its_time_at_once_and_asks_for_the_newest |
+| The three-dot menu, Settings and About | 2026-12-18 | built | apps/videos/src/lib.rs | b8 | code | test apps/videos/src/tests.rs:the_menu_has_its_room_from_the_film_and_the_pages_all_of_it |
 
 ## WM parity
 
 What Windows Media Player 10 Mobile offered for videos, a row each.
 
-| Windows Mobile | Ours | Status | Code |
-|---|---|---|---|
-| Library: My Videos, by name | the list under the film, both cards, by itself | built | apps/videos/src/lib.rs, shell/player/src/films.rs |
-| Update Library, by hand | the cards walked by themselves | built | shell/player/src/films.rs |
-| Play, pause | the bar's middle key, the centre key | built | apps/videos/src/lib.rs |
-| Stop | Back key to the start; the app's X stops it and keeps the place | built | apps/videos/src/lib.rs, shell/core/src/whole.rs |
-| Plays on behind other programs | minimized, heard on with no picture decoded | built | shell/player/src/reel.rs, shell/player/src/film.rs |
-| Previous, next, their long press winding | previous, next; left and right on the seek bar step 10 s | built | apps/videos/src/lib.rs |
-| Seek bar, elapsed and total time | the same, following the stylus | built | apps/videos/src/bar.rs |
-| Volume, mute | the speaker key: the seek bar is the level for 3 s, down to 0 | built | apps/videos/src/lib.rs |
-| Full screen; Options > Video: play in full screen never or always | Full screen; Settings > Films open | built | apps/videos/src/lib.rs |
-| Options > Video: fit to window, rotate | always fitted, its shape kept; full screen turned | built | shell/player/src/film.rs |
-| Repeat | Settings > When a film ends | built | apps/videos/src/lib.rs |
-| Properties: size, rate, length | on the film's row | built | apps/videos/src/lib.rs |
-| Files: WMV and ASF (also AVI and MPEG with others' decoders) | MPEG-4 in AVI and MP4; a WMV is listed with its reason. WMV itself comes after (ADR-0042 rule 1; R1114) | built | services/video/src/lib.rs |
-| Menu: About | the three-dot menu's | built | apps/videos/src/lib.rs |
+| Windows Mobile | Ours | Status | Code | Id | Level | Proof |
+|---|---|---|---|---|---|---|
+| Library: My Videos, by name | the list under the film, both cards, by itself | built | apps/videos/src/lib.rs, shell/player/src/films.rs | w1 | code | test apps/videos/src/tests.rs::it_opens_on_the_film_last_seen_and_lists_the_others_after_it |
+| Update Library, by hand | the cards walked by themselves | built | shell/player/src/films.rs | w2 | code | test shell/player/src/films_tests.rs::films_are_found_wherever_they_lie_on_both_cards |
+| Play, pause | the bar's middle key, the centre key | built | apps/videos/src/lib.rs | w3 | code | test apps/videos/src/tests.rs::the_keys_say_what_is_wanted |
+| Stop | Back key to the start; the app's X stops it and keeps the place | built | apps/videos/src/lib.rs, shell/core/src/whole.rs | w4 | code | test apps/videos/src/tests.rs::back_leaves_the_full_screen_first_then_the_app |
+| Plays on behind other programs | minimized, heard on with no picture decoded | built | shell/player/src/reel.rs, shell/player/src/film.rs | w5 | code | test shell/player/src/reel_tests.rs::minimized_a_film_plays_on_and_is_seen_again_where_it_is |
+| Previous, next, their long press winding | previous, next; left and right on the seek bar step 10 s | built | apps/videos/src/lib.rs | w6 | code | test apps/videos/src/tests.rs::the_keys_say_what_is_wanted |
+| Seek bar, elapsed and total time | the same, following the stylus | built | apps/videos/src/bar.rs | w7 | code | test apps/videos/src/tests.rs::a_drag_on_the_seek_bar_shows_its_time_at_once_and_asks_for_the_newest |
+| Volume, mute | the speaker key: the seek bar is the level for 3 s, down to 0 | built | apps/videos/src/lib.rs | w8 | code | test apps/videos/src/tests.rs::the_sound_is_on_the_seek_bar_for_a_while |
+| Full screen; Options > Video: play in full screen never or always | Full screen; Settings > Films open | built | apps/videos/src/lib.rs | w9 | code | test apps/videos/src/tests.rs::films_open_in_full_screen_when_set_to |
+| Options > Video: fit to window, rotate | always fitted, its shape kept; full screen turned | built | shell/player/src/film.rs | w10 | code | test shell/player/src/film_tests.rs::a_film_is_as_large_as_its_room_and_keeps_its_shape |
+| Repeat | Settings > When a film ends | built | apps/videos/src/lib.rs | w11 | code | test apps/videos/src/tests.rs::a_film_that_ends_is_followed_by_the_next_when_set_to |
+| Properties: size, rate, length | on the film's row | built | apps/videos/src/lib.rs | w12 | code | no test |
+| Files: WMV and ASF (also AVI and MPEG with others' decoders) | MPEG-4 in AVI and MP4; a WMV is listed with its reason. WMV itself comes after (ADR-0042 rule 1; R1114) | built | services/video/src/lib.rs | w13 | code | test shell/player/src/film_tests.rs::a_film_plays_to_its_end_in_time_with_its_sound |
+| Menu: About | the three-dot menu's | built | apps/videos/src/lib.rs | w14 | code | test xtask/src/conformance.rs::every_full_screen_app_keeps_the_frame_s_rules |
 
 ## Checks
 

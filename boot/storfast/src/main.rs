@@ -39,6 +39,16 @@
 //!   same place) and a log's pattern (16 lines, two to a sector), all read
 //!   back; the files and folder removed.
 //!   Nothing else on the card is written.
+//! - **F1-F3, files** (R1151, docs/drivers/sd.toml and cf.toml; only
+//!   with `RP_STORFAST_FILES`, and then alone: beside the long tests they
+//!   were 24 KB over the image's budget): Windows Mobile's own file test
+//!   (`tools/wmbench/rp-wmbench.c` `card`) through RetroPane's file system
+//!   and drivers, set up as the OS has them: a 4 MiB file written in 64 KiB
+//!   pieces and closed, a second one, the first read back in 64 KiB pieces
+//!   and checked, both removed; on the SD card and on the CF card.
+//! - **F4, an SD write's parts** (R1151; only with `RP_STORFAST_PARTS`, and
+//!   then alone): five 4 MiB files made and removed in the card's root, the
+//!   search for room, every command and the closing timed apart.
 //! - **C8, the CPLD's interrupt line** (reminder R24; the watch reads only, the acknowledge after it writes `0x00`): the
 //!   user pulls the CF card and puts it back while GPIO13 and CPLD `0x00`, `0x04`, `0x06`, `0x14` are read every
 //!   millisecond, each change logged; then R24 step 3, the acknowledge: the CF bit alone written back to `0x00`
@@ -90,7 +100,7 @@ mod image {
     use rp_drv_pxa_gpio::Gpio;
     use rp_drv_pxa_mmc::PxaMmc;
     use rp_drv_sdcard::{BLOCK, SdCard, mbr_partitions};
-    use rp_fat::Volume;
+    use rp_fat::{AnyVolume, Volume};
     use rp_hal_api::BlockDevice;
     use rp_hal_pxa27x::clocks;
     use rp_hal_pxa27x::{Mmio, dma::Dma, dma_map, rt};
@@ -121,6 +131,20 @@ mod image {
     /// registers while the user pulls the USB cable and plugs it back (R193:
     /// the X50v's cable pin; reads only, no board bit written).
     const CABLE: bool = option_env!("RP_STORFAST_CABLE").is_some();
+    /// `RP_STORFAST_FILES`: F1-F3 alone, nothing for the owner to do.
+    const FILES: bool = option_env!("RP_STORFAST_FILES").is_some();
+    /// `RP_STORFAST_COMMANDS` (R1151, docs/drivers/cf.toml `cf.mcmem1`): the
+    /// CF card taken and commanded at three timings, reads only, the SD card
+    /// not touched, nothing for the user to do. *Windows Mobile* has one
+    /// timing for every card and everything on it; ours has the card's own
+    /// for its data and Windows Mobile's for the commands. *Ours to try:* the
+    /// card's own for the commands too, and the slowest there is for a card
+    /// not measured yet, which needs no guess about it. Whether that costs
+    /// anything is what this times.
+    const COMMANDS: bool = option_env!("RP_STORFAST_COMMANDS").is_some();
+    /// `RP_STORFAST_PARTS` (R1151, docs/drivers/sd.toml `file-write`): where
+    /// an SD file's write goes, F4 alone, nothing for the user to do.
+    const PARTS: bool = option_env!("RP_STORFAST_PARTS").is_some();
     const CF_READY: u8 = 84;
 
     /// The test's folder and files: nothing outside them is written.
@@ -199,6 +223,15 @@ mod image {
         bad
     }
 
+    /// A wait between the slot's two power stages of its own length,
+    /// whatever the driver asks for (W2).
+    struct Step(u32);
+    impl Delay for Step {
+        fn delay_us(&mut self, _: u32) {
+            rt::delay_us(self.0);
+        }
+    }
+
     struct Wait;
     impl Delay for Wait {
         fn delay_us(&mut self, us: u32) {
@@ -242,6 +275,21 @@ mod image {
         rp_image::finish()
     }
 
+    /// The CF card's three timings ([`COMMANDS`]).
+    fn commands_too(
+        screen: &mut Screen<'_>,
+        gpio: &mut Gpio<Mmio>,
+        cpld: &mut BoardCpld,
+        pool: &mut [u8],
+    ) {
+        screen.say(format_args!("CF commands, about 20 s. Nothing to do."));
+        if cpld.cf_present() {
+            compact_flash(screen, gpio, cpld, pool);
+        } else {
+            log!("T0 no CF card");
+        }
+    }
+
     fn run(screen: &mut Screen<'_>) {
         let Some(mut gpio) = rt::take_gpio().map(Gpio::new) else {
             log!("no GPIO");
@@ -274,7 +322,40 @@ mod image {
         gpio.make_input(SD_LOCK);
         // The SD card first, for the quick-run file (the CF-only build
         // skips its tests).
-        let card = if CF_ONLY { None } else { sd_card(&mut gpio) };
+        let card = if CF_ONLY || COMMANDS && !PARTS {
+            None
+        } else {
+            sd_card(&mut gpio)
+        };
+        if PARTS {
+            screen.say(format_args!("SD writes, about 30 s. Nothing to do."));
+            if let Some((mut card, start)) = card {
+                card.host_mut().set_dma(true, true);
+                parts(&mut card, start, pool);
+            }
+            if COMMANDS {
+                commands_too(screen, &mut gpio, &mut cpld, pool);
+            }
+            return;
+        }
+        if COMMANDS {
+            commands_too(screen, &mut gpio, &mut cpld, pool);
+            return;
+        }
+        if FILES {
+            screen.say(format_args!("Card files, about 30 s. Nothing to do."));
+            panel_waits(&mut cpld);
+            if let Some((mut card, start)) = card {
+                card.host_mut().set_dma(true, true);
+                files(&mut card, start, "SD", pool);
+            }
+            if cpld.cf_present() {
+                compact_flash(screen, &mut gpio, &mut cpld, pool);
+            } else {
+                log!("F1 no CF card");
+            }
+            return;
+        }
         // The card is seen by the CPLD's bit, as the loader sees it: GPIO13
         // sticks at "no card" after a swap (cf.md, 2026-10-16).
         let cf = cpld.cf_present();
@@ -402,10 +483,33 @@ mod image {
         common: Mmio,
         dma: Option<Dma>,
     ) -> Result<(Cf, u32), (Mmio, Mmio, Option<Dma>)> {
-        cpld.set_cf_power(false, &mut Wait);
-        rt::delay_us(308_000);
-        cpld.set_cf_power(true, &mut Wait);
-        rt::delay_us(100_000);
+        attach_after(gpio, cpld, attr, common, dma, WAITS[0])
+    }
+
+    /// The slot's waits in ms: off, between the two power stages, and on
+    /// before the RESET. Windows Mobile's first, then W2's shorter ones.
+    const WAITS: [(u32, u32, u32); 5] = [
+        (308, 10, 100),
+        (100, 10, 20),
+        (50, 5, 5),
+        (20, 2, 1),
+        (5, 1, 0),
+    ];
+
+    /// [`attach`] with the slot's waits given.
+    fn attach_after(
+        gpio: &mut Gpio<Mmio>,
+        cpld: &mut BoardCpld,
+        attr: Mmio,
+        common: Mmio,
+        dma: Option<Dma>,
+        (off, step, on): (u32, u32, u32),
+    ) -> Result<(Cf, u32), (Mmio, Mmio, Option<Dma>)> {
+        let mut step = Step(step * 1_000);
+        cpld.set_cf_power(false, &mut step);
+        rt::delay_us(off * 1_000);
+        cpld.set_cf_power(true, &mut step);
+        rt::delay_us(on * 1_000);
         rt::check_in();
         let t0 = rt::ticks();
         let taken = CfCard::init(attr, common, &mut Lines { gpio, cpld }, &mut |us| {
@@ -451,6 +555,17 @@ mod image {
             cf.read_path().name(),
             cf.path_mismatches()
         );
+        if COMMANDS {
+            commands(gpio, cpld, cf, &mut pool[..64 * BLOCK]);
+            put_back_cf_timing();
+            return;
+        }
+        if FILES {
+            if let Some(mut cf) = slot_waits(gpio, cpld, cf, &mut pool[..64 * BLOCK]) {
+                cf_files(&mut cf, pool);
+            }
+            return;
+        }
         // C2: 4 MiB three ways, each sector against the port's.
         let len = if quick() { MIB } else { 4 * MIB };
         let (buf, rest) = pool.split_at_mut(len);
@@ -547,6 +662,452 @@ mod image {
             write_test(&mut cf, now, read_limit, buf);
             put_back_cf_timing();
         }
+    }
+
+    /// W1: the panel's identity read after shorter and shorter waits, 100
+    /// reads each (Dell's driver sleeps 1 ms).
+    #[inline(never)]
+    fn panel_waits(cpld: &mut BoardCpld) {
+        let want = cpld.panel(&mut Wait);
+        for us in [300, 100, 30, 10, 3, 0] {
+            let wrong = (0..100)
+                .filter(|_| cpld.panel_after(us, &mut Wait) != want)
+                .count();
+            log!("W1 the panel read after {us} us: {wrong} of 100 wrong");
+        }
+    }
+
+    /// A sum of `run` that moves with every byte and its place (FNV-1a).
+    fn crc(run: &[u8]) -> u32 {
+        run.iter().fold(0x811C_9DC5, |h, &b| {
+            (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+        })
+    }
+
+    /// W2: the slot powered off and on with [`WAITS`], three times each, the
+    /// card taken and its first 64 sectors read against the first take's.
+    /// Nothing is written. A set that fails ends the steps; the card comes
+    /// back at Windows Mobile's.
+    #[inline(never)]
+    fn slot_waits(
+        gpio: &mut Gpio<Mmio>,
+        cpld: &mut BoardCpld,
+        mut cf: Cf,
+        run: &mut [u8],
+    ) -> Option<Cf> {
+        if cf.read_blocks(0, run).is_err() {
+            log!("W2 the CF card's first 64 sectors unreadable: no file test on it");
+            return None;
+        }
+        let want = crc(run);
+        for waits in WAITS {
+            let mut good = 0;
+            let mut slowest = 0;
+            for _ in 0..3 {
+                rt::check_in();
+                let (attr, common, dma) = cf.into_parts();
+                cf = match attach_after(gpio, cpld, attr, common, dma, waits) {
+                    Ok((mut c, t)) => {
+                        slowest = slowest.max(ms(t));
+                        good += u32::from(c.read_blocks(0, run).is_ok() && crc(run) == want);
+                        c
+                    }
+                    Err((attr, common, dma)) => {
+                        let Ok((c, _)) = attach(gpio, cpld, attr, common, dma) else {
+                            log!("W2 the CF card didn't come back: no file test on it");
+                            return None;
+                        };
+                        c
+                    }
+                };
+            }
+            let (off, step, on) = waits;
+            log!(
+                "W2 the CF slot off {off} ms, {step} ms between stages, on {on} ms: {good} of 3 right, ready {slowest} ms after the reset"
+            );
+            if good < 3 {
+                break;
+            }
+        }
+        // The files are written on Windows Mobile's own waits, whatever the
+        // shorter ones read: 64 sectors read back prove no write.
+        let (attr, common, dma) = cf.into_parts();
+        let Ok((mut cf, _)) = attach(gpio, cpld, attr, common, dma) else {
+            log!("W2 the CF card didn't come back at 308 ms off: no file test on it");
+            return None;
+        };
+        if cf.read_blocks(0, run).is_err() || crc(run) != want {
+            log!("W2 the CF card reads differently after the waits: no file test on it");
+            return None;
+        }
+        log!("W2 the CF card back on 308 ms off, 10 ms, 100 ms on: its 64 sectors as before");
+        Some(cf)
+    }
+
+    /// T1: the slowest timing, Windows Mobile's, and the card's own as the
+    /// driver finds it, three rounds of each: the command registers written
+    /// and read back first with no command given; only with every byte right
+    /// the card taken from power-off at it, 200 sectors read one command
+    /// each, and the registers again. The first wrong byte ends that timing,
+    /// Windows Mobile's put back. None shorter than the driver would use.
+    #[inline(never)]
+    fn commands(gpio: &mut Gpio<Mmio>, cpld: &mut BoardCpld, mut cf: Cf, run: &mut [u8]) {
+        const ROUNDS: u32 = 5_000;
+        const READS: u32 = 200;
+        if cf.read_blocks(0, run).is_err() {
+            log!("T1 the CF card's first 64 sectors unreadable");
+            return;
+        }
+        let want = crc(run);
+        let tuned = cf.tune(&mut Socket);
+        put_back_cf_timing();
+        let own = match tuned {
+            Tuned::Applied { now, .. } => Some(now),
+            Tuned::Refused { .. } => None,
+            Tuned::Kept(why) => {
+                log!("T1 no timing of the card's own: {why}");
+                None
+            }
+        };
+        let high = devices::CF_MEM_TIMING_WM
+            & !Timing {
+                set: 0x7F,
+                asst: 0x1F,
+                hold: 0x3F,
+            }
+            .mcmem();
+        let slowest = high | Timing::SLOWEST.mcmem();
+        for (name, timing) in [
+            ("the slowest", Some(slowest)),
+            ("Windows Mobile's", Some(devices::CF_MEM_TIMING_WM)),
+            ("the card's own", own),
+        ] {
+            let Some(timing) = timing else {
+                log!("T1 {name}: none");
+                continue;
+            };
+            let (mut right, mut ready, mut failed) = (0, 0, 0);
+            let (mut wrong, mut asked) = (0, 0);
+            let (mut regs_t, mut reads_t) = (0u32, 0u32);
+            // The registers written and read back, no command given: false
+            // with any byte wrong or no answer.
+            let mut registers = |cf: &mut Cf| {
+                let t0 = rt::ticks();
+                let n = cf.register_errors(ROUNDS);
+                regs_t += rt::ticks().wrapping_sub(t0);
+                asked += 4 * ROUNDS;
+                rt::check_in();
+                match n {
+                    Ok(n) => wrong += n,
+                    Err(e) => log!("T1 {name}: the registers don't answer: {e:?}"),
+                }
+                n == Ok(0)
+            };
+            for round in 1..=3 {
+                rt::check_in();
+                // Taken at Windows Mobile's timing; then this one with no
+                // command until the registers came back whole: a command
+                // byte that lands wrong is another command.
+                put_back_cf_timing();
+                let (attr, common, dma) = cf.into_parts();
+                let Ok((c, _)) = attach(gpio, cpld, attr, common, dma) else {
+                    log!("T1 {name}: the CF card didn't come back");
+                    return;
+                };
+                cf = c;
+                let _ = devices::set_cf_mem_timing(timing);
+                if !registers(&mut cf) {
+                    put_back_cf_timing();
+                    log!("T1 {name}: STOPPED in round {round}, no command sent at it");
+                    break;
+                }
+                let (attr, common, dma) = cf.into_parts();
+                cf = match attach(gpio, cpld, attr, common, dma) {
+                    Ok((c, t)) => {
+                        ready = ready.max(ms(t));
+                        c
+                    }
+                    Err((attr, common, dma)) => {
+                        put_back_cf_timing();
+                        log!("T1 {name}: STOPPED in round {round}, the card not taken at it");
+                        let Ok((c, _)) = attach(gpio, cpld, attr, common, dma) else {
+                            log!("T1 {name}: the CF card didn't come back");
+                            return;
+                        };
+                        cf = c;
+                        break;
+                    }
+                };
+                let t0 = rt::ticks();
+                for k in 0..READS {
+                    let at = (k % 64) as usize * BLOCK;
+                    failed += u32::from(cf.read_blocks(k % 64, &mut run[at..at + BLOCK]).is_err());
+                }
+                reads_t += rt::ticks().wrapping_sub(t0);
+                right += u32::from(crc(run) == want);
+                run.fill(0);
+                if !registers(&mut cf) {
+                    put_back_cf_timing();
+                    log!("T1 {name}: STOPPED in round {round}, a register wrong after the reads");
+                    break;
+                }
+            }
+            put_back_cf_timing();
+            log!(
+                "T1 {name}, {timing:#010x} ({} cycles): {right} of 3 right, ready {ready} ms after the reset, {wrong} of {} register bytes wrong, {} ns a byte, {failed} failed, one sector {} us",
+                Timing::from_mcmem(timing).cycle_cycles(),
+                asked,
+                u64::from(ms(regs_t)) * 1_000_000 / u64::from((2 * asked).max(1)),
+                ms(reads_t) * 1_000 / (3 * READS)
+            );
+        }
+        log!("T1 done");
+    }
+
+    /// F1-F3 on the CF card, taken as the OS takes it: its own read timing,
+    /// the write timing the loader kept for it, MULTIPLE mode.
+    #[inline(never)]
+    fn cf_files(cf: &mut Cf, pool: &mut [u8]) {
+        let whole = devices::CF_MEM_TIMING_WM;
+        let Some(start) = first_partition(cf) else {
+            log!("F1 the CF card's block 0 unreadable");
+            return;
+        };
+        let (text, work) = pool.split_at_mut(4096);
+        let mut n = 0;
+        if let Ok(mut vol) = AnyVolume::mount(&mut *cf, start) {
+            let _ = vol.read_back(rp_drv_cf::kept::PATH, &mut work[..BLOCK], &mut |c| {
+                let k = c.len().min(text.len() - n);
+                text[n..n + k].copy_from_slice(&c[..k]);
+                n += k;
+            });
+        }
+        let known = rp_drv_cf::kept::kept(&text[..n], cf.identity());
+        let mut write = whole;
+        if let rp_drv_cf::Tuned::Applied { now, .. } = cf.tune(&mut Socket) {
+            write = rp_drv_cf::kept::write(known, now, whole);
+            cf.write_data_at(set_cf_timing, now, whole, write);
+        }
+        let multiple = cf.take_multiple();
+        cf.prove_window();
+        log!(
+            "F0 CF reads by {} at {:#x}, writes at {write:#x} (kept {known:x?}), {multiple} sectors a request",
+            cf.read_path().name(),
+            devices::cf_mem_timing().unwrap_or(0),
+        );
+        files(cf, start, "CF", pool);
+        put_back_cf_timing();
+    }
+
+    /// F1-F3: Windows Mobile's file test, in its order and its sizes.
+    #[inline(never)]
+    fn files<B: BlockDevice>(dev: &mut B, start: u32, name: &str, pool: &mut [u8]) {
+        const PIECE: usize = 64 * 1024;
+        const PATHS: [&str; 2] = ["rp-file-a.tmp", "rp-file-b.tmp"];
+        let total = if quick() { MIB } else { 4 * MIB };
+        let (data, rest) = pool.split_at_mut(total);
+        let (work, _) = rest.split_at_mut(PIECE);
+        fill(data, 0xF11E, 0);
+        let mut vol = match AnyVolume::mount(&mut *dev, start) {
+            Ok(v) => v,
+            Err(e) => {
+                log!("F1 {name} mount: {}", e.name());
+                return;
+            }
+        };
+        // One already there is a run that didn't finish: looked at first,
+        // never removed here.
+        for path in PATHS {
+            let there = vol.read_back(path, &mut work[..BLOCK], &mut |_| {});
+            if !matches!(there, Err(rp_fat::Error::NotFound)) {
+                log!(
+                    "F1 {name} {path} is already on the card (or can't be told): no file test on it"
+                );
+                return;
+            }
+        }
+        for (step, path) in (1..).zip(PATHS) {
+            rt::check_in();
+            let t0 = rt::ticks();
+            let r = vol.stage(path, total, work).and_then(|s| {
+                for (i, piece) in data.chunks(PIECE).enumerate() {
+                    rt::check_in();
+                    vol.stage_write(&s, (i * PIECE / BLOCK) as u32, piece)?;
+                }
+                vol.commit(path, s, work)
+            });
+            let t = rt::ticks().wrapping_sub(t0);
+            log!(
+                "F{step} {name} write {} KiB in 64 KiB pieces: {} KiB/s, {}",
+                total / 1024,
+                kib_s(total, t),
+                r.map_or_else(|e| e.name(), |_| "ok")
+            );
+        }
+        rt::check_in();
+        let (mut got, mut took) = (0usize, 0u32);
+        let mut bad = 0;
+        let mut t0 = rt::ticks();
+        let r = vol.read_back(PATHS[0], work, &mut |piece| {
+            // the check isn't part of the time
+            took = took.wrapping_add(rt::ticks().wrapping_sub(t0));
+            rt::check_in();
+            bad += differs(piece, 0xF11E, (got / BLOCK) as u32);
+            got += piece.len();
+            t0 = rt::ticks();
+        });
+        log!(
+            "F3 {name} read {} KiB in 64 KiB pieces: {} KiB/s, {}, {bad} blocks differ",
+            got / 1024,
+            kib_s(got, took),
+            r.map_or_else(|e| e.name(), |()| "ok")
+        );
+        for path in PATHS {
+            if let Err(e) = vol.remove(path) {
+                log!("F3 {name} remove {path}: {}", e.name());
+            }
+        }
+        log!("F3 {name} test files removed");
+    }
+
+    /// F4: where the time of a file's write goes, beside F1 and F2, which
+    /// time it whole (2026-12-26 on the X51v: the first file 27% slower than
+    /// the second, and slower than Windows Mobile's, with nothing to say
+    /// why). Five files: the search for room, every write command and the
+    /// closing timed apart; then each file's own blocks written once more.
+    ///
+    /// *Rule 0.* A disk benchmark prints one speed a size. Three causes would
+    /// look the same in it: a card still busy with itself at the start, too
+    /// small a command, and blocks never written before. So the same 64 KiB
+    /// comes first, second and last, the larger commands between them, and
+    /// each file is its own control for fresh blocks.
+    #[inline(never)]
+    fn parts<B: BlockDevice>(dev: &mut B, start: u32, pool: &mut [u8]) {
+        const TOTAL: usize = 4 * MIB;
+        const PLAN: [(&str, usize); 5] = [
+            ("rp-part-a.tmp", 64 * 1024),
+            ("rp-part-b.tmp", 64 * 1024),
+            ("rp-part-c.tmp", 256 * 1024),
+            ("rp-part-d.tmp", MIB),
+            ("rp-part-e.tmp", 64 * 1024),
+        ];
+        let since = |t0: u32| micros(rt::ticks().wrapping_sub(t0));
+        let (data, rest) = pool.split_at_mut(TOTAL);
+        let (work, _) = rest.split_at_mut(64 * 1024);
+        fill(data, 0xF4A7, 0);
+        let mut vol = match AnyVolume::mount(&mut *dev, start) {
+            Ok(v) => v,
+            Err(e) => {
+                log!("F4 mount: {}", e.name());
+                return;
+            }
+        };
+        // One already there is a run that didn't finish: never written over.
+        for (path, _) in PLAN {
+            let there = vol.read_back(path, &mut work[..BLOCK], &mut |_| {});
+            if !matches!(there, Err(rp_fat::Error::NotFound)) {
+                log!("F4 {path} is already on the card (or can't be told): nothing done");
+                return;
+            }
+        }
+        let mut made = 0;
+        'files: for (path, piece) in PLAN {
+            rt::check_in();
+            let t0 = rt::ticks();
+            let staged = match vol.stage(path, TOTAL, work) {
+                Ok(st) => st,
+                Err(e) => {
+                    log!("F4 {path} no room: {}", e.name());
+                    break;
+                }
+            };
+            let search = since(t0);
+            for pass in ["fresh", "again"] {
+                let (mut sum, mut least, mut most, mut most_at) = (0u32, u32::MAX, 0, 0);
+                let mut slow = 0u32;
+                let mut failed = None;
+                for (i, d) in data.chunks(piece).enumerate() {
+                    rt::check_in();
+                    let t0 = rt::ticks();
+                    let r = vol.stage_write(&staged, (i * piece / BLOCK) as u32, d);
+                    let t = rt::ticks().wrapping_sub(t0);
+                    sum = sum.wrapping_add(t);
+                    least = least.min(t);
+                    if t > most {
+                        (most, most_at) = (t, i);
+                    }
+                    // Twice the quickest so far: the card doing something else.
+                    slow += u32::from(t / 2 > least);
+                    if let Err(e) = r {
+                        failed = Some(e.name());
+                        break;
+                    }
+                }
+                log!(
+                    "F4 {path} {pass}: {} KiB commands, {} KiB/s; the quickest {} us, the slowest {} us (command {most_at}), {slow} of {} over twice the quickest, {}",
+                    piece / 1024,
+                    kib_s(TOTAL, sum),
+                    micros(least),
+                    micros(most),
+                    TOTAL / piece,
+                    failed.unwrap_or("ok")
+                );
+                // Never closed: its blocks stay free on the card.
+                if failed.is_some() {
+                    break 'files;
+                }
+            }
+            let t0 = rt::ticks();
+            let closed = vol.commit(path, staged, work);
+            let close = since(t0);
+            log!(
+                "F4 {path}: room found in {search} us, closed in {close} us, {}",
+                closed.as_ref().map_or_else(|e| e.name(), |_| "ok")
+            );
+            if closed.is_err() {
+                // Its name may be in the folder already: taken out if so.
+                match vol.remove(path) {
+                    Ok(_) => log!("F4 {path}: its name was written, removed again"),
+                    Err(e) => log!("F4 {path}: removing it after that: {}", e.name()),
+                }
+                break;
+            }
+            made += 1;
+        }
+        for (path, _) in &PLAN[..made] {
+            rt::check_in();
+            let (mut got, mut bad) = (0usize, 0);
+            let r = vol.read_back(path, work, &mut |piece| {
+                rt::check_in();
+                bad += differs(piece, 0xF4A7, (got / BLOCK) as u32);
+                got += piece.len();
+            });
+            log!(
+                "F4 {path}: {} KiB read back, {bad} blocks differ, {}",
+                got / 1024,
+                r.map_or_else(|e| e.name(), |()| "ok")
+            );
+            if let Err(e) = vol.remove(path) {
+                log!("F4 remove {path}: {}", e.name());
+            }
+        }
+        // Looked for by name, not taken from what the lines above said.
+        let mut left = 0;
+        for (path, _) in PLAN {
+            let there = vol.read_back(path, &mut work[..BLOCK], &mut |_| rt::check_in());
+            if !matches!(there, Err(rp_fat::Error::NotFound)) {
+                log!("F4 STILL ON THE CARD (or can't be told): {path}");
+                left += 1;
+            }
+        }
+        log!(
+            "F4 done: {made} of {} files; {left} left on the card",
+            PLAN.len()
+        );
+    }
+
+    fn micros(ticks: u32) -> u32 {
+        (u64::from(ticks) * 1_000_000 / u64::from(rt::TICK_HZ)) as u32
     }
 
     fn set_cf_timing(value: u32) {

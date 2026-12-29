@@ -52,9 +52,14 @@ mod image {
     static TRACE: Global<Option<Persistent<'static>>> = Global::new(None);
 
     fn trace(kind: Kind, a: u32, b: u32) {
+        trace_at(rt::ticks(), kind, a, b);
+    }
+
+    /// The switch has read the timer already (846 ns a read on the X51v).
+    fn trace_at(now: u32, kind: Kind, a: u32, b: u32) {
         TRACE.with(|t| {
             if let Some(t) = t {
-                t.record(rt::ticks(), kind, a, b);
+                t.record(now, kind, a, b);
             }
         });
     }
@@ -170,6 +175,9 @@ mod image {
             *t = rp_hal_x51v::devices::take_trace_area().and_then(Persistent::resume);
         });
         trace(Kind::Mark, 1, 0);
+
+        // as the OS starts it (kernel/os boot)
+        rt::cycle_counter_start();
 
         // Thread stacks: 4 KiB each from the RAM pool; its last MiB is the
         // FCSE test's frame.
@@ -510,15 +518,16 @@ mod image {
     }
 
     fn reschedule_masked() {
+        let now = rt::switch_ticks();
         let (next, deadline, view) = SCHED.with(|s| {
-            let n = s.schedule(rt::ticks());
+            let n = s.schedule(now);
             (n, s.next_deadline(), n.map(|t| s.view(t)))
         });
         // Tickless: the timer fires only at the next deadline (the new
         // thread's quantum end if another could take over, or a sleeper). If
         // it has already passed, fire almost at once.
         if let Some(at) = deadline {
-            rt::set_alarm(at);
+            rt::set_alarm_from(at, now);
         }
         // The idle thread is always ready, so there's always a next.
         let Some(next) = next else {
@@ -534,7 +543,7 @@ mod image {
                     }
                 });
             }
-            trace(Kind::Switch, u32::from(cur.0), u32::from(next.0));
+            trace_at(now, Kind::Switch, u32::from(cur.0), u32::from(next.0));
             thread::switch(cur.index(), next.index());
         }
     }
@@ -951,7 +960,7 @@ mod image {
                 f.set_result(0);
             }
             SYS_YIELD => {
-                SCHED.with(|s| s.yield_now(rt::ticks()));
+                SCHED.with(|s| s.yield_now(rt::switch_ticks()));
                 reschedule();
                 f.set_result(0);
             }

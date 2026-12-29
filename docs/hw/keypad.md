@@ -65,6 +65,49 @@ Consequences for software:
 Column 1 and row 2 aren't used by any known button. Confidence: **likely**
 (working AxDroid keymap). To confirm against Dell's keypad driver.
 
+## The hold switch (D, code, 2026-12-25; its rest level P)
+
+**GPIO52, low = held** (high at rest in all 82 readings of the pins in the
+X51v's saved logs, so low is the switched level). Dell's keypad driver (`keybddr.dll` `0x022095C0`) and
+touch driver (`touch.dll` `0x023A6A34`) each read it on every event and drop
+the key or touch while it is low, so nothing reaches a program and the light
+isn't relit. The power button still works.
+
+## Dell's set-up of the controller (D, code, 2026-12-25)
+
+- `KPC` `0x391FF9C0`, `KPKDI` `0x142D` (recorded on the X51v 2026-12-26, rp-asfound); a chord is sorted out from the whole
+  matrix.
+- Keys that wake the device: `PKWR` `0x0006C700`. After a wake the key is told
+  from `PKSR`: bits 8, 9, 14, 15, 17 and 18 are rows 5, 6, 3, 4, 0 and 1 (bit
+  17 = the Wireless button).
+- The power button: GPIO0, **pressed = 1** (likely: 0 is its measured level at
+  rest, and Dell starts the hold timer below when it reads 1). Dell suspends
+  **on the release**; held for 2 s it instead turns the backlight off or on
+  (or does nothing, by a setting named `LightByPowerButton`). A press within 2 s of a
+  wake is ignored (1 s with no CompactFlash card in, 5 s while Wi-Fi is
+  starting; 2 s more after the first), and suspend waits, under a busy cursor,
+  for a card just put in to settle.
+
+### Two buttons at once
+
+| Together | Does |
+|---|---|
+| Power + Record | while a monitor mirrors the screen, turns the device's own screen off, or on again ([2700g.md](2700g.md) "Desk step 6") |
+| Power + the D-pad's centre | opens the touch screen's alignment |
+| Record + D-pad left or right | the arrow is swallowed |
+| Power + Calendar + Home | watched for 1 s, then nothing: a leftover |
+
+Ours (`drivers/switches` `Pair`): power and the centre open Align screen, and
+neither button does its own job that time. Power and Record wait for the monitor
+(R668).
+
+## The battery latch (D, code, 2026-12-25; not yet run by us)
+
+**CPLD `0x04` bit 8 (`0x0100`), set = open.** It shares the power button's
+interrupt (SYSINTR 16). Dell suspends at once, 50 ms later, whatever is
+running, so memory is safe on the backup cell while the pack is changed, and
+tells the user after the wake.
+
 ## As programs see them
 
 `rp_drv_pxa_keypad::keys` gives each button its CE virtual-key code: the
@@ -73,7 +116,8 @@ buttons `VK_APP1` (Calendar), `VK_APP2` (Contacts), `VK_APP3` (Mail),
 `VK_APP4` (Home), `VK_APP5` (Record), `VK_APP6` (wireless). The program
 button numbering follows the usual Windows Mobile order: **likely**, to
 confirm in the Settings, Buttons. The D-pad repeats (500 ms, then 20 a
-second); program buttons have "press and hold" (1 s).
+second; the same as Dell's, whose settings may go from 250 to 1,000 ms and
+2 to 30 a second); program buttons have "press and hold" (1 s).
 
 ## Emulator mapping (retropane-qemu `x51v`)
 

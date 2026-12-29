@@ -1030,7 +1030,7 @@ impl<D: BlockDevice> Volume<D> {
             return Err(Error::NoRoom);
         }
         let hint = self.fsinfo_hint()?;
-        let (first, contiguous) = match self.find_free_run(hint, need, scratch)? {
+        let (first, contiguous) = match self.find_file_run(hint, need, scratch)? {
             Some(start) => {
                 for c in start..start + need {
                     self.fat_set(c, if c + 1 == start + need { EOC } else { c + 1 })?;

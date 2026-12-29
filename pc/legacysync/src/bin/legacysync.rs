@@ -18,21 +18,36 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use rp_legacysync::explorer;
 use rp_legacysync::recordings::{game_video_pc, install, receive, watch};
 
-const USAGE: &str = "usage:\n  legacysync receive [--from <drive>] [--to <folder>]\n  legacysync watch [--to <folder>]\n  legacysync install\n  legacysync spotify [--address <https://your PC's Tailscale name>] [--port <n>] [--kbps <96|128|160|192>] [--program <file.exe>]\n  legacysync spotify-login <your Spotify app's client id>\n  legacysync capture <recording.rpcap> [--out <video.avi or .mp4>] [--wallpaper <file>] [--fps <n>] [--quality <1-100>] [--card <folder>]";
+const USAGE: &str = "usage:\n  legacysync receive [--from <drive>] [--to <folder>]\n  legacysync watch [--to <folder>]\n  legacysync install\n  legacysync dock\n  legacysync explorer-icons <install|remove|status>\n  legacysync spotify [--address <https://your PC's Tailscale name>] [--port <n>] [--kbps <96|128|160|192>] [--program <file.exe>]\n  legacysync away <https://your PC's Tailscale name>|off\n  legacysync spotify-login <your Spotify app's client id>\n  legacysync google-check\n  legacysync smaller <video.mp4> <MB>|best\n  legacysync capture <recording.rpcap> [--out <video.avi or .mp4>] [--wallpaper <file>] [--fps <n>] [--quality <1-100>] [--card <folder>]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let res = match args.first().map(String::as_str) {
         Some("capture") => capture(&args[1..]),
         Some("receive") => receive(&args[1..]),
+        Some("smaller") => smaller(&args[1..]),
         Some("watch") => watch(&args[1..]),
-        Some("install") => install(),
+        // The icons need Windows' permission: refused or failed, the rest
+        // of LegacySync is installed all the same.
+        Some("install") => install().map(|()| {
+            if let Err(e) = explorer::install() {
+                eprintln!("legacysync: the Axim's icons in Explorer: {e} (try again: legacysync explorer-icons install)");
+            }
+        }),
+        Some("explorer-icons") => explorer::command(&args[1..]),
+        #[cfg(windows)]
+        Some("dock") => dock(),
         #[cfg(windows)]
         Some("spotify") => spotify(&args[1..]),
         #[cfg(windows)]
+        Some("away") => away(&args[1..]),
+        #[cfg(windows)]
         Some("spotify-login") => spotify_login(&args[1..]),
+        #[cfg(windows)]
+        Some("google-check") => google_check(),
         _ => Err(USAGE.into()),
     };
     match res {
@@ -44,6 +59,27 @@ fn main() -> ExitCode {
     }
 }
 
+/// `legacysync smaller <video> <MB>|best` (R1270): a smaller copy beside
+/// it, the video itself left as it is.
+fn smaller(args: &[String]) -> Result<(), String> {
+    use rp_legacysync::capture::smaller::{To, make};
+    let [src, to] = args else {
+        return Err(USAGE.into());
+    };
+    let to = To::read(to).ok_or(USAGE)?;
+    let src = PathBuf::from(src);
+    let name = src.file_stem().ok_or(USAGE)?.to_string_lossy();
+    let dst = src.with_file_name(format!("{name} smaller.mp4"));
+    let got = make(&src, &dst, to, &|_| ())?;
+    println!(
+        "legacysync: {}, {}.{} MB",
+        dst.display(),
+        got / 1_000_000,
+        got % 1_000_000 / 100_000
+    );
+    Ok(())
+}
+
 /// LegacySync's own folder, made if it isn't there.
 #[cfg(windows)]
 fn own_folder() -> Result<PathBuf, String> {
@@ -51,6 +87,37 @@ fn own_folder() -> Result<PathBuf, String> {
         .join("LegacySync");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     Ok(dir)
+}
+
+/// `legacysync away <address>|off`: where the X51v finds this PC away from
+/// home (Tailscale's name for it), or nowhere but at home again. Only kept:
+/// the window that is running serves it, and the dock hands it over.
+#[cfg(windows)]
+fn away(args: &[String]) -> Result<(), String> {
+    use rp_legacysync::stream::home;
+    let [to] = args else {
+        return Err(USAGE.into());
+    };
+    let dir = own_folder()?;
+    let to = (to != "off").then_some(to.as_str());
+    home::set_away(&dir, &home::key(&dir)?, to)?;
+    println!(
+        "legacysync: {}; put the X51v in the dock once so it learns this",
+        match to {
+            Some(a) => format!("the X51v finds this PC away from home at {a}"),
+            None => "the X51v finds this PC at home only".into(),
+        }
+    );
+    Ok(())
+}
+
+/// `legacysync dock` (R1141): the X51v's internet over the dock's cable, as
+/// the window gives it from Windows' start, by hand (its words shown).
+#[cfg(windows)]
+fn dock() -> Result<(), String> {
+    use rp_legacysync::dock;
+    println!("legacysync: waiting for the X51v on the dock");
+    dock::run(&own_folder()?, &dock::Docked::default())
 }
 
 /// `legacysync spotify-login <client id>` (K12c): the user signs in to
@@ -72,16 +139,30 @@ fn spotify_login(args: &[String]) -> Result<(), String> {
         "legacysync: your Spotify app's redirect must be {}",
         auth::redirect()
     );
-    auth::sign_in(&own_folder()?, client, |url| {
-        println!("legacysync: sign in in the browser; if none opened, go to\n{url}");
-        std::process::Command::new("rundll32")
-            .args(["url.dll,FileProtocolHandler", url])
-            .spawn()
-            .map(|_| ())
-            .map_err(|e| e.to_string())
-    })?;
+    auth::sign_in(&own_folder()?, client, open_page)?;
     println!("legacysync: signed in");
     Ok(())
+}
+
+/// `legacysync google-check` (R247): a sign-in to Google tried from end to
+/// end, and what it allowed; nothing is kept.
+#[cfg(windows)]
+fn google_check() -> Result<(), String> {
+    let got = rp_legacysync::google::sign_in(&own_folder()?, open_page)?;
+    println!("legacysync: Google signed in, and allowed {:?}", got.may);
+    println!("legacysync: this was a check: nothing was kept");
+    Ok(())
+}
+
+/// `url` in the user's own browser.
+#[cfg(windows)]
+fn open_page(url: &str) -> Result<(), String> {
+    println!("legacysync: sign in in the browser; if none opened, go to\n{url}");
+    std::process::Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", url])
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// `legacysync spotify` (hub step H3, R786): Soloist's sound served to

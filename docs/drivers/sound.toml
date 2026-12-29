@@ -1,0 +1,216 @@
+# Sound: Dell's figures and ours. Format: docs/drivers/README.md
+title = "Sound"
+dell = ["wavedev.dll", "audevman.dll", "waveapi.dll"]
+code = [
+    "services/audio/",
+    "services/audio-x51v/",
+    "drivers/wm8750/",
+    "drivers/pxa-i2s/",
+    "drivers/pxa-i2c/",
+]
+
+[[measure]]
+id = "first-sound"
+what = "From the program asking to the first sample leaving the I2S unit, sound off before"
+unit = "ms"
+better = "lower"
+noise = 5
+test = "a short sound after 15 s of silence: rp-wmdrivers first_sound; RetroPane's run log, a tone's \"ms after it was asked for\""
+
+[[measure.dell]]
+value = 161.016
+date = "2026-12-25"
+run = "docs/reports/runs/2026-12-25-wmdrivers.md"
+log = "local/rp-wm-drivers-20261225.txt"
+quote = "BENCH first_sound 161016 us"
+
+[[measure.ours]]
+value = 102
+date = "2026-12-27"
+run = "docs/reports/runs/2026-12-27-kit22-logs.md"
+log = "local/cardlog/today-0303.txt"
+whole_os = true
+quote = "sound: tone 7 at 39% played from 102 ms after it was asked for, 2346 ms long, ended at 7430016 ms"
+
+[[measure]]
+id = "next-sound"
+what = "The same with the sound already on"
+unit = "ms"
+better = "lower"
+noise = 5
+test = "as first-sound, 50 ms after the last one ended: rp-wmdrivers next_sound; RetroPane's run log"
+
+[[measure.dell]]
+value = 9.023
+date = "2026-12-25"
+run = "docs/reports/runs/2026-12-25-wmdrivers.md"
+log = "local/rp-wm-drivers-20261225.txt"
+quote = "BENCH next_sound 9023 us"
+
+[[measure.ours]]
+value = 52
+date = "2026-12-28"
+run = "docs/reports/runs/2026-12-28-drivers-os-1.md"
+log = "local/rp-drivers-os-20261228.txt"
+whole_os = true
+quote = "sound: tone 5 at 100% played from 52 ms after it was asked for, 613 ms long, ended at 77653 ms"
+
+[[measure.ours]]
+value = 0
+date = "2026-12-28"
+run = "docs/reports/runs/2026-12-28-drivers-os-2.md"
+log = "local/rp-drivers-os2-20261228.txt"
+whole_os = true
+quote = "sound: tone 5 at 100% played from 0 ms after it was asked for, 611 ms long, ended at 77240 ms"
+
+[[measure]]
+id = "underruns"
+what = "Gaps in 20 s of 44.1 kHz stereo beside a busy program"
+unit = "gaps"
+better = "lower"
+noise = 0
+test = "20 s of stereo beside a program that keeps the processor busy, the I2S unit's underrun flag: rp-wmdrivers sound_gaps (a square wave from memory); ours the drivers' test's long sound (four notes made as they play, which is more work), RetroPane's run log, \"sound: the chip ran dry\""
+
+[[measure.dell]]
+value = 0
+date = "2026-12-25"
+run = "docs/reports/runs/2026-12-25-wmdrivers.md"
+log = "local/rp-wm-drivers-20261225.txt"
+quote = "BENCH sound_gaps 0 in 20 s"
+
+[[measure]]
+id = "cpu"
+what = "Processor used while playing one 44.1 kHz stereo stream"
+unit = "%"
+better = "lower"
+noise = 5
+test = "what an idle-priority counter loses: rp-wmdrivers sound_cpu; RetroPane's group test (`bench mixer 1`): the same stream through our mixer for its own time, no sound; the interrupts and thread switches, which his has, are not in ours"
+
+[[measure.dell]]
+value = 1.3
+date = "2026-12-25"
+run = "docs/reports/runs/2026-12-25-wmdrivers.md"
+log = "local/rp-wm-drivers-20261225.txt"
+quote = "BENCH sound_cpu 1.3 %"
+
+[[measure.ours]]
+value = 1.33
+date = "2026-12-28"
+run = "docs/reports/runs/2026-12-28-drivers-os-1.md"
+log = "local/rp-drivers-os-20261228.txt"
+whole_os = true
+quote = "group: mixer 1.33 % of the processor, 189 cycles a frame; 15 more writing the sound in; 0 late, 0 dry, 0 mixed again"
+
+[[copied]]
+id = "sound.vmid"
+what = "75 ms for the codec's VMID to charge"
+path = "drivers/wm8750/src/lib.rs"
+tag = "iv-A6 imitation-audit Audio, Dell wavedev.dll (75 ms VMID charge)"
+verdict = "owed"
+note = "2026-12-26: 40 ms popped, 20 ms did not, both with the amplifier on at once, so a shorter charge alone is still to be heard (docs/reports/runs/2026-12-26-rp-tone-listen.md)"
+
+[[copied]]
+id = "sound.mic-boost"
+what = "+29 dB on both microphone inputs"
+path = "drivers/wm8750/src/lib.rs"
+tag = "iv-A6 imitation-audit Audio, Dell wavedev.dll A08 FUN_024656d4 (both inputs at +29 dB;"
+verdict = "owed"
+note = "2026-12-26, five turns each: the note over the hiss 0.60, 0.66, 0.67 and 0.68, nothing lost at +29 dB, but a PC ran beside it and no loud voice was tried (docs/reports/runs/2026-12-26-drivers-visit-2.md); needs a quiet room and a loud sound"
+
+[[copied]]
+id = "sound.codec-power"
+what = "1 ms after the codec's power"
+path = "services/audio/src/lib.rs"
+tag = "iv-A6 imitation-audit Audio, Dell wavedev.dll (1 ms after codec power)"
+verdict = "owed"
+note = "2026-10: the codec answered at 1 ms and at 300 ms alike, so more is no use; less is not tried. plan: 0, 50, 200 and 500 us before the first word, 20 power-ups each, in rp-tone beside sound.vmid (R1336)"
+
+[[copied]]
+id = "sound.i2s-on"
+what = "1 ms after I2S on"
+path = "services/audio/src/lib.rs"
+tag = "iv-A6 imitation-audit Audio, Dell wavedev.dll (1 ms after I2S on)"
+verdict = "beaten"
+run = "docs/reports/runs/2026-12-26-drivers-visit-1.md"
+log = "local/rp-tone-copied-20261226.txt"
+quote = "clock 0 us before the first word: 3 of 3 answered at once, 0 words refused, the set-up taken 3 of 3"
+
+[[copied]]
+id = "sound.amp-settle"
+what = "70 ms for the speaker amplifier"
+path = "services/audio/src/lib.rs"
+tag = "iv-A6 imitation-audit Audio, Dell wavedev.dll (70 ms amplifier settle)"
+verdict = "owed"
+note = "ours is 5 ms since 2026-12-26: no pop was heard with it after VMID or from standby, pops only with the amplifier on together with VMID; one more listen in kit 22 before it is called beaten (docs/reports/runs/2026-12-26-rp-tone-listen.md)"
+
+[[job]]
+id = "7.1"
+what = "Play"
+read = "read"
+source = "docs/hw/audio.md"
+state = "proven"
+code = ["services/audio"]
+note = "`services/audio`"
+
+[[job]]
+id = "7.2"
+what = "Speaker to headphones as the plug goes in"
+read = "read"
+source = "docs/hw/audio.md"
+state = "proven"
+code = ["services/audio/src/lib.rs"]
+note = "`services/audio/src/lib.rs`"
+
+[[job]]
+id = "7.3"
+what = "The amplifier and codec off when quiet"
+read = "read"
+source = "docs/hw/audio.md"
+state = "proven"
+code = ["services/audio/src/lib.rs"]
+note = "`services/audio/src/lib.rs`; what it saves not measured"
+
+[[job]]
+id = "7.4"
+what = "Record: the built-in microphone, or the headset's"
+read = "read"
+source = "docs/hw/audio.md"
+state = "emulator"
+code = ["drivers/wm8750"]
+note = "`drivers/wm8750`; a device run waits"
+
+[[job]]
+id = "7.5"
+what = "Microphone gain, by hand or automatic"
+read = "read"
+source = "docs/hw/audio.md"
+state = "part"
+code = ["drivers/wm8750"]
+note = "`drivers/wm8750` `listen`: automatic, with a noise gate Dell leaves off, so a pause isn't raised to hiss; not by hand (Dell's seven steps with the automatic level off)"
+
+[[job]]
+id = "7.6"
+what = "Bass, treble and 3D sound"
+read = "read"
+source = "docs/hw/audio.md"
+state = "part"
+code = ["drivers/wm8750"]
+note = "built and host-tested on branch `claude/r740-headphones` (f11478dc6, for kit 22), not run: a Headphones page in Settings, off until turned on. Wired: the chip's own bass, treble and 3D, no CPU, with room made for a boost. Bluetooth: the same three on the player's way to the headset. The speaker is left alone. Before it, the three settings did not exist in the OS"
+
+[[job]]
+id = "7.7"
+what = "The headset's own button"
+read = "read"
+source = "docs/hw/audio.md (GPIO96)"
+state = "part"
+code = ["drivers/switches", "shell/today/src/image/switches.rs"]
+note = "`drivers/switches`, `shell/today/src/image/switches.rs`: one press pauses, two is next, three is back (Dell's is one key); while a song plays and for ten minutes after a press, so a song paused from the cord starts again from it; host tests only, its emulator check is written and not run; answering a call waits for calls"
+
+[[job]]
+id = "7.8"
+what = "Sound sent to a Bluetooth headset"
+read = "read"
+source = "`audevman.dll`"
+state = "proven"
+code = ["services/bt"]
+note = "`services/bt`"

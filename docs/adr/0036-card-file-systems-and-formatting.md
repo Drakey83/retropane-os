@@ -182,6 +182,32 @@ CF card's `RetroPane/`)?**
   same `mkfs`, a confirmation, and never the card RetroPane runs from
   without a warning (R29).
 
+### 6. Where a big file goes: on the card's own erase blocks (2026-12-27)
+
+A card erases flash in blocks (its allocation unit, 4 MiB on SDHC cards). A
+file that begins part way into one makes the card copy the rest of that
+block out of the way before it answers. On the X51v the same 4 MiB write ran
+from 967 to 2,520 KiB/s with nothing but its place changed, and one 1 MiB
+command waited 1,219 ms.
+
+- **A file of 4 MiB or more begins on a 4 MiB boundary of the card**, on
+  FAT and exFAT, for every way a whole file's room is chosen: `put`,
+  `stage`, `reserve`, the PC's `node_reserve` and the recorder's search.
+- The first fit is found as before. The boundary is looked for from there,
+  at most 128 MiB further on; with none free the first fit is used. So a
+  file that fitted before still fits, and `fits` still answers as `stage`
+  does.
+- **Smaller files go where they went.** Lining those up would waste the
+  card and open a new block for each.
+- A volume whose clusters don't line up with the boundary (formatted
+  elsewhere, unaligned) keeps the first fit.
+- What others do: Windows Mobile and Linux's `vfat` take the next free
+  cluster, blind to the block. `f2fs` lines its segments up, in a format no
+  PC reads. This keeps the plain format and costs at most a few FAT reads.
+- The cause is reasoned from the logs, **not yet proven on the X51v**. The
+  group test writes the same bytes on a boundary and half a block off it, in
+  turn, in one visit; if the two come out alike, this section goes.
+
 ## Status notes
 
 - 2026-10-25, built and checked on the PC: FAT12/16 in `rp-fat` (host tests:

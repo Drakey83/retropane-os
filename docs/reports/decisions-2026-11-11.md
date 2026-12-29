@@ -105,15 +105,15 @@ well. No new code is needed for either run: both use runs already in
 `rp-gpubench`.
 
 - [ ] **A second 2700G: your X50v.** **Why:** every divide-1 number so far is one
-  chip's (the X51v's); the margin is per chip, and the X50v is a second
-  2700G. **What you'd do:** put the same SD card in the X50v, boot Windows
-  Mobile, start HaRET as on the X51v, and tell me "X50v loader is up".
-  RetroPane's loader has never run on the X50v, so the first step is only to
-  see that it comes up (it may not: the board differs). **What I'd run
-  then:** GC2DR (`RP_GPUBENCH_GC2_FINE=1 cargo xtask load rp-gpubench`,
-  every locked clock from 133.25 to 139.75 / 1 on the four game frames
-  moved, about 10 minutes), then GC2DT's 137.80 / 1 check. Each unit then
-  ships only up to its own proven step (your ruling, item 1).
+  chip's (the X51v's); the margin is per chip, and the X50v is a second 2700G.
+  **What you'd do:** put the same SD card in the X50v, boot Windows Mobile, start
+  HaRET as on the X51v, and tell me "X50v loader is up". RetroPane's loader has
+  never run on the X50v, so the first step is only to see that it comes up (it
+  may not: the board differs). **What I'd run then:** GC2DR
+  (`RP_GPUBENCH_GC2_FINE=1 cargo xtask load rp-gpubench`, every locked clock from
+  133.25 to 139.75 / 1 on the four game frames moved, about 10 minutes), then
+  GC2DT's 137.80 / 1 check. Each unit then ships only up to its own proven step
+  (your ruling, item 1).
 - [ ] **A cold chip.** **Why:** every run past the line was warm. **What you'd
   do:** nothing beyond leaving the X51v off for an hour or more, then
   booting it to the loader and saying before anything else runs. **What I'd

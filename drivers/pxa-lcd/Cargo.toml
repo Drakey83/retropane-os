@@ -1,0 +1,17 @@
+[package]
+name = "rp-drv-pxa-lcd"
+description = "The PXA27x processor's own LCD controller, for the X51v's panel while the 2700G shows a monitor or is off"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rp-hal-api = { path = "../../hal/api" }
+
+[dev-dependencies]
+rp-hal-mock = { path = "../../hal/mock" }
+
+[lints]
+workspace = true

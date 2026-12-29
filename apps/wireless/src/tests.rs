@@ -48,6 +48,7 @@ static LOOK: Look = Look {
     key: &ART,
     key_down: &ART,
     on: &ART,
+    blank: &ART,
 };
 
 fn ctx() -> Ctx<'static, 'static> {
@@ -68,6 +69,7 @@ fn ctx() -> Ctx<'static, 'static> {
         pim: None,
         ms: 0,
         levels: None,
+        motion: rp_app::system::Motion::Full,
     }
 }
 
@@ -842,7 +844,10 @@ fn net_note(name: &[u8], dbm: i8, lock: radio::Lock, saved: bool) -> radio::Note
 fn wifi_switch_scans_joins_and_leaves_through_the_os() {
     let mut w = Wireless::new(Layout::Tabs, false, false);
     w.tap(Hit::Switch(Radio::WiFi));
-    assert_eq!(asks(&mut w), [radio::Ask::WifiPower(true)]);
+    assert_eq!(
+        asks(&mut w),
+        [radio::Ask::WifiPower(true), radio::Ask::WifiScan]
+    );
     assert!(w.scanning);
     w.radio_note(net_note(b"Home", -70, radio::Lock::Wpa3, true));
     w.radio_note(net_note(b"Home", -50, radio::Lock::Wpa3, true));
@@ -1592,7 +1597,10 @@ fn scan_rescans_networks_and_find_searches_devices() {
     let mut w = Wireless::new(Layout::Tabs, false, false);
     assert_eq!(w.softkeys().1, "Scan");
     w.event(Event::Key(Key::SoftRight), &ctx());
-    assert_eq!(asks(&mut w), [radio::Ask::WifiPower(true)]);
+    assert_eq!(
+        asks(&mut w),
+        [radio::Ask::WifiPower(true), radio::Ask::WifiScan]
+    );
     // layout B's Bluetooth page: Find
     w.tap(Hit::Chip(Radio::Bluetooth));
     asks(&mut w);
@@ -2457,7 +2465,10 @@ fn a_switch_on_refused_for_the_battery_goes_back_and_says_why() {
     w.show_tab(Radio::WiFi);
     draw(&mut w);
     tap_hit(&mut w, Hit::Switch(Radio::WiFi));
-    assert_eq!(asks(&mut w), [radio::Ask::WifiPower(true)]);
+    assert_eq!(
+        asks(&mut w),
+        [radio::Ask::WifiPower(true), radio::Ask::WifiScan]
+    );
     w.radio_note(radio::Note::WifiRefused(radio::WifiWhy::LowBattery));
     w.radio_note(radio::Note::Radios {
         wifi: false,

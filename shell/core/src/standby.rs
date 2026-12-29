@@ -15,7 +15,7 @@
 //! drawn; a dark face tells the time at a glance without a press, for
 //! less power than WM's dim screen.
 
-use super::{Battery, Cmd, Frame, H, Rect, Shell, W};
+use super::{Action, Battery, Cmd, Frame, H, Rect, Shell, W};
 
 /// The backlight while on standby, % (of the brightness scale).
 pub const STANDBY_LIGHT: u8 = 5;
@@ -25,6 +25,14 @@ pub const IDLE_BATTERY_MS: u32 = 60_000;
 /// Idle this long on the dock's power before standby (ms), a new
 /// device's: the dock is where it sits being looked at.
 pub const IDLE_DOCKED_MS: u32 = 5 * 60_000;
+
+/// The battery empty: its words lit this long (ms), then dark (the pick,
+/// 2026-12-26, relayed; docs/design/empty-battery.md).
+pub const EMPTY_LIT_MS: u32 = 10_000;
+/// And this long again at a touch or a button in the dark.
+pub const EMPTY_AGAIN_MS: u32 = 5_000;
+/// The words themselves.
+pub(crate) const EMPTY_WORDS: &str = "Battery empty: dock to charge";
 
 /// The face's black, the same in both looks (a kept colour: alpha's low
 /// nibble D, `rp_app::kit::kept`): standby is about less light, and the
@@ -37,13 +45,30 @@ const DIM: u32 = rp_app::kit::keep(0xFF8C_96A0);
 /// The time's line on the face (its baseline).
 const TIME_Y: u16 = 380;
 
-/// The standby state.
+/// The line of what plays: its baseline, the sides kept clear and the fade
+/// a longer name ends in, px.
+const NAME_Y: u16 = 500;
+const NAME_SIDE: u16 = 32;
+const NAME_FADE: u16 = 64;
+/// The most bytes of a name kept.
+pub(crate) const NAME: usize = 64;
+
+/// An app under the face has its clock's tick this often at most (ms),
+/// drawing nothing: what it does on it besides moving (Music asks once a
+/// second whether its song has ended) goes on.
+pub const HELD_TICK_MS: u32 = 1_000;
+
+/// The standby state: its face is up, whatever lies under it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Standby {
-    /// The face up (else only dimmed: an app open).
-    pub face: bool,
+    /// When the app under it last had its tick.
+    pub ticked: u32,
     /// The minute last drawn (hour * 60 + minute).
     pub drawn: Option<u16>,
+    /// The battery empty: its words lit until then (`None`: dark).
+    pub lit: Option<u32>,
+    /// Off by the power button: no light, and a touch doesn't wake it.
+    pub off: bool,
 }
 
 impl Shell {
@@ -60,44 +85,177 @@ impl Shell {
             return false;
         };
         // the time Settings > Brightness & power sets (R783; never: no
-        // standby at all)
-        let Some(wait) = self.system.power.idle_ms(b.docked) else {
+        // standby at all); a minute at most with the battery empty
+        let wait = self.system.power.idle_ms(b.docked);
+        let wait = if self.battery_empty() {
+            Some(wait.map_or(IDLE_BATTERY_MS, |w| w.min(IDLE_BATTERY_MS)))
+        } else {
+            wait
+        };
+        let Some(wait) = wait else {
             return false;
         };
         self.standby.is_none() && self.standby_ok && now_ms.wrapping_sub(self.last_input) >= wait
     }
 
-    /// Into standby: the face over everything when no app is open; with
-    /// one, only the light dimmed (its window stays its own).
+    /// How long no touch and no button came (ms).
+    #[must_use]
+    pub fn untouched_ms(&self, now_ms: u32) -> u32 {
+        now_ms.wrapping_sub(self.last_input)
+    }
+
+    /// Into standby now, where it is allowed and not up (a measuring run's
+    /// call).
+    pub fn stand_by(&mut self) {
+        if self.standby.is_none() && self.standby_ok && !self.alarm_up() {
+            self.enter_standby();
+        }
+    }
+
+    /// Into standby: the face over everything, an open app too (kit 21,
+    /// 2026-12-26; until then an app was only dimmed). The app is held
+    /// ([`Self::held_tick`]), as it was at the first touch.
     pub(crate) fn enter_standby(&mut self) {
-        let face = self.screen != super::Screen::Program;
+        // (no step is taken under the face: a page still arriving is in its
+        // place when it goes, never shown part of the way)
+        self.settle();
         self.menu_open = false;
         self.pressed = None;
-        self.standby = Some(Standby { face, drawn: None });
-        if face {
-            self.dirty(Rect::new(0, 0, W, H));
+        self.standby = Some(Standby {
+            ticked: self.now,
+            drawn: None,
+            lit: None,
+            off: false,
+        });
+        self.dirty(Rect::new(0, 0, W, H));
+        if self.battery_empty() {
+            self.empty_lit(EMPTY_LIT_MS);
+        }
+    }
+
+    /// The tick of the open app's own clock under the face, when due: it is
+    /// not drawn, so nothing it answers asks for a frame, only what it wants
+    /// done is the caller's.
+    pub(crate) fn held_tick(&mut self, now_ms: u32) -> Action {
+        let due = self
+            .prog_anim
+            .is_some_and(|d| now_ms.wrapping_sub(d) < 1 << 31);
+        let Some(s) = self.standby.as_mut() else {
+            return Action::Nothing;
+        };
+        if !due
+            || self.screen != super::Screen::Program
+            || now_ms.wrapping_sub(s.ticked) < HELD_TICK_MS
+        {
+            return Action::Nothing;
+        }
+        s.ticked = now_ms;
+        self.prog_anim = None;
+        let was = (self.damaged, self.restated);
+        let a = self.program_event(rp_app::Event::Tick);
+        (self.damaged, self.restated) = was;
+        if a == Action::Redraw {
+            Action::Nothing
+        } else {
+            a
+        }
+    }
+
+    /// The empty battery's words lit for `ms` from now.
+    fn empty_lit(&mut self, ms: u32) {
+        let until = self.now.wrapping_add(ms);
+        let Some(s) = self.standby.as_mut() else {
+            return;
+        };
+        s.lit = Some(until);
+        // (nothing was drawn in the dark: the minute may be old)
+        self.dirty(Rect::new(0, 0, W, H));
+    }
+
+    /// A touch or a button on standby: whether it only lit the empty
+    /// battery's words. In their light the next one wakes the OS as ever, so
+    /// a gauge that says empty too early never locks anyone out.
+    pub(crate) fn lights_words(&mut self) -> bool {
+        let dark = self.words_dark();
+        if dark {
+            // (a button on a device put off: its words, as on any other)
+            if let Some(s) = self.standby.as_mut() {
+                s.off = false;
+            }
+            self.empty_lit(EMPTY_AGAIN_MS);
+        }
+        dark
+    }
+
+    /// The words' time over: dark.
+    pub(crate) fn words_tick(&mut self, now_ms: u32) {
+        if let Some(s) = self.standby.as_mut()
+            && s.lit
+                .is_some_and(|until| now_ms.wrapping_sub(until) < 1 << 31)
+        {
+            s.lit = None;
         }
     }
 
     /// Out of standby, everything as it was (the face's glyph keeps its own
     /// slot: [`crate::Shell::give_pics`]).
     pub(crate) fn leave_standby(&mut self) {
-        if let Some(s) = self.standby.take()
-            && s.face
-        {
+        self.light_off = false;
+        if self.standby.take().is_some() {
             self.dirty(Rect::new(0, 0, W, H));
         }
     }
 
-    /// An alarm, timer or reminder come up: out of standby, face or dimmed
-    /// (its card was under the face, its sound's next rings never came:
-    /// R1182), and the idle time begins again, after which standby comes
-    /// back as ever.
+    /// An alarm, timer or reminder come up: out of standby (its card was
+    /// under the face, its sound's next rings never came: R1182), and the
+    /// idle time begins again, after which standby comes back as ever.
     pub(crate) fn wake_for_alert(&mut self) {
         self.leave_standby();
         self.last_input = self.now;
         // (the ring of pages takes every touch, and would hide the card)
         self.close_carousel();
+    }
+
+    /// The power button let go: the screen out at once.
+    pub fn power_off(&mut self) {
+        if self.standby.is_none() {
+            self.enter_standby();
+        }
+        if let Some(s) = self.standby.as_mut() {
+            s.off = true;
+        }
+    }
+
+    /// The device on again from [`Shell::power_off`] (the power button, or
+    /// an alarm ringing); the idle time starts afresh.
+    pub fn power_on(&mut self) {
+        self.last_input = self.now;
+        self.leave_standby();
+    }
+
+    /// Whether the power button put the device off.
+    #[must_use]
+    pub fn is_off(&self) -> bool {
+        self.standby.is_some_and(|s| s.off)
+    }
+
+    /// The power button held: the light out with everything still working
+    /// (the panel reads by the room's light), or on again.
+    pub fn toggle_light(&mut self) {
+        self.last_input = self.now;
+        self.light_off = !self.light_off;
+    }
+
+    /// Whether `e` wakes the device: off, only the program buttons (as
+    /// Windows Mobile's do), never the D-pad or a touch in a pocket.
+    pub(crate) fn wakes(&self, e: super::Input) -> bool {
+        use super::{Input, Key};
+        match e {
+            Input::PenDown { .. } | Input::Raw { .. } | Input::PenUp { .. } => !self.is_off(),
+            Input::Key(Key::Up | Key::Down | Key::Left | Key::Right | Key::Enter) => !self.is_off(),
+            Input::Key(_) => true,
+            _ => false,
+        }
     }
 
     /// The shell's clock (ms), as the last tick or input set it.
@@ -106,7 +264,7 @@ impl Shell {
         self.now
     }
 
-    /// Whether the standby screen is up (the face, or the light dimmed).
+    /// Whether the standby screen is up.
     #[must_use]
     pub const fn on_standby(&self) -> bool {
         self.standby.is_some()
@@ -118,11 +276,18 @@ impl Shell {
         self.battery.is_some_and(|b| !b.docked && b.level == 0)
     }
 
-    /// The backlight level to set (%): off on standby with the battery
-    /// empty, the standby level on standby, else the brightness chosen.
+    /// Running from the battery, off the dock's power (its reading known).
+    #[must_use]
+    pub fn on_battery(&self) -> bool {
+        self.battery.is_some_and(|b| !b.docked)
+    }
+
+    /// The backlight level to set (%): off with the device off or the light
+    /// put out by hand, off on standby with the battery empty once its words
+    /// were lit, the standby level on standby, else the brightness chosen.
     #[must_use]
     pub fn backlight_level(&self) -> u8 {
-        if self.light_off() {
+        if self.light_off || self.light_off() {
             0
         } else if self.standby.is_some() {
             STANDBY_LIGHT.min(self.system().light_level)
@@ -131,9 +296,16 @@ impl Shell {
         }
     }
 
-    /// Whether the light is off: standby on an empty battery.
+    /// Whether nobody sees the screen: off by the power button, or standby
+    /// on an empty battery, its words' time over. (Out by power held it still
+    /// reads in daylight.)
     pub(crate) fn light_off(&self) -> bool {
-        self.standby.is_some() && self.battery_empty()
+        self.is_off() || self.words_dark()
+    }
+
+    /// Standby on an empty battery, its words' time over.
+    fn words_dark(&self) -> bool {
+        self.standby.is_some_and(|s| s.lit.is_none()) && self.battery_empty()
     }
 
     /// Standby allowed (the OS sets it off while something wants the screen
@@ -150,7 +322,6 @@ impl Shell {
         let t = self.time;
         let m = u16::from(t.hour) * 60 + u16::from(t.minute);
         if let Some(s) = self.standby.as_mut()
-            && s.face
             && s.drawn != Some(m)
         {
             s.drawn = Some(m);
@@ -158,6 +329,45 @@ impl Shell {
             return true;
         }
         false
+    }
+
+    /// What plays, by name (empty: nothing does), for the face's line under
+    /// the date (the pick, 2026-12-26). Whether it changed: only then is
+    /// the line drawn again.
+    pub fn set_playing(&mut self, name: &[u8]) -> bool {
+        let n = rp_app::words::cut(name, NAME);
+        let name = &name[..n];
+        if self.playing.get(..usize::from(self.playing_n)) == Some(name) {
+            return false;
+        }
+        self.playing[..n].copy_from_slice(name);
+        self.playing_n = n as u8;
+        if self.standby.is_some() {
+            self.dirty(Rect::new(0, NAME_Y - 30, W, 44));
+        }
+        true
+    }
+
+    /// The line of what plays: centred, a name longer than its room fading
+    /// out at the right.
+    fn standby_name(&self, f: &mut Frame, all: Rect) {
+        let name = &self.playing[..usize::from(self.playing_n)];
+        // (the empty battery's words are alone there)
+        if name.is_empty() || self.battery_empty() {
+            return;
+        }
+        let (ui, room) = (self.fonts.ui, W - 2 * NAME_SIDE);
+        if ui.width(name) <= room {
+            self.centred(f, all, NAME_Y, ui, DIM, name);
+            return;
+        }
+        let n = rp_app::words::fit(ui, name, room);
+        f.text(NAME_SIDE, NAME_Y, ui, DIM, &name[..n]);
+        f.push(Cmd::HGradient {
+            r: Rect::new(NAME_SIDE + room - NAME_FADE, NAME_Y - 30, NAME_FADE, 44),
+            left: rp_app::kit::keep(0),
+            right: BACK,
+        });
     }
 
     /// The face: the weather (its outline glyph and the temperature) over
@@ -181,15 +391,9 @@ impl Shell {
         let date = super::date_line(&mut buf, t, true);
         self.centred(f, all, TIME_Y + 40, self.fonts.label, DIM, date);
         self.standby_weather(f);
+        self.standby_name(f, all);
         if self.battery_empty() {
-            self.centred(
-                f,
-                all,
-                H - 40,
-                self.fonts.ui,
-                TIME,
-                b"Battery empty: dock to charge",
-            );
+            self.centred(f, all, H - 40, self.fonts.ui, TIME, EMPTY_WORDS.as_bytes());
         } else if let Some(b) = self.battery {
             let mut line = [0u8; 24];
             let words = battery_words(&mut line, b);

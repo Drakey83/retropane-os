@@ -93,7 +93,7 @@ fn dice(n: f32) -> f32 {
 
 /// Film `k`'s picture at (`u`, `v`), each 0 to 1 (16:9), at time `t` (0 to
 /// 1 through the film).
-fn scene(k: usize, u: f32, v: f32, t: f32) -> [f32; 3] {
+pub(crate) fn scene(k: usize, u: f32, v: f32, t: f32) -> [f32; 3] {
     let x = u * 16.0 / 9.0;
     match k % 6 {
         // a harbor: the sun going down, a lighthouse, its beam
@@ -795,6 +795,8 @@ struct App {
     app: &'static mut rp_app_videos::Videos,
     /// The full screen asked for on the first draw, and refused.
     refuse: bool,
+    /// The Sound key tapped on the first draw.
+    volume: bool,
     /// Why there is no full screen, as the shell answers it.
     why: &'static str,
     /// The rows of the film's place the app leaves the film, its last ones.
@@ -808,6 +810,7 @@ impl App {
         Self {
             app,
             refuse: false,
+            volume: false,
             why: "",
             room: rp_app_videos::FILM.h,
         }
@@ -868,6 +871,15 @@ impl App {
     }
 }
 
+/// The Sound key of the page's bar tapped.
+fn sound_key(app: &mut rp_app_videos::Videos, lay: &'static rp_app_videos::bar::Lay, cx: &Ctx) {
+    use rp_app::Program as _;
+    let (bar, r) = (rp_app_videos::BAR, lay.rect(rp_app_videos::bar::Key::Sound));
+    let (x, y) = (bar.x + r.x + r.w / 2, bar.y + r.y + r.h / 2);
+    app.event(rp_app::Event::PenDown { x, y }, cx);
+    app.event(rp_app::Event::PenUp { x, y }, cx);
+}
+
 impl rp_app::Program for App {
     fn title(&self) -> &'static str {
         self.app.title()
@@ -885,6 +897,9 @@ impl rp_app::Program for App {
                 .event(rp_app::Event::Key(rp_app::Key::SoftRight), cx);
             self.why = "\nNot enough video memory free for full screen";
             self.answer(false, cx);
+        }
+        if std::mem::take(&mut self.volume) {
+            sound_key(self.app, &rp_app_videos::bar::PAGE, cx);
         }
         self.app.draw(f, cx);
         // (what the drawing says to the player: the rows it leaves the film)
@@ -908,7 +923,7 @@ impl rp_app::Program for App {
 
 /// The app's own full screen as the display lays it: its bar, sent as the
 /// panel takes it, turned back and blended over the film.
-pub(crate) fn full_app() -> Vec<u8> {
+pub(crate) fn full_app(volume: bool) -> Vec<u8> {
     use rp_app::Program as _;
     let cx = &crate::app_mockups::mock_ctx();
     let mut out = vec![0u8; 640 * 480 * 3];
@@ -919,6 +934,13 @@ pub(crate) fn full_app() -> Vec<u8> {
     while a.app.player_waits() {
         let _ = a.app.player_ask();
         a.app.net_answer(true, b"p 0 292000 760000 1 1", cx);
+    }
+    if volume {
+        // (turned with the picture: up is to the right; the first finds Play)
+        use rp_app::Key;
+        for k in [Key::Up, Key::Up, Key::Up, Key::Enter] {
+            a.app.event(rp_app::Event::Key(k), cx);
+        }
     }
     let q = a.app.card_ask().expect("the bar is sent");
     assert_eq!((q.what, q.arg.get()), (&b"CARDFILMBAR"[..], &b"0 80"[..]));
@@ -983,6 +1005,8 @@ pub(crate) fn bar_art() -> Vec<u8> {
     out.push(whole(orb(50, ORB_BLUE, Sign::Pause)));
     out.push(whole(side_sign(false, 28)));
     out.push(whole(side_sign(true, 28)));
+    let (w, h) = rp_app_videos::bar::LEVEL;
+    out.push(part(slab(w, h, 10.0), (0, 0, END + 1, h)));
     for (p, (w, h)) in out.iter().zip(PIECES) {
         assert_eq!(p.len(), usize::from(w) * usize::from(h));
     }
@@ -1041,6 +1065,17 @@ pub(super) fn mocks() -> Vec<Mock> {
                 super::still();
                 s.set_appearance(look);
                 crate::app_mockups::open(s, App::new());
+            }),
+        });
+        all.push(Mock {
+            name: Box::leak(format!("film-app-volume{suffix}").into_boxed_str()),
+            what: "The Videos app, its Sound key just tapped",
+            prepare: Box::new(move |s| {
+                super::still();
+                s.set_appearance(look);
+                let mut app = App::new();
+                app.volume = true;
+                crate::app_mockups::open(s, app);
             }),
         });
         all.push(Mock {

@@ -35,6 +35,11 @@ macro_rules! here {
 static DEPTH: Global<u32> = Global::new(0);
 /// The image's put-back step ([`on_crash`]).
 static PUT_BACK: Global<Option<fn()>> = Global::new(None);
+/// The image's step on a crash inside the crash path ([`on_crash_again`]).
+static AGAIN: Global<Option<fn()>> = Global::new(None);
+/// Only the voltage run's build has that step (`rp-power`, ADR-0031): the
+/// other images' crash path is byte for byte as it was.
+const AGAIN_ON: bool = option_env!("RP_POWER_VOLTS").is_some();
 /// The image's extra crash line ([`crash_note`]).
 static NOTE: Global<Option<fn(&mut dyn Write) -> core::fmt::Result>> = Global::new(None);
 /// The crash box's writer, set by [`take_mbx`]: only an image that takes
@@ -64,6 +69,13 @@ pub fn install() {
 /// if it faults, the report goes out without it.
 pub fn on_crash(put_back: fn()) {
     PUT_BACK.with(|p| *p = Some(put_back));
+}
+
+/// Sets a step run before anything else on every crash after the first (the
+/// put-back step faulted, or the report did): for a state no loader may ever
+/// be given back in, say a lowered core voltage. It need not return.
+pub fn on_crash_again(f: fn()) {
+    AGAIN.with(|a| *a = Some(f));
 }
 
 /// Sets a line written after every crash's own line, to every place the
@@ -210,6 +222,16 @@ impl Line<'_> {
                         note(w)?;
                     }
                 }
+                #[cfg(not(feature = "user"))]
+                if kind == rt::Fault::StrayFiq {
+                    if let Some(l) = rt::fiq_left() {
+                        write!(
+                            w,
+                            "\nFIQ waiting {:x} {:x}, timer matched {:x} allowed {:x}",
+                            l.waiting, l.waiting2, l.matched, l.allowed
+                        )?;
+                    }
+                }
                 Ok(())
             }
             Self::Message(msg) => w.write_fmt(msg),
@@ -296,6 +318,12 @@ fn report(what: Line, fp: u32) -> ! {
         *d = d.saturating_add(1);
         was
     });
+    if AGAIN_ON
+        && depth > 0
+        && let Some(again) = AGAIN.with(|a| *a)
+    {
+        again();
+    }
     let steps = crate::steps(depth);
     let note = if steps.note { NOTE.with(|n| *n) } else { None };
     let trace = trace(fp, steps.note);

@@ -160,7 +160,8 @@ Part of the design area: [README.md](README.md). **Planned 2026-12-04**.
   - **Classic is `apps/classic`** (57 KB of code, loaded into a second
     256 KiB slot that stays while it is home, so an app opens over it
     without reloading it). Its icons are card files cut on the PC, one a
-    size (`DKI48`, `DKI32`, `DKI24`, and `DKIWX` for the widget), the
+    size (`DKI48`, `DKI32`, `DKI24`, and `DKIWX` for the widgets at 64:
+    the weather's, the Games icon, then each game's own), the
     store's own ARGB words so the program needs no buffer, and only the
     icons shown become pictures (13 at 48 px is 120 KB; an atlas a size
     was the first draft and passed the 2700G's 384 KiB picture cache).

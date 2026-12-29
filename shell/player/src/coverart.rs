@@ -16,40 +16,71 @@
 //! renamed on a PC keeps it, and a cover changed is a new one. The list of
 //! what is kept is 2 KB a size, read with the picture: nothing held in RAM.
 //!
-//! The file is one run of blocks: a sector that says it is ours, the four
+//! The file is one run of blocks: a sector that says it is ours, the
 //! sizes' lists, then each size's pictures in slots of its own length. A
 //! picture is written before its list names it, and a slot reused is taken
 //! off the list first, so power lost at any point leaves no half picture.
+//!
+//! ADR-0044 made it the one store for small pictures: the sizes really
+//! shown (Songs' went from 88 to 42 pixels and none of its covers was kept:
+//! kit 22.1's log, "not a size kept"), Spotify's rows, programs' icons and
+//! which programs have none. The least recently used gives way. Glide and
+//! the shells of phones write a time down at every use; here a use is
+//! written only once half a size's other pictures are newer, so looking at
+//! a page costs the card nothing and what is looked at stays.
+
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use rp_fat::{AnyVolume, Error};
 use rp_hal_api::BlockDevice;
 
 /// The file, beside the system's other working files.
 pub const PATH: &str = "RPSYS/COVERS.RPC";
-/// The sides kept: Now Playing's sleeve, Albums' covers, the Music card's
-/// and Songs' (`rp_app::kit`'s `MUSIC_*`).
-pub const SIDES: [u16; 4] = [176, 128, 98, 88];
-/// Pictures kept at each size (the library lists 250 songs at most).
+/// The sides kept: Now Playing's sleeve, Albums' covers, the Music card's,
+/// Spotify's rows', Songs' (`rp_app::kit`'s `MUSIC_*`), photos'
+/// thumbnails (its `PHOTO`), and programs' icons.
+pub const SIDES: [u16; 7] = [176, 128, 98, 44, 42, 96, ICON];
+/// A program's icon's side; its pixels are whole words, see-through ones
+/// among them.
+pub const ICON: u16 = 48;
+/// Pictures kept at each size (the library lists 250 songs at most); the
+/// icons' and Now Playing's fewer, so the file is no longer than kit 22's
+/// and takes its place (a song's cover is an album's: 180 albums).
 const SLOTS: usize = 256;
+const ICONS: usize = 224;
+const SLEEVES: usize = 180;
 const MAGIC: [u8; 16] = *b"RetroPane covers";
 /// Bumped when a kept picture's pixels would differ (the dither, the
 /// decoder): the old ones are then made again.
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
+/// A list's entry: its key, when it was last used (the size's own count),
+/// and [`NONE`] if there is no picture to it.
+const ENTRY: usize = 16;
+const NONE: u32 = 1;
 /// The first list's sector, and a list's sectors.
 const LISTS: u32 = 8;
-const LIST: u32 = (SLOTS * 8 / 512) as u32;
+const LIST: u32 = (SLOTS * ENTRY / 512) as u32;
 /// The first picture's sector.
 const PICTURES: u32 = LISTS + LIST * SIDES.len() as u32;
 
 const fn sectors(side: u16) -> u32 {
-    (side as u32 * side as u32 * 2).div_ceil(512)
+    (bytes(side) as u32).div_ceil(512)
+}
+
+/// Size `k`'s slots.
+const fn slots(k: usize) -> usize {
+    match SIDES[k] {
+        ICON => ICONS,
+        176 => SLEEVES,
+        _ => SLOTS,
+    }
 }
 
 /// Where size `k`'s pictures begin.
 const fn begins(k: usize) -> u32 {
     let (mut at, mut i) = (PICTURES, 0);
     while i < k {
-        at += sectors(SIDES[i]) * SLOTS as u32;
+        at += sectors(SIDES[i]) * slots(i) as u32;
         i += 1;
     }
     at
@@ -61,7 +92,7 @@ pub const BLOCKS: u32 = begins(SIDES.len());
 /// A picture's bytes at `side`.
 #[must_use]
 pub const fn bytes(side: u16) -> usize {
-    side as usize * side as usize * 2
+    side as usize * side as usize * if side == ICON { 4 } else { 2 }
 }
 
 fn size_of(side: u16) -> Option<usize> {
@@ -110,6 +141,11 @@ pub fn key_of(piece: &mut Piece<'_>) -> Result<u64, &'static str> {
 #[must_use]
 pub fn key_named(name: &[u8]) -> u64 {
     never_empty(hash(hash(SEED, b"named:"), name))
+}
+
+/// The key of a picture known by several things together.
+pub(crate) fn key_of_parts(parts: &[&[u8]]) -> u64 {
+    never_empty(parts.iter().fold(hash(SEED, b"parts:"), |h, p| hash(h, p)))
 }
 
 fn head() -> [u8; 512] {
@@ -225,51 +261,91 @@ fn make_run<D: BlockDevice>(
     Ok(lba)
 }
 
-/// Where `key` is in size `k`'s list, and where a new one goes: the first
-/// empty slot, else one the key itself picks (whether that slot is in use).
+/// What a size's list says of a key.
+struct Look {
+    /// Where the key is, and what its entry says ([`NONE`]).
+    kept: Option<(usize, u32)>,
+    /// Where a new one goes: the first empty slot, else the one unused
+    /// longest (`used`: it holds another's picture).
+    at: usize,
+    used: bool,
+    /// The count for one used now.
+    now: u32,
+    /// The key's own is among the older half.
+    old: bool,
+}
+
+/// Size `k`'s list read into `b` (as much at once as it holds, a sector at
+/// least) and `key` looked for.
 fn look<D: BlockDevice>(
     card: &mut D,
     lba: u32,
     k: usize,
     key: u64,
-) -> Result<(Option<usize>, usize, bool), &'static str> {
-    let mut empty = None;
-    let mut b = [0u8; 512];
-    for s in 0..LIST {
-        card.read_blocks(lba + LISTS + LIST * k as u32 + s, &mut b)
+    b: &mut [u8],
+) -> Result<Look, &'static str> {
+    let (mut kept, mut empty, mut oldest) = (None, None, (u32::MAX, 0));
+    let (mut newest, mut its, mut at) = (0, 0, 0);
+    let most = (b.len() / 512).clamp(1, LIST as usize);
+    let b = b.get_mut(..most * 512).ok_or("no room")?;
+    let mut s = 0;
+    while s < LIST as usize {
+        let n = most.min(LIST as usize - s);
+        card.read_blocks(lba + LISTS + LIST * k as u32 + s as u32, &mut b[..n * 512])
             .map_err(|_| "the card not readable")?;
-        for (i, e) in b.as_chunks::<8>().0.iter().enumerate() {
-            let at = s as usize * 64 + i;
-            match u64::from_le_bytes(*e) {
-                0 if empty.is_none() => empty = Some(at),
-                e if e == key => return Ok((Some(at), at, true)),
-                _ => {}
+        for e in b[..n * 512].as_chunks::<ENTRY>().0 {
+            if at == slots(k) {
+                break;
             }
+            let (id, rest) = e.split_at(8);
+            let id = u64::from_le_bytes(*id.first_chunk().unwrap_or(&[0; 8]));
+            let word =
+                |i: usize| u32::from_le_bytes([rest[i], rest[i + 1], rest[i + 2], rest[i + 3]]);
+            if id == 0 {
+                empty = empty.or(Some(at));
+            } else {
+                newest = newest.max(word(0));
+                oldest = oldest.min((word(0), at));
+                if id == key {
+                    (kept, its) = (Some((at, word(4))), word(0));
+                }
+            }
+            at += 1;
         }
+        s += n;
     }
-    let at = empty.unwrap_or((key >> 32) as usize % SLOTS);
-    Ok((None, at, empty.is_none()))
+    Ok(Look {
+        kept,
+        at: empty.unwrap_or(oldest.1),
+        used: empty.is_none(),
+        now: newest.wrapping_add(1),
+        old: newest.wrapping_sub(its) as usize >= slots(k) / 2,
+    })
 }
 
-/// Slot `at` of size `k`'s list set to `key` (0: empty).
+/// Slot `at` of size `k`'s list set to `key` (0: empty), used at `now`.
 fn mark<D: BlockDevice>(
     card: &mut D,
     lba: u32,
-    k: usize,
-    at: usize,
-    key: u64,
+    (k, at): (usize, usize),
+    (key, now, what): (u64, u32, u32),
 ) -> Result<(), &'static str> {
-    let block = lba + LISTS + LIST * k as u32 + at as u32 / 64;
+    const EACH: usize = 512 / ENTRY;
+    let block = lba + LISTS + LIST * k as u32 + (at / EACH) as u32;
     let mut b = [0u8; 512];
     card.read_blocks(block, &mut b)
         .map_err(|_| "the card not readable")?;
-    b[at % 64 * 8..][..8].copy_from_slice(&key.to_le_bytes());
+    let e = &mut b[at % EACH * ENTRY..][..ENTRY];
+    e[..8].copy_from_slice(&key.to_le_bytes());
+    e[8..12].copy_from_slice(&now.to_le_bytes());
+    e[12..].copy_from_slice(&what.to_le_bytes());
     card.write_blocks(block, &b)
         .map_err(|_| "the card not writable")
 }
 
 /// The picture kept for `key` at `side`, read into `out` from the file at
-/// `lba` ([`find`]): its bytes.
+/// `lba` ([`find`]): its bytes; 0: it is known that there is none
+/// ([`none`]).
 ///
 /// # Errors
 /// None kept, or the card not readable.
@@ -283,14 +359,71 @@ pub fn get<D: BlockDevice>(
     out: &mut [u8],
 ) -> Result<usize, &'static str> {
     let k = size_of(side).ok_or("not a size kept")?;
-    let (Some(at), ..) = look(card, lba, k, key)? else {
-        return Err("not kept yet");
-    };
     let n = sectors(side);
+    let l = look(card, lba, k, key, out)?;
+    count(k, usize::from(l.kept.is_none()));
+    let (at, what) = l.kept.ok_or("not kept yet")?;
+    if l.old {
+        // (a card that can't be written still shows it)
+        let _ = mark(card, lba, (k, at), (key, l.now, what));
+    }
+    if what == NONE {
+        return Ok(0);
+    }
     let out = out.get_mut(..n as usize * 512).ok_or("no room")?;
     card.read_blocks(lba + begins(k) + n * at as u32, out)
         .map_err(|_| "the card not readable")?;
     Ok(bytes(side))
+}
+
+/// Asked for and kept, asked for and not, of each size since the start: what
+/// is asked for and not kept is made, and a second time only after it was
+/// the least recently used (ADR-0044 rule 11). (Stored whole, no
+/// read-and-write in one: this core has none, and one loop alone asks.)
+static ASKED: [[AtomicU32; 2]; SIDES.len()] =
+    [const { [const { AtomicU32::new(0) }; 2] }; SIDES.len()];
+static SAID: AtomicU32 = AtomicU32::new(0);
+
+fn count(k: usize, which: usize) {
+    let n = &ASKED[k][which];
+    n.store(n.load(Relaxed) + 1, Relaxed);
+}
+
+/// The counts for the log, if any changed since the last time: each size,
+/// how often it was there and how often it wasn't.
+#[must_use]
+#[optimize(size)]
+pub fn tally() -> Option<[(u16, u32, u32); SIDES.len()]> {
+    let all = core::array::from_fn(|k| {
+        let [there, not] = &ASKED[k];
+        (SIDES[k], there.load(Relaxed), not.load(Relaxed))
+    });
+    let sum = all.iter().map(|a| a.1 + a.2).sum();
+    (sum != SAID.load(Relaxed)).then(|| {
+        SAID.store(sum, Relaxed);
+        all
+    })
+}
+
+/// That `key` has no picture at `side`, kept as one is: not looked for
+/// again ([`get`] says 0).
+///
+/// # Errors
+/// Not a size kept, no file on the card, or the card not writable.
+#[optimize(size)]
+#[inline(never)]
+pub fn none<D: BlockDevice>(
+    card: &mut D,
+    lba: u32,
+    side: u16,
+    key: u64,
+) -> Result<(), &'static str> {
+    let k = size_of(side).ok_or("not a size kept")?;
+    let l = look(card, lba, k, key, &mut [0; 512])?;
+    if l.kept.is_some() {
+        return Ok(());
+    }
+    mark(card, lba, (k, l.at), (key, l.now, NONE))
 }
 
 /// A key as an app names it: 16 hex digits.
@@ -320,6 +453,7 @@ pub struct Keeping {
     k: usize,
     at: usize,
     key: u64,
+    now: u32,
     done: usize,
 }
 
@@ -347,8 +481,9 @@ impl Keeping {
             Some(l) => l,
             None => open(card, start, room)?,
         };
-        let (kept, at, used) = look(card, lba, k, key)?;
-        if kept.is_some() {
+        let l = look(card, lba, k, key, room)?;
+        let at = l.at;
+        if l.kept.is_some() {
             return Ok(None);
         }
         let mut n = 0;
@@ -360,14 +495,15 @@ impl Keeping {
             n += got;
         }
         room[n..].fill(0);
-        if used {
-            mark(card, lba, k, at, 0)?;
+        if l.used {
+            mark(card, lba, (k, at), (0, 0, 0))?;
         }
         Ok(Some(Self {
             lba,
             k,
             at,
             key,
+            now: l.now,
             done: 0,
         }))
     }
@@ -390,10 +526,10 @@ impl Keeping {
             return Err("another card");
         }
         let mut b = [0u8; 512];
-        let list = self.lba + LISTS + LIST * self.k as u32 + self.at as u32 / 64;
+        let list = self.lba + LISTS + LIST * self.k as u32 + (self.at * ENTRY / 512) as u32;
         card.read_blocks(list, &mut b)
             .map_err(|_| "the card not readable")?;
-        if b[self.at % 64 * 8..][..8] != [0; 8] {
+        if b[self.at * ENTRY % 512..][..8] != [0; 8] {
             return Err("its slot taken");
         }
         let n = sectors(SIDES[self.k]);
@@ -405,7 +541,8 @@ impl Keeping {
             .map_err(|_| "the card not writable")?;
         self.done = to;
         if to == all {
-            mark(card, self.lba, self.k, self.at, self.key)?;
+            let of = (self.key, self.now, 0);
+            mark(card, self.lba, (self.k, self.at), of)?;
         }
         Ok(to == all)
     }
@@ -433,20 +570,20 @@ pub fn also<D: BlockDevice>(
     let whole = whole.get_mut(..n as usize * 512).ok_or("no room")?;
     whole[bytes(side)..].fill(0);
     let lba = find(card, start).ok_or("no kept covers")?;
-    let (kept, at, used) = look(card, lba, k, key)?;
-    if kept.is_some() {
+    let l = look(card, lba, k, key, &mut [0; 512])?;
+    if l.kept.is_some() {
         return Ok(false);
     }
-    if used {
-        mark(card, lba, k, at, 0)?;
+    if l.used {
+        mark(card, lba, (k, l.at), (0, 0, 0))?;
     }
-    card.write_blocks(lba + begins(k) + n * at as u32, whole)
+    card.write_blocks(lba + begins(k) + n * l.at as u32, whole)
         .map_err(|_| "the card not writable")?;
-    mark(card, lba, k, at, key)?;
+    mark(card, lba, (k, l.at), (key, l.now, 0))?;
     Ok(true)
 }
 
-/// Every picture kept forgotten (its list emptied, the pictures left): an
+/// Every cover kept forgotten (its list emptied, the pictures left): an
 /// album's cover was chosen by hand, and a song's big cover may name the
 /// picture chosen before it ([`also`]). Each is made again when next shown.
 ///
@@ -458,7 +595,8 @@ pub fn forget<D: BlockDevice>(card: &mut D, start: u32) -> Result<(), &'static s
     let Some(lba) = find(card, start) else {
         return Ok(());
     };
-    for k in LISTS..PICTURES {
+    // (the icons' list is the last)
+    for k in LISTS..PICTURES - LIST {
         card.write_blocks(lba + k, &[0u8; 512])
             .map_err(|_| "the card not writable")?;
     }
@@ -548,8 +686,8 @@ mod tests {
     #[test]
     fn a_cover_kept_a_piece_at_a_time_is_whole_or_not_there() {
         let (mut c, start) = card(64);
-        let first = picture(1, 88);
-        keep(&mut c, start, 88, 1, &first).unwrap();
+        let first = picture(1, 44);
+        keep(&mut c, start, 44, 1, &first).unwrap();
         let lba = find(&mut c, start).unwrap();
         let p = picture(9, 176);
         let mut room = vec![0u8; ROOM];
@@ -611,7 +749,7 @@ mod tests {
         c.writes = 0;
         assert_eq!(keep(&mut c, start, 176, 77, &picture(0, 176)), Ok(false));
         assert_eq!(
-            get(&mut c, lba, 44, 77, &mut [0u8; 4096]),
+            get(&mut c, lba, 88, 77, &mut [0u8; 4096]),
             Err("not a size kept")
         );
         assert!(get(&mut c, lba, 176, 77, &mut [0u8; 4096]).is_err());
@@ -624,7 +762,7 @@ mod tests {
         for i in 0..SLOTS as u64 + 40 {
             let key = key_named(&i.to_le_bytes());
             assert_eq!(
-                keep(&mut c, start, 88, key, &picture(i as u8, 88)),
+                keep(&mut c, start, 44, key, &picture(i as u8, 44)),
                 Ok(true)
             );
             keys.push((key, i as u8));
@@ -633,12 +771,91 @@ mod tests {
         let mut out = vec![0u8; 70_000];
         let mut kept = 0;
         for (key, seed) in keys {
-            if let Ok(n) = get(&mut c, lba, 88, key, &mut out) {
+            if let Ok(n) = get(&mut c, lba, 44, key, &mut out) {
                 kept += 1;
-                assert_eq!(out[..n], picture(seed, 88)[..]);
+                assert_eq!(out[..n], picture(seed, 44)[..]);
             }
         }
         assert_eq!(kept, SLOTS);
+    }
+
+    /// The one unused longest gives way, at each size: what is looked at
+    /// now and then stays however many come after it, and that costs the
+    /// card one write in half a size's pictures.
+    #[test]
+    fn what_is_still_looked_at_is_never_the_one_to_go() {
+        let (mut c, start) = card(64);
+        let mut out = vec![0u8; 70_000];
+        for (k, side) in SIDES.into_iter().enumerate().skip(3) {
+            let of = |i: usize| (i + 1) as u64;
+            let all = slots(k);
+            for i in 0..all {
+                keep(&mut c, start, side, of(i), &picture(i as u8, side)).unwrap();
+            }
+            let lba = find(&mut c, start).unwrap();
+            let mut wrote = 0;
+            for i in all..3 * all {
+                // (the second is looked at each time, the first never)
+                let had = c.writes;
+                let n = get(&mut c, lba, side, of(1), &mut out).unwrap();
+                wrote += had - c.writes;
+                assert_eq!(out[..n], picture(1, side)[..], "side {side}, {i}");
+                keep(&mut c, start, side, of(i), &picture(i as u8, side)).unwrap();
+                assert_eq!(get(&mut c, lba, side, of(0), &mut out), Err("not kept yet"));
+            }
+            assert!((1..=5).contains(&wrote), "side {side}: {wrote} writes");
+        }
+    }
+
+    /// That a program has no icon is kept as an icon is, and neither goes
+    /// when the covers are forgotten.
+    #[test]
+    fn that_there_is_no_icon_is_known_too() {
+        let (mut c, start) = card(64);
+        let mut out = vec![0u8; 70_000];
+        let icon = picture(4, ICON);
+        assert_eq!(icon.len(), 9216);
+        keep(&mut c, start, ICON, 1, &icon).unwrap();
+        let lba = find(&mut c, start).unwrap();
+        none(&mut c, lba, ICON, 2).unwrap();
+        forget(&mut c, start).unwrap();
+        assert_eq!(get(&mut c, lba, ICON, 2, &mut out), Ok(0));
+        assert_eq!(get(&mut c, lba, ICON, 1, &mut out), Ok(9216));
+        assert!(out[..9216] == icon[..]);
+        assert_eq!(get(&mut c, lba, ICON, 3, &mut out), Err("not kept yet"));
+    }
+
+    /// Kit 22's file (its sides 176, 128, 98 and 88, its lists of 8 bytes a
+    /// picture) is taken over where it lies, none of its lists read as ours.
+    #[test]
+    fn the_file_of_a_kit_before_is_taken_over() {
+        const WAS: u32 = 24 + 256 * (121 + 64 + 38 + 31);
+        const { assert!(BLOCKS <= WAS) };
+        let (mut c, start) = card(64);
+        let mut scratch = vec![0u8; 32 * 1024];
+        let st = AnyVolume::mount(&mut c, start)
+            .unwrap()
+            .stage(PATH, WAS as usize * 512, &mut scratch)
+            .unwrap();
+        let lba = st.lba;
+        AnyVolume::mount(&mut c, start)
+            .unwrap()
+            .commit(PATH, st, &mut scratch)
+            .unwrap();
+        let mut old = head();
+        old[16] = 1;
+        c.write_blocks(lba, &old).unwrap();
+        c.write_blocks(lba + 8, &[7u8; 60 * 512]).unwrap();
+        assert_eq!(find(&mut c, start), None);
+        let p = picture(3, 42);
+        keep(&mut c, start, 42, 9, &p).unwrap();
+        assert_eq!(find(&mut c, start), Some(lba));
+        let mut out = vec![0u8; 70_000];
+        for side in SIDES {
+            let e = get(&mut c, lba, side, 0x0707_0707_0707_0707, &mut out);
+            assert_eq!(e, Err("not kept yet"), "side {side}");
+        }
+        assert!(get(&mut c, lba, 42, 9, &mut out).is_ok());
     }
 
     /// A big cover's own key answers with its small copy's picture once that
@@ -675,7 +892,9 @@ mod tests {
                     c.writes = usize::MAX;
                     forget(&mut c, start).unwrap();
                     for key in [small, big] {
-                        assert!(get(&mut c, lba, side, key, &mut again).is_err());
+                        // (a program's icon is no album's cover: it stays)
+                        let gone = get(&mut c, lba, side, key, &mut again).is_err();
+                        assert_eq!(gone, side != ICON, "side {side}");
                     }
                 }
             }
@@ -693,7 +912,7 @@ mod tests {
         // room for another)
         let (fresh, start) = card(128);
         let p = picture(9, 176);
-        for writes in 0..80 {
+        for writes in 0..200 {
             let mut c = Card {
                 data: fresh.data.clone(),
                 writes,
@@ -724,19 +943,19 @@ mod tests {
     #[test]
     fn a_short_picture_and_a_full_card_keep_nothing() {
         let (mut c, start) = card(64);
-        let p = picture(1, 88);
+        let p = picture(1, 44);
         let mut room = vec![0u8; ROOM];
-        let r = Keeping::begin(&mut c, start, None, (88, 3), &mut room, &mut |at, out| {
-            let n = out.len().min(5000usize.saturating_sub(at));
+        let r = Keeping::begin(&mut c, start, None, (44, 3), &mut room, &mut |at, out| {
+            let n = out.len().min(3000usize.saturating_sub(at));
             out[..n].copy_from_slice(&p[at..at + n]);
             n
         });
         assert_eq!(r, Err("the picture ended short"));
         let lba = find(&mut c, start).unwrap();
-        assert!(get(&mut c, lba, 88, 3, &mut vec![0u8; 70_000]).is_err());
+        assert!(get(&mut c, lba, 44, 3, &mut vec![0u8; 70_000]).is_err());
         let (mut c, start) = card(16);
         assert_eq!(
-            keep(&mut c, start, 88, 3, &p),
+            keep(&mut c, start, 44, 3, &p),
             Err("no room on the card for the kept pictures")
         );
     }

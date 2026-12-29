@@ -24,6 +24,7 @@ use std::sync::OnceLock;
 
 use rp_app::kit::{self, AMBER, DIM, DONE, TEXT};
 use rp_app::menu::Menu;
+use rp_app::synced::{Stage, Synced};
 use rp_app::{Argb, Cmd, Ctx, Frame, MARGIN, Pic, Program, Rect, WIDE};
 use rp_draw::Image;
 
@@ -31,7 +32,7 @@ use crate::classic_mockups::icon;
 
 /// The app's tint: the lime of the identity colors (ActiveSync's green, in
 /// our muted set; no other app has it, and it has its light twins).
-const TINT: Argb = kit::IDENTITY[2];
+pub(crate) const TINT: Argb = kit::IDENTITY[2];
 
 /// The three layouts.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -50,6 +51,8 @@ pub struct Sync {
     /// The PC is there.
     here: bool,
     ring: Option<Pic>,
+    /// R1145, C: the VPN's switch on this page.
+    pub(crate) vpn: Option<crate::vpn_mockups::State>,
 }
 
 impl Sync {
@@ -59,6 +62,7 @@ impl Sync {
             layout,
             here,
             ring: None,
+            vpn: None,
         }
     }
 }
@@ -71,6 +75,29 @@ const KINDS: [(&str, &[u8], &[u8], &[u8]); 4] = [
     ("Tasks", b"Tasks", b"Up to date", b"2 waiting"),
     ("Notes", b"Notes", b"1 out", b"1 waiting"),
 ];
+
+/// What the picked picture says with the PC there, as the OS says it.
+pub(crate) fn there(day: i32) -> Synced {
+    Synced {
+        stage: Stage::Dock,
+        sure: true,
+        waiting: Some([0; 4]),
+        came: [0, 2, 0, 0],
+        went: [0, 0, 0, 1],
+        at: Some((day, 10 * 60 + 41)),
+        name: rp_app::Text::of(b"DESKTOP-PC"),
+    }
+}
+
+/// And with it away.
+pub(crate) fn away(day: i32) -> Synced {
+    Synced {
+        stage: Stage::Lost,
+        sure: false,
+        waiting: Some([0, 0, 2, 1]),
+        ..there(day)
+    }
+}
 
 /// Coverage (0 to 1) of a rounded box at a point.
 fn rbox(x: f32, y: f32, b: [f32; 4], r: f32) -> f32 {
@@ -112,22 +139,6 @@ impl Paint {
                 if oa > 0.0 {
                     for i in 0..3 {
                         p[i] = (s[i] * a + p[i] * p[3] * (1.0 - a)) / oa;
-                    }
-                }
-                p[3] = oa;
-            }
-        }
-    }
-    /// Anything a distance (px, inside below 0) describes, in one color.
-    pub(crate) fn shape(&mut self, c: [f32; 4], d: impl Fn(f32, f32) -> f32) {
-        for y in 0..self.h {
-            for x in 0..self.w {
-                let a = (0.5 - d(x as f32 + 0.5, y as f32 + 0.5)).clamp(0.0, 1.0) * c[3];
-                let p = &mut self.px[y * self.w + x];
-                let oa = a + p[3] * (1.0 - a);
-                if oa > 0.0 {
-                    for i in 0..3 {
-                        p[i] = (c[i] * a + p[i] * p[3] * (1.0 - a)) / oa;
                     }
                 }
                 p[3] = oa;
@@ -200,7 +211,7 @@ pub(crate) fn axim() -> &'static Image {
 }
 
 /// The PC, 148 x 124: a wide screen on its stand; dark while it is away.
-fn pc(on: bool) -> &'static Image {
+pub(crate) fn pc(on: bool) -> &'static Image {
     static P: [OnceLock<&'static Image>; 2] = [OnceLock::new(), OnceLock::new()];
     P[usize::from(on)].get_or_init(|| {
         let mut p = Paint::new(148, 124);
@@ -245,8 +256,132 @@ pub(crate) fn image(f: &mut Frame, x: u16, y: u16, img: &'static Image) {
     f.push(Cmd::Image { x, y, img });
 }
 
+/// The way's picture: the room between the two machines, and its rows.
+const WAY_W: u16 = 168;
+const WAY_H: u16 = 28;
+
+/// The lit way between the two machines (2026-12-25, of A): a light tube
+/// with round ends, its glow going round them, clear of both machines; with
+/// `beads`, what goes along it as three small lights. One picture, 18 KB,
+/// painted once and drawn in one go: fewer steps than the line's four
+/// rectangles were.
+pub(crate) fn tube(beads: bool) -> &'static Image {
+    static TUBE: [OnceLock<&'static Image>; 2] = [const { OnceLock::new() }; 2];
+    TUBE[usize::from(beads)].get_or_init(|| {
+        let (w, h) = (f32::from(WAY_W), f32::from(WAY_H));
+        let mut px = Vec::new();
+        for at in 0..u32::from(WAY_W) * u32::from(WAY_H) {
+            let x = (at % u32::from(WAY_W)) as f32 + 0.5;
+            let y = (at / u32::from(WAY_W)) as f32 + 0.5 - h / 2.0;
+            let d = (x - x.clamp(15.0, w - 15.0)).hypot(y);
+            // how far outside the nearest bead
+            let bead = (0..3)
+                .map(|k| (x - w / 2.0 - (k as f32 - 1.0) * 46.0).hypot(y) - 4.5)
+                .fold(f32::MAX, f32::min);
+            let bead = if beads { bead } else { f32::MAX };
+            // the tube, white at its heart; then its light, gone 10 px out
+            let out = (d - 2.0).min(bead).max(0.0);
+            let glow = (1.0 - out / 10.0).max(0.0).powi(2) * 0.62;
+            let ball = (0.5 - bead).clamp(0.0, 1.0);
+            let body = (3.0 - d).clamp(0.0, 1.0).max(ball);
+            let white = (1.0 - d / 2.2).clamp(0.0, 1.0).max(ball * 0.94);
+            let mix = |g: f32, b: f32| g + (b + (255.0 - b) * white - g) * body;
+            let [r, g, b] =
+                [mix(20.0, 70.0), mix(150.0, 200.0), mix(245.0, 255.0)].map(|v| v as u32);
+            let a = glow + (1.0 - glow) * body;
+            px.push(((a * 255.0) as u32) << 24 | r << 16 | g << 8 | b);
+        }
+        Box::leak(Box::new(Image {
+            w: WAY_W,
+            h: WAY_H,
+            px: Box::leak(px.into_boxed_slice()),
+        }))
+    })
+}
+
+/// The app's pictures as its file holds them (`apps/legacysync/src/art.rs`),
+/// from these painters: the ends of the packed pieces, then the pieces, each
+/// pixel its edge and its 16-bit color.
+#[cfg(test)]
+pub(crate) fn art() -> Vec<u8> {
+    use rp_app_legacysync::art::{EACH, PIECES};
+    let part = |img: &Image, x0: usize, w: usize| -> Vec<u32> {
+        img.px
+            .chunks(usize::from(img.w))
+            .flat_map(|r| r[x0..x0 + w].to_vec())
+            .collect()
+    };
+    let half = usize::from(PIECES[1].0);
+    let mut all = vec![axim().px.to_vec()];
+    for lit in [true, false] {
+        all.extend([0, half].map(|x| part(pc(lit), x, half)));
+    }
+    all.push(tube(true).px.to_vec());
+    for name in ["Calendar", "Contacts", "Tasks", "Notes"] {
+        all.push(crate::classic_mockups::icon_image(name, 48).px.to_vec());
+    }
+    for name in ["Media", "Record"] {
+        all.push(crate::classic_mockups::icon_image(name, 32).px.to_vec());
+    }
+    all.push(crate::vpn_mockups::small_pc().px.to_vec());
+    assert_eq!(all.len(), PIECES.len());
+    let (mut ends, mut out) = (Vec::new(), Vec::new());
+    let head = 4 * (all.len() + 1);
+    for (px, (w, h)) in all.iter().zip(PIECES) {
+        assert_eq!(px.len(), usize::from(w) * usize::from(h));
+        let raw: Vec<u8> = px
+            .iter()
+            .flat_map(|&p| {
+                // (to the nearest of the screen's colors; nothing of a
+                // pixel that isn't there, so it packs to nothing)
+                let of = |s: u32, top: u32| ((p >> s & 255) * top + 127) / 255;
+                let c = if p >> 24 == 0 {
+                    0
+                } else {
+                    of(16, 31) << 11 | of(8, 63) << 5 | of(0, 31)
+                };
+                let [lo, hi, ..] = c.to_le_bytes();
+                [(p >> 24) as u8, lo, hi]
+            })
+            .collect();
+        assert_eq!(raw.len(), px.len() * EACH);
+        let mut packed = vec![0; rp_lz4::max_compressed(raw.len())];
+        let n = rp_lz4::compress(&raw, &mut packed).unwrap_or_else(|_| panic!("it packs"));
+        ends.push((head + out.len()) as u32);
+        out.extend_from_slice(&packed[..n]);
+    }
+    ends.push((head + out.len()) as u32);
+    ends.iter()
+        .flat_map(|e| e.to_le_bytes())
+        .chain(out)
+        .collect()
+}
+
+/// The way between the two machines, its line at row `ly` from `x0` on:
+/// the lit tube, or nine dashes with round ends in the words' own color, so
+/// they show in both looks.
+pub(crate) fn draw_way(f: &mut Frame, x0: u16, ly: u16, lit: bool, beads: bool) {
+    if lit {
+        image(f, x0, ly + 1 - WAY_H / 2, tube(beads));
+        return;
+    }
+    for k in 0..9 {
+        let x = x0 + 11 + k * 17;
+        for r in [
+            Rect::new(x + 1, ly - 1, 8, 1),
+            Rect::new(x, ly, 10, 2),
+            Rect::new(x + 1, ly + 2, 8, 1),
+        ] {
+            f.push(Cmd::Tint {
+                r,
+                color: kit::alpha(TEXT, 0x70),
+            });
+        }
+    }
+}
+
 /// A state's lit dot before its word.
-fn dot(f: &mut Frame, cx: &Ctx, x: u16, y: u16, c: Argb) {
+pub(crate) fn dot(f: &mut Frame, cx: &Ctx, x: u16, y: u16, c: Argb) {
     kit::round_rect(f, cx, Rect::new(x, y, 10, 10), c);
 }
 
@@ -272,35 +407,12 @@ impl Sync {
         // the way: a glowing line with what goes along it
         let (x0, x1) = (h.x + 108, h.x + h.w - 172);
         let ly = h.y + 62;
-        if here {
-            for (d, a) in [(6u16, 0x18), (4, 0x30), (2, 0x60)] {
-                f.push(Cmd::Tint {
-                    r: Rect::new(x0, ly - d, x1 - x0, 2 * d + 2),
-                    color: kit::alpha(kit::FOCUS, a),
-                });
-            }
-            f.push(Cmd::Fill {
-                r: Rect::new(x0, ly, x1 - x0, 2),
-                color: kit::FOCUS,
-            });
-            for k in 0..3u16 {
-                dot(f, cx, x0 + 14 + k * 54, ly - 4, TEXT);
-            }
-        } else {
-            let mut x = x0;
-            while x + 8 <= x1 {
-                f.push(Cmd::Tint {
-                    r: Rect::new(x, ly, 8, 2),
-                    color: kit::alpha(TEXT, 0x70),
-                });
-                x += 16;
-            }
-        }
+        draw_way(f, x0, ly, here, here);
         let mid = Rect::new(x0, h.y, x1 - x0, h.h);
         let (word, under): (&[u8], &[u8]) = if here {
             (b"THE DOCK", b"10:41 AM")
         } else {
-            (b"NO LINK", b"")
+            (b"PC NOT FOUND", b"")
         };
         kit::centred(
             f,
@@ -332,6 +444,11 @@ impl Sync {
             kit::centred(f, r, r.y + 85, cx.fonts.label, c, short(s));
         }
         let y = y + 24 + 94 + 6;
+        if let Some(state) = self.vpn {
+            kit::section(f, cx, y, b"INTERNET AND YOUR PC", TINT);
+            crate::vpn_mockups::first_rows(f, cx, y + 24, state);
+            return;
+        }
         kit::section(f, cx, y, b"THROUGH YOUR PC", TINT);
         rows(f, cx, y + 24, &services(here));
     }
@@ -533,9 +650,14 @@ impl Program for Sync {
     }
     fn draw(&mut self, f: &mut Frame, cx: &Ctx) {
         let live: &[u8] = match (self.here, self.layout) {
+            _ if self.vpn == Some(crate::vpn_mockups::State::Stopped) => {
+                b"VPN stopped, internet is blocked"
+            }
             (true, _) => b"Up to date, synced 10:41 AM",
             (false, _) => b"Your PC can't be found, 3 waiting",
         };
+        // (as on the X51v: R663's plain look, no line beside the title)
+        kit::set_plain(true);
         kit::large_title(f, cx, kit::BAND_TOP, b"LegacySync", live, TINT);
         Menu::new().key(f, cx);
         let y = kit::CONTENT.y;

@@ -152,6 +152,20 @@ pub fn shrink(
     k: &Kernel,
     scratch: &mut [i32],
 ) -> bool {
+    shrink_rows(src, (sw, sh), dst, (dw, dh), k, scratch, 0..dh)
+}
+
+/// [`shrink`], `dst`'s rows `rows` alone (cut to `dh`): the whole picture a
+/// part at a time.
+pub fn shrink_rows(
+    src: &[Argb],
+    (sw, sh): (usize, usize),
+    dst: &mut [Argb],
+    (dw, dh): (usize, usize),
+    k: &Kernel,
+    scratch: &mut [i32],
+    rows: core::ops::Range<usize>,
+) -> bool {
     if dw == 0 || dh == 0 || dw > sw || dh > sh || src.len() < sw * sh || dst.len() < dw * dh {
         return false;
     }
@@ -168,7 +182,7 @@ pub fn shrink(
         w[n..].fill(0);
     }
     let mut wv = [0i32; MAX_TAPS];
-    for y in 0..dh {
+    for y in rows.start..rows.end.min(dh) {
         // The rows under this output row, weighted, premultiplied.
         let (lo, n) = k.weights(sh, dh, y, &mut wv);
         acc.fill(0);

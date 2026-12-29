@@ -23,16 +23,43 @@
 
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
+#![cfg_attr(target_os = "none", feature(optimize_attribute))]
 
-mod bits;
+pub mod bits;
+pub mod rows;
+pub mod short;
 mod tables;
 #[cfg(test)]
 mod tests;
 
-use bits::Bits;
-use tables::{
-    CBPY, INTER_LOOKUP, INTRA_LOOKUP, Lookup, MCBPC_INTRA, SCANS, dc_size, mcbpc_inter, mvd,
-};
+/// Code books the family's other formats took over as they are: a coded
+/// luma pattern's by the next 6 bits, vectors' and first coefficients'.
+pub mod old {
+    use crate::tables;
+
+    /// The luma pattern by the next 6 bits: it, then its code's length (0:
+    /// no code).
+    #[must_use]
+    pub fn pattern(next: u32) -> (u8, u32) {
+        let e = tables::CBPY[next as usize & 63];
+        ((e >> 8) as u8, u32::from(e & 0xFF))
+    }
+    /// A vector difference's size and its code's length, from 12 bits.
+    #[must_use]
+    pub fn vector(next: u32) -> Option<(u32, u32)> {
+        tables::mvd(next)
+    }
+    /// A first coefficient's size and its code's length, from 12 bits.
+    #[must_use]
+    pub fn first(chroma: bool, next: u32) -> Option<(u32, u32)> {
+        tables::dc_size(chroma, next)
+    }
+}
+
+use bits::{Bits, Header};
+use short::Short;
+pub use tables::SCANS;
+use tables::{CBPY, INTER_LOOKUP, INTRA_LOOKUP, Lookup, MCBPC_INTRA, dc_size, mcbpc_inter, mvd};
 
 /// The widest picture, in macroblocks (720 pixels).
 pub const MOST_COLS: usize = 45;
@@ -57,10 +84,15 @@ pub struct Vectors {
     pub four: bool,
     /// Both chroma blocks', in half pixels of their plane.
     pub chroma: Mv,
+    /// The luma ones are in quarter pixels and by the bicubic filter
+    /// (Windows Media's), not in half ones.
+    pub fine: bool,
 }
 
 impl Vectors {
-    fn new(luma: [Mv; 4], four: bool) -> Self {
+    /// From the luma blocks' (all the same unless `four`).
+    #[must_use]
+    pub fn new(luma: [Mv; 4], four: bool) -> Self {
         let chroma = if four {
             // The sum's sixteenths, to the nearest half by the standard's
             // table.
@@ -80,7 +112,12 @@ impl Vectors {
                 y: of(luma[0].y),
             }
         };
-        Self { luma, four, chroma }
+        Self {
+            luma,
+            four,
+            chroma,
+            fine: false,
+        }
     }
 }
 
@@ -127,6 +164,13 @@ pub trait Sink {
     type Error;
     /// Takes one; they come in raster order, each once.
     fn macroblock(&mut self, mb: &Macroblock<'_>) -> Result<(), Self::Error>;
+
+    /// The sum of the 8 x 8 finished pixels of `plane` from `x`, `y` on: for
+    /// the one format that predicts from them, asked only of a sink that has
+    /// them.
+    fn sum(&self, _plane: usize, _x: usize, _y: usize) -> u32 {
+        0
+    }
 }
 
 /// A picture's kind.
@@ -147,6 +191,8 @@ pub struct Vop {
     pub kind: Kind,
     /// False: a placeholder, the picture before it shown again.
     pub coded: bool,
+    /// Nothing is built on it: the picture after it takes the one before.
+    pub spare: bool,
     /// Its time in the stream's ticks ([`Vol::ticks`]).
     pub time: i64,
     /// The prediction's half-pixel means round down (P pictures).
@@ -158,6 +204,8 @@ pub struct Vop {
     between: (i32, i32),
     /// Bits into the data where its macroblocks start.
     at: usize,
+    /// Large levels are written Flash's way.
+    long: bool,
 }
 
 /// The stream's own description.
@@ -175,6 +223,7 @@ pub struct Vol {
     intra: [u8; 64],
     inter: [u8; 64],
     resync: bool,
+    short: Short,
 }
 
 impl Vol {
@@ -313,7 +362,7 @@ fn median(a: i16, b: i16, c: i16) -> i16 {
 
 /// One coded coefficient: (run, level with its sign, last).
 #[inline(always)]
-fn coefficient(b: &mut Bits, t: &Lookup) -> Result<(u32, i32, bool), Bad> {
+fn coefficient(b: &mut Bits, t: &Lookup, short: Option<bool>) -> Result<(u32, i32, bool), Bad> {
     #[inline(always)]
     fn plain(b: &mut Bits, t: &Lookup) -> Result<u32, Bad> {
         let next = b.peek(12);
@@ -333,6 +382,20 @@ fn coefficient(b: &mut Bits, t: &Lookup) -> Result<(u32, i32, bool), Bad> {
     if e >> 11 != 0 {
         let (run, level, last) = parts(e);
         return Ok((run, signed(b, level), last));
+    }
+    if let Some(long) = short {
+        // In full at once: last, run, 8 bits of level (Flash: 7 or 11).
+        let size = match long {
+            false => 8,
+            true if b.flag() => 11,
+            true => 7,
+        };
+        let v = b.get(7 + size);
+        let level = (v << (32 - size)) as i32 >> (32 - size);
+        if level == 0 {
+            return Err(Bad);
+        }
+        return Ok((v >> size & 63, level, v >> (size + 6) != 0));
     }
     if !b.flag() {
         let (run, level, last) = parts(plain(b, t)?);
@@ -440,6 +503,8 @@ impl Decoder {
 
     /// As [`Self::new`], in place: a film's end, with no copy of 60 KB of
     /// starting state kept in the image (or on the stack) for it.
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(size))]
     pub fn clear(&mut self) {
         self.vol = None;
         self.version = 1;
@@ -460,10 +525,75 @@ impl Decoder {
         self.vol.as_ref()
     }
 
+    /// Whether `data` is a key picture of a film of a plain format; None:
+    /// the film is of none.
+    #[must_use]
+    pub fn plain_key(&self, data: &[u8]) -> Option<bool> {
+        let vol = self.vol.filter(|v| v.short != Short::No)?;
+        let known = ((vol.width, vol.height), vol.ticks > 1);
+        let head = vol.short.head(data, Some(known));
+        Some(head.is_ok_and(|h| h.kind == Kind::I))
+    }
+
+    /// Ready for a film of one of the plain formats, `size` pixels large.
+    ///
+    /// # Errors
+    /// It is too large.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    pub fn short(&mut self, short: Short, (width, height): (u16, u16)) -> Result<(), Error> {
+        let vol = Vol {
+            width,
+            height,
+            ticks: 1,
+            pixel: (1, 1),
+            mpeg_quant: false,
+            intra: [0; 64],
+            inter: [0; 64],
+            resync: short == Short::Plain,
+            short,
+        };
+        let (cols, rows) = vol.size();
+        if cols == 0 || rows == 0 || cols > MOST_COLS || cols * rows > MOST_MBS {
+            return Err(Error::Refused(Refused::Size));
+        }
+        self.vol = Some(vol);
+        Ok(())
+    }
+
     /// The next picture in `data` from byte `*from` on, descriptions read
     /// on the way; `*from` moves past its start, so a second call finds a
     /// second picture (DivX packs two in one frame). `None`: no more.
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(size))]
     pub fn find(&mut self, data: &[u8], from: &mut usize) -> Result<Option<Vop>, Error> {
+        if let Some(vol) = self.vol.filter(|v| v.short != Short::No) {
+            if *from > 0 || data.is_empty() {
+                return Ok(None);
+            }
+            *from = data.len();
+            let size = (vol.width, vol.height);
+            let head = vol.short.head(data, Some((size, vol.ticks > 1)))?;
+            if head.size != size {
+                self.short(vol.short, head.size)?;
+            }
+            // (a plain film's ticks say only whose clock it goes by)
+            if let Some(vol) = &mut self.vol {
+                vol.ticks = 1 + u16::from(head.clock);
+            }
+            return Ok(Some(Vop {
+                kind: head.kind,
+                coded: true,
+                spare: head.spare,
+                time: 0,
+                round_down: head.round_down,
+                quant: head.quant,
+                dc_threshold: 0,
+                codes: [1; 2],
+                between: (0, 0),
+                at: head.at,
+                long: head.long,
+            }));
+        }
         while let Some(at) = data
             .get(*from..)
             .and_then(|d| d.windows(3).position(|w| w == [0, 0, 1]))
@@ -475,24 +605,24 @@ impl Decoder {
             *from = code_at + 1;
             match code {
                 0x20..=0x2F => {
-                    let vol = self.read_vol(&mut Bits::new(&data[*from..]))?;
+                    let vol = self.read_vol(&mut Header::new(&data[*from..]))?;
                     self.vol = Some(vol);
                 }
                 0xB5 => {
-                    let mut b = Bits::new(&data[*from..]);
+                    let mut b = Header::new(&data[*from..]);
                     if b.flag() {
                         self.version = b.get(4) as u8;
                     }
                 }
                 // A group's own clock: the seconds later pictures count from.
                 0xB3 => {
-                    let mut b = Bits::new(&data[*from..]);
+                    let mut b = Header::new(&data[*from..]);
                     let (h, m) = (b.get(5), b.get(6));
                     b.skip(1);
                     self.seconds = i64::from(h * 3600 + m * 60 + b.get(6));
                 }
                 0xB6 => {
-                    let mut b = Bits::new(&data[*from..]);
+                    let mut b = Header::new(&data[*from..]);
                     let mut vop = self.read_vop(&mut b)?;
                     if b.over() {
                         return Err(Error::Header);
@@ -507,7 +637,9 @@ impl Decoder {
         Ok(None)
     }
 
-    fn read_vol(&mut self, b: &mut Bits) -> Result<Vol, Error> {
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(size))]
+    fn read_vol(&mut self, b: &mut Header) -> Result<Vol, Error> {
         let refuse = |what| Err(Error::Refused(what));
         b.skip(9);
         let version = if b.flag() {
@@ -620,6 +752,7 @@ impl Decoder {
             intra,
             inter,
             resync,
+            short: Short::No,
         };
         let (cols, rows) = vol.size();
         if cols == 0 || rows == 0 || cols > MOST_COLS || cols * rows > MOST_MBS {
@@ -628,7 +761,9 @@ impl Decoder {
         Ok(vol)
     }
 
-    fn read_vop(&mut self, b: &mut Bits) -> Result<Vop, Error> {
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(size))]
+    fn read_vop(&mut self, b: &mut Header) -> Result<Vop, Error> {
         let vol = self.vol.ok_or(Error::NoVol)?;
         let kind = match b.get(2) {
             0 => Kind::I,
@@ -668,6 +803,7 @@ impl Decoder {
         let mut vop = Vop {
             kind,
             coded,
+            spare: false,
             time,
             round_down: false,
             quant: 1,
@@ -675,6 +811,7 @@ impl Decoder {
             codes: [1; 2],
             between,
             at: 0,
+            long: false,
         };
         if !coded {
             return Ok(vop);
@@ -733,8 +870,21 @@ impl Decoder {
             // it is this macroblock's.
             let mut ok = true;
             if vol.resync && mb != 0 && p.at_resync() {
-                ok = p.packet() == Some(mb);
-                self.first = mb;
+                let (here, q) = (p.b, p.q);
+                let named = p.packet();
+                ok = named == Some(mb);
+                if p.vop.kind == Kind::B
+                    && self.made[mb] == Made::Skipped
+                    && named.is_some_and(|n| n > mb)
+                {
+                    // The packet before ended in macroblocks that have no
+                    // bits, as the picture they lie in passed them over:
+                    // this one's mark is met again after them.
+                    (p.b, p.q, ok) = (here, q, true);
+                } else {
+                    self.first = mb;
+                    p.last = [Mv::default(); 2];
+                }
             }
             if ok && self.one(&mut p, mb, &mut report, sink)? {
                 mb += 1;
@@ -829,6 +979,9 @@ impl Decoder {
     fn intra(&mut self, p: &mut Pass, mb: usize, chroma: u32, step: bool) -> Result<(On, u8), Bad> {
         self.vectors[mb] = [Mv::default(); 4];
         self.made[mb] = Made::Intra;
+        if p.vol.short != Short::No {
+            return self.plain_intra(p, chroma, step);
+        }
         let predicted = p.b.flag();
         let coded = p.pattern()? << 2 | chroma;
         // The threshold is asked of the quantiser before this step.
@@ -896,7 +1049,7 @@ impl Decoder {
             }];
             if coded >> (5 - n) & 1 != 0 {
                 loop {
-                    let (run, level, last) = coefficient(&mut p.b, &INTRA_LOOKUP)?;
+                    let (run, level, last) = coefficient(&mut p.b, &INTRA_LOOKUP, None)?;
                     place += run as usize;
                     let at = usize::from(*scan.get(place).ok_or(Bad)?);
                     levels[at] = level as i16;
@@ -971,8 +1124,39 @@ impl Decoder {
         Ok((On::Nothing, 0x3F))
     }
 
+    /// An intra macroblock of the plain formats: nothing from its neighbors.
+    fn plain_intra(&mut self, p: &mut Pass, chroma: u32, step: bool) -> Result<(On, u8), Bad> {
+        let coded = p.pattern()? << 2 | chroma;
+        if step {
+            p.step();
+        }
+        for n in 0..6 {
+            let first = match p.b.get(8) as i32 {
+                0 => return Err(Bad),
+                255 => 1024,
+                v => 8 * v,
+            };
+            self.words[self.count] = word(0, first, false);
+            self.count += 1;
+            if coded >> (5 - n) & 1 != 0 {
+                self.levels(p, 1)?;
+            } else {
+                self.words[self.count - 1] |= 1;
+            }
+        }
+        Ok((On::Nothing, 0x3F))
+    }
+
     /// The coded blocks of a predicted macroblock.
     fn residual(&mut self, p: &mut Pass, coded: u32) -> Result<(), Bad> {
+        if p.vol.short != Short::No {
+            for n in 0..6 {
+                if coded >> (5 - n) & 1 != 0 {
+                    self.levels(p, 0)?;
+                }
+            }
+            return Ok(());
+        }
         let matrix = p.vol.mpeg_quant.then_some((&p.vol.inter, false));
         for n in 0..6 {
             if coded >> (5 - n) & 1 == 0 {
@@ -980,7 +1164,7 @@ impl Decoder {
             }
             let (mut place, mut sum) = (0, 0);
             loop {
-                let (run, level, last) = coefficient(&mut p.b, &INTER_LOOKUP)?;
+                let (run, level, last) = coefficient(&mut p.b, &INTER_LOOKUP, None)?;
                 place += run as usize;
                 let at = usize::from(*SCANS[0].get(place).ok_or(Bad)?);
                 let v = scaled(level, p.q, matrix, at);
@@ -995,6 +1179,23 @@ impl Decoder {
             end_block(&mut self.words, &mut self.count, matrix.is_some(), sum);
         }
         Ok(())
+    }
+
+    /// A block's levels in the plain formats, from place `place` on.
+    #[inline(never)]
+    fn levels(&mut self, p: &mut Pass, mut place: usize) -> Result<(), Bad> {
+        loop {
+            let (run, level, last) = coefficient(&mut p.b, &INTER_LOOKUP, Some(p.vop.long))?;
+            place += run as usize;
+            let at = usize::from(*SCANS[0].get(place).ok_or(Bad)?);
+            let v = scaled(level, p.q, None, at);
+            self.words[self.count] = word(at as u32, v, last);
+            self.count += 1;
+            place += 1;
+            if last {
+                return Ok(());
+            }
+        }
     }
 
     fn p_macroblock(
@@ -1237,6 +1438,11 @@ impl Pass<'_> {
     /// Whether a packet's marker comes next: the stuffing to a whole
     /// byte (a 0 and then 1s), then 16 zeros.
     fn at_resync(&self) -> bool {
+        if self.vol.short != Short::No {
+            // (stuffed to a whole byte with zeros, or not at all)
+            let pad = (8 - self.b.at() as u32 % 8) % 8;
+            return self.b.peek(16) == 0 && self.b.peek_after(pad, 17) == 1 || self.b.peek(17) == 1;
+        }
         let pad = 8 - self.b.at() as u32 % 8;
         self.b.peek(pad) == (1 << (pad - 1)) - 1
             && self.b.peek_after(pad, 16) == 0
@@ -1246,7 +1452,11 @@ impl Pass<'_> {
     /// Takes a packet's stuffing, marker and header; its first
     /// macroblock.
     fn packet(&mut self) -> Option<usize> {
-        self.b.skip(8 - self.b.at() as u32 % 8);
+        if self.vol.short == Short::No {
+            self.b.skip(8 - self.b.at() as u32 % 8);
+        } else if self.b.peek(17) != 1 {
+            self.b.skip((8 - self.b.at() as u32 % 8) % 8);
+        }
         self.packet_here()
     }
 
@@ -1259,6 +1469,23 @@ impl Pass<'_> {
         };
         if self.b.get(zeros) != 0 || !self.b.flag() {
             return None;
+        }
+        if self.vol.short != Short::No {
+            // A group of rows: its number, its picture's kind, its step.
+            let rows = self.mbs / self.cols;
+            let each = match rows {
+                ..=25 => 1,
+                26..=50 => 2,
+                _ => 4,
+            };
+            let mb = self.b.get(5) as usize * each * self.cols;
+            self.b.skip(2);
+            let q = self.b.get(5) as i32;
+            if q == 0 || mb == 0 || mb >= self.mbs || self.b.over() {
+                return None;
+            }
+            self.q = q;
+            return Some(mb);
         }
         let mb = self.b.get((self.mbs - 1).checked_ilog2().unwrap_or(0) + 1) as usize;
         let q = self.b.get(5) as i32;

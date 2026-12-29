@@ -101,6 +101,16 @@ pub const DIM: Argb = theme(0xFFCC_D3DA);
 pub const FOCUS: Argb = theme(0xFF7F_D0FF);
 /// Done, a ticked box.
 pub const DONE: Argb = theme(0xFF81_C08B);
+/// What a softkey that deletes says once pressed: it asks once more.
+pub const TAP_AGAIN: &str = "Tap again";
+
+/// Whether a softkey's word deletes ("Delete 2", and its question): it is
+/// in red (R692, design pick A).
+#[must_use]
+pub fn deletes(word: &str) -> bool {
+    word == TAP_AGAIN || word.starts_with("Delete ")
+}
+
 /// Late, delete.
 pub const LATE: Argb = theme(0xFFD9_9086);
 /// Warning.
@@ -142,7 +152,7 @@ pub const LIGHT_TWINS: [(Argb, Argb, Argb); 17] = [
     (theme(0xFFD9_8BA6), theme(0xFF73_2F4A), theme(0xFF53_112F)),
     (theme(0xFF79_A6D5), theme(0xFF1E_4972), theme(0xFF00_2C52)),
     (theme(0xFFD5_A275), theme(0xFF69_3D0C), theme(0xFF44_2300)),
-    (theme(0xFF8F_B4D2), theme(0xFF28_4963), theme(0xFF0C_2F47)),
+    (theme(0xFFA8_CEEC), theme(0xFF28_4A63), theme(0xFF0C_2F47)),
     (theme(0xFF76_94BB), theme(0xFF2D_486B), theme(0xFF13_2D4D)),
     (theme(0xFFCC_AA7E), theme(0xFF5E_4115), theme(0xFF40_2700)),
 ];
@@ -165,7 +175,7 @@ pub const WINDOW_TWINS: [(Argb, Argb, Argb); 17] = [
     (theme(0xFFD9_8BA6), theme(0xFFB9_6E89), theme(0xFF99_516C)),
     (theme(0xFF79_A6D5), theme(0xFF5B_87B5), theme(0xFF40_6B97)),
     (theme(0xFFD5_A275), theme(0xFFAB_7A4E), theme(0xFF8D_5E33)),
-    (theme(0xFF8F_B4D2), theme(0xFF65_89A5), theme(0xFF49_6B87)),
+    (theme(0xFFA8_CEEC), theme(0xFF65_89A5), theme(0xFF49_6C86)),
     (theme(0xFF76_94BB), theme(0xFF69_86AD), theme(0xFF4E_6A8F)),
     (theme(0xFFCC_AA7E), theme(0xFFA0_7F54), theme(0xFF82_6339)),
 ];
@@ -199,6 +209,17 @@ pub fn dark_word(c: Argb) -> Argb {
         b += (0xFF - b).div_ceil(16);
     }
     (c & 0xFF00_0000) | r << 16 | g << 8 | b
+}
+
+/// [`LATE`] as a word on glass, a red that reads over any wallpaper (the
+/// pick A, 2026-12-26, R1173: the accent itself reads 4:1 there).
+#[must_use]
+pub fn late(cx: &Ctx) -> Argb {
+    if cx.look.light {
+        keep(0xFF34_0A08)
+    } else {
+        dark_word(LATE)
+    }
 }
 
 /// An accent's light-look twin (`text` for lettering), its alpha kept;
@@ -263,9 +284,10 @@ pub const fn alpha(c: Argb, alpha: u8) -> Argb {
 /// the PC model's alike (2026-11-14: Notes' ink sizes were the model's
 /// only, so the X51v drew no ink once the pen lifted and every check
 /// passed). An app that needs a new size adds it here.
-pub const PIC_CLASSES: [(u16, u16, u8); 35] = [
-    // Marks and a desktop's 24 px menu icons (Classic's Start rows).
-    (24, 24, 40),
+pub const PIC_CLASSES: [(u16, u16, u8); 37] = [
+    // Marks, a desktop's 24 px menu icons (Classic's Start rows), and the
+    // round ends of black glass (`slab`: four at most, 58 x 8 in here).
+    (MARK, MARK, 40),
     (40, 40, 24),
     // The big avatars of a favourites row and small dials.
     (64, 64, 12),
@@ -283,8 +305,11 @@ pub const PIC_CLASSES: [(u16, u16, u8); 35] = [
     // the Start menu's recent strip and the small icon size at 32). One
     // atlas a size was the first draft: 27 icons at 48 px is 249 KB, and
     // three sizes passed the 2700G's 384 KiB picture cache in one frame;
-    // only the icons shown are made, 13 at 48 px is 120 KB.
-    (ICON.0, ICON.1, 16),
+    // only the icons shown are made, 13 at 48 px is 120 KB. Seven more in
+    // the room the Games page's small pictures had (64 KB): with the marks'
+    // and the albums' slots above and below, which no page up with Games
+    // uses, every game's icon is kept (R1236), for no RAM more.
+    (ICON.0, ICON.1, 23),
     (ICON_SMALL.0, ICON_SMALL.1, 12),
     // The ring's Pictures page (spb-pages.md SPB-7f): the card's first
     // sixteen pictures as 96 px squares at 16 bits, two pixels a word
@@ -344,12 +369,12 @@ pub const PIC_CLASSES: [(u16, u16, u8); 35] = [
     (88, 220, 4),
     // The Music card's four albums (R813), 77 KB.
     (49, 98, 4),
-    // The radio's dial (R1023, the F3 mock-up as it paints it): its glass,
-    // lamp and pane as three 4-bit coverage layers of 464 x 150
-    // (`Cmd::Cover`), 104 KB while the tuner is up.
+    // The radio's dial (R1023, the F3 mock-up as it paints it): its
+    // glass, lamp and pane mixed, its two ends and the piece laid six
+    // times between them, 104 KB while the tuner is up.
     (58, 150, 3),
     // and ten ticks of its scale, laid along it (R1068, R1096), 2 KB, a
-    // coverage layer too: eight words wide, so no icon past its own slots
+    // coverage picture: eight words wide, so no icon past its own slots
     // fits there (at 60 x 51 pixels Home's took it behind Music, emu-radio
     // 2026-12-24).
     (8, 51, 1),
@@ -357,6 +382,13 @@ pub const PIC_CLASSES: [(u16, u16, u8); 35] = [
     // small pictures at 16 bits, 60 KB, while its page is up.
     (464, 74, 1),
     (48, 54, 6),
+    // and its volume slider (finding 15), 36 KB, while it is up.
+    (233, 39, 1),
+    // The Games card (R682): the large picture's sides (18 KB). Its middle
+    // takes the map's slot above, which no page up with Games is using.
+    (8, 280, 2),
+    // (Classic's instruments, R1146, have none: 337 KB of their own at
+    // first, now lent by the slots above, `Pics::alloc_lent`)
 ];
 
 /// The black-glass Music page's transport bar, in pixels.
@@ -412,6 +444,15 @@ pub const ICON_SMALL: (u16, u16) = (32, 32);
 /// wide.
 pub const MAP_PIC: (u16, u16) = (448, 336);
 
+/// The desktop's Radar widget's map in pixels (R1146): a wide widget's
+/// glass, 5 in all round, at 16 bits.
+pub const RADAR_PIC: (u16, u16) = (456, 166);
+/// Bytes before the pixels in the answer to its question: `W` (still
+/// coming), `R` (rain), `D` (the map alone) or `N` (nothing); the frames
+/// there are to go through, or those in; the frame's minute of the day (the
+/// low byte first).
+pub const RADAR_HEAD: usize = 4;
+
 /// The first ink panel's picture (the design concepts name it still; the
 /// store has no such class any more).
 pub const INK_PIC: (u16, u16) = (448, 196);
@@ -436,6 +477,175 @@ pub fn panel(f: &mut Frame, cx: &Ctx, r: Rect) {
         cut: 0,
         left: 0,
     });
+}
+
+/// How far in from a panel's sides what is laid inside it begins: its rim
+/// stays out.
+const RIM: u16 = 2;
+/// A panel's corners (`rp_shell`'s panel art, all of this radius).
+const PANEL_ROUND: u16 = 12;
+/// The rows of a slab's round end: the rim's curve [`RIM`] in, whose last
+/// pixels off the straight are within them.
+const ROUND: u16 = 8;
+/// A slab's round end as a picture, words by rows: as wide as a page's
+/// cards. It lies in a small mark's slot ([`PIC_CLASSES`]), in its own
+/// shape, so it takes no memory of its own.
+const SLAB_END: (u16, u16) = (58, ROUND);
+/// A small mark's slot, a side.
+const MARK: u16 = 24;
+const _: () = assert!(SLAB_END.0 * SLAB_END.1 <= MARK * MARK);
+
+/// How much of pixel (`x`, `y`) of a slab's top left corner is inside its
+/// curve, in fifteenths of the four fifths a slab is dark by: 12 is whole.
+const fn inside(x: u16, y: u16) -> u32 {
+    let k = 16 * (PANEL_ROUND - RIM) as i32;
+    if x as i32 * 16 >= k || y as i32 * 16 >= k {
+        return 12;
+    }
+    // (64 samples a pixel)
+    let (mut n, mut s) = (0, 0);
+    while s < 64 {
+        let (u, v) = (
+            16 * x as i32 + 2 * (s % 8) + 1 - k,
+            16 * y as i32 + 2 * (s / 8) + 1 - k,
+        );
+        n += (u * u + v * v <= k * k) as u32;
+        s += 1;
+    }
+    (n * 12 + 32) / 64
+}
+
+/// The round ends of a program's slabs, kept in the picture store: by their
+/// width, the top's and the foot's.
+#[derive(Clone, Copy, Default)]
+pub struct Rounds([Option<(u16, Pic)>; 4]);
+
+impl Rounds {
+    /// None made yet.
+    pub const NEW: Self = Self([None; 4]);
+
+    /// The end of a slab `w` wide, its foot's or its top's.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    fn end(&mut self, pics: &Pics<'_>, w: u16, foot: bool) -> Option<Pic> {
+        let mine = |p: Option<(u16, Pic)>| p.filter(|p| p.0 == w && pics.is_live(p.1));
+        for k in [usize::from(foot), usize::from(foot) + 2] {
+            if let Some((_, pic)) = mine(self.0[k]) {
+                return Some(pic);
+            }
+            if self.0[k].is_some_and(|p| pics.is_live(p.1)) {
+                continue;
+            }
+            let mut pic = pics.alloc_exact(MARK, MARK)?;
+            (pic.w, pic.h) = SLAB_END;
+            pics.write(pic, |px| {
+                for (i, p) in px.iter_mut().enumerate() {
+                    let (at, y) = (i as u16 % SLAB_END.0 * 8, i as u16 / SLAB_END.0);
+                    let y = if foot { ROUND - 1 - y } else { y };
+                    *p = (0..8).fold(0, |b, x| {
+                        let n = match (at + x, w - 1 - (at + x).min(w - 1)) {
+                            (x, _) if x >= w => 0,
+                            (l, r) => inside(l.min(r), y),
+                        };
+                        // (a byte's high half first)
+                        b | n << (4 * (x ^ 1))
+                    });
+                }
+            });
+            self.0[k] = Some((w, pic));
+            return Some(pic);
+        }
+        None
+    }
+}
+
+/// What a slab laid inside a panel is painted with.
+pub struct Slab {
+    /// Its first rows ([`SLAB_END`]), as one color.
+    pub top: Argb,
+    /// The light on its upper half, under those.
+    pub light: Option<Argb>,
+    /// The rest of it.
+    pub body: Argb,
+    /// How many times its round ends are laid, each dark by four fifths.
+    pub times: u8,
+}
+
+/// `s` laid inside the panel `r`, its corners the rim's own curve. (Laid
+/// square, as Music's were until kit 22, its ends stood out past the round
+/// rim wherever what is behind the panel is light.)
+///
+/// Iterate: a window system rounds a fill by clipping it to a path, or to a
+/// mask of the whole of it, 15 KB for a bar here. Ours is the plain tint it
+/// was between two strips of 8 rows, each a mask worked out once a width
+/// and drawn as one command: two more a slab than a square one, smooth at
+/// its edge, nothing cut or drawn twice, and no memory of its own (a size
+/// of its own was the first draft: four pages of the store, 16 KB).
+#[cfg_attr(target_os = "none", optimize(size))]
+#[inline(never)]
+pub fn slab(f: &mut Frame, cx: &Ctx, r: Rect, s: &Slab, rounds: &mut Rounds) {
+    let r = Rect::new(
+        r.x + RIM,
+        r.y + RIM,
+        r.w.saturating_sub(2 * RIM),
+        r.h.saturating_sub(2 * RIM),
+    );
+    let tint = |f: &mut Frame, r: Rect, color: Argb| {
+        if r.w > 0 && r.h > 0 {
+            f.push(Cmd::Tint {
+                r,
+                color: keep(color),
+            });
+        }
+    };
+    if r.h < 2 * ROUND {
+        // (all but gone past the top of a page: no panel is drawn)
+        return tint(f, r, s.body);
+    }
+    for (foot, color) in [(false, s.top), (true, s.body)] {
+        let y = if foot { r.bottom() - ROUND } else { r.y };
+        let end = cx.pics.and_then(|p| rounds.end(p, r.w, foot));
+        for _ in 0..s.times {
+            if let Some(pic) = end {
+                f.push(Cmd::Cover {
+                    x: r.x,
+                    y: y as i16,
+                    pic,
+                    color: keep(color | 0xFF00_0000),
+                });
+                continue;
+            }
+            // (no store, or no room in it: the curve in two steps)
+            for (at, h, off) in [(0, 3, 5), (3, 5, 1)] {
+                let at = if foot { ROUND - at - h } else { at };
+                let r = Rect::new(r.x + off, y + at, r.w - 2 * off, h);
+                tint(f, r, color & 0x00FF_FFFF | 0xC000_0000);
+            }
+        }
+    }
+    let mid = Rect::new(r.x, r.y + ROUND, r.w, r.h - 2 * ROUND);
+    tint(f, mid, s.body);
+    if let Some(light) = s.light {
+        // the light on the upper half
+        let h = ((r.h + 2 * RIM) / 2).saturating_sub(2 * RIM + ROUND);
+        tint(f, Rect::new(mid.x, mid.y, mid.w, h), light);
+    }
+}
+
+/// A slab of black glass on a panel of its own, the same in both looks.
+pub fn black(f: &mut Frame, cx: &Ctx, r: Rect, rounds: &mut Rounds) {
+    panel(f, cx, r);
+    // Its top strip is the dark with the light on it as one color: the two
+    // together let through 17%, the strip a fifth, so its color is made for
+    // what shows there, the look's own glass (within a level of 255).
+    let top = if cx.look.light { 0x24_2529 } else { 0x27_282C };
+    let s = Slab {
+        top,
+        light: Some(0x18FF_FFFF),
+        body: 0xC806_080C,
+        times: 1,
+    };
+    slab(f, cx, r, &s, rounds);
 }
 
 /// A glass panel under the pen.
@@ -520,6 +730,17 @@ pub fn tinted(f: &mut Frame, cx: &Ctx, r: Rect, c: Argb, strength: u8) {
             color: c | 0xFF00_0000,
         });
     }
+}
+
+/// The plain gel tile a picture stands on until it is in: one piece, never
+/// lit glass, so a page of them costs no more than its pictures.
+pub fn blank(f: &mut Frame, cx: &Ctx, r: Rect) {
+    f.push(Cmd::Panel {
+        r,
+        art: cx.look.blank,
+        cut: 0,
+        left: 0,
+    });
 }
 
 /// An Aero glass key: at rest, under the pen, or the chosen one (the
@@ -764,15 +985,38 @@ pub fn large_title_at(f: &mut Frame, cx: &Ctx, top: i32, title: &[u8], summary: 
 /// A slider: its track `t`, the part up to `v` (0-100) lit, a glass knob
 /// in the blue glow (Settings' and the ring's System page's).
 pub fn slider(f: &mut Frame, cx: &Ctx, t: Rect, v: u8) {
+    slider_from(f, cx, t, v, 0);
+}
+
+/// [`slider`] with its first part, up to `mark` (0-100; 0 = none), always
+/// amber and a small line where it ends (the brightness's night levels;
+/// 2026-12-26).
+pub fn slider_from(f: &mut Frame, cx: &Ctx, t: Rect, v: u8, mark: u8) {
     f.push(Cmd::Tint {
         r: t,
         color: alpha(TEXT, 0x50),
     });
-    let at = t.x + (u32::from(t.w) * u32::from(v.min(100)) / 100) as u16;
-    f.push(Cmd::Fill {
-        r: Rect::new(t.x, t.y, at - t.x, t.h),
-        color: FOCUS,
-    });
+    let place = |v: u8| t.x + (u32::from(t.w) * u32::from(v.min(100)) / 100) as u16;
+    let (at, from) = (place(v), place(mark));
+    if from > t.x {
+        f.push(Cmd::Fill {
+            r: Rect::new(t.x, t.y, from - t.x, t.h),
+            color: AMBER,
+        });
+    }
+    if at > from {
+        f.push(Cmd::Fill {
+            r: Rect::new(from, t.y, at - from, t.h),
+            color: FOCUS,
+        });
+    }
+    if from > t.x {
+        // (laid over with Tint: the ink lets light through in one look)
+        f.push(Cmd::Tint {
+            r: Rect::new(from, t.y - 5, 2, t.h + 10),
+            color: TEXT,
+        });
+    }
     key(
         f,
         cx,
@@ -1090,6 +1334,31 @@ pub fn covered_text(f: &Frame) -> Option<(Rect, Rect, &[u8])> {
     None
 }
 
+/// The first text of `f` that stands on the bare wallpaper, no pane, key
+/// or picture under it (R901: only glass is thickened as a picture needs):
+/// where, and its bytes. A text scrolled out of its window is hidden, not
+/// bare. Settings' test calls it; Today's ring pages name their sections on
+/// the wallpaper itself, in glowing words the words check judges.
+#[must_use]
+pub fn bare_text(f: &Frame) -> Option<(u16, u16, &[u8])> {
+    f.cmds_clipped().enumerate().find_map(|(i, (c, clip))| {
+        let Cmd::Text {
+            x, baseline, text, ..
+        } = *c
+        else {
+            return None;
+        };
+        let y = baseline.saturating_sub(4);
+        let under = |(d, dc): (&Cmd, Rect)| match *d {
+            Cmd::Panel { r, .. } => r.intersect(&dc).contains_point(x, y),
+            Cmd::Fill { r, color } => color >> 24 == 0xFF && r.intersect(&dc).contains_point(x, y),
+            _ => false,
+        };
+        (clip.contains_point(x, y) && !f.cmds_clipped().take(i).any(under))
+            .then(|| (x, baseline, f.text_of(text)))
+    })
+}
+
 /// The first text of `f` drawn past what holds it (R469, 2026-12-03): its ink (from the font's glyph masks), the box
 /// it overflows and its bytes. A text's box is the last panel or opaque shape (40 px or more each way) drawn under
 /// its pen, else the screen; and its clip (a text wholly outside its clip is hidden, not cut; a moving list's window
@@ -1210,29 +1479,41 @@ pub fn clipped_text(f: &Frame) -> Option<(Rect, Rect, &[u8])> {
 
 /// A section label in spaced capitals with a hairline to the right.
 pub fn section(f: &mut Frame, cx: &Ctx, y: u16, s: &[u8], c: Argb) {
+    section_in(f, cx, y, s, c, WIDE);
+}
+
+/// [`section`] over cards `wide` across: its line ends with them (beside
+/// Contacts' letter strip it ran on through a letter, 3.1:1).
+pub fn section_in(f: &mut Frame, cx: &Ctx, y: u16, s: &[u8], c: Argb, wide: u16) {
     let w = cx.fonts.label.width(s);
     text(f, MARGIN + 4, y + 15, cx.fonts.label, c, s);
     f.push(Cmd::Tint {
-        r: Rect::new(MARGIN + 12 + w, y + 9, WIDE.saturating_sub(16 + w), 1),
+        r: Rect::new(MARGIN + 12 + w, y + 9, wide.saturating_sub(16 + w), 1),
         color: alpha(c, 0x60),
     });
 }
 
-/// [`section`] laid straight on the wallpaper (Today's ring pages): a
-/// soft shadow a pixel down and right under the label and its hairline,
-/// as Vista and Windows 7 shadow desktop icons' labels, so the name reads
-/// over a bright sky as over a dark one. Rule 0: a plate behind it would
-/// hide the picture the pages are laid over; a shadow costs one more
-/// text run and keeps it.
+/// [`section`] laid straight on the wallpaper (Today's ring pages): the word in its font's glowing twin (R722), light
+/// behind a dark word, dark behind a light one, twice as strong as elsewhere (the pick B, 2026-12-26: once left 1.9 to
+/// 3.6:1 on the hardest wallpapers). Its hairline, no word, has a line of the other shade a pixel under it. Rule 0:
+/// Vista and Windows 7 shadow desktop icons' labels in black whatever the label's color, and so did this until R1191:
+/// the light look made the shadow's letters ink as it does every word's, and the name was black on a dark picture. One
+/// copy: the compiler laid it into each of the 15 headings of Home's pages, some 11 KB of that app.
+#[inline(never)]
 pub fn section_on_wall(f: &mut Frame, cx: &Ctx, y: u16, s: &[u8], c: Argb) {
-    let w = cx.fonts.label.width(s);
-    let shade: Argb = 0x9000_0000;
-    text(f, MARGIN + 5, y + 16, cx.fonts.label, shade, s);
+    let label = cx.fonts.label;
+    let w = label.width(s);
     f.push(Cmd::Tint {
         r: Rect::new(MARGIN + 13 + w, y + 10, WIDE.saturating_sub(16 + w), 1),
-        color: alpha(shade, 0x60),
+        color: alpha(0xFF00_0000, 0x60),
     });
-    section(f, cx, y, s, c);
+    f.push(Cmd::Tint {
+        r: Rect::new(MARGIN + 12 + w, y + 9, WIDE.saturating_sub(16 + w), 1),
+        color: alpha(c, 0x60),
+    });
+    let start = f.len();
+    text(f, MARGIN + 4, y + 15, label.glow.unwrap_or(label), c, s);
+    f.glow_twice(start);
 }
 
 /// A row of chips across `r`: the chosen one filled in `tint`.
@@ -1982,10 +2263,36 @@ pub fn initials(name: &[u8]) -> crate::Text<6> {
     out
 }
 
-/// An avatar: the disc picture `pic` (in the person's colour) at x, y with
-/// the initials over it in `font`.
+/// A person's disc in this look: in the dark one `c` at 80% of its light,
+/// halfway between the bright discs, too loud there, and the deep ones made
+/// for white letters (the pick C, 2026-12-26, R1174); the light look's as
+/// they were.
+#[must_use]
+pub fn person_disc(cx: &Ctx, c: Argb) -> Argb {
+    if cx.look.light {
+        c
+    } else {
+        mix(c, 0xFF00_0000, 51)
+    }
+}
+
+/// The initials on it: the light look's ink in both (white read 1.4 to
+/// 2:1; this 4.3 or better, 3 wanted of letters this large).
+#[must_use]
+pub fn person_ink(cx: &Ctx) -> Argb {
+    if cx.look.light {
+        TEXT
+    } else {
+        keep(0xFF06_0503)
+    }
+}
+
+/// An avatar: the disc picture `pic` (in the person's colour,
+/// [`person_disc`]) at x, y with the initials over it in `font`.
+#[allow(clippy::too_many_arguments)]
 pub fn avatar(
     f: &mut Frame,
+    cx: &Ctx,
     pic: Option<Pic>,
     x: u16,
     y: u16,
@@ -2002,7 +2309,8 @@ pub fn avatar(
     }
     let ini = initials(name);
     let base = y + size / 2 + u16::from(font.ascent) * 2 / 5;
-    centred(f, Rect::new(x, y, size, size), base, font, TEXT, ini.get());
+    let ink = person_ink(cx);
+    centred(f, Rect::new(x, y, size, size), base, font, ink, ini.get());
 }
 
 /// The round tick box at x, y (24 px): `ring` open, `full` ticked (both
@@ -2070,6 +2378,40 @@ mod tests {
     extern crate std;
     use super::*;
     use crate::Key;
+
+    /// A slab's round ends: the same at both sides, the foot's the top's
+    /// upside down, clear at the tips, a whole four fifths along the
+    /// straight, nothing past its width; and both widths kept at once.
+    #[test]
+    fn a_slab_s_ends_are_one_curve_turned() {
+        let block = std::vec![0; Pics::words(&PIC_CLASSES)].leak();
+        let pics = Pics::new(block, &PIC_CLASSES);
+        let mut rounds = Rounds::NEW;
+        for w in [460u16, 444] {
+            let [top, foot] = [false, true].map(|foot| rounds.end(&pics, w, foot).unwrap());
+            let at = |pic, x: u16, y: u16| {
+                let k = usize::from(y * SLAB_END.0 + x / 8);
+                let b = pics.read(pic, |px| px[k]).unwrap().to_le_bytes();
+                b[usize::from(x % 8 / 2)] >> (4 * ((x % 2) ^ 1)) & 15
+            };
+            for (x, y) in (0..ROUND).flat_map(|y| (0..464).map(move |x| (x, y))) {
+                let n = at(top, x, y);
+                assert_eq!(n, at(foot, x, ROUND - 1 - y), "({x}, {y})");
+                match x {
+                    x if x >= w => assert_eq!(n, 0, "past it"),
+                    10.. if x < w - 10 => assert_eq!(n, 12, "({x}, {y})"),
+                    _ => assert_eq!(n, at(top, w - 1 - x, y), "({x}, {y})"),
+                }
+            }
+            assert_eq!([0, 1, 2, 3].map(|x| at(top, x, 0)), [0; 4]);
+            assert_eq!([1, 2, 3].map(|x| at(top, x, 7)), [12; 3]);
+        }
+        let had = rounds.0;
+        for (k, w) in [(0, 460), (1, 460), (2, 444), (3, 444)] {
+            let pic = rounds.end(&pics, w, k % 2 == 1);
+            assert_eq!(pic, had[k].map(|h| h.1), "made once");
+        }
+    }
 
     #[test]
     fn the_dpad_goes_to_the_nearest_target_the_arrow_points_at() {

@@ -152,12 +152,217 @@ put back. `rp-power` with `RP_POWER_STANDBY` runs it four times,
 **attended**: Dell never uses standby, so nothing has shown this board
 waking from it. Until then the OS sleeps in idle only.
 
+**Amendment, 2026-12-26 (Claude's call; R136, R659): refused where the
+voltage doesn't fit.** Intel gives the core 1.045 to 1.21 V in standby
+(docs/hw/clocks.md section 3), so `standby::enter` refuses a core over 208
+MHz, any voltage code but `000` and `100`, voltage pins whose `PGSR` bits
+differ from their levels, and an alarm that doesn't read back as armed; the
+sleep refuses the last too. Both test runs end at their first BAD.
+**Proposed, not built, not asked of the user:** the way in (turbo off, then
+code `100`, `PGSR` the same) and back (voltage, 2.46 ms, turbo). It moves the
+voltage pins, so it needs the yes by name.
+
 **Idle's turbo (D2 rule 2) built 2026-12-25:** `rt::idle_turbo_off` drops
 turbo around each sleep; in the OS behind `RP_TODAY_IDLE_SLOW` until the
 docked `rp-power` run gives the cost of each wake (R858).
 The count of time asleep (`rt::count_sleeps`) is a build's own choice too,
 `RP_TODAY_SLEEP_LOG` in the OS: with neither, `rt::idle` is the plain idle
 instruction it always was.
+
+**2700G asleep (amendment, 2026-12-25; Claude's call; the measurement first,
+R659):** while the picture stands still and lies in the chip's own memory,
+the 2700G's local SDRAM goes to self-refresh with its clock off and the
+system clock to the display PLL (`rp_drv_mbx_display::memsleep`; 2700g.md
+"The local memory's sleep"). Windows Mobile does it after ten still seconds
+from a polling thread. Ours is to do it as soon as nothing is pending and to
+wake before the first write, if the measured way back fits a frame's budget:
+a wake the user could feel is not taken. `rp-power`'s parts run measures the
+saving and both times on the X51v before the OS uses it.
+
+**When it rests (amendment, 2026-12-25; Claude's call; R740, R372):**
+one question with one answer, `rp_kernel_power::rest`, written and
+tested on the PC before the sleep itself, which waits for its first run
+on the X51v. A finding: in Windows Mobile each driver holds suspend off
+in its own way, and asleep on the charger the kernel wakes by a second
+road to look at the pack. Ours:
+
+- **Reasons:** unused (never on power), the power button, the battery empty,
+  the pack too hot, its latch open, "fully power off".
+- **What plays, rings or is being copied goes on** under the first two (the
+  screen alone goes dark); the pack's three reasons end it.
+- **A card write or a starting radio is waited for,** 3 s at most; with the
+  latch open the card alone, 100 ms at most (first figures, to be measured).
+- **The clock always wakes it:** for the next reminder, every minute while
+  charging (the pack's heat, as often as awake), each hour at the latest.
+  An empty, hot or loose pack isn't spent on a reminder.
+
+Nothing calls it yet.
+
+**The standby clock comes over any open app (amendment, 2026-12-26; the
+user on kit 21, the radio playing off the dock; R136, R659).** Until then
+an open app was only dimmed: it went on drawing, at 624 MHz. Rules:
+
+1. **The clock is all that is drawn.** It is over an app exactly what it is
+   over Today, in both looks; nothing the frame adds after its scene shows.
+2. **The app is held, not told.** It keeps its place and its page. Its own
+   clock ticks once a second at most (Music asks on it whether its song has
+   ended), and no answer of it asks for a frame.
+3. **The first touch or key only wakes,** as it lands, not as it lifts (a
+   finger's ~80 ms of the 100 ms aimed at). The app comes back as it was and
+   never hears of that touch, its moves and its lift included.
+4. **Sound, a download and alarms go on** as over Today. A film playing puts
+   the clock off, as before; a paused one doesn't, and its picture is not
+   shown under the clock.
+5. **What plays is named on one quiet line** (the pick, 2026-12-26): the
+   song's title or the station's name, a longer one fading out at the right,
+   nothing when paused or stopped. Only a changed name is drawn, and only
+   its own rows.
+6. **The processor stays at 624 MHz over an app while anything plays**, off
+   by a build switch (`RP_TODAY_SLOW_OVER_APP`) until a run on the X51v with
+   the user there has shown no gap in the headset's sound. With nothing
+   playing it goes to 208 MHz, as over Today.
+
+**Dell's voltage under the standby clock (amendment, 2026-12-25; approval
+that day; R659):** with the standby face up, off the dock's power, no song
+and no PC on the USB port, and still so 2 s after the last thing that needed
+more, the PLL goes to 208 MHz (2N 2) and the voltage to code `100`. Measured
+by `rp-power` on the X51v: 156 down to 119 mA (docs/design/slow-at-rest.md).
+A finding: Windows Mobile gets there by sampling the load four times a
+second. Rules:
+
+1. **One owner, `rp_hal_x51v::lowvolt`.** Nothing else in the OS writes the
+   three pins.
+2. **The ceiling is in `clocks::change`.** While the voltage is low, a call
+   for a PLL above 208 MHz raises it first, inside the call. No caller has to
+   know.
+3. **The card and the sound can't be reached low.** Their registers are
+   closed after each unit of work (ADR-0016, `hosts`). While the voltage is
+   low, the fault that opens them raises it before the touch goes on. So a
+   card write at the low voltage takes no rule for anyone to forget.
+   (Corrected 2026-12-26, the coordinator's review.) A thread keeps what it
+   has open across a switch, and that comes back with no fault, so it never
+   goes low while the card or the sound is open for any thread, or was in
+   the last 2 s (a transfer goes on after its thread lets go). The hal
+   holds this (`hosts::quiet`), not the callers. A switch to a thread with
+   one open while low raises it too, and is logged as BAD: it must never
+   happen.
+4. **Every way out goes up first:** the face leaving, a due alarm or
+   reminder (up, then its sound, and up for as long as it sounds), the way
+   home, the crash path, and once more in the hand-back to the loader itself.
+5. **Pins that don't read back as set: nothing goes on.** The hardware
+   watchdog resets the X51v: 91 MHz and the pins in their reset state, as at
+   power-on (PXA27x manual, tables 3-2 and 3-31).
+6. **Pins not as expected before the first write** (not outputs, another
+   function, a code that isn't the found speed's): the voltage is left alone
+   for the whole run, and the log says so.
+
+Wi-Fi and Bluetooth may stay joined, as Dell runs them there; the run
+attended shows it before any kit. Off by default (`RP_LOW_VOLTS`) until
+that run. 104 MHz, any other code, and standby are questions of their own.
+
+**104 MHz at Dell's voltage for it, under the same standby clock (amendment,
+2026-12-26; built and tested on the PC only).** Approval, relayed by the
+tracking session, to It covers no run on the X51v, no other speed or voltage,
+and no kit: each is asked again.
+
+*A finding:* Windows Mobile rests there, 25 of 30 readings at its 47 mA
+(docs/hw/battery.md). Its table's entry 1 (`nk.exe` 0x8c506a78 + 0x38, read from
+the file's bytes): `CCCR` 0x108, `CLKCFG` 0, 1,050 mV; the routine at
+0x8c253238 gives 1,050 (0x41a) as GPIO3, GPIO4 and GPIO38 all low. Its order
+(0x8c253354): the clock and then the voltage going down; the voltage, 2,000
+units (~2.46 ms) and then the clock going up.
+
+1. **Dell's point whole**, its bus at half the core's clock. Our own 104 MHz
+   point keeps the bus at 104: Dell never ran that at this voltage, so neither
+   do we.
+2. **Down:** the clock straight to it, read back; the pins to `100`, read
+   back; GPIO38 low, read back. **Up:** GPIO38 high, the pins to the code
+   found, 2.5 ms, read back, then the clock found. Dell writes the three pins
+   in turn and passes through codes that are in no table; ours are Dell's
+   codes at every step.
+3. **A step that fails** goes back to the clock and the voltage found, and it
+   isn't tried again in that run. Pins that won't come up: rule 5 above.
+4. **Only with both radios off,** as Dell's speed control has it. One turned
+   on brings it up to 208 MHz and its voltage. Rules 2 to 6 above hold here
+   too, the ceiling at 104 MHz.
+5. **Out of reach of any kit:** `RP_LOW_VOLTS_104` builds only for the
+   emulator's check or for a run attended; without it the level is refused.
+
+**A battery running out (amendment, 2026-12-26; the tracking session's
+decision that night; R707, R740):** off the dock, before any sleep exists.
+A finding: Dell's driver forces 0% under 3,450 mV and shows a notice;
+nothing is saved for it. Ours (`rp_drv_battmeter::last`, tested on the PC):
+
+1. **The saving comes first, while the card surely has power.** From 10%, or
+   from 3,500 mV under load whatever the percentage says, a change goes to
+   the card without waiting for a still moment, and the log with every
+   reading. The point is measured: the worn X51v wrote its log at 3,455 mV
+   under load, the lowest of 182 kept readings on the battery.
+2. **A recording ends and is saved at 5%, or at 3,500 mV under load,** on two
+   readings in a row.
+3. **At 0% only the song and the radios end,** and 0% takes two readings 5 s
+   apart. The gauge itself holds that: off the dock its level never climbs,
+   so one sag taken at its word stood until the dock.
+4. **The dock undoes it at once.** Power's own pin (GPIO11) asks for a
+   reading there and then; the reading decides. Bluetooth and Wi-Fi come
+   back if they were on; the song goes on if the speaker played it. One that
+   played on a headset waits, held: it never comes out of the speaker aloud.
+5. **Read more often near the end:** each 10 s from 20%, 5 s when empty or in
+   doubt. The worn pack fell 9% a minute: a minute's step could pass from
+   over 10% to nothing.
+
+At empty the clock says, lit low for 10 s and for 5 s more at a touch in the dark, then goes
+dark (testing showed it on 2026-12-26, relayed; docs/design/empty-battery.md); the sleep after
+it waits for its first run.
+
+**What may ring at empty (the ruling, 2026-12-26, 8:49 AM, relayed by the
+tracking session): alarms and timers still ring; plain reminders don't.** A
+plain reminder that comes due then makes no sound and no light, and shows as
+missed once there is power again. The minute the battery ran out is kept with
+the records, so this holds even if the power ended first. "An empty pack isn't
+spent on a reminder" above now means plain reminders only: the sleep wakes an
+empty pack for the next alarm or timer, and lets it ring to its end
+(`rest.rs`, `Shell::next_wake`; nothing calls them yet).
+
+**The OS's own sleep, how it is joined (amendment, 2026-12-26; Claude's call;
+R740, R372, R659).** The steps and what each still needs are in
+[sleep.md](../design/sleep.md). The rules:
+
+1. **One way in.** Only the shell's loop asks `rest`, and only its `Sleep`
+   answer reaches `sleep::enter`. No driver sleeps the device by itself.
+2. **Every driver says it has let go, or the sleep doesn't happen.** The card's
+   writes are out and it is quiet, no DMA channel runs, the sound and radios
+   are stopped. A refusal is logged by name and the screen alone goes dark.
+3. **A wake is a start for every device.** What the chip lost is put back from
+   the record or started afresh, never assumed kept. The 2700G is not read
+   until its power is known to be on; both card slots count as changed.
+4. **The voltage before the speed.** The core comes back at the bootloader's
+   clock; `clocks` raises the voltage first, then the PLL, as at every raise.
+   This writes the voltage pins, so the user is told before a run that does.
+5. **The clock's alarm is always armed,** an hour at most.
+
+**A still screen is left alone (amendment, 2026-12-27; Claude's call;
+R659):**
+
+1. *The look.* With no touch, button or frame for 2 s and no radio, song or PC
+   to answer, the loop looks at what has no interrupt every 250 ms, not 50.
+   The pen, the buttons and the card slots end any sleep by their interrupts.
+2. *The PC on the cable* is known by the PC's own millisecond count (`UDCFNR`):
+   standing still for 500 ms and three looks, the cable is out. The controller
+   goes on saying "configured" after it is pulled (`today-0303`), which would
+   have kept the low voltage off for good on an Axim that had been docked. A
+   port whose count never moved is taken at the controller's word: the voltage
+   then stays up, the safe way.
+3. *The relay's pings* stop with the PC gone, and with one there but silent on
+   the battery they come every 15 s after three unanswered.
+4. *The living sky rests* 50 to 55 s after the last touch or button and starts
+   again softly at the next (docs/design/weather.md).
+
+Rule 0. Windows Mobile's governor samples the load every 250 ms for as long as
+it is on, and Linux's tick-less idle still wakes for each driver's timer. Ours
+has no sampling: the one look left is as rare as Dell's, does the whole OS's
+work, and is what is still to be got rid of (each source given an interrupt).
+What it saves is not measured: 10 to 25 mA expected of the home screen's 431.
 
 ### D4: timestamps: CP14 cycle counter where it fits, OS timer as the time base
 
@@ -207,6 +412,32 @@ On the SD-card stage the same code runs over whatever WM left
 (`clocks::save` / `restore` let test images put WM's state back on the
 way out).
 
+## Proposed amendment (2026-12-26): D8, the board before the first driver
+
+> **Proposed, not accepted.** The coordinator reads it before any code. The
+> plan, with every value and its proof: docs/design/flash-start.md (R740).
+
+D7 sets the clock for a start from flash; nothing sets the rest of the
+board. Drivers rely on pins, bus timings and the 2700G as Windows Mobile
+left them.
+
+1. **One table** holds the board's pins, bus timings and the 2700G's start,
+   in `hal/x51v`, applied once before the first driver. A driver that sets
+   its own pins today goes on doing so.
+2. **A start after Windows Mobile, or an unsure one, writes nothing:** the
+   table is compared and each difference logged. Only our own flash entry,
+   on a board that reads as an X51v, may write, and then only what differs.
+3. **A value goes in only as recorded on the X51v,** or from our own code
+   proven there. Dell's code alone is a finding: such a value is read and
+   logged until recorded.
+4. **Never in it:** the SDRAM's registers and pins, the charge rate, the
+   board's reset pin, any pin whose job isn't known.
+5. **Only with approval, each by itself:** the core clock and voltage (D7),
+   the panel's VCOM and supplies, any CPLD write. The CPLD can't be read
+   back, so writing one bit writes its whole register.
+6. **Our saved CPLD table is not believed on a start from flash:** the chip
+   was cleared by the reset, the RAM may not have been.
+
 ## Device tests
 
 | Step | Image | Question | Status |
@@ -243,10 +474,10 @@ The questions as they were put:
 - **V2 (undervolting):** keep WM's voltage codes (**recommended for now**),
   *or* stress-test one code lower per point. Pro: battery. Con: silent
   corruption risk, and weeks of stress testing per point.
-- **V3 (624 MHz while the screen is on):** **recommended**: the UI never waits
-  for a clock ramp. The alternative is 520 MHz at code `110`: 17% slower,
-  for about 25% less energy per unit of work (V² by Dell's voltage labels,
-  1.364 against 1.574 V; the real rail voltages are unmeasured).
+- **V3 (624 MHz while the screen is on):** **recommended**: the UI never waits for
+  a clock ramp. The alternative is 520 MHz at code `110`: 17% slower, for
+  about 25% less energy per unit of work (V² by Dell's voltage labels, 1.364
+  against 1.574 V; the real rail voltages are unmeasured).
 
 - **V4 (which 624 MHz set-up):** the manual's table 3-7 lists 624 MHz for
   the C5 stepping (this unit: `CP15 ID 0x69054117`) only with `CCCR` A =

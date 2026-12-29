@@ -31,7 +31,10 @@
 extern crate alloc;
 
 pub mod body;
+pub mod cursor;
+pub mod film;
 pub mod lz;
+pub mod map;
 #[cfg(any(feature = "alloc", test))]
 pub mod player;
 pub mod wire;
@@ -186,6 +189,60 @@ pub mod event {
     /// Compressed as the station sent it, about 1 MB a minute at 128K:
     /// nothing encoded, and no LegacySync near needed as it plays.
     pub const RADIO: u8 = 24;
+    /// Where the carousel's cards stand from the next [`RING`] on (R1146):
+    /// each card's place (`f32`, little-endian, eight of them), the card
+    /// lifted (0xFF: none) and how far (`f32`): 37 bytes, only when they
+    /// changed (a recording begins with them as they ship).
+    pub const PLACES: u8 = 25;
+    /// The film in the Videos app as it changed: its state (0 closed, 1
+    /// playing, 2 paused); flags (1 the full screen, 2 its picture turned
+    /// with its top at the panel's left, 4 the full screen's bar is in, 8
+    /// its file is on the CF card, not the SD Card); its whole place on the
+    /// panel, before a menu cuts it: left, top, width, height (2 bytes
+    /// each; none wide: heard, not seen); its place in time as on the
+    /// glass (ms, 4 bytes); its file's size (4 bytes); then its path on the
+    /// card, whole, a letter that isn't ASCII as `?`. Little-endian. At each change of these but the time, which
+    /// while it plays runs on by itself: again where it doesn't (a seek, a
+    /// wait; [`crate::film::Told`]). A recording that begins with a film open begins with one.
+    /// The film's plane is in no frame: LegacySync plays the same file
+    /// into the video, under what the page draws there.
+    pub const FILM: u8 = 26;
+    /// [`FILM`]'s bytes before the path.
+    pub const FILM_HEAD: usize = 18;
+    /// The mouse's pointer moved, faded or went: left, top (2 bytes each,
+    /// little-endian), its plane's alpha (0: off), its picture (0: the
+    /// shell's arrow, `rp_shell::pointer::PICTURE`): once a refresh at most
+    /// ([`crate::cursor::Told`]). It is off as a recording begins.
+    pub const CURSOR: u8 = 27;
+    /// [`CURSOR`]'s bytes.
+    pub const CURSOR_BYTES: usize = 6;
+    /// A piece of the packed map (`RPML`) the radar or a program shows,
+    /// once a recording ([`crate::map`]): whose (latitude, longitude in
+    /// thousandths, 4 bytes each, the zoom), the map's length and the
+    /// piece's place in it (4 bytes each), its bytes. [`RADAR`] says which
+    /// map is up; without this the video had it only while the X51v's card
+    /// was on the PC (finding 31).
+    pub const MAP: u8 = 28;
+    /// [`MAP`]'s bytes before its piece.
+    pub const MAP_HEAD: usize = 17;
+    /// The contrast dial the frames from the next on are drawn through
+    /// (`rp_draw::Frame::dial`, R1244): its step, then 1 for the original
+    /// curve; none (empty) for the default. Only when it changed; a
+    /// recording begins at the default. A frame's own list holds its
+    /// colors as already dialed, but a panel's art takes the dial as the
+    /// renderer draws it, so without this the glass was drawn undialed.
+    pub const DIAL: u8 = 29;
+    /// R827: a part of the wallpaper, for a stream (one event of all of it
+    /// is more than the recorder's ring holds): how it goes ([`WALL_PACKED`]
+    /// and the two after it), the part's first byte and its length (4 and 2
+    /// bytes, little-endian), the part.
+    pub const WALL_PART: u8 = 30;
+    /// A [`WALL_PART`] of the packed file (else of the screen's planes).
+    pub const WALL_PACKED: u8 = 1;
+    /// The last part.
+    pub const WALL_LAST: u8 = 2;
+    /// The part is squeezed ([`crate::lz`], no dictionary).
+    pub const WALL_SQUEEZED: u8 = 4;
 }
 
 /// The task switcher's frames in a recording ([`event::CARDS`], R479): the
@@ -260,7 +317,7 @@ pub const IMAGES: usize = 64;
 /// See [`FONTS`].
 pub const ARTS: usize = 64;
 /// The picture store's slots ([`rp_draw::pics::SLOTS`] at most).
-pub const PIC_SLOTS: usize = 336;
+pub const PIC_SLOTS: usize = 369;
 const _: () = assert!(rp_draw::pics::SLOTS <= PIC_SLOTS);
 /// [`Room::pics`]'s length: per slot the generation defined, then the
 /// hash of its words.
@@ -300,6 +357,13 @@ fn sum(words: &[u32]) -> u32 {
 /// 4 until 2026-12-24 (today-0271: 193 of 215 slow answers in one
 /// recording over 50 ms), before [`Recorder::catch_up`] sent the rest.
 pub const PIC_WORDS_A_FRAME: usize = 2 * PIC_PART / 4;
+
+/// What a frame defines at most before the first is recorded: a quarter of
+/// a recording frame's share, the rest between the frames
+/// ([`Recorder::arm_on`]). At a whole share each, the first 21 frames of
+/// every recording took ~22 ms of CPU more on the X51v (today-0274), beside
+/// a moving sky's own work past two refreshes each.
+pub const PIC_WORDS_ARMING: usize = PIC_WORDS_A_FRAME / 4;
 
 /// The picture words [`Recorder::catch_up`] spends a pass (each counted as
 /// a frame's are: 8 KB of pixels at least).
@@ -454,6 +518,8 @@ pub struct Recorder<'a> {
     /// The last body recorded was a screen frame (a page band or a kept
     /// screen's compose is never one to skip a screen frame against).
     last_screen: bool,
+    /// The dial as the recording has it ([`event::DIAL`]).
+    dial: Option<rp_draw::DialKey>,
     table: &'a mut [u16; lz::TABLE],
     out: &'a mut [u8; ROOM_OUT],
     /// The time of the last record, ms.
@@ -534,6 +600,7 @@ impl<'a> Recorder<'a> {
             buf: room.buf.try_into().ok()?,
             last: 0,
             last_screen: false,
+            dial: None,
             table: room.table.try_into().ok()?,
             out: room.out.try_into().ok()?,
             t: 0,
@@ -569,6 +636,7 @@ impl<'a> Recorder<'a> {
         self.pics.fill(0);
         self.last = 0;
         self.last_screen = false;
+        self.dial = None;
         self.armed = false;
         self.arming = 0;
         self.t = t;
@@ -604,6 +672,19 @@ impl<'a> Recorder<'a> {
         }
         self.part = None;
         self.last_screen = false;
+    }
+
+    /// R827: a stream watched as it is made: frames go from the first on,
+    /// their pictures after them ([`Self::catch_up`]), never the screen held
+    /// back until all it shows is sent.
+    pub const fn at_once(&mut self) {
+        self.armed = true;
+    }
+
+    /// Whether pictures of frames already sent are still to send.
+    #[must_use]
+    pub fn owes(&self) -> bool {
+        self.owed.iter().any(|o| o.0 != 0)
     }
 
     /// Why it stopped taking frames, if it did.
@@ -660,7 +741,9 @@ impl<'a> Recorder<'a> {
         let layers = f.cmds().any(|c| matches!(c, Cmd::Layers { .. }));
         // Before the first frame recorded, every frame's share (a frame not
         // recorded yet carries no state to lose).
-        self.budget = if !layers && (screen || !self.armed) {
+        self.budget = if !self.armed && !layers {
+            PIC_WORDS_ARMING
+        } else if !layers && screen {
             PIC_WORDS_A_FRAME
         } else {
             usize::MAX
@@ -699,11 +782,16 @@ impl<'a> Recorder<'a> {
             return;
         }
         let n = w.len();
-        let again = screen && self.last_screen;
+        let again = screen && self.last_screen && f.dial() == self.dial;
         self.last_screen = screen;
         if again && n == self.last && last[..n] == rest[..n] && self.frames > 0 {
             self.same += 1;
             return;
+        }
+        if f.dial() != self.dial {
+            self.dial = f.dial();
+            let key = f.dial().map(|(step, original)| [step, u8::from(original)]);
+            self.event(t, event::DIAL, key.as_ref().map_or(&[], |k| &k[..]), sink);
         }
         self.early += u32::from(self.ahead);
         // The body after the last's, squeezed against it.
@@ -879,6 +967,9 @@ impl<'a> Recorder<'a> {
                     }
                 } else {
                     whole &= got;
+                    if !got {
+                        self.owe(pic);
+                    }
                 }
                 if !got && had > 0 && self.budget == 0 && next.is_none() {
                     next = Some((start + k + 1) % n);
@@ -908,7 +999,26 @@ impl<'a> Recorder<'a> {
     /// rest was never finished, and the replay drew without it.
     #[cfg_attr(target_os = "none", optimize(size))]
     pub fn catch_up(&mut self, pics: PicWords<'_>, sink: &mut dyn Sink) -> bool {
-        if self.stopped.is_some() || !self.armed {
+        self.armed && self.send_owed(pics, sink)
+    }
+
+    /// Frames are defining before the first is recorded.
+    #[must_use]
+    pub const fn is_arming(&self) -> bool {
+        !self.armed && self.arming > 0
+    }
+
+    /// Between the frames before the first recorded: a small part of the
+    /// pictures the last of them lacked, as [`Self::catch_up`]'s. Whether
+    /// more are owed; once none is, the next frame drawn is the first
+    /// recorded.
+    pub fn arm_on(&mut self, pics: PicWords<'_>, sink: &mut dyn Sink) -> bool {
+        self.is_arming() && self.send_owed(pics, sink)
+    }
+
+    #[cfg_attr(target_os = "none", optimize(size))]
+    fn send_owed(&mut self, pics: PicWords<'_>, sink: &mut dyn Sink) -> bool {
+        if self.stopped.is_some() {
             return false;
         }
         self.budget = PIC_WORDS_STILL;

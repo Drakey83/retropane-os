@@ -53,6 +53,43 @@ const LIBRARY: &[u8] = b"0|Blue Monday|New Order|Power, Corruption & Lies|0|448\
 /// The player's state in the mock-ups: the third song 1:42 in, shuffle
 /// off, repeat all, the album's songs queued from it.
 const PLAYER: &[u8] = b"P 2 102 230 dbc9a865 0 1 373\nQ 0 0206070809040a0b0c\n";
+/// [`LIBRARY`] by seven artists.
+fn peopled() -> Vec<u8> {
+    let mut out = String::new();
+    for (k, line) in String::from_utf8_lossy(LIBRARY).lines().enumerate() {
+        let mut w: Vec<&str> = line.split('|').collect();
+        w[2] = [
+            "Garth Brooks",
+            "Big & Rich",
+            "Johnny Cash",
+            "Alan Jackson",
+            "Paul McCartney",
+            "George Strait",
+            "New Order",
+        ][k * 5 % 7];
+        out += &(w.join("|") + "\n");
+    }
+    out.into_bytes()
+}
+
+/// [`LIBRARY`] with a genre a song.
+fn genred() -> Vec<u8> {
+    let mut out = Vec::new();
+    for (k, line) in LIBRARY.split_inclusive(|&c| c == b'\n').enumerate() {
+        let of = [
+            "Electronic",
+            "Rock",
+            "Synthpop",
+            "Live",
+            "Dance",
+            "Electronic",
+        ][k % 6];
+        out.extend_from_slice(line.trim_ascii_end());
+        out.extend_from_slice(format!("|{of}\n").as_bytes());
+    }
+    out
+}
+
 const VIDEOS: &[u8] = b"0|Trip to the coast.mp4\n1|Birthday.mp4\n2|Snow day.mp4\n3|Concert.avi\n";
 
 /// The local pictures standing in for the card's (none in the repository).
@@ -77,6 +114,12 @@ fn local_pictures() -> Vec<std::path::PathBuf> {
 /// The player's answer while LegacySync plays one of Spotify's (K12).
 const PC_PLAYER: &[u8] = b"P 255 61 285 dbc9a865 0 0 214\nQ 0 \nR p Northwind\tBlue Hour\nL 1\t1\t61000\t214000\t0\t1\tspotify:track:1\tBlue Hour\tNorthwind\tHarbor Lights\thttps://i.scdn.co/image/3\n";
 
+/// What Spotify played last, as LegacySync answers it.
+const SPOTIFY_LATELY: &[u8] = b"T\t50\t0\t6\n\
+S\tspotify:track:1\tMan on the Run\tPaul McCartney\tMan on the Run\t231\thttps://i.scdn.co/image/3\n\
+S\tspotify:track:2\tBig Time\tBig & Rich\tHorse of a Different Color\t236\thttps://i.scdn.co/image/5\n\
+S\tspotify:track:3\tI Walk the Line\tJohnny Cash\tThe Fabulous\t165\thttps://i.scdn.co/image/2\n";
+
 /// A search of playlists, as LegacySync answers it.
 const SPOTIFY_FOUND: &[u8] = b"T\t214\t0\t10\n\
 P\tspotify:playlist:1\tRoad Trip 2025\tMe\t\t64\thttps://i.scdn.co/image/1\n\
@@ -92,6 +135,46 @@ fn answer_card(s: &mut rp_shell::Shell) {
     answer_as(s, PLAYER, 20_000);
 }
 
+/// No game's folder on the cards (the pictures of a page without one).
+static NO_GAMES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The old games (`local/apps`; none in the repository) as the OS finds
+/// them: folder, program, card, and its own icon.
+const HIS: [(&str, &str, u8); 7] = [
+    ("Pocket Doom", "DoomGLES.exe", 0),
+    ("Pocket Doom 2", "Doom2GLES.exe", 0),
+    ("HereticGLES", "HereticGLES.exe", 0),
+    ("Quake 3", "Q3CE.EXE", 1),
+    ("thps2", "THPS2.exe", 0),
+    ("cod2", "cod2.exe", 0),
+    ("vpgles", "VPMobileGLES.exe", 1),
+];
+
+/// The games on the page, as the OS was last told.
+static ON_PAGE: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
+/// `HIS[n]`'s own icon at 48 px, as `CARDGAMEICON` answers it.
+fn his_icon(n: usize) -> Option<Vec<u8>> {
+    let (folder, exe, _) = HIS.get(n)?;
+    let apps = std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default())
+        .join("retropane-os/local/apps");
+    let file = std::fs::read(apps.join(folder).join(exe)).ok()?;
+    let mut read = |at: u32, b: &mut [u8]| {
+        let at = at as usize;
+        let from = file.get(at..at + b.len());
+        from.map(|f| b.copy_from_slice(f)).is_some()
+    };
+    let mut out = vec![0u8; 48 * 48 * 4];
+    rp_today::gameicon::program(
+        &mut read,
+        &mut vec![0; rp_today::gameicon::PROGRAM_ROOM],
+        &mut vec![0; 64 * 1024],
+        &mut out,
+        48,
+    )
+    .then_some(out)
+}
+
 /// [`answer_card`] with the player saying `player`, the motion after it
 /// from `ms` on.
 fn answer_as(s: &mut rp_shell::Shell, player: &[u8], ms: u32) {
@@ -101,6 +184,30 @@ fn answer_as(s: &mut rp_shell::Shell, player: &[u8], ms: u32) {
         .ok()
         .map(|mut v| {
             v.extend(crate::music_mockups::card_files());
+            // each game's own icon in its slot, as the image puts it there
+            // (from the owner's game files, when they are here)
+            let game =
+                crate::emu::hl_folder().and_then(|g| std::fs::read(g.join("valve/game.ico")).ok());
+            for (pack, stem) in v.iter_mut().map(|f| (&mut f.0, &f.1)) {
+                let widgets = stem.as_bytes() == rp_app::system::WIDGET_PACK;
+                let side = stem.strip_prefix("DKI").and_then(|s| s.parse().ok());
+                let side = if widgets { Some(64) } else { side };
+                let (Some(side), Some(game)) = (side, &game) else {
+                    continue;
+                };
+                let one: usize = side * side * 4;
+                let slot = if widgets {
+                    rp_app::system::WIDGET_GAMES
+                } else {
+                    usize::from(rp_app::system::GAME_ICONS[0])
+                };
+                let at = slot * one;
+                let mut work = vec![0u8; 64 * 1024];
+                if let Some(out) = pack.get_mut(at..at + one) {
+                    let shown = rp_today::gameicon::icon(game, &mut work, out, side);
+                    assert!(shown, "the game's own icon at {side}");
+                }
+            }
             v
         });
     // (kept between calls: a cover asked for in one is taken in a later)
@@ -126,6 +233,63 @@ fn answer_as(s: &mut rp_shell::Shell, player: &[u8], ms: u32) {
                 match icons.as_ref().and_then(|v| v.iter().find(|f| f.1 == stem)) {
                     Some(f) => s.card_answer(true, &f.0),
                     None => s.card_answer(false, b"not on the card"),
+                }
+            }
+            b"CARDGAMES" => {
+                let text = String::from_utf8_lossy(&words).into_owned();
+                let only = text.split(' ').nth(1).and_then(|w| w.parse().ok());
+                let only: u8 = only.unwrap_or(0);
+                let these = || {
+                    let on = move |p: &(usize, &(&str, &str, u8))| only == 0 || p.1.2 + 1 == only;
+                    HIS.iter().enumerate().filter(on)
+                };
+                let port = u8::from(!NO_GAMES.load(Relaxed));
+                let on = ON_PAGE.lock().unwrap().clone();
+                let these: Vec<_> = these()
+                    .filter(|t| !on.contains(&(t.0 as u32 + 16)))
+                    .collect();
+                let mut b = format!("0 {} {port}\n", these.len());
+                for (n, (folder, exe, card)) in these {
+                    b += &format!("{:08x} {card} {folder}|{exe}\n", n + 16);
+                }
+                s.card_answer(true, b.as_bytes());
+            }
+            b"CARDGAMESON" => {
+                let text = String::from_utf8_lossy(&words).into_owned();
+                let mut on = ON_PAGE.lock().unwrap();
+                if text.starts_with('=') {
+                    on.clear();
+                }
+                let numbers = text.trim_start_matches('=').split(' ');
+                let numbers = numbers.filter_map(|w| u32::from_str_radix(w, 16).ok());
+                let n = on.len();
+                on.extend(numbers);
+                let n = on.len() - n;
+                drop(on);
+                s.card_answer(true, &vec![b'1'; n]);
+            }
+            b"CARDGAMEICON" => {
+                let n = std::str::from_utf8(&words).ok();
+                let n = n.and_then(|w| usize::from_str_radix(w, 16).ok());
+                match n.and_then(|n| his_icon(n.checked_sub(16)?)) {
+                    Some(icon) => s.card_answer(true, &icon),
+                    None => s.card_answer(false, b"no icon of its own"),
+                }
+            }
+            // the games' pictures (local/preview-games, none in the
+            // repository): "game offset length"
+            b"CARDGAMEPIC" => {
+                let text = String::from_utf8_lossy(&words).into_owned();
+                let mut w = text.split(' ').map(|v| v.parse::<usize>().unwrap_or(0));
+                let mut next = || w.next().unwrap_or(0);
+                let (n, off, len) = (next(), next(), next());
+                let file = format!("local/preview-games/{n}.565");
+                match std::fs::read(crate::workspace_root().join(file))
+                    .ok()
+                    .and_then(|b| b.get(off..off + len).map(<[u8]>::to_vec))
+                {
+                    Some(piece) => s.card_answer(true, &piece),
+                    None => s.card_answer(false, b"no such picture"),
                 }
             }
             b"CARDFILES" => match &words[..] {
@@ -189,6 +353,16 @@ fn answer_as(s: &mut rp_shell::Shell, player: &[u8], ms: u32) {
             // the whole library on its first page (24 songs past one page
             // of eight in the OS: the mock-up's card answers it at once)
             b"CARDLIB" => s.card_answer(true, if words == b"0" { LIBRARY } else { b"" }),
+            // 33 MB of the memory free, 12 GB of a 32 GB card (R682's picture)
+            b"CARDSPACE" => {
+                let mut b = Vec::new();
+                b.extend(((316u64 << 30) / 10).to_le_bytes());
+                b.extend(((12u64 << 30) + (1 << 20)).to_le_bytes());
+                b.push(1);
+                b.extend((33u32 << 20).to_le_bytes());
+                b.extend((64u32 << 20).to_le_bytes());
+                s.card_answer(true, &b);
+            }
             b"CARDSONG" => {
                 s.card_answer(true, b"Enjoy the Silence\nDepeche Mode\nViolator\n9 J S\n")
             }
@@ -339,12 +513,17 @@ pub fn mocks() -> Vec<Mock> {
             (
                 rp_app_home::GAMES,
                 "games",
-                "R682, Games fuller: READY TO PLAY reads the controller, where the sound goes and Game Mode's memory live",
+                "R682, Games A as picked, with the games there are: where he left off, what a game plays with, the key that adds one",
+            ),
+            (
+                rp_app_home::GAMES,
+                "games-none",
+                "R682, the Games card with no game on either card: which show up, and the key that adds one",
             ),
             (
                 rp_app_home::SYSTEM,
                 "system",
-                "R682, System fuller: the Wi-Fi tile names the network joined, Bluetooth counts the devices connected",
+                "R682, System A as picked: the battery, the memory and the SD card as instruments, the radios, the volume, the screen",
             ),
             (
                 rp_app_home::MUSIC,
@@ -358,6 +537,7 @@ pub fn mocks() -> Vec<Mock> {
                 prepare: Box::new(move |s| {
                     rp_app::kit::set_plain(true);
                     s.set_appearance(look);
+                    NO_GAMES.store(key == "games-none", std::sync::atomic::Ordering::Relaxed);
                     crate::emu::empty_organiser(s);
                     s.give_pics(crate::emu::preview_pics());
                     s.open_program(Box::leak(Box::new(Pages::opened(
@@ -366,12 +546,127 @@ pub fn mocks() -> Vec<Mock> {
                     ))));
                     answer_card(s);
                     live_radios(s);
+                    s.set_battery(rp_shell::Battery {
+                        mv: 3950,
+                        docked: false,
+                        level: 82,
+                    });
+                    // (the volume at 40%, and the notice of what connected
+                    // gone by)
+                    let player = [PLAYER, b"V 40\n"].concat();
+                    answer_as(s, &player, 35_000);
+                    answer_as(s, &player, 50_000);
+                    NO_GAMES.store(false, std::sync::atomic::Ordering::Relaxed);
                 }),
             });
         }
     }
+    picker_mocks(&mut all);
     music_app_mocks(&mut all);
     all
+}
+
+/// R682: "Add a game" as the user picked it (B, tiles), the page with a
+/// game added by hand among the others, and its menu, with the old
+/// games.
+fn picker_mocks(all: &mut Vec<Mock>) {
+    for (key, picker, menu, what) in [
+        (
+            "games-alike",
+            false,
+            false,
+            "R1236, D: the page once a game was played: it is the large one, the rest all alike under it",
+        ),
+        (
+            "games-all",
+            false,
+            false,
+            "R1236, D: every game found on both cards, each with its own icon, none marked",
+        ),
+        (
+            "games-message",
+            false,
+            false,
+            "R1236, D: one that can't start yet says so when it is tapped, and only then",
+        ),
+        (
+            "picker",
+            true,
+            false,
+            "R682, Add a game B as picked: every game not on the page yet as tiles, a card at a time",
+        ),
+        (
+            "games-added",
+            false,
+            false,
+            "R682, the Games card with two games added by hand beside Half-Life, all the same",
+        ),
+        (
+            "games-menu",
+            false,
+            true,
+            "R682, a game's menu (held, or by the menu key): it comes off the page, its files stay",
+        ),
+    ] {
+        for (look, suffix) in [
+            (rp_weather::settings::Appearance::Light, ""),
+            (rp_weather::settings::Appearance::Dark, "-dark"),
+        ] {
+            all.push(Mock {
+                name: Box::leak(format!("r682-{key}{suffix}").into_boxed_str()),
+                what,
+                prepare: Box::new(move |s| {
+                    rp_app::kit::set_plain(true);
+                    s.set_appearance(look);
+                    crate::emu::empty_organiser(s);
+                    s.give_pics(crate::emu::preview_pics());
+                    let page = rp_app::INTENT_PAGE + rp_app_home::GAMES;
+                    let mut p = Pages::opened(System::DEFAULT, page);
+                    // (Quake 3 and Pocket Doom; pick D: every one of them)
+                    let d = matches!(key, "games-alike" | "games-all" | "games-message");
+                    let some: &[usize] = if d { &[0, 1, 2, 3, 4, 5, 6] } else { &[3, 0] };
+                    for &n in some {
+                        p.with_added(n as u32 + 16, HIS[n].2, HIS[n].0.as_bytes());
+                    }
+                    if d || menu {
+                        p.with_played(0);
+                    }
+                    if d && key != "games-alike" {
+                        p.with_all();
+                    }
+                    if menu {
+                        p.with_menu();
+                    }
+                    if picker {
+                        p.with_picker();
+                    }
+                    s.open_program(Box::leak(Box::new(p)));
+                    answer_card(s);
+                    live_radios(s);
+                    s.set_battery(rp_shell::Battery {
+                        mv: 3950,
+                        docked: false,
+                        level: 82,
+                    });
+                    let player = [PLAYER, b"V 40\n"].concat();
+                    answer_as(s, &player, 35_000);
+                    answer_as(s, &player, 50_000);
+                    NO_GAMES.store(false, std::sync::atomic::Ordering::Relaxed);
+                    if key == "games-message" {
+                        // Quake 3 tapped, second row, in the middle
+                        let (x, y) = (240, 276);
+                        s.frame(&mut rp_draw::Frame::new());
+                        s.input(rp_shell::Input::PenDown { x, y });
+                        s.input(rp_shell::Input::PenUp { x, y });
+                        for k in 0..20 {
+                            s.tick(52_000 + k * 20);
+                            s.frame(&mut rp_draw::Frame::new());
+                        }
+                    }
+                }),
+            });
+        }
+    }
 }
 
 /// R756: the full-screen Music app, every tab and an album's page, in
@@ -436,6 +731,28 @@ fn music_app_mocks(all: &mut Vec<Mock>) {
                 }
             }),
         });
+        // R1139: Spotify's own page (the pick B)
+        for (key, names) in [
+            ("home", &b""[..]),
+            ("home-card", b"0|Road trip.m3u8\n1|Mix.m3u\n"),
+        ] {
+            all.push(Mock {
+                name: Box::leak(format!("music-spotify-{key}{suffix}").into_boxed_str()),
+                what: "R1139, Music app: Spotify, what played last large, its lists under it",
+                prepare: Box::new(move |s| {
+                    s.set_appearance(look);
+                    crate::emu::empty_organiser(s);
+                    s.give_pics(crate::emu::preview_pics());
+                    let p = Box::leak(Box::new(rp_app_music::MusicApp::new(System::DEFAULT)));
+                    p.show_music_playlists(LIBRARY, PLAYER, names);
+                    p.show_spotify_home(SPOTIFY_LATELY);
+                    s.open_program(p);
+                    for k in 0..12 {
+                        answer_as(s, PLAYER, 20_000 + k * 1100);
+                    }
+                }),
+            });
+        }
         // K12: Spotify searched for playlists, their covers on the rows
         for (key, typing) in [("search", false), ("typing", true)] {
             all.push(Mock {
@@ -476,6 +793,8 @@ fn music_app_mocks(all: &mut Vec<Mock>) {
                             p.show_music_app(t, LIBRARY, PLAYER);
                             p.show_find(b"the");
                         }
+                        Some(Tab::Genres) => p.show_music_app(Tab::Genres, &genred(), PLAYER),
+                        Some(Tab::Artists) => p.show_music_app(Tab::Artists, &peopled(), PLAYER),
                         Some(t) => p.show_music_app(t, LIBRARY, PLAYER),
                         None => p.show_music_album(LIBRARY, PLAYER, b"Violator"),
                     }
@@ -520,4 +839,31 @@ fn live_radios(s: &mut rp_shell::Shell) {
             connected: true,
         });
     }
+}
+
+/// System's card on the ring has its three gauges as its page has: the page
+/// is drawn behind Today, where nothing gave it the ticks they are painted
+/// in, so its card had the numbers alone (kit 22).
+#[test]
+fn system_s_card_on_the_ring_has_its_gauges() {
+    let icons = crate::emu::today_icons();
+    let mut s = Box::new(rp_shell::Shell::new(rp_today::shell_fonts(), icons, true));
+    rp_today::keep_graph(&mut s, crate::emu::preview_pics(), &mut None);
+    s.use_programs(true);
+    crate::emu::empty_organiser(&mut s);
+    s.give_pics(crate::emu::preview_pics());
+    let mut f = Box::new(rp_draw::Frame::new());
+    s.frame(&mut f);
+    let page = rp_app::INTENT_PAGE + rp_app::system::PAGE_SYSTEM;
+    assert!(s.hold_behind(Box::leak(Box::new(Pages::opened(System::DEFAULT, page)))));
+    assert!(s.behind_frame(&mut f));
+    let faces = f
+        .cmds()
+        .filter(|c| matches!(c, rp_draw::Cmd::Pic { pic, .. } if (pic.w, pic.h) == (66, 132)))
+        .count();
+    let arcs = f
+        .cmds()
+        .filter(|c| matches!(c, rp_draw::Cmd::Cover { pic, .. } if pic.h == 132))
+        .count();
+    assert_eq!((faces, arcs), (6, 6));
 }

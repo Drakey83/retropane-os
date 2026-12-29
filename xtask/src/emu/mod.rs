@@ -196,29 +196,63 @@ mod videos;
 pub use videos::videos;
 mod cards_lifted;
 pub use cards_lifted::cards_lifted;
+mod drivertest;
+pub use drivertest::drivertest;
 mod game;
-pub use game::{game, game_ce, game_cf, game_swap, game_xash, rec_slice, rec_video};
+pub use game::{
+    OldProgram, game, game_ce, game_ce_crash, game_ce_old, game_ce_old_build, game_ce_other,
+    game_ce_window, game_cf, game_hang, game_swap, game_xash, old_programs_build, rec_slice,
+    rec_video,
+};
 mod happy;
+mod switches;
 mod usbin;
-pub use happy::{btpair, btsound, covers, happy, wifijoin};
+pub use happy::{btpair, btsound, covers, happy, music_headset, wifijoin};
+pub use switches::switches;
 pub use usbin::boot_loader_today_usb;
 mod radar_loop;
 pub use radar_loop::radar_loop;
 mod typing;
 pub use typing::typing;
+mod runout;
+pub use runout::runout;
+mod still;
+pub use still::still;
+mod draws;
+pub use draws::draws;
+mod volts;
+pub use volts::volts;
+mod wakes;
+pub use wakes::wakes;
+mod clock;
+pub use clock::clock;
 mod buttons;
 pub use buttons::{buttons, slow as buttons_slow};
 #[cfg(windows)]
 mod lyrics;
 #[cfg(windows)]
-pub use lyrics::lyrics;
+pub use lyrics::{lyrics, lyrics_online};
+mod press;
+pub use press::press;
 // (LegacySync's own server runs in it, built on Windows alone)
 #[cfg(windows)]
+mod legacysync;
+#[cfg(windows)]
+mod linkspeed;
+#[cfg(windows)]
+pub use legacysync::legacysync;
+#[cfg(windows)]
 mod radio;
+#[cfg(windows)]
+pub use linkspeed::link_speed;
+#[cfg(windows)]
+mod radiolists;
 #[cfg(windows)]
 pub use radio::radio;
 #[cfg(windows)]
 pub use radio::walk as radio_walk;
+#[cfg(windows)]
+pub use radiolists::radio_lists;
 mod rec;
 pub use rec::{rec, replay};
 mod dock;
@@ -239,7 +273,7 @@ pub use lists::lists;
 pub(crate) use look::*;
 mod gamemode;
 pub use gamemode::heap_ratio;
-pub use mtp::boot_loader_mtp;
+pub use mtp::{boot_loader_mtp, boot_os_cards};
 
 /// Local TCP port for QEMU's monitor (screenshots). `RETROPANE_MONITOR_PORT` overrides.
 ///
@@ -266,9 +300,35 @@ fn monitor_port() -> u16 {
             &crate::devlock::port_is_free,
         )
         .unwrap_or_else(|e| panic!("emulator ports: {e}"));
+        *PORTS.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(crate::devlock::PortsHeld::new(start, PORT_BLOCK));
         (start + 1, Some(lock))
     })
     .0
+}
+
+/// This run's own block, held but while its emulator runs (R1187).
+static PORTS: std::sync::Mutex<Option<crate::devlock::PortsHeld>> = std::sync::Mutex::new(None);
+
+/// The block let go for one emulator; held again as this is dropped, on
+/// every way out of `boot`.
+struct PortsLent;
+
+impl PortsLent {
+    fn new() -> Self {
+        if let Some(p) = &mut *PORTS.lock().unwrap_or_else(|e| e.into_inner()) {
+            p.free();
+        }
+        Self
+    }
+}
+
+impl Drop for PortsLent {
+    fn drop(&mut self) {
+        if let Some(p) = &mut *PORTS.lock().unwrap_or_else(|e| e.into_inner()) {
+            p.take();
+        }
+    }
 }
 
 /// The emulator's port blocks: `PORT_BLOCKS` blocks of `PORT_BLOCK` ports
@@ -3320,7 +3380,17 @@ fn variant_name(envs: &[(&str, &str)]) -> String {
 fn variant_image_build(root: &Path, image: &str, envs: &[(&str, &str)]) -> Result<PathBuf, String> {
     let name = variant_name(envs);
     let mut cmd = Command::new("cargo");
-    let dir = crate::frame_pointer_build(&mut cmd, image, &format!("target/variants/{name}"));
+    // A long name's folder is cut short, its check sum in place of the rest:
+    // the linker on Windows opens no path past 260 characters.
+    let folder = if name.len() > 64 {
+        let sum = name
+            .bytes()
+            .fold(5381_u32, |h, b| h.wrapping_mul(33) ^ u32::from(b));
+        format!("{}-{sum:08x}", &name[..40])
+    } else {
+        name.clone()
+    };
+    let dir = crate::frame_pointer_build(&mut cmd, image, &format!("target/variants/{folder}"));
     crate::with_local_inputs(&mut cmd);
     cmd.current_dir(root);
     for &(k, v) in envs {
@@ -3339,13 +3409,8 @@ fn variant_image_build(root: &Path, image: &str, envs: &[(&str, &str)]) -> Resul
             std::fs::copy(&pe, &to).map_err(|e| format!("{}: {e}", to.display()))?;
         }
     }
-    // The loader as the main build makes it (ADR-0015): in ARM code it is
-    // 80 KB over its budget. rp-today's variants stay ARM, as they were.
-    let (spec, folder) = if image == "rp-loader" {
-        (crate::THUMB_TARGET_SPEC, "thumbv5te-x51v-none-eabi")
-    } else {
-        (crate::TARGET_SPEC, "armv5te-x51v-none-eabi")
-    };
+    // The code that ships (ADR-0015), Thumb or ARM.
+    let (spec, folder) = crate::target_of(image);
     run(cmd.args([
         "build",
         "--release",
@@ -4440,6 +4505,8 @@ fn boot(root: &Path, cfg: &Boot<'_>) -> Result<String, String> {
             ))
         }
     };
+    // (from here the ports are the emulator's)
+    let _ports = PortsLent::new();
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::inherit())
@@ -5175,7 +5242,7 @@ mod tests",
     #[test]
     fn today_presses_wait_for_the_screen() {
         let src = sources();
-        let start = src.find("pub fn boot_loader_today(").expect("today");
+        let start = src.find("fn boot_loader_today_in(").expect("today");
         let body = &src[start..];
         let body = &body[..body.find("\n}\n").expect("end")];
         assert_eq!(

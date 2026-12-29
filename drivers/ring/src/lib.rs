@@ -129,10 +129,148 @@ impl Look {
 }
 
 /// The scene's slots in both looks: the stage's shading (the light look's
-/// pearl; none in the dark look), the glow, the reflections, then each
-/// page followed by its wash (the light look's depth fade; none in the
-/// dark look).
-pub const LOOK_SLOTS: usize = 3 * PAGES + 2;
+/// pearl; none in the dark look), the glow, the pages far to near, a lifted
+/// card last ([`PAGE_AT`]), the reflections ([`REFLECTION_AT`]), the pages'
+/// washes ([`WASH_AT`]: the light look's depth fade; none in the dark look),
+/// then a lifted card's shadow ([`SHADOW_AT`]).
+pub const LOOK_SLOTS: usize = SHADOW_AT + 1;
+
+/// The pages' first slot, far to near.
+pub const PAGE_AT: usize = 2;
+/// The reflections' first slot, page for page.
+pub const REFLECTION_AT: usize = PAGE_AT + PAGES;
+/// The washes' first slot, page for page.
+pub const WASH_AT: usize = REFLECTION_AT + PAGES;
+/// The slot of the shadow a lifted card throws; empty with none lifted.
+pub const SHADOW_AT: usize = WASH_AT + PAGES;
+
+/// How far apart two pages' depths are (greater is nearer; the stage and
+/// the glow lie at 0).
+const RANK: u16 = 4_000;
+
+/// The depth of the ring's `layer`: a page's, `k` pages from the farthest,
+/// written; what is blended lies half a step over what it goes on (a
+/// reflection over the floor, a wash over its page) and writes none.
+///
+/// The usual way (and ours until R571's 2026-12-25 work) is painter's
+/// order: every blended layer after what lies under it and before what
+/// hides it. The picture is right, but the 3D core shades a blended layer
+/// everywhere it covers, hidden or not (CR3 and CR4 on the X51v), and with
+/// a wash between two pages it shades both pages too. With the pages first,
+/// each at its own depth (CR3: the same picture on the X51v), a reflection
+/// or a wash passes only where its floor or page is seen, so what is hidden
+/// is never shaded. The same picture, pixel for pixel
+/// (`the_ring_by_depth_is_the_ring_in_painter_s_order`).
+const fn at_depth(z: u16, write: bool) -> rp_mbx3d_render::Depth {
+    rp_mbx3d_render::Depth {
+        mode: rp_mbx3d_render::depth::GREATER,
+        write,
+        z,
+    }
+}
+
+/// Page `k`'s depth.
+const fn page_depth(k: usize) -> u16 {
+    RANK * (k as u16 + 1)
+}
+
+/// How far a lifted card rises, comes toward the viewer (the ring's
+/// units) and grows, all the way up (R1146, the pick 1A).
+const LIFT_UP: f32 = 0.42;
+const LIFT_OUT: f32 = 0.30;
+const LIFT_GROW: f32 = 0.10;
+
+/// Where each card stands on the ring (R1146: its cards put in another
+/// order by hand). A card keeps its number, so its face, its texture and
+/// its file on the card stay its own; only its place moves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Places {
+    /// Card `i`'s place, in cards round the ring (between two while it
+    /// moves over).
+    pub at: [f32; PAGES],
+    /// The card lifted out of the ring and how far, 0 to 1.
+    pub up: Option<(usize, f32)>,
+}
+
+impl Places {
+    /// The ring as it ships, nothing lifted.
+    pub const REST: Self = Self {
+        at: [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0],
+        up: None,
+    };
+
+    /// As the screen recorder keeps them: each place, the card lifted (0xFF:
+    /// none) and how far, exactly.
+    #[must_use]
+    pub fn bytes(&self) -> [u8; 37] {
+        let mut b = [0u8; 37];
+        for (b, p) in b.as_chunks_mut::<4>().0.iter_mut().zip(self.at) {
+            *b = p.to_le_bytes();
+        }
+        let (card, k) = self.up.map_or((0xFF, 0.0), |(c, k)| (c as u8, k));
+        b[32] = card;
+        b[33..].copy_from_slice(&k.to_le_bytes());
+        b
+    }
+
+    /// [`Self::bytes`] read back; `None` for anything they can't be.
+    #[must_use]
+    pub fn of(b: &[u8]) -> Option<Self> {
+        let b: &[u8; 37] = b.try_into().ok()?;
+        let f = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+        let at: [f32; PAGES] = core::array::from_fn(|k| f(4 * k));
+        let k = f(33);
+        let up = match b[32] {
+            0xFF => None,
+            c if usize::from(c) < PAGES && (0.0..=1.0).contains(&k) => Some((usize::from(c), k)),
+            _ => return None,
+        };
+        at.iter()
+            .all(|p| p.is_finite() && p.abs() < 1.0e6)
+            .then_some(Self { at, up })
+    }
+
+    /// How far card `i` is lifted, 0 to 1.
+    fn lift(&self, i: usize) -> f32 {
+        match self.up {
+            Some((c, k)) if c == i => k,
+            _ => 0.0,
+        }
+    }
+
+    /// Card `i` with the ring turned `spin`: its middle, its edge to the
+    /// right (one unit long) and which way it faces.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    fn frame(&self, spin: f32, i: usize) -> (V3, V3, V3) {
+        let th = (self.at[i] - spin) * 2.0 * PI / PAGES as f32;
+        let (s, c) = (sin(th), cos(th));
+        let k = self.lift(i);
+        let out = APOTHEM + LIFT_OUT * k;
+        ([out * s, LIFT_UP * k, out * c], [c, 0.0, -s], [s, 0.0, c])
+    }
+
+    /// Card `i`'s corners (top left, top right, bottom right, bottom left),
+    /// `scale` times its size.
+    fn corners(&self, spin: f32, i: usize, scale: f32) -> [V3; 4] {
+        let (mid, right, _) = self.frame(spin, i);
+        let scale = scale * (1.0 + LIFT_GROW * self.lift(i));
+        let u = mul(right, PW / 2.0 * scale);
+        let up = [0.0, PH / 2.0 * scale, 0.0];
+        [
+            add(sub(mid, u), up),
+            add(add(mid, u), up),
+            sub(add(mid, u), up),
+            sub(sub(mid, u), up),
+        ]
+    }
+}
+
+impl Default for Places {
+    fn default() -> Self {
+        Self::REST
+    }
+}
 
 /// A page's width and height in the ring's units.
 const PW: f32 = 1.0;
@@ -412,37 +550,57 @@ fn halo_in(rgb: u32, x: u32, y: u32) -> u16 {
     (a << 12 | rgb) as u16
 }
 
+/// A lifted card's shadow's texture: 32 x 32 (size code 2), ARGB4444, 2 KB.
+pub const SHADOW_CODE: u8 = 2;
+
+/// The shadow's texel `(x, y)`: whole under the card (the glow's is clear
+/// there, so a shadow made of it showed a gap), fading out round it over
+/// [`HALO_SCALE`]'s border.
+#[must_use]
+pub fn shadow_texel(x: u32, y: u32) -> u16 {
+    let edge = 0.5 / HALO_SCALE;
+    let out = |c: u32| (((c as f32 + 0.5) / 32.0 - 0.5).abs() - edge).max(0.0) / (0.5 - edge);
+    let (a, b) = (1.0 - out(x), 1.0 - out(y));
+    ((15.0 * a * a * b * b) as u16) << 12
+}
+
 /// The glow round card `i` (the card in focus) seen by `cam`, the ring
 /// turned `spin`: a quad [`HALO_SCALE`] times the card in its plane, `tex`
 /// [`halo_texel`]'s, blended; drawn after the ring's quads. `None` when the
 /// card faces away or is behind the camera.
 #[must_use]
-pub fn halo(cam: &Cam, spin: f32, i: usize, tex: Texture) -> Option<Draw> {
-    let th = (i as f32 - spin) * 2.0 * PI / PAGES as f32;
-    let (s, c) = (sin(th), cos(th));
-    let mid = [APOTHEM * s, 0.0, APOTHEM * c];
-    if dot([s, 0.0, c], norm(sub(cam.eye, mid))) <= 0.05 {
+pub fn halo(cam: &Cam, spin: f32, places: &Places, i: usize, tex: Texture) -> Option<Draw> {
+    round_card(cam, spin, places, i, tex, (0.0, 0.0), 0xFFFF_FFFF)
+}
+
+/// `tex` round card `i`, moved `by` pixels and tinted: its glow, or a
+/// lifted card's shadow.
+#[cfg_attr(target_os = "none", optimize(size))]
+#[inline(never)]
+fn round_card(
+    cam: &Cam,
+    spin: f32,
+    places: &Places,
+    i: usize,
+    tex: Texture,
+    by: (f32, f32),
+    tint: u32,
+) -> Option<Draw> {
+    let (mid, _, n) = places.frame(spin, i);
+    if dot(n, norm(sub(cam.eye, mid))) <= 0.05 {
         return None;
     }
-    let u = mul([c, 0.0, -s], PW / 2.0 * HALO_SCALE);
-    let up = [0.0, PH / 2.0 * HALO_SCALE, 0.0];
-    let corners = [
-        add(sub(mid, u), up),
-        add(add(mid, u), up),
-        sub(add(mid, u), up),
-        sub(sub(mid, u), up),
-    ];
-    let p = corners.map(|q| cam.project(q));
+    let p = places.corners(spin, i, HALO_SCALE).map(|q| cam.project(q));
     if p.iter().any(|q| q.2 <= 0.05) {
         return None;
     }
     Some(
         Draw {
-            corners: p.map(point),
+            corners: p.map(|(x, y, z)| point((x + by.0, y + by.1, z))),
             paint: Paint::Projected {
                 tex,
                 uv: [(0, 0), (UV_ONE, 0), (UV_ONE, UV_ONE), (0, UV_ONE)],
-                tints: [0xFFFF_FFFF; 4],
+                tints: [tint; 4],
                 rhw: projected_rhw(p.map(|q| q.2)),
             },
             blend: None,
@@ -479,19 +637,33 @@ pub fn scene(
     halves: Option<&[Texture; PAGES]>,
     glow_tex: Texture,
 ) -> [Option<Draw>; SLOTS] {
-    let all = scene_in(Look::DARK, cam, spin, pages, halves, glow_tex, glow_tex);
+    let all = scene_in(
+        Look::DARK,
+        cam,
+        spin,
+        &Places::REST,
+        pages,
+        halves,
+        (glow_tex, glow_tex, glow_tex),
+    );
     let mut out = [None; SLOTS];
-    out[..=PAGES].copy_from_slice(&all[1..=PAGES + 1]);
+    // (painter's order, as the bench timed it)
+    let flat = |d: Option<Draw>| d.map(|d| Draw { depth: None, ..d });
+    out[0] = all[1];
     for k in 0..PAGES {
-        out[1 + PAGES + k] = all[2 + PAGES + 2 * k];
+        out[1 + k] = flat(all[REFLECTION_AT + k]);
+        out[1 + PAGES + k] = flat(all[PAGE_AT + k]);
     }
     out
 }
 
-/// [`scene`] in `look`: slots [`LOOK_SLOTS`], each page followed by its
-/// wash (`wash_tex`, white, tinted the stage at the fade's alpha: the
+/// [`scene`] in `look`: slots [`LOOK_SLOTS`], what is solid first and what
+/// is blended after it, by depth ([`PAGE_AT`]); each page has its wash
+/// (`wash_tex`, white, tinted the stage at the fade's alpha: the
 /// light look's fade toward its stage, as the reflections' path draws on
-/// the X51v; none in the dark look, whose tint darkens).
+/// the X51v; none in the dark look, whose tint darkens). `places` where the
+/// cards stand; a lifted card is drawn over the rest, its shadow
+/// (`shadow_tex`, [`shadow_texel`]'s) under it.
 #[must_use]
 #[cfg_attr(target_os = "none", optimize(size))]
 #[inline(never)]
@@ -499,38 +671,32 @@ pub fn scene_in(
     look: Look,
     cam: &Cam,
     spin: f32,
+    places: &Places,
     pages: &[Texture; PAGES],
     halves: Option<&[Texture; PAGES]>,
-    glow_tex: Texture,
-    wash_tex: Texture,
+    texs: (Texture, Texture, Texture),
 ) -> [Option<Draw>; LOOK_SLOTS] {
     let mut out = [None; LOOK_SLOTS];
-    scene_each(
-        look,
-        cam,
-        spin,
-        pages,
-        halves,
-        (glow_tex, wash_tex),
-        &mut |k, d| {
-            out[k] = d;
-        },
-    );
+    scene_each(look, cam, spin, places, pages, halves, texs, &mut |k, d| {
+        out[k] = d;
+    });
     out
 }
 
 /// [`scene_in`] slot by slot: `put(slot, draw)` once for every slot (none
 /// for a quad not drawn), so no caller holds the whole scene (25 draws,
 /// 4.4 KB: the stack rule).
+#[allow(clippy::too_many_arguments)]
 #[cfg_attr(target_os = "none", optimize(size))]
 #[inline(never)]
 pub fn scene_each(
     look: Look,
     cam: &Cam,
     spin: f32,
+    places: &Places,
     pages: &[Texture; PAGES],
     halves: Option<&[Texture; PAGES]>,
-    (glow_tex, wash_tex): (Texture, Texture),
+    (glow_tex, wash_tex, shadow_tex): (Texture, Texture, Texture),
     put: &mut dyn FnMut(usize, Option<Draw>),
 ) {
     let floor = -PH / 2.0;
@@ -538,9 +704,7 @@ pub fn scene_each(
     let mut order = [(0.0f32, 0usize); PAGES];
     let mut frames = [([0.0f32; 3], [0.0f32; 3], [0.0f32; 3]); PAGES];
     for (i, f) in frames.iter_mut().enumerate() {
-        let th = (i as f32 - spin) * 2.0 * PI / PAGES as f32;
-        let (s, c) = (sin(th), cos(th));
-        *f = ([APOTHEM * s, 0.0, APOTHEM * c], [c, 0.0, -s], [s, 0.0, c]);
+        *f = places.frame(spin, i);
         order[i] = (dot(sub(f.0, cam.eye), cam.f), i);
     }
     // Far first (insertion sort: the same order on both sides).
@@ -552,6 +716,13 @@ pub fn scene_each(
         }
     }
     let (near, far) = (order[PAGES - 1].0, order[0].0);
+    // A lifted card over all the others, wherever it stands.
+    if let Some(at) = places
+        .up
+        .and_then(|(c, _)| order.iter().position(|o| o.1 == c))
+    {
+        order[at..].rotate_left(1);
+    }
     let depth_shade = |z: f32| 1.0 - 0.55 * (z - near) / (far - near).max(1e-6);
     let u1 = UV_ONE * PAGE_W as i32 / STRIDE as i32;
     let v1 = (i64::from(UV_ONE) * i64::from(PAGE_H) / (i64::from(STRIDE) << TALLER)) as i32;
@@ -624,13 +795,13 @@ pub fn scene_each(
         ),
     );
     for (k, &(z, i)) in order.iter().enumerate() {
-        let (c, u, n) = frames[i];
+        let (c, _, n) = frames[i];
         let facing = dot(n, norm(sub(cam.eye, c)));
-        let half = mul(u, PW / 2.0);
-        let tl = add(sub(c, half), [0.0, PH / 2.0, 0.0]);
-        let tr = add(add(c, half), [0.0, PH / 2.0, 0.0]);
-        let br = add(add(c, half), [0.0, -PH / 2.0, 0.0]);
-        let bl = add(sub(c, half), [0.0, -PH / 2.0, 0.0]);
+        let corners = places.corners(spin, i, 1.0);
+        let [tl, tr, br, bl] = corners;
+        let up = places.lift(i);
+        // Lifted, it leaves the ring's dimness for the full light.
+        let lit_up = |v: f32| v + (1.0 - v) * up;
         let shade = depth_shade(z);
         // The picture for its size on the screen: its top edge's width.
         let wide = (cam.project(tr).0 - cam.project(tl).0).abs();
@@ -641,40 +812,62 @@ pub fn scene_each(
         if facing > 0.05 {
             // The reflection: the page's foot mirrored down the floor (in
             // the light look faded by its alpha alone, into the light
-            // stage, never darkened).
+            // stage, never darkened). A lifted card's slides down the floor
+            // as far as the card has risen, fainter, and back as it lands:
+            // never switched on or off (2026-12-25).
             let drop = [0.0, -PH * REFLECT, 0.0];
-            let (lit, a) = if look.light {
-                (1.0, (0x60 as f32 * shade * facing) as u32)
+            let sunk = |p: V3| [p[0], 2.0 * floor - p[1], p[2]];
+            let (bl, br) = if up > 0.0 {
+                (sunk(bl), sunk(br))
             } else {
-                (shade, (0x60 as f32 * shade * facing) as u32)
+                (bl, br)
+            };
+            let there = 0x60 as f32 * shade * facing * (1.0 - 0.55 * up);
+            let (lit, a) = if look.light {
+                (1.0, there as u32)
+            } else {
+                (shade, there as u32)
             };
             put(
-                2 + k,
+                REFLECTION_AT + k,
                 quad(
                     [bl, br, add(br, drop), add(bl, drop)],
                     tex,
                     [(0, v1), (u1, v1), (u1, v_reflect), (0, v_reflect)],
                     [grey(lit, a), grey(lit, a), grey(lit, 0), grey(lit, 0)],
                 )
-                .map(Draw::over),
+                .map(|d| d.over().with_depth(at_depth(RANK / 2, false))),
             );
         } else {
-            put(2 + k, None);
+            put(REFLECTION_AT + k, None);
         }
-        let corners = [tl, tr, br, bl];
-        let depth = corners.map(|p| depth_shade(dot(sub(p, cam.eye), cam.f)));
+        // The shadow a lifted card (always the nearest) throws on all it is
+        // over, washes and reflections too: it lies between that card and
+        // the rest, so nothing of it is shaded under the card.
+        if k == PAGES - 1 {
+            let shadow = (up > 0.0)
+                .then(|| {
+                    let by = (9.0 * up, 16.0 * up);
+                    let a = (150.0 * up) as u32;
+                    round_card(cam, spin, places, i, shadow_tex, by, a << 24 | 0xFF_FFFF)
+                })
+                .flatten()
+                .map(|d| d.with_depth(at_depth(page_depth(k) - RANK / 2, false)));
+            put(SHADOW_AT, shadow);
+        }
+        let depth = corners.map(|p| lit_up(depth_shade(dot(sub(p, cam.eye), cam.f))));
         let tints = depth.map(|s| {
             if look.light {
                 // The angle's light kept, softer (a turned page lit less);
                 // the depth in the wash below.
                 let t = if facing > 0.0 {
-                    0.6 + 0.4 * (0.35 + 0.65 * facing)
+                    0.6 + 0.4 * lit_up(0.35 + 0.65 * facing)
                 } else {
                     1.0
                 };
                 grey(t, 0xFF)
             } else if facing > 0.0 {
-                grey(s * (0.35 + 0.65 * facing), 0xFF)
+                grey(s * lit_up(0.35 + 0.65 * facing), 0xFF)
             } else {
                 // Its back: the page through dark glass.
                 let s = s * 0.5;
@@ -689,7 +882,10 @@ pub fn scene_each(
         } else {
             [(u1, 0), (0, 0), (0, v1), (u1, v1)]
         };
-        put(2 + PAGES + 2 * k, quad(corners, tex, uv, tints));
+        put(
+            PAGE_AT + k,
+            quad(corners, tex, uv, tints).map(|d| d.with_depth(at_depth(page_depth(k), true))),
+        );
         let mut wash = None;
         if look.light {
             // The fade toward the light stage: the stage blended over the
@@ -713,10 +909,13 @@ pub fn scene_each(
                     [(0, 0), (UV_ONE, 0), (UV_ONE, UV_ONE), (0, UV_ONE)],
                     alpha.map(|a| a << 24 | rgb),
                 )
-                .map(Draw::over);
+                .map(|d| {
+                    d.over()
+                        .with_depth(at_depth(page_depth(k) + RANK / 2, false))
+                });
             }
         }
-        put(3 + PAGES + 2 * k, wash);
+        put(WASH_AT + k, wash);
     }
 }
 
@@ -736,7 +935,15 @@ mod look_tests {
 
     fn ring(look: Look, cam: &Cam) -> [Option<Draw>; LOOK_SLOTS] {
         let pages: [Texture; PAGES] = core::array::from_fn(|k| tex(k as u32));
-        scene_in(look, cam, 0.0, &pages, None, tex(20), tex(21))
+        scene_in(
+            look,
+            cam,
+            0.0,
+            &Places::REST,
+            &pages,
+            None,
+            (tex(20), tex(21), tex(22)),
+        )
     }
 
     fn alphas(d: &Draw) -> [u32; 4] {
@@ -756,15 +963,13 @@ mod look_tests {
         for cam in [overview(), level(0.6)] {
             let dark = ring(Look::DARK, &cam);
             for k in 0..PAGES {
-                assert!(
-                    dark[3 + PAGES + 2 * k].is_none(),
-                    "no wash in the dark look"
-                );
+                assert!(dark[WASH_AT + k].is_none(), "no wash in the dark look");
             }
             let pages: [Texture; PAGES] = core::array::from_fn(|k| tex(k as u32));
             let old = scene(&cam, 0.0, &pages, None, tex(20));
             for k in 0..PAGES {
-                assert_eq!(old[1 + PAGES + k], dark[2 + PAGES + 2 * k]);
+                let page = dark[PAGE_AT + k].map(|d| Draw { depth: None, ..d });
+                assert_eq!(old[1 + PAGES + k], page);
             }
             assert!(dark[0].is_none(), "the black stage is one colour");
             let light = ring(Look::LIGHT, &cam);
@@ -784,14 +989,14 @@ mod look_tests {
             );
             assert!(back.blend.is_none());
             let washes: std::vec::Vec<u32> = (0..PAGES)
-                .map(|k| light[3 + PAGES + 2 * k].map_or(0, |d| alphas(&d).iter().sum::<u32>()))
+                .map(|k| light[WASH_AT + k].map_or(0, |d| alphas(&d).iter().sum::<u32>()))
                 .collect();
             assert!(washes[0] > 0, "the farthest page washed toward the stage");
             // The front page all but as it is (its far corners a touch, as
             // the dark look darkens them a touch).
             assert!(washes[PAGES - 1] * 8 < washes[0], "{washes:?}");
             for k in 0..PAGES {
-                if let Some(d) = light[3 + PAGES + 2 * k] {
+                if let Some(d) = light[WASH_AT + k] {
                     let Paint::Projected { tints, .. } = d.paint else {
                         panic!()
                     };
@@ -802,7 +1007,7 @@ mod look_tests {
                     );
                     assert!(d.blend.is_some(), "blended over its page");
                 }
-                if let Some(d) = light[2 + PAGES + 2 * k] {
+                if let Some(d) = light[PAGE_AT + k] {
                     let Paint::Projected { tints, .. } = d.paint else {
                         panic!()
                     };
@@ -811,6 +1016,167 @@ mod look_tests {
                     assert!(tints.iter().all(|t| t & 0xFF >= 0x99), "{tints:08X?}");
                 }
             }
+        }
+    }
+
+    /// R1146: a card lifted out of the ring is drawn last, over its shadow;
+    /// its reflection slides down the floor and grows fainter with it, in
+    /// steps no larger than the card's own, and is never switched on or off
+    /// (2026-12-25: it).
+    #[test]
+    fn a_lifted_card_is_over_the_rest_and_its_reflection_goes_with_it() {
+        for look in [Look::DARK, Look::LIGHT] {
+            let cam = overview();
+            let pages: [Texture; PAGES] = core::array::from_fn(|k| tex(k as u32));
+            let at = |d: &Draw| match d.paint {
+                Paint::Projected { tex, .. } => tex.at,
+                _ => panic!(),
+            };
+            let mut last: Option<(i32, i32, u32)> = None;
+            let rest = ring(look, &cam);
+            for step in 0..=20 {
+                let k = step as f32 / 20.0;
+                let places = Places {
+                    up: Some((0, k)),
+                    ..Places::REST
+                };
+                let all = scene_in(
+                    look,
+                    &cam,
+                    0.0,
+                    &places,
+                    &pages,
+                    None,
+                    (tex(20), tex(21), tex(22)),
+                );
+                if step == 0 {
+                    assert_eq!(all, rest, "not yet lifted: the ring as it was");
+                }
+                let card = all[PAGE_AT + PAGES - 1].unwrap();
+                assert_eq!(at(&card), 0, "the lifted card is the nearest");
+                let z = |d: &Draw| d.depth.unwrap().z;
+                assert!(
+                    all[PAGE_AT..PAGE_AT + PAGES - 1]
+                        .iter()
+                        .flatten()
+                        .all(|d| z(d) < z(&card)),
+                    "over the rest"
+                );
+                if step > 0 {
+                    let shadow = all[SHADOW_AT].expect("its shadow under it");
+                    assert_eq!(at(&shadow), 22);
+                    assert!(shadow.blend.is_some());
+                    let next = z(&all[PAGE_AT + PAGES - 2].unwrap());
+                    assert!(next < z(&shadow) && z(&shadow) < z(&card));
+                }
+                let floor = all[REFLECTION_AT..WASH_AT]
+                    .iter()
+                    .flatten()
+                    .find(|d| at(d) == 0)
+                    .expect("its reflection, at every height");
+                let now = (card.corners[3].y, floor.corners[0].y, alphas(floor)[0]);
+                if let Some(was) = last {
+                    assert!(now.0 < was.0, "the card rises");
+                    assert!(now.1 > was.1, "its reflection sinks");
+                    assert!(now.2 <= was.2 && was.2 - now.2 <= 6, "{was:?} {now:?}");
+                    assert!(now.1 - was.1 <= 12 * SUB, "no jump: {was:?} {now:?}");
+                }
+                last = Some(now);
+            }
+            assert!(last.unwrap().2 > 0, "fainter, never gone");
+        }
+    }
+
+    #[test]
+    fn places_come_back_from_a_recording_as_they_were() {
+        let mut p = Places::REST;
+        assert_eq!(Places::of(&p.bytes()), Some(p));
+        p.at = [-3.25, 9.1, 2.0, 0.3, 4.0, 5.0, 6.0, 7.0];
+        p.up = Some((6, 0.37));
+        assert_eq!(Places::of(&p.bytes()), Some(p));
+        assert_eq!(Places::of(&p.bytes()[..36]), None);
+        let mut bad = p.bytes();
+        bad[32] = 8;
+        assert_eq!(Places::of(&bad), None);
+        bad = p.bytes();
+        bad[..4].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert_eq!(Places::of(&bad), None);
+    }
+
+    /// A card in another's place is drawn exactly as that place's was, with
+    /// its own picture.
+    #[test]
+    fn two_cards_changed_over_are_each_other_s_quads_with_their_own_pictures() {
+        let cam = overview();
+        let pages: [Texture; PAGES] = core::array::from_fn(|k| tex(k as u32));
+        let mut places = Places::REST;
+        places.at.swap(2, 5);
+        let texs = (tex(20), tex(21), tex(22));
+        let was = ring(Look::DARK, &cam);
+        let now = scene_in(Look::DARK, &cam, 0.0, &places, &pages, None, texs);
+        for (a, b) in was.iter().zip(&now) {
+            let (Some(a), Some(b)) = (a, b) else {
+                assert_eq!(a, b);
+                continue;
+            };
+            assert_eq!(a.corners, b.corners);
+            let of = |d: &Draw| match d.paint {
+                Paint::Projected { tex, .. } => tex.at,
+                _ => panic!(),
+            };
+            let want = match of(a) {
+                2 => 5,
+                5 => 2,
+                n => n,
+            };
+            assert_eq!(of(b), want);
+        }
+    }
+
+    /// What the 3D core shades of the blended layers, counted a dot every 4
+    /// pixels: all they cover in painter's order (CR3 and CR4 on the X51v),
+    /// and by depth only what is seen.
+    #[test]
+    fn hidden_washes_and_reflections_are_not_shaded() {
+        let inside = |d: &Draw, x: i32, y: i32| {
+            (0..4).all(|i| {
+                let (a, b) = (d.corners[i], d.corners[(i + 1) % 4]);
+                i64::from(b.x - a.x) * i64::from(y - a.y)
+                    >= i64::from(b.y - a.y) * i64::from(x - a.x)
+            }) || (0..4).all(|i| {
+                let (a, b) = (d.corners[i], d.corners[(i + 1) % 4]);
+                i64::from(b.x - a.x) * i64::from(y - a.y)
+                    <= i64::from(b.y - a.y) * i64::from(x - a.x)
+            })
+        };
+        // (the most still shaded, a percent of before: the ring as it opens,
+        // is pulled down and rests)
+        for (cam, most) in [
+            (level(0.0), 0),
+            (level(0.3), 35),
+            (level(0.6), 65),
+            (level(1.0), 75),
+            (overview(), 95),
+        ] {
+            let s = ring(Look::LIGHT, &cam);
+            let (mut before, mut now) = (0u32, 0u32);
+            for y in (TOP as i32..(TOP + VIEW_H) as i32).step_by(4) {
+                for x in (0..W as i32).step_by(4) {
+                    let (x, y) = (x * SUB, y * SUB);
+                    let mut z = 0;
+                    for d in s.iter().flatten().filter(|d| inside(d, x, y)) {
+                        match (d.depth, d.blend.is_some()) {
+                            (Some(dp), false) => z = z.max(dp.z),
+                            (Some(dp), true) => {
+                                before += 1;
+                                now += u32::from(dp.z > z);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            assert!(now * 100 <= before * most, "{before} before, {now} now");
         }
     }
 
@@ -826,6 +1192,10 @@ mod look_tests {
             let (r, b) = (t >> 11, t & 31);
             assert!(b > r, "blue in the middle: {t:04X}");
         }
+        // A lifted card's shadow: whole under it, gone at the rim, black.
+        assert_eq!(shadow_texel(16, 16), 0xF000);
+        assert_eq!(shadow_texel(0, 16) >> 12, 0);
+        assert!((0..32).all(|k| shadow_texel(k, k) & 0xFFF == 0));
         // The focus glow in each look's accent.
         assert_eq!(halo_texel(0, 0) & 0xFFF, 0x6BF);
         assert_eq!(halo_light_texel(0, 0) & 0xFFF, 0x47A);

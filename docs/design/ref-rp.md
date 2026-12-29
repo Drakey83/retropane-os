@@ -358,7 +358,7 @@ atlas (`RP_StudioSkin`: RGB565, or ARGB1555 with the alpha test where a
 skin has the software renderer's see-through texel; kept against the page's
 generation, written again if its page was dropped) and each command as one
 strip or one TA fan (`RP_GFX_FAN`, new in the port layer's check:
-`ports/sys/src/gfx.rs` `FAN`, 3-255 corners as a strip's), pieces of 255
+`hal/cabi/src/gfx.rs` `FAN`, 3-255 corners as a strip's), pieces of 255
 corners at most, corners turned as `RP_ChipFace`'s, the light's own colour
 Gouraud shaded and multiplied into the texel (the software renderer kept a
 grey in 32 steps; `ref_gl`'s look). `rp_fan 0` sends fans as strips,
@@ -1481,7 +1481,7 @@ two-texture state block (`RP_GFX_STATE2`, 10 words: unit 0 the texture,
 unit 1 its lightmap page, MODULATE), its corners nine words (u1, v1 the
 lightmap's); no second-pass words. The port layer's check takes the new
 block and checks unit 1's texture inside the program's memory as unit 0's
-(`ports/sys/src/gfx.rs`, a host test); the DMA chain walks it.
+(`hal/cabi/src/gfx.rs`, a host test); the DMA chain walks it.
 `-rplm2pass`: the two passes, as before. Runs 225-228: the picture **101
 of 307,200 pixels** from the two passes' (run 218); cascade **31.6 /
 29.8** (kit 111 29.8 / 28.7), storm 24.7 / 24.9 (24.1 / 24.3), fight 22.2

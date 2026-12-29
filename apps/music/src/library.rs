@@ -71,22 +71,10 @@ pub(crate) fn sign(px: &mut [Argb]) {
     }
 }
 
-/// A slab of the deck's black glass on the screen.
-pub(crate) fn black_glass(f: &mut Frame, cx: &Ctx, r: Rect) {
-    kit::panel(f, cx, r);
-    let (x, y, w) = (r.x + 2, r.y + 2, r.w - 4);
-    for (h, color) in [(r.h - 4, 0xC806_080C), (r.h / 2 - 4, 0x18FF_FFFF)] {
-        f.push(Cmd::Tint {
-            r: Rect::new(x, y, w, h),
-            color: kit::keep(color),
-        });
-    }
-}
-
 /// The tabs' words along the top ([`TABS`] but Now Playing). Radio the
 /// last (R1024, the pick 1, 2026-12-23): it opens the tuner, not a tab.
 const WORDS: [&[u8]; 6] = [
-    b"Albums", b"Songs", b"Artists", b"Genres", b"Lists", b"Radio",
+    b"Albums", b"Songs", b"Artists", b"Genres", b"Spotify", b"Radio",
 ];
 
 pub const fn tab_rect(k: usize) -> Rect {
@@ -123,11 +111,11 @@ impl<H: Host> View<'_, H> {
     /// The tabs and the search key, or the field while a search is on.
     pub fn tab_bar(&mut self, f: &mut Frame, cx: &Ctx) {
         if self.finding() {
-            black_glass(f, cx, bar_at(f));
+            kit::black(f, cx, bar_at(f), &mut self.m.rounds);
             self.find_bar(f, cx);
             return;
         }
-        black_glass(f, cx, BAR);
+        kit::black(f, cx, BAR, &mut self.m.rounds);
         for (k, word) in WORDS.iter().enumerate() {
             let r = tab_rect(k);
             let t = TABS.get(k + 1).copied();
@@ -163,7 +151,8 @@ impl<H: Host> View<'_, H> {
         if let Some(pic) = self.m.sign {
             f.push(Cmd::Pic {
                 x: r.x + (r.w - n) / 2,
-                y: (r.y + (r.h - n) / 2) as i16,
+                // (a key half off the screen's top is shorter than it)
+                y: r.y as i16 + (r.h as i16 - n as i16) / 2,
                 pic,
             });
         }
@@ -212,7 +201,7 @@ impl<H: Host> View<'_, H> {
 
     pub fn dock(&mut self, f: &mut Frame, cx: &Ctx) {
         let r = self.dock_rect();
-        black_glass(f, cx, r);
+        kit::black(f, cx, r, &mut self.m.rounds);
         let body = H::of(Target::Tab(0));
         self.s.dots.add(Rect::new(r.x, r.y, r.w - 122, r.h), body);
         if self.s.state(body) != KeyState::Rest {
@@ -260,6 +249,7 @@ impl<H: Host> View<'_, H> {
         let song = playing
             .filter(|p| p.n < self.m.lib.n)
             .map(|p| &self.m.lib.songs[usize::from(p.n)]);
+        let tuned;
         let (title, by): (&[u8], &[u8]) = match (playing, song, &station) {
             (_, Some(s), _) => (
                 s.title.get(),
@@ -270,6 +260,14 @@ impl<H: Host> View<'_, H> {
                 (self.m.song.title.get(), self.m.song.artist.get())
             }
             (Some(p), None, _) => (self.files[0].name(usize::from(p.n)), b""),
+            // (one with no answer said no name of its own)
+            (None, _, Some(s)) if s.phase == b'f' && s.name.is_empty() => {
+                tuned = self.m.tune.tuned;
+                (
+                    crate::tuner::Station::read(tuned.get()).name,
+                    super::station_why(s),
+                )
+            }
             (None, _, Some(s)) if s.title.get().is_empty() => (s.name.get(), b""),
             (None, _, Some(s)) => (s.title.get(), s.name.get()),
             _ => (b"Nothing playing", b""),
@@ -460,7 +458,14 @@ impl<H: Host> View<'_, H> {
     /// Lists: the card's playlists (Windows Media Player's My Playlists).
     pub fn lists_page(&mut self, f: &mut Frame, cx: &Ctx, top: i32) -> u16 {
         let n = usize::from(self.m.npls);
-        let y = self.cloud_lists(f, cx, LX, LW);
+        let mut y = 0;
+        if self.clouded() {
+            y = self.spotify_home(f, cx);
+            // (the card's own playlists under it, where there are any)
+            if n == 0 {
+                return y - 8;
+            }
+        }
         if n == 0 {
             let g = Rect::new(LX, y, LW, 92);
             self.s.panel(f, cx, g);
@@ -549,6 +554,7 @@ impl<H: Host> View<'_, H> {
         let lib = &self.m.lib;
         let (n, one, many): (u8, &'static [u8], &'static [u8]) = match t {
             Tab::Now => return 0,
+            Tab::Lists if self.m.npls == 0 => return 0,
             Tab::Songs => (lib.n, b" song", b" songs"),
             Tab::Albums => (lib.na, b" album", b" albums"),
             Tab::Artists => (lib.nr, b" artist", b" artists"),

@@ -1,0 +1,11 @@
+[package]
+name = "rp-mkv"
+description = "Matroska and WebM (.mkv, .webm), read in place: the index searched where it lies, laced frames told one at a time, no allocation (ADR-0042)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

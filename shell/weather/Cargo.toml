@@ -14,8 +14,9 @@ rp-inflate = { path = "../../lib/inflate" }
 rp-inflate = { path = "../../lib/inflate", features = ["pack"] }
 
 [features]
-# On the PC only: a rain frame made, for the emulator's stand-in dock.
-pc = []
+# On the PC only: a rain frame and a map made, for the emulator's stand-in dock
+# and the tests.
+pc = ["rp-inflate/pack"]
 
 [lints]
 workspace = true

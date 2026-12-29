@@ -213,6 +213,11 @@ pub(super) fn card(
         }
         put(name, &data)?;
     }
+    if valve.is_empty() {
+        // (the probe stands in for the game: its folder there, as the Games
+        // card looks for it)
+        put("Ports/valve/probe.txt", b"the probe game")?;
+    }
     for (name, data) in more {
         put(name, data)?;
     }
@@ -893,6 +898,145 @@ pub fn btsound(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// A headset that drops and comes back while the Music app stays open: its
+/// deck names where the sound goes, so the headset's name must give way to
+/// SPEAKER and come back, with nothing else touched. The Wireless button
+/// switches Bluetooth off, then round its cycle to on again (over Music, as
+/// a user would); the OS calls its headset by itself as the radio comes up.
+pub fn music_headset(root: &Path) -> Result<(), String> {
+    if !super::usblink::device_has(root, "x51v-cpld", "bt-on") {
+        return Err(format!(
+            "music-headset: the emulator has no BRF6150 (fork release {QEMU_RELEASE} and later)"
+        ));
+    }
+    crate::osbuild::build(root)?;
+    let dir = emu_dir(root)?;
+    let loader = dir.join("rp-loader.bin");
+    crate::sdkit::raw_binary(&crate::arm_release(root).join("rp-loader"), &loader)?;
+    let sd = scratch(root, "music-headset-card.img")?;
+    let art = include_bytes!("../../../shell/pim/src/jpeg_fixtures/base420.jpg");
+    card(
+        root,
+        &sd,
+        &[
+            ("RetroPane/bt/TIInit_3_3_48.bts", super::loader::ti_script()),
+            ("Music/A1.mp3", song_with("Blue Hour", 1, art)),
+            ("Music/A2.mp3", song_with("Blue Hour", 2, art)),
+        ],
+    )?;
+    let hands = Hands {
+        root,
+        wsl: matches!(emulator(root)?, Emulator::Wsl),
+    };
+    let seen: std::cell::RefCell<String> = std::cell::RefCell::new(String::new());
+    let screens: std::cell::RefCell<Vec<Vec<u8>>> = std::cell::RefCell::new(Vec::new());
+    let run = || -> Result<(), String> {
+        at_rest(&hands, "music-headset-today")?;
+        let mut qmp = crate::screen::Qmp::connect(monitor_port() + 1)?;
+        pair_and_chime(&hands, &mut qmp, &seen, today_settings())?;
+        hands.play(&mut qmp, &[Input::Key(Key::Home)])?;
+        hands.hold(2000)?;
+        music_opened(&hands, &mut qmp)?;
+        let keep = |name: &str| -> Result<(), String> {
+            // (the button's card and the radio's words gone first)
+            hands.hold(6000)?;
+            screens
+                .borrow_mut()
+                .push(at_rest(&hands, &format!("music-headset-{name}"))?);
+            Ok(())
+        };
+        keep("on")?;
+        let streams = |l: &str| l.matches("bluetooth: Streaming(").count();
+        let before = streams(&seen.borrow());
+        hands.play(&mut qmp, &[Input::Key(Key::Wireless)])?;
+        let line = "bluetooth: powered down";
+        *seen.borrow_mut() = until(&hands, 60, line, &|l| l.contains(line))?;
+        keep("off")?;
+        // both off: Wi-Fi first, then Bluetooth (the button's cycle)
+        for _ in 0..2 {
+            hands.play(&mut qmp, &[Input::Key(Key::Wireless)])?;
+        }
+        *seen.borrow_mut() = until(&hands, 120, "the headset's stream again", &|l| {
+            streams(l) > before
+        })?;
+        keep("again")
+    };
+    let mut args = super::wm_cpld_table_args_radios(false, false);
+    args.extend(
+        [
+            "-chardev",
+            "x51v-brf6150,id=bt",
+            "-serial",
+            "chardev:bt",
+            "-icount",
+            "shift=0",
+        ]
+        .map(String::from),
+    );
+    let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    let booted = boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: "OS: starting from the card",
+            screenshot: None,
+            sd_image: Some(&sd),
+            steps: &[],
+            extra: &extra,
+            input: None,
+            during: Some(&run),
+            then: None,
+            timeout: Duration::from_secs(1800),
+        },
+    );
+    let kept = dir.join("music-headset-runlog.txt");
+    let _ = std::fs::write(&kept, &*seen.borrow());
+    booted.map_err(|e| format!("{e}\nmusic-headset: the run log: {}", kept.display()))?;
+    let screens = screens.into_inner();
+    let [on, off, again] = &screens[..] else {
+        return Err("music-headset: a screen is missing".into());
+    };
+    let dropped = differ_box(on, off).ok_or_else(|| {
+        "music-headset: the headset gone, Music's screen the same: the old name kept".to_string()
+    })?;
+    // the output's name alone, on the deck's right edge
+    if dropped.h > 40 || dropped.w > 200 {
+        return Err(format!(
+            "music-headset: more than the output's name changed: {dropped:?} (target/emulator/apps-music-headset-*.ppm)"
+        ));
+    }
+    if let Some(r) = differ_box(on, again) {
+        return Err(format!(
+            "music-headset: the headset back, Music's screen unlike before in {r:?} (target/emulator/apps-music-headset-*.ppm)"
+        ));
+    }
+    eprintln!(
+        "    music-headset OK: with Music open the headset's name left as it dropped ({dropped:?}, nothing else changed) and came back as the OS called it again"
+    );
+    Ok(())
+}
+
+/// The area under the title bar two screens differ in; `None`: the same.
+fn differ_box(a: &[u8], b: &[u8]) -> Option<rp_draw::Rect> {
+    let w = rp_today::W;
+    let mut at: Option<(usize, usize, usize, usize)> = None;
+    for i in 36 * w..a.len().min(b.len()) / 3 {
+        if (0..3).any(|c| a[i * 3 + c].abs_diff(b[i * 3 + c]) > 24) {
+            let (x, y) = (i % w, i / w);
+            let (x0, y0, x1, y1) = at.unwrap_or((x, y, x, y));
+            at = Some((x0.min(x), y0.min(y), x1.max(x), y1.max(y)));
+        }
+    }
+    at.map(|(x0, y0, x1, y1)| {
+        rp_draw::Rect::new(
+            x0 as u16,
+            y0 as u16,
+            (x1 - x0 + 1) as u16,
+            (y1 - y0 + 1) as u16,
+        )
+    })
+}
+
 /// R681: the OS's own Wi-Fi, end to end in the emulator: the OS card
 /// with both firmware files (made-up, at the ROM's sizes) and a network
 /// file naming the emulator's test network (its test passphrase, never
@@ -971,6 +1115,11 @@ pub fn wifijoin(root: &Path) -> Result<(), String> {
                 || l.contains("Wi-Fi stays off")
         })?;
         at_rest(&hands, "wifijoin-joined")?;
+        // R1151: joined and still, the radio dozes (kit 20's never did, and
+        // no test asked)
+        *seen.borrow_mut() = until(&hands, 60, "the radio dozing while still", &|l| {
+            l.contains("wi-fi: power save true") || l.contains("wi-fi: kept awake ")
+        })?;
         // Bluetooth beside it: its own page's search
         hands.play(
             &mut qmp,
@@ -1057,6 +1206,7 @@ pub fn wifijoin(root: &Path) -> Result<(), String> {
         "wi-fi: joining \"RetroPane-WPA2\" on channel 6 by WPA2 (PSK)",
         "wi-fi: up: ",
         "address 192.168.80.23",
+        "wi-fi: power save true, waking every 1 beacons: Ok(())",
         "bluetooth: found ",
         "bluetooth: the search beside Wi-Fi: ",
         "bluetooth: SearchDone",
@@ -1126,6 +1276,37 @@ pub(super) fn at_rest(hands: &Hands, name: &str) -> Result<Vec<u8>, String> {
     Err(format!("happy: the {name} screen never came to rest"))
 }
 
+/// System's three instruments in a screen dump (RGB): each has its white
+/// face where the picked look puts it. Kit 22 went out with none of them:
+/// this very run had saved the page without them and passed. A
+/// face counts 8,000 pixels and more, a missing one none at all.
+fn gauges_drawn(px: &[u8]) -> Result<(), String> {
+    for (left, name) in [(25, "first"), (172, "second"), (320, "third")] {
+        let white = px
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .enumerate()
+            .filter(|(i, p)| {
+                let (x, y) = (i % rp_today::W, i / rp_today::W);
+                (left..left + 134).contains(&x)
+                    && (150..270).contains(&y)
+                    && p.iter().min() >= Some(&200)
+                    && p.iter()
+                        .max()
+                        .zip(p.iter().min())
+                        .is_some_and(|(a, b)| a - b <= 12)
+            })
+            .count();
+        if white < 4000 {
+            return Err(format!(
+                "happy: System's {name} instrument is missing ({white} pixels of its face)"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The carousel floor's glow in a screen dump (RGB, a row `rp_today::W`
 /// pixels): the floor at the sides below the cards (rows 480-595, x under
 /// 110 or past 370, where no card or reflection reaches), the pixels where
@@ -1146,7 +1327,7 @@ fn blue_glow(px: &[u8]) -> usize {
 }
 
 /// A stroke across the screen at row `y`, from `x0` to `x1`.
-fn swipe(y: u16, x0: u16, x1: u16) -> [Input; 4] {
+pub(super) fn swipe(y: u16, x0: u16, x1: u16) -> [Input; 4] {
     let mid = (x0 + x1) / 2;
     [
         Input::PenDown { x: x0, y },
@@ -1158,6 +1339,8 @@ fn swipe(y: u16, x0: u16, x1: u16) -> [Input; 4] {
 
 /// The right softkey's tap.
 const SOFT_RIGHT: rp_draw::Rect = rp_draw::Rect::new(320, rp_today::H as u16 - 40, 160, 40);
+/// The bottom bar's left softkey.
+const SOFT_LEFT: rp_draw::Rect = rp_draw::Rect::new(0, rp_today::H as u16 - 40, 160, 40);
 /// The carousel's orb in the bar's middle (`rp_shell`'s `ORB`).
 const ORB: rp_draw::Rect = rp_draw::Rect::new(220, rp_today::H as u16 - 40, 40, 40);
 
@@ -1190,6 +1373,10 @@ fn ring(
     *seen.borrow_mut() = until(hands, 120, "every page's face drawn behind Today", &|l| {
         behind(l) == PAGES.len()
     })?;
+    // (one read back here is an older kit's: this card has none of ours yet)
+    if seen.borrow().contains("'s face from the card (") {
+        return Err("happy: a card an older kit drew was shown (R1230)".into());
+    }
     if seen.borrow().contains("not all answered") {
         return Err(
             "happy: a page behind Today was drawn before its card questions were answered".into(),
@@ -1221,7 +1408,10 @@ fn ring(
         let before = count(&seen.borrow(), &line);
         hands.play(qmp, &tap(SOFT_RIGHT))?;
         *seen.borrow_mut() = until(hands, 60, &line, &|l| count(l, &line) > before)?;
-        at_rest(hands, &format!("happy-ring-{}", page.to_ascii_lowercase()))?;
+        let px = at_rest(hands, &format!("happy-ring-{}", page.to_ascii_lowercase()))?;
+        if *page == "System" {
+            gauges_drawn(&px)?;
+        }
     }
     // Past System: Today.
     hands.play(qmp, &tap(SOFT_RIGHT))?;
@@ -1303,7 +1493,7 @@ fn ring(
     eprintln!("    carousel: a stroke up brought it nearer ({moved} pixels), Down sent it back");
     // (A page opened logs its read-in; ": on" lines are page turns.)
     let n4 = pages(&seen.borrow());
-    hands.play(qmp, &tap(SOFT_RIGHT))?;
+    hands.play(qmp, &tap(SOFT_LEFT))?;
     *seen.borrow_mut() = until(hands, 60, "Agenda by Open", &|l| pages(l) > n4)?;
     at_rest(hands, "happy-ring-agenda-open")?;
     hands.play(qmp, &[Input::Key(Key::Home)])?;
@@ -1370,9 +1560,9 @@ fn glass(
     );
     m.draw(&mut rp_draw::Frame::new(), &cx);
     let mut downs = Vec::new();
-    while m.focus() != Some(rp_app_home::Hit::Settings) {
+    while m.focus() != Some(rp_app_home::Hit::Screen(0)) {
         if downs.len() == 24 {
-            return Err("happy: System's D-pad never reached its All settings key".into());
+            return Err("happy: System's D-pad never reached its Brightness key".into());
         }
         m.event(rp_app::Event::Key(rp_app::Key::Down), &cx);
         m.draw(&mut rp_draw::Frame::new(), &cx);
@@ -1477,6 +1667,17 @@ fn song_with(album: &str, track: usize, jpeg: &[u8]) -> Vec<u8> {
 
 /// [`song_with`], its tone (3 s) `times` over.
 pub(super) fn song_long(album: &str, track: usize, jpeg: &[u8], times: usize) -> Vec<u8> {
+    song_by(&format!("{album} {track}"), "Northwind", album, jpeg, times)
+}
+
+/// The same, its title and artist given.
+pub(super) fn song_by(
+    title: &str,
+    artist: &str,
+    album: &str,
+    jpeg: &[u8],
+    times: usize,
+) -> Vec<u8> {
     let mut tag = Vec::new();
     let mut frame = |id: &[u8; 4], body: &[u8]| {
         tag.extend_from_slice(id);
@@ -1485,8 +1686,8 @@ pub(super) fn song_long(album: &str, track: usize, jpeg: &[u8], times: usize) ->
         tag.extend_from_slice(body);
     };
     let words = |w: &str| [&[0u8], w.as_bytes()].concat();
-    frame(b"TIT2", &words(&format!("{album} {track}")));
-    frame(b"TPE1", &words("Northwind"));
+    frame(b"TIT2", &words(title));
+    frame(b"TPE1", &words(artist));
     frame(b"TALB", &words(album));
     frame(b"APIC", &[b"\0image/jpeg\0\x03\0", jpeg].concat());
     let n = tag.len();
@@ -1600,6 +1801,12 @@ pub fn happy(root: &Path) -> Result<(), String> {
     crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
     let sd = scratch(root, "happy-card.img")?;
     let game = card(root, &sd, &[])?;
+    // The ring's cards as an older kit left them (`RP_FACES_KEPT`, a
+    // RPSYS/FACES.RPF on the PC): `ring` wants each drawn again (R1230).
+    if let Some(kept) = std::env::var_os("RP_FACES_KEPT") {
+        let kept = std::fs::read(&kept).map_err(|e| format!("happy: the kept cards: {e}"))?;
+        super::loader::card_put(&sd, "RPSYS/FACES.RPF", &kept, "happy")?;
+    }
     eprintln!("    happy: Half-Life's file is {game}");
     let hands = Hands {
         root,
@@ -1821,7 +2028,7 @@ pub fn happy(root: &Path) -> Result<(), String> {
     // movements graded (R562, R571: as `emu-apps`).
     let kept = emu_dir(root)?.join("happy-runlog.txt");
     std::fs::write(&kept, &log).map_err(|e| format!("{}: {e}", kept.display()))?;
-    eprint!("{}", crate::motion::verdict(&log).0);
+    eprint!("{}", crate::motion::verdict_emulated(&log).0);
     if crashed(&log) {
         return Err(format!("happy: the image crashed:{log}"));
     }
@@ -1873,4 +2080,29 @@ pub fn happy(root: &Path) -> Result<(), String> {
         "    happy OK: the OS from the card with no PC; the carousel by swipe both ways (its faces taken, Enter swooping in) and by the orb on Agenda (Open back in), the ring's seven pages by softkeys, the D-pad and Start (Notes from Applications); six apps opened; a wallpaper picked; Classic, Half-Life ({game}) in Game Mode (the play line, past the run limit, left by Power held 3 s for the runner) and back with the desktop as it was (every pixel within one RGB565 step, the two paths' rounding); Modern again (screens: target/emulator/apps-happy-*.ppm)"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::gauges_drawn;
+
+    /// Three faces pass, and any one of them missing fails.
+    #[test]
+    fn a_missing_instrument_fails_the_walk() {
+        let page = |faces: &[usize]| {
+            let mut px = vec![90u8; rp_today::W * rp_today::H * 3];
+            for left in faces {
+                for y in 160..260 {
+                    let at = (y * rp_today::W + left + 10) * 3;
+                    px[at..at + 110 * 3].fill(230);
+                }
+            }
+            px
+        };
+        assert!(gauges_drawn(&page(&[25, 172, 320])).is_ok());
+        for two in [[172, 320], [25, 320], [25, 172]] {
+            assert!(gauges_drawn(&page(&two)).is_err());
+        }
+        assert!(gauges_drawn(&page(&[])).is_err());
+    }
 }

@@ -73,6 +73,13 @@ impl SoftRing {
         (ms * 441 / 10).saturating_sub(self.due)
     }
 
+    /// `frames` due and never to be read: the headset has played them as
+    /// silence already. Where the engine reads stays put, so the sound goes
+    /// on from where it stopped.
+    pub const fn forgive(&mut self, frames: u64) {
+        self.due += frames;
+    }
+
     /// Reads what is due by `now_ms` (at most `out.len() / 2` frames) into
     /// `out` as interleaved stereo; silence where the sound has ended.
     /// Returns the frames given (0 when not started). It reads behind the
@@ -119,10 +126,23 @@ impl SoftRing {
     /// audio loop gives `rp_bt::a2dp::Stream::push` as the sink (R640).
     /// Returns the frames handed over.
     pub fn feed(&mut self, ring: &[u8], now_ms: u32, sink: &mut dyn FnMut(&[i16])) -> u64 {
+        self.feed_most(ring, now_ms, u64::MAX, sink)
+    }
+
+    /// [`SoftRing::feed`], `most` frames of it at most (what the mixer has
+    /// really mixed: `Mixer::sound_ahead`).
+    pub fn feed_most(
+        &mut self,
+        ring: &[u8],
+        now_ms: u32,
+        most: u64,
+        sink: &mut dyn FnMut(&[i16]),
+    ) -> u64 {
         let mut block = [0i16; 2 * FEED];
         let mut total = 0;
         loop {
-            let n = self.pull(ring, now_ms, &mut block);
+            let want = (most - total).min(FEED as u64) as usize;
+            let n = self.pull(ring, now_ms, &mut block[..2 * want]);
             if n == 0 {
                 return total;
             }

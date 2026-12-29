@@ -2,6 +2,7 @@
 //! LegacySync put in place on the PC (R554, R557, R620, R735). The window
 //! and the `legacysync` commands both work through here.
 
+use crate::capture::film::{Change, Lack};
 use std::path::PathBuf;
 
 /// The card's folder of recordings (`rp_today::rec`'s names).
@@ -105,6 +106,11 @@ pub fn receive_from(
                 copy_checked(&src, &to.join(&file))?;
                 demos += 1;
             }
+            // an old program's, beside the recording itself (R1351)
+            let old = format!("{game}.rpop");
+            if dir.join(&old).exists() {
+                copy_checked(&dir.join(&old), &to.join(&old))?;
+            }
             // R624: the game's inputs' tape, beside the runner
             // (`rp-xash/<name>.rpin`)
             let tape = format!("{game}.rpin");
@@ -147,7 +153,22 @@ fn make_video(
     // link's or Render's, for the window's "Making the video")
     MAKING.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     unthrottled();
+    let _one = crate::capture::film::one_video();
+    let _ = crate::capture::film::take_lacks();
     let made = make_video_now(rpcap, bytes, games, demos, card);
+    let lacks = crate::capture::film::take_lacks();
+    if made.is_ok()
+        && let Some(p) = rpcap
+            .file_stem()
+            .and_then(|s| film_note(&s.to_string_lossy()))
+    {
+        if lacks.is_empty() {
+            let _ = std::fs::remove_file(&p);
+        } else {
+            let _ = p.parent().map(std::fs::create_dir_all);
+            let _ = std::fs::write(&p, note_of(&lacks));
+        }
+    }
     crate::capture::rendered();
     MAKING.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
     made
@@ -280,26 +301,51 @@ fn make_video_now(
     use_start(rpcap);
     let mut avi = rpcap.with_extension("mp4");
     let started = std::time::Instant::now();
+    // (R1351: the old programs' own; with a port's demo too, it is made
+    // with the port's PC build below, which takes them up itself)
+    let dir = rpcap.parent().unwrap_or(std::path::Path::new("."));
+    let olds = if demos == 0 {
+        crate::oldgame::beside(dir, games)
+    } else {
+        Vec::new()
+    };
     let played = !games.is_empty() && demos > 0 && game_video(rpcap, &avi, card);
     if !played {
-        let pics = crate::capture::new_pics();
+        let song = |p: &[u8]| song_file(Some(card), p);
+        let make = |format, songs: crate::capture::Songs<'_>| {
+            let mut sounds: Vec<_> = olds.iter().map(|o| o.1.sound.clone()).collect();
+            crate::capture::video_from(
+                crate::capture::replayed(bytes.to_vec())?,
+                bytes,
+                30,
+                format,
+                &mut |name| crate::oldgame::span(&olds, &mut sounds, name),
+                songs,
+            )
+        };
         let format = crate::capture::Format::for_path(&avi, 92);
-        let video =
-            match crate::capture::video_as(bytes, None, pics, 30, format, &mut |_| None, &|p| {
-                song_file(Some(card), p)
-            }) {
-                Ok(v) => v,
-                Err(e) => {
-                    eprintln!("legacysync: the MP4 couldn't be made ({e}): an .avi instead");
-                    avi = rpcap.with_extension("avi");
-                    crate::capture::video(bytes, None, crate::capture::new_pics(), 30, 92)?
-                }
-            };
+        let ff = crate::capture::video::by_ffmpeg();
+        let video = make(format, &song).or_else(|e| {
+            // (FFmpeg broke on the way: once more by Windows' own encoder)
+            if ff && !crate::capture::video::by_ffmpeg() {
+                eprintln!("legacysync: {e}: made again by Windows' own encoder");
+                return make(format, &song);
+            }
+            Err(e)
+        });
+        let video = match video {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("legacysync: the MP4 couldn't be made ({e}): an .avi instead");
+                avi = rpcap.with_extension("avi");
+                make(crate::capture::Format::Avi(92), &crate::capture::no_songs)?
+            }
+        };
         put_video(&avi, &video)?;
-        if !games.is_empty() {
+        if games.len() > olds.len() {
             eprintln!(
                 "legacysync: {} game span(s) in it ({demos} demo file(s) received): not played in, this PC has no RetroPane emulator; each holds the screen before the game",
-                games.len()
+                games.len() - olds.len()
             );
         }
     }
@@ -345,7 +391,7 @@ pub fn render_again(
         Some(names) => p.file_stem().and_then(|s| s.to_str()).is_some_and(|s| {
             names
                 .iter()
-                .any(|n| n.strip_prefix(s).is_some_and(|r| !r.starts_with(COPY)))
+                .any(|n| n.strip_prefix(s).is_some_and(|r| !is_copy(r)))
         }),
         None => !has_video(p),
     });
@@ -393,7 +439,55 @@ pub fn render_again(
 }
 
 /// What a cropped copy's name has after its video's (R1077).
-pub const COPY: &str = " crop";
+const COPY: &str = " crop";
+/// What a smaller copy's has (R1270).
+const SMALLER: &str = " smaller";
+
+/// Whether `name` is a copy made here of a video, not the video of a
+/// recording: it is never made again from one.
+#[must_use]
+pub fn is_copy(name: &str) -> bool {
+    [COPY, SMALLER].iter().any(|c| name.contains(c))
+}
+
+/// The first name free beside `video` for a copy of it.
+fn copy_name(video: &std::path::Path, kind: &str) -> Result<PathBuf, String> {
+    let stem = video.file_stem().ok_or("not a video")?.to_string_lossy();
+    (1..)
+        .map(|n| match n {
+            1 => format!("{stem}{kind}.mp4"),
+            n => format!("{stem}{kind} {n}.mp4"),
+        })
+        .map(|n| video.with_file_name(n))
+        .find(|p| !p.exists())
+        .ok_or_else(|| "no name left for the copy".into())
+}
+
+/// `video` made smaller beside itself (R1270), the video left as it is;
+/// the copy. Counted as a video being made, one at a time with the others.
+///
+/// # Errors
+/// As [`crate::capture::smaller::make`].
+pub fn smaller_copy(
+    video: &std::path::Path,
+    to: crate::capture::smaller::To,
+) -> Result<PathBuf, String> {
+    use std::sync::atomic::Ordering::Relaxed;
+    MAKING.fetch_add(1, Relaxed);
+    unthrottled();
+    let made = {
+        let _one = crate::capture::film::one_video();
+        crate::capture::progress(1);
+        let made = copy_name(video, SMALLER).and_then(|dst| {
+            let said = |k: u32| crate::capture::progress(k.max(1));
+            crate::capture::smaller::make(video, &dst, to, &said).map(|_| dst)
+        });
+        crate::capture::rendered();
+        made
+    };
+    MAKING.fetch_sub(1, Relaxed);
+    made
+}
 
 /// `video`'s part `cut` saved beside it as a copy of its own, the video
 /// left as it is; the copy. `said`: how far, 0 to 1000.
@@ -408,19 +502,7 @@ pub fn crop_copy(
 ) -> Result<PathBuf, String> {
     unthrottled();
     let made = crate::capture::crop::copy(video, cut, said)?;
-    let stem = video
-        .file_stem()
-        .ok_or("not a video")?
-        .to_string_lossy()
-        .into_owned();
-    let to = (1..)
-        .map(|n| match n {
-            1 => format!("{stem}{COPY}.mp4"),
-            n => format!("{stem}{COPY} {n}.mp4"),
-        })
-        .map(|n| video.with_file_name(n))
-        .find(|p| !p.exists())
-        .ok_or("no name left for the copy")?;
+    let to = copy_name(video, COPY)?;
     std::fs::write(&to, made).map_err(|e| format!("{}: {e}", to.display()))?;
     Ok(to)
 }
@@ -541,7 +623,8 @@ impl Incoming {
         // a recording's name alone: nothing that climbs out of the folder
         let low = name.to_ascii_lowercase();
         let ok = (low.ends_with(".rpcap")
-            || (low.starts_with("rec-") && (low.ends_with(".dem") || low.ends_with(".rpin"))))
+            || (low.starts_with("rec-")
+                && [".dem", ".rpin", ".rpop"].iter().any(|e| low.ends_with(e))))
             && !name.contains(['/', '\\', ':'])
             && !name.starts_with('.')
             && name.len() <= 64;
@@ -672,7 +755,14 @@ pub fn watch(args: &[String]) -> Result<(), String> {
         to.display()
     );
     let mut done_at: Option<std::time::Instant> = None;
+    let mut waiting = Waiting::default();
     loop {
+        let come = waiting.come(&to);
+        if !come.is_empty()
+            && let Err(e) = render_again(&to, None, Some(&come), &mut |_, _| true)
+        {
+            eprintln!("legacysync: {e}");
+        }
         match find_card() {
             Ok(card) => {
                 let due = done_at.is_none_or(|t| t.elapsed().as_secs() >= WATCH_AGAIN);
@@ -921,10 +1011,408 @@ fn songs_kept() -> Option<PathBuf> {
     Some(base.join("RetroPane").join("LegacySync").join("songs-kept"))
 }
 
+/// The file of a film a recording played, on this PC: the copy kept from
+/// an earlier video, else this PC's own of the same name and size, else
+/// the one on a card (docked in drive mode, or in a reader; `cards`, the
+/// likeliest first), copied here and compared with the card's.
+pub fn film_file(cards: &[PathBuf], film: &Change) -> Option<PathBuf> {
+    let rel = String::from_utf8_lossy(&film.path).replace('\\', "/");
+    let rel = rel.trim_start_matches('/');
+    if rel.is_empty() || rel.split('/').any(|c| c == ".." || c.contains(':')) {
+        return None;
+    }
+    let size = u64::from(film.size);
+    let right = |p: &std::path::Path| {
+        std::fs::metadata(p).is_ok_and(|m| m.is_file() && (size == 0 || m.len() == size))
+    };
+    let kept = songs_kept().map(|d| d.with_file_name("films-kept"));
+    if let Some(d) = &kept {
+        forget_old(d);
+        let p = d.join(format!("{size}~{}", kept_name(rel)));
+        if size > 0 && right(&p) {
+            // (used now: kept another month)
+            if let Ok(f) = std::fs::File::options().write(true).open(&p) {
+                let _ = f.set_modified(std::time::SystemTime::now());
+            }
+            return Some(p);
+        }
+    }
+    if size > 0 && !cfg!(test) {
+        let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+        for dir in ["Videos", "Downloads", "Documents\\X51v", "Desktop"] {
+            let Some(d) = home.as_ref().map(|h| h.join(dir)) else {
+                break;
+            };
+            if let Some(p) = find_sized(&d, &film.name(), size, 6) {
+                return Some(p);
+            }
+        }
+    }
+    let from = cards.iter().find_map(|c| {
+        if rel.contains('?') {
+            return film_on_card(c, rel, size);
+        }
+        Some(c.join(rel)).filter(|p| right(p))
+    })?;
+    let Some(d) = kept else { return Some(from) };
+    let len = std::fs::metadata(&from).map_or(0, |m| m.len());
+    let to = d.join(format!("{len}~{}", kept_name(rel)));
+    match keep_film(&from, &to) {
+        Ok(()) => Some(to),
+        // (no room here: played from the card this once)
+        Err(e) => {
+            eprintln!("legacysync: the film {} couldn't be kept: {e}", film.name());
+            Some(from)
+        }
+    }
+}
+
+/// `from` copied to `to`, compared byte for byte, and only then given its
+/// name.
+fn keep_film(from: &std::path::Path, to: &std::path::Path) -> Result<(), String> {
+    use std::io::Read;
+    let part = to.with_extension("part");
+    let copy = || -> std::io::Result<bool> {
+        if let Some(d) = to.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        std::io::copy(
+            &mut std::fs::File::open(from)?,
+            &mut std::fs::File::create(&part)?,
+        )?;
+        let (mut a, mut b) = (std::fs::File::open(from)?, std::fs::File::open(&part)?);
+        let (mut x, mut y) = (vec![0; 1 << 20], vec![0; 1 << 20]);
+        loop {
+            let n = a.read(&mut x)?;
+            if n == 0 {
+                return Ok(b.read(&mut y)? == 0);
+            }
+            if b.read_exact(&mut y[..n]).is_err() || x[..n] != y[..n] {
+                return Ok(false);
+            }
+        }
+    };
+    let r = match copy() {
+        Ok(true) => std::fs::rename(&part, to).map_err(|e| e.to_string()),
+        Ok(false) => Err("the copy differs from the card's".into()),
+        Err(e) => Err(e.to_string()),
+    };
+    if r.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    r
+}
+
+/// The films kept in `dir` that no video has used for 30 days, dropped:
+/// copies of the card's, some hundred MB each.
+fn forget_old(dir: &std::path::Path) {
+    let month = std::time::Duration::from_secs(30 * 24 * 3600);
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let old = e.metadata().is_ok_and(|m| {
+            m.is_file()
+                && m.modified()
+                    .is_ok_and(|t| t.elapsed().is_ok_and(|a| a > month))
+        });
+        if old {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// Whether a file here is the one the X51v names `asked`: its card's reader
+/// gives a letter that isn't ASCII as `?`, one for each UTF-16 unit.
+fn named(real: &str, asked: &str) -> bool {
+    let mut asked = asked.chars();
+    real.encode_utf16()
+        .all(|u| match (asked.next(), u8::try_from(u)) {
+            (Some('?'), _) if u >= 0x80 => true,
+            (Some(a), Ok(b)) => a.eq_ignore_ascii_case(&char::from(b)),
+            _ => false,
+        })
+        && asked.next().is_none()
+}
+
+/// The file at `rel` on the card at `dir`, `size` bytes, its folders and
+/// its name as [`named`].
+fn film_on_card(dir: &std::path::Path, rel: &str, size: u64) -> Option<PathBuf> {
+    let (first, rest) = rel
+        .split_once('/')
+        .map_or((rel, None), |(a, b)| (a, Some(b)));
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        if !named(&e.file_name().to_string_lossy(), first) {
+            continue;
+        }
+        let found = match rest {
+            Some(rest) => film_on_card(&e.path(), rest, size),
+            None => e
+                .metadata()
+                .is_ok_and(|m| m.is_file() && m.len() == size)
+                .then(|| e.path()),
+        };
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
+/// The first file named `name` (any case) and `size` bytes long under
+/// `dir`, `depth` folders down at most; links not followed.
+fn find_sized(dir: &std::path::Path, name: &str, size: u64, depth: u32) -> Option<PathBuf> {
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        let Ok(ft) = e.file_type() else { continue };
+        if ft.is_file()
+            && named(&e.file_name().to_string_lossy(), name)
+            && e.metadata().is_ok_and(|m| m.len() == size)
+        {
+            return Some(e.path());
+        }
+        if ft.is_dir()
+            && depth > 0
+            && let Some(p) = find_sized(&e.path(), name, size, depth - 1)
+        {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// What a video lacks of its films, for the Videos page: kept by the
+/// recording's name, gone once a video of it lacks nothing.
+fn film_note(stem: &str) -> Option<PathBuf> {
+    let d = songs_kept()?.with_file_name("film-notes");
+    Some(d.join(format!("{stem}.txt")))
+}
+
+/// `lacks` as a note keeps it: a line each.
+fn note_of(lacks: &[Lack]) -> String {
+    let line = |l: &Lack| match l {
+        Lack::Film(c) => format!(
+            "film\t{}\t{}\t{}\n",
+            u8::from(c.cf()),
+            c.size,
+            String::from_utf8_lossy(&c.path)
+        ),
+        Lack::Map(k) => format!("map\t{}\t{}\t{}\n", k.lat, k.lon, k.zoom),
+        Lack::Said(s) => format!("said\t{s}\n"),
+    };
+    lacks.iter().map(line).collect()
+}
+
+/// A note read back. (One an older LegacySync wrote is words alone.)
+fn lacks_of(note: &str) -> Vec<Lack> {
+    let film = |l: &str| {
+        let mut p = l.strip_prefix("film\t")?.splitn(3, '\t');
+        Some(Lack::Film(Change {
+            flags: if p.next()? == "1" { 8 } else { 0 },
+            size: p.next()?.parse().ok()?,
+            path: p.next()?.as_bytes().to_vec(),
+            ..Change::default()
+        }))
+    };
+    let map = |l: &str| {
+        let mut p = l.strip_prefix("map\t")?.split('\t');
+        Some(Lack::Map(rp_weather::mapcard::Key {
+            lat: p.next()?.parse().ok()?,
+            lon: p.next()?.parse().ok()?,
+            zoom: p.next()?.parse().ok()?,
+        }))
+    };
+    let line = |l: &str| {
+        film(l)
+            .or_else(|| map(l))
+            .unwrap_or_else(|| Lack::Said(l.strip_prefix("said\t").unwrap_or(l).into()))
+    };
+    note.lines().filter(|l| !l.is_empty()).map(line).collect()
+}
+
+/// What the video `file` lacks, in words: every film it waits for, by name
+/// and card.
+#[must_use]
+pub fn lacks(file: &str) -> String {
+    let stem = file.rsplit_once('.').map_or(file, |f| f.0);
+    let note = film_note(stem).and_then(|p| std::fs::read_to_string(p).ok());
+    words_of(&lacks_of(&note.unwrap_or_default()))
+}
+
+fn words_of(lacks: &[Lack]) -> String {
+    let (mut films, mut said) = (Vec::new(), Vec::new());
+    for l in lacks {
+        match l {
+            Lack::Film(c) => films.push(format!(
+                "{} ({})",
+                c.name(),
+                if c.cf() { "CF card" } else { "SD Card" }
+            )),
+            Lack::Map(_) => {
+                let s = "The map waits for the SD Card. It goes in by itself once that card is on this PC";
+                if !said.iter().any(|x| x == s) {
+                    said.push(s.into());
+                }
+            }
+            Lack::Said(s) => said.push(s.clone()),
+        }
+    }
+    let waits = match &films[..] {
+        [] => None,
+        [one] => Some(format!(
+            "Waiting for the film {one}. It goes in by itself once that card is on this PC"
+        )),
+        [all @ .., last] => Some(format!(
+            "Waiting for the films {} and {last}. They go in by themselves once those cards are on this PC",
+            all.join(", ")
+        )),
+    };
+    waits.into_iter().chain(said).collect::<Vec<_>>().join(". ")
+}
+
+/// The drives a film may be on, the most likely first: `card` (the one
+/// with the recordings) for a film on the SD Card, the others for one on
+/// the CF card.
+#[must_use]
+pub fn cards(card: Option<&std::path::Path>, cf: bool) -> Vec<PathBuf> {
+    in_turn(card, cf, if cfg!(test) { Vec::new() } else { drives() })
+}
+
+fn in_turn(card: Option<&std::path::Path>, cf: bool, mut all: Vec<PathBuf>) -> Vec<PathBuf> {
+    all.retain(|d| Some(d.as_path()) != card);
+    let at = if cf { all.len() } else { 0 };
+    if let Some(c) = card {
+        all.insert(at, c.to_owned());
+    }
+    all
+}
+
+/// The drives there are now, but the PC's own (`C:`).
+#[must_use]
+pub fn drives() -> Vec<PathBuf> {
+    (b'D'..=b'Z')
+        .map(|l| PathBuf::from(format!("{}:\\", l as char)))
+        .filter(|d| std::fs::read_dir(d).is_ok())
+        .collect()
+}
+
+/// `key`'s map from the PC's kept copy or one of `cards`.
+#[must_use]
+pub fn map_layers(cards: &[PathBuf], key: rp_weather::mapcard::Key) -> Option<Vec<u8>> {
+    let keep = songs_kept().map(|d| d.with_file_name("maps-kept"));
+    crate::capture::maps::from_files(cards, keep.as_deref(), key)
+}
+
+/// The videos in `to` that wait for a film or a map which is here now, each
+/// by its recording's name: what was missing is copied and kept, so the
+/// video can be made again. `find`: whether it is here ([`film_file`],
+/// [`map_layers`] on the drives there are).
+fn films_come(
+    to: &std::path::Path,
+    notes: &std::path::Path,
+    find: &dyn Fn(&Lack) -> bool,
+) -> Vec<String> {
+    let mut come = Vec::new();
+    for e in std::fs::read_dir(notes).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some(stem) = name.strip_suffix(".txt") else {
+            continue;
+        };
+        let rpcap = to.join(format!("{stem}.rpcap"));
+        if !rpcap.is_file() {
+            continue;
+        }
+        let mut lacks = lacks_of(&std::fs::read_to_string(e.path()).unwrap_or_default());
+        // (an older LegacySync's words name one film: the recording says
+        // which there are)
+        if lacks
+            .iter()
+            .any(|l| matches!(l, Lack::Said(s) if s.contains("then press Remake")))
+        {
+            let told = std::fs::read(&rpcap).map(|b| crate::capture::film::changes(&b));
+            lacks = match told {
+                Ok(Ok(t)) => t
+                    .into_iter()
+                    .filter(|c| c.state != 0 && !c.path.is_empty())
+                    .map(Lack::Film)
+                    .collect(),
+                _ => continue,
+            };
+        }
+        // (each looked for, so all there are are kept)
+        let mut here = false;
+        let mut seen: Vec<&Change> = Vec::new();
+        for l in &lacks {
+            if let Lack::Film(c) = l {
+                if seen.iter().any(|s| s.same_file(c)) {
+                    continue;
+                }
+                seen.push(c);
+            }
+            here |= find(l);
+        }
+        if here {
+            come.push(stem.to_owned());
+        }
+    }
+    come.sort();
+    come
+}
+
+/// Films waited for ([`films_come`]), looked for as drives come and go,
+/// and now and then on this PC. One found is tried once, so a video that
+/// can't be made with it isn't made forever.
+#[derive(Debug, Default)]
+pub struct Waiting {
+    drives: Vec<PathBuf>,
+    looked: Option<std::time::Instant>,
+    tried: Vec<(String, String)>,
+}
+
+impl Waiting {
+    /// The PC's own folders are looked in again this often: a film copied
+    /// there by hand.
+    const AGAIN: std::time::Duration = std::time::Duration::from_secs(600);
+
+    /// The recordings in `to` to be made videos again now.
+    pub fn come(&mut self, to: &std::path::Path) -> Vec<String> {
+        let Some(notes) = songs_kept().map(|d| d.with_file_name("film-notes")) else {
+            return Vec::new();
+        };
+        if !std::fs::read_dir(&notes).is_ok_and(|mut d| d.next().is_some()) {
+            return Vec::new();
+        }
+        let now = drives();
+        let late = self.looked.is_none_or(|t| t.elapsed() >= Self::AGAIN);
+        if now == self.drives && !late {
+            return Vec::new();
+        }
+        self.drives = now;
+        let card = self.drives.iter().find(|d| d.join(RECORDINGS).is_dir());
+        let mut come = films_come(to, &notes, &|l| {
+            let on = |cf| in_turn(card.map(PathBuf::as_path), cf, self.drives.clone());
+            match l {
+                Lack::Film(c) => film_file(&on(c.cf()), c).is_some(),
+                Lack::Map(k) => map_layers(&on(false), *k).is_some(),
+                Lack::Said(_) => false,
+            }
+        });
+        // (after the copies, which may take minutes)
+        self.looked = Some(std::time::Instant::now());
+        come.retain(|stem| {
+            let note = std::fs::read_to_string(notes.join(format!("{stem}.txt")));
+            let this = (stem.clone(), note.unwrap_or_default());
+            let new = !self.tried.contains(&this);
+            if new {
+                self.tried.push(this);
+            }
+            new
+        });
+        come
+    }
+}
+
 /// The one file name a card's path is kept under: `rel` has no `..` or
 /// `:`, and its folders become part of the name.
 fn kept_name(rel: &str) -> String {
-    rel.replace('/', "~")
+    // (a `?` can be in no name here)
+    rel.replace('/', "~").replace('?', "_")
 }
 
 /// `song`, `rel` on the card, kept in `dir` (written once: again only when
@@ -994,13 +1482,19 @@ pub fn game_video_pc(
         let file = file.clone();
         std::thread::spawn(move || {
             unthrottled();
-            crate::capture::screens(&file, None, crate::capture::new_pics())
+            crate::capture::replayed(file)
         })
     };
     let dems = rpcap.parent().unwrap_or(std::path::Path::new("."));
     let scratch = std::env::temp_dir().join("legacysync-game");
     let mut spans: Vec<(String, Vec<Vec<u8>>, Option<game::Sound>)> = Vec::new();
-    for (_, name) in crate::capture::games(&file)? {
+    let named = crate::capture::games(&file)?;
+    let olds = crate::oldgame::beside(dems, &named);
+    let mut old_sounds: Vec<_> = olds.iter().map(|o| o.1.sound.clone()).collect();
+    for (_, name) in named {
+        if olds.iter().any(|o| o.0 == name) {
+            continue;
+        }
         let _ = std::fs::remove_dir_all(&scratch);
         copy_tree(&xash.join("game"), &scratch)?;
         let valve = scratch.join("valve");
@@ -1147,6 +1641,9 @@ pub fn game_video_pc(
         30,
         format,
         &mut |name| {
+            if let Some(s) = crate::oldgame::span(&olds, &mut old_sounds, name) {
+                return Some(s);
+            }
             let k = spans.iter().position(|s| s.0 == name)?;
             let sound = sounds[k].take();
             let frames = &spans[k].1;
@@ -1355,6 +1852,9 @@ fn game_video_emu(rpcap: &std::path::Path, avi: &std::path::Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::{
+        Change, Lack, PathBuf, film_file, films_come, in_turn, lacks_of, note_of, words_of,
+    };
     /// R1080: a song kept is there whole under one name in the folder.
     #[test]
     fn a_song_a_recording_played_is_kept_for_its_remake() {
@@ -1490,6 +1990,17 @@ mod tests {
         std::fs::write(&video, b"a silent one").unwrap();
         assert_eq!(again(Some(&["Screen Recording 2.mp4".into()])), Ok(0));
         assert_eq!(std::fs::read(&video).unwrap(), b"a silent one");
+        // (R1270: nor is a copy of it, cut out or made smaller)
+        let stem = video.file_stem().unwrap().to_string_lossy();
+        for kind in [
+            " crop.mp4",
+            " smaller.mp4",
+            " smaller 2.mp4",
+            " (new) smaller.mp4",
+        ] {
+            assert_eq!(again(Some(&[format!("{stem}{kind}")])), Ok(0), "{kind}");
+        }
+        assert_eq!(std::fs::read(&video).unwrap(), b"a silent one");
         let name = video.file_name().unwrap().to_string_lossy().into_owned();
         assert_eq!(again(Some(&[name])), Ok(1));
         assert_eq!(std::fs::read(&video).unwrap().len(), bytes.len());
@@ -1572,5 +2083,94 @@ mod tests {
             let _ = std::fs::metadata(&dir);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn missing(cf: bool, size: u32, path: &str) -> Lack {
+        Lack::Film(Change {
+            flags: if cf { 8 } else { 0 },
+            size,
+            path: path.as_bytes().to_vec(),
+            ..Change::default()
+        })
+    }
+
+    #[test]
+    fn every_missing_film_is_named_with_its_card() {
+        let one = missing(true, 202_212_088, "/Movies/Grandmas.Boy.avi");
+        let two = missing(false, 5, "/Clerks.2.avi");
+        let map = Lack::Map(rp_weather::mapcard::Key {
+            lat: -34_684,
+            lon: 33_037,
+            zoom: 7,
+        });
+        let kept = [map.clone(), one.clone()];
+        assert_eq!(lacks_of(&note_of(&kept)), kept);
+        assert!(words_of(&[map]).starts_with("The map waits for the SD Card"));
+        let all = vec![one.clone(), two, Lack::Said("Something else".into())];
+        assert_eq!(lacks_of(&note_of(&all)), all);
+        assert_eq!(
+            words_of(&all),
+            "Waiting for the films Grandmas.Boy.avi (CF card) and Clerks.2.avi (SD Card). They go in by themselves once those cards are on this PC. Something else"
+        );
+        assert_eq!(
+            words_of(&[one]),
+            "Waiting for the film Grandmas.Boy.avi (CF card). It goes in by itself once that card is on this PC"
+        );
+        assert_eq!(words_of(&lacks_of("An older note")), "An older note");
+        assert_eq!(words_of(&lacks_of("")), "");
+    }
+
+    #[test]
+    fn the_card_a_film_is_on_is_looked_at_first() {
+        let d = |l: &str| PathBuf::from(l);
+        let all = || vec![d("I:"), d("J:"), d("K:")];
+        let sd = d("J:");
+        assert_eq!(
+            in_turn(Some(&sd), false, all()),
+            [d("J:"), d("I:"), d("K:")]
+        );
+        assert_eq!(in_turn(Some(&sd), true, all()), [d("I:"), d("K:"), d("J:")]);
+        assert_eq!(in_turn(None, true, all()), all());
+    }
+
+    /// Two cards, the recordings on one and a film on each: the finding was
+    /// that only the recordings' card was looked at.
+    #[test]
+    fn a_film_on_either_card_brings_its_video_back() {
+        let dir = std::env::temp_dir().join(format!("legacysync-two-{}", std::process::id()));
+        let at = |p: &str| dir.join(p);
+        for p in ["sd/Recordings", "cf/Movies", "to", "notes"] {
+            std::fs::create_dir_all(at(p)).unwrap();
+        }
+        std::fs::write(at("cf/Movies/a.avi"), b"on the other card").unwrap();
+        // (the same name on the first card, another film)
+        std::fs::create_dir_all(at("sd/Movies")).unwrap();
+        std::fs::write(at("sd/Movies/a.avi"), b"not this").unwrap();
+        let a = missing(true, 17, "/Movies/a.avi");
+        let b = missing(false, 3, "/b.avi");
+        for (n, l) in [
+            ("one", vec![a.clone()]),
+            ("two", vec![b.clone(), a]),
+            ("three", vec![b]),
+        ] {
+            std::fs::write(at(&format!("to/{n}.rpcap")), b"").unwrap();
+            std::fs::write(at(&format!("notes/{n}.txt")), note_of(&l)).unwrap();
+        }
+        // (its recording is gone: nothing to make a video from)
+        std::fs::write(
+            at("notes/gone.txt"),
+            note_of(&[missing(true, 17, "/Movies/a.avi")]),
+        )
+        .unwrap();
+        let come = |cards: &[&str]| {
+            films_come(&at("to"), &at("notes"), &|l| {
+                let all = cards.iter().map(|c| at(c)).collect();
+                let Lack::Film(c) = l else { return false };
+                film_file(&in_turn(Some(&at("sd")), c.cf(), all), c).is_some()
+            })
+        };
+        assert!(come(&["sd"]).is_empty(), "the film's card isn't here");
+        assert_eq!(come(&["sd", "cf"]), ["one", "two"]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -45,10 +45,16 @@ SIZES = [
 # The letters past ASCII (docs/design/accents.md; 2026-12-25): Latin-1's
 # letters and signs, every Latin alphabet of Europe (Welsh and Romanian's
 # comma letters among them), and the signs text comes with. Four rare letters
-# the font hasn't are left out.
+# the font hasn't are left out. Greek's and Cyrillic's letters too (R1019:
+# songs and stations are named in them): Russian, Ukrainian, Belarusian,
+# Bulgarian, Serbian and Macedonian.
+GREEK = [c for c in range(0x386, 0x3CF) if chr(c).isalpha()]
+CYRILLIC = [*range(0x400, 0x460), 0x490, 0x491]
 MORE = sorted(
     [c for c in list(range(0xA1, 0xAD)) + list(range(0xAE, 0x180)) if chr(c) not in "Ĳĳŉſ"]
     + [ord(c) for c in "ȘșȚțẞẀẁẂẃẄẅỲỳƒ–—‘’‚“”„†‡•…‰‹›€™"]
+    + GREEK
+    + CYRILLIC
 )
 # What a letter goes on where Unicode doesn't say (a stroke through it).
 ON = dict(zip("ŁłĐđÐĦħŦŧØøĿŀ", "LlDdDHhTtOoLl"))
@@ -78,6 +84,24 @@ def extra(font, code, tracking):
     real = steps(font, ch)
     advance = round(font.getlength(ch)) + tracking
     best = (0, boxed(real))
+    if code in GREEK or code in CYRILLIC:
+        # Whichever plain letter leaves the least to keep: A, P and o are
+        # the same pictures in all three alphabets, and keep nothing.
+        for base in b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz":
+            under = steps(font, chr(base))
+            if any(real.get(k, 0) < v for k, v in under.items()):
+                continue
+            own = {k: v for k, v in real.items() if v != under.get(k, 0)}
+            if not own:
+                _, _, left, top, _ = boxed(under)
+                return base, 0, 0, left, top, advance, b""
+            made = {k: max(own.get(k, 0), under.get(k, 0)) for k in own.keys() | under.keys()}
+            assert made == real, ch
+            part = boxed(own)
+            if len(part[4]) < len(best[1][4]):
+                best = (base, part)
+        base, (w, h, left, top, rows) = best
+        return base, w, h, left, top, advance, half([c * 17 for c in rows])
     parts = unicodedata.normalize("NFD", ch)
     on = ON.get(ch) or (parts[0] if len(parts) > 1 else None)
     if on == "i" and ch != "į":

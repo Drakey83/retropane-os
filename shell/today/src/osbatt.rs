@@ -229,6 +229,8 @@ enum Phase {
 pub struct Gauge {
     phase: Phase,
     next_ms: u64,
+    /// One more at once, whatever the next one's time ([`Gauge::soon`]).
+    soon: bool,
     /// The mux's bits as found.
     was: u16,
 }
@@ -254,8 +256,20 @@ impl Gauge {
         Self {
             phase: Phase::Rest,
             next_ms: FIRST_MS,
+            soon: false,
             was: 0,
         }
+    }
+
+    /// The next reading no sooner than `at` (one under way goes on).
+    pub const fn next_at(&mut self, at: u64) {
+        self.next_ms = at;
+    }
+
+    /// A reading at once; one under way is followed by another (it may have
+    /// measured what was before).
+    pub const fn soon(&mut self) {
+        self.soon = true;
     }
 
     /// One pass at `now_ms`: `mux` sets the AUX mux's bits and gives the
@@ -272,7 +286,8 @@ impl Gauge {
     ) -> Option<Reading> {
         match self.phase {
             Phase::Rest => {
-                if now_ms >= self.next_ms {
+                if now_ms >= self.next_ms || self.soon {
+                    self.soon = false;
                     self.was = mux(mux::VOLTAGE);
                     self.phase = Phase::Volt(now_ms);
                 }
@@ -392,6 +407,35 @@ mod tests {
     struct Board {
         bits: u16,
         log: std::vec::Vec<(u64, &'static str)>,
+    }
+
+    #[test]
+    fn a_reading_asked_for_sooner_comes_then_and_not_a_minute_on() {
+        let mut g = Gauge::new();
+        let mut b = Board {
+            bits: 0,
+            log: std::vec::Vec::new(),
+        };
+        // when the next reading comes, passes 10 ms apart
+        let mut next = |g: &mut Gauge, from: u64| {
+            (from..from + 200_000)
+                .step_by(10)
+                .find(|&t| run(g, &mut b, t, 2_300, 700).is_some())
+                .expect("a reading")
+        };
+        let first = next(&mut g, 0);
+        g.next_at(first + 5_000);
+        let soon = next(&mut g, first + 10);
+        assert!((5_000..6_000).contains(&(soon - first)), "{first} {soon}");
+        // unasked, a minute
+        let last = next(&mut g, soon + 10);
+        assert!((60_000..61_000).contains(&(last - soon)), "{soon} {last}");
+        // at once, and once
+        g.soon();
+        let at_once = next(&mut g, last + 10);
+        assert!(at_once - last < 1_000, "{last} {at_once}");
+        let after = next(&mut g, at_once + 10);
+        assert!((60_000..61_000).contains(&(after - at_once)));
     }
 
     /// The thermistor's raw reading at 25 C, and the chip's diode sums at

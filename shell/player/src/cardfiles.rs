@@ -76,7 +76,7 @@ fn extensions(kind: &[u8]) -> &'static [&'static [u8]] {
         // R758: FLAC, WAV, AAC (M4A, raw ADTS), Ogg Vorbis and Opus
         // beside MP3 (docs/design/music-rule0.md)
         b"mus" => &[
-            b".mp3", b".flac", b".wav", b".m4a", b".aac", b".ogg", b".oga", b".opus",
+            b".mp3", b".flac", b".wav", b".m4a", b".aac", b".ogg", b".oga", b".opus", b".wma",
         ],
         // R763: playlists, as every PC player writes them
         b"pls" => &[b".m3u8", b".m3u"],
@@ -657,6 +657,39 @@ pub fn read<D: BlockDevice>(
     })
 }
 
+/// `len` bytes from `offset` of the first of `paths` that is on the card,
+/// into `out` (a game's picture, R682): which of them.
+///
+/// # Errors
+/// None there, or not readable, or no such piece in it.
+#[optimize(size)]
+pub fn piece_of<D: BlockDevice>(
+    card: D,
+    start: u32,
+    paths: &[&str],
+    offset: u64,
+    len: usize,
+    out: &mut [u8],
+) -> Result<usize, &'static str> {
+    let mut vol = AnyVolume::mount(card, start).map_err(|_| "the card not readable")?;
+    let out = out.get_mut(..len).ok_or("no room")?;
+    crate::cardread::with(|scratch| {
+        for (which, path) in paths.iter().enumerate() {
+            let mut at = 0;
+            let read = vol.read_range(path, offset, len as u64, scratch, &mut |c| {
+                if let Some(o) = out.get_mut(at..at + c.len()) {
+                    o.copy_from_slice(c);
+                }
+                at += c.len();
+            });
+            if read.is_ok() && at == len {
+                return Ok(which);
+            }
+        }
+        Err("no such picture")
+    })
+}
+
 /// Whether `name` is one an app may write: letters, digits, spaces and
 /// `_ . -`, one of [`WRITABLE`]'s kinds, no folder, no `..`.
 #[must_use]
@@ -736,7 +769,7 @@ pub fn put_from<D: BlockDevice>(
 /// checked; or one the OS made itself: a kept cover's).
 #[optimize(size)]
 #[allow(clippy::too_many_arguments)]
-fn put_as<D: BlockDevice>(
+pub(crate) fn put_as<D: BlockDevice>(
     card: D,
     start: u32,
     dir: &str,
@@ -929,24 +962,43 @@ fn drop_on<D: BlockDevice>(
 
 /// R763: the song's ReplayGain from its tags (any format the library
 /// reads); none said, its line in LegacySync's list ([`LEVELS`], R939);
-/// neither, [`rp_mp3::id3::Gain::NONE`].
+/// neither, [`rp_mp3::id3::Gain::NONE`]. And its title from the same read,
+/// its file's name without its ending when it has none (R136: the standby
+/// clock's line). `level`: its loudness wanted, else the list isn't read.
 #[optimize(size)]
-pub fn gain_of<D: BlockDevice>(card: &mut D, start: u32, file: &Opened) -> rp_mp3::id3::Gain {
+pub fn name_and_gain<D: BlockDevice>(
+    card: &mut D,
+    start: u32,
+    file: &Opened,
+    level: bool,
+) -> (rp_mp3::id3::Text, rp_mp3::id3::Gain) {
     // (through [`part`], straight to the song: each small read had looked
     // its name up again and followed the FAT from the song's start)
-    let g = tags_of(file.size, &mut |at, out| {
+    let tags = tags_of(file.size, &mut |at, out| {
         part(&mut *card, start, file, at, out).unwrap_or(0)
-    })
-    .gain;
-    if g.track != rp_mp3::id3::Gain::NONE.track {
-        return g;
-    }
+    });
     let path = &file.path[..file.len];
     let name = path
         .iter()
         .rposition(|&c| c == b'/')
         .map_or(path, |at| &path[at + 1..]);
-    listed_gain(&mut *card, start, name)
+    let title = if tags.title.is_empty() {
+        let end = name.iter().rposition(|&c| c == b'.');
+        rp_mp3::id3::Text::from_utf8(&name[..end.unwrap_or(name.len())])
+    } else {
+        tags.title
+    };
+    if level && tags.gain.track == rp_mp3::id3::Gain::NONE.track {
+        (title, listed_gain(&mut *card, start, name))
+    } else {
+        (title, tags.gain)
+    }
+}
+
+/// [`name_and_gain`]'s gain alone.
+#[cfg(test)]
+fn gain_of<D: BlockDevice>(card: &mut D, start: u32, file: &Opened) -> rp_mp3::id3::Gain {
+    name_and_gain(card, start, file, true).1
 }
 
 /// R939: LegacySync's list of the card's songs' loudness, beside them (the files never
@@ -1246,8 +1298,10 @@ fn put_on<D: BlockDevice>(
             AnyVolume::Fat(v) => v.mkdir(up, scratch),
             AnyVolume::ExFat(v) => v.mkdir(up, scratch),
         };
-        if !matches!(made, Ok(()) | Err(Error::Exists)) {
-            return Err("the folder not made");
+        match made {
+            Ok(()) | Err(Error::Exists) => {}
+            Err(Error::NoRoom | Error::Fragmented) => return Err("the card is full"),
+            Err(_) => return Err("the folder not made"),
         }
     }
     let mut path = [0u8; PATH];
@@ -1790,6 +1844,8 @@ fn tags_of(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> Tags {
         m4a_tags(size, read)
     } else if n >= 4 && &magic[..4] == b"OggS" {
         ogg_tags(read)
+    } else if let Some(asf) = asf_of(size, read) {
+        asf_tags(&asf, &mut Whole { size, read })
     } else {
         rp_mp3::id3::read(size, read)
     }
@@ -2240,6 +2296,135 @@ fn m4a_tags(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> Tags {
     tags
 }
 
+/// A file read at any place, as `rp-asf` reads one.
+struct Whole<'a> {
+    size: u64,
+    read: &'a mut dyn FnMut(u64, &mut [u8]) -> usize,
+}
+
+impl rp_asf::Source for Whole<'_> {
+    fn read(&mut self, at: u64, out: &mut [u8]) -> bool {
+        (self.read)(at, out) == out.len()
+    }
+    fn size(&self) -> u64 {
+        self.size
+    }
+}
+
+/// What a Windows Media file says of itself; `None` for any other file.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn asf_of(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> Option<rp_asf::Asf> {
+    rp_asf::Asf::open(&mut Whole { size, read }).ok()
+}
+
+/// Why a song can't be played here though its file is a kind that is: a
+/// Windows Media file's sound may be coded in ways of its own. `None`: it
+/// can be, as far as its first bytes say.
+#[cfg_attr(target_os = "none", optimize(size))]
+pub fn unplayable<D: BlockDevice>(card: &mut D, start: u32, file: &Opened) -> Option<&'static str> {
+    let read = &mut |at, out: &mut [u8]| part(&mut *card, start, file, at, out).unwrap_or(0);
+    let size = file.size;
+    match rp_asf::Asf::open(&mut Whole { size, read }) {
+        Err(rp_asf::Error::Kind) => None,
+        Err(rp_asf::Error::Locked) => Some("it is copy-protected"),
+        Err(_) => Some("its file is damaged"),
+        Ok(asf) => match asf.sound?.coding {
+            0x160 | 0x161 => None,
+            0x162 | 0x163 if asf.sound?.fine() => None,
+            0x162 | 0x163 => Some("it is surround or studio sound"),
+            0x0A => Some("it is Windows Media Voice"),
+            _ => Some("its sound is of an unknown kind"),
+        },
+    }
+}
+
+/// A Windows Media song's tags, and its picture (the front cover, else the
+/// first).
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn asf_tags(asf: &rp_asf::Asf, file: &mut Whole<'_>) -> Tags {
+    use rp_asf::{Note, Source, Value};
+    let mut found = [(Note::Title, Value::Bytes, 0, 0); 16];
+    let mut n = 0;
+    asf.notes(file, |note, value, at, len| {
+        if let Some(f) = found.get_mut(n) {
+            (*f, n) = ((note, value, at, len), n + 1);
+        }
+    });
+    let mut tags = Tags::NONE;
+    let (mut album_artist, mut front) = (false, false);
+    for &(note, value, at, len) in &found[..n] {
+        let key: &[u8] = match note {
+            Note::Title => b"TITLE",
+            Note::Artist => b"ARTIST",
+            Note::AlbumArtist => b"ALBUMARTIST",
+            Note::Album => b"ALBUM",
+            Note::Genre => b"GENRE",
+            Note::Track => b"TRACKNUMBER",
+            Note::Picture => {
+                // its kind, its length, two names, then the picture
+                let mut head = [0u8; 5 + 2 * 64];
+                let k = (len as usize).min(head.len());
+                if !file.read(at, &mut head[..k]) || k < 9 {
+                    continue;
+                }
+                let own = u32::from_le_bytes([head[1], head[2], head[3], head[4]]);
+                let pairs = head[5..k].as_chunks::<2>().0;
+                let ends = pairs.iter().enumerate().filter(|(_, c)| **c == [0; 2]);
+                let Some((end, _)) = { ends }.nth(1) else {
+                    continue;
+                };
+                let skip = 5 + 2 * (end as u32 + 1);
+                let mut m = [0u8; 4];
+                if (front && head[0] != 3)
+                    || skip.checked_add(own).is_none_or(|e| e > len)
+                    || !file.read(at + u64::from(skip), &mut m)
+                {
+                    continue;
+                }
+                if let Some(kind) = rp_mp3::id3::kind_of(&m)
+                    && (tags.cover.is_none() || head[0] == 3)
+                {
+                    tags.cover = Some(rp_mp3::id3::Cover {
+                        at: at + u64::from(skip),
+                        len: own,
+                        kind,
+                        unsync: false,
+                    });
+                    front = head[0] == 3;
+                }
+                continue;
+            }
+        };
+        let mut b = [0u8; 2 * rp_mp3::id3::TEXT];
+        let k = (len as usize).min(b.len());
+        if !file.read(at, &mut b[..k]) {
+            continue;
+        }
+        if value == Value::Number {
+            if note == Note::Track {
+                tags.track = b[0];
+            }
+            continue;
+        }
+        let units = b[..k].as_chunks::<2>().0.iter();
+        let units = units.map(|c| u16::from_le_bytes(*c)).take_while(|u| *u > 0);
+        let (mut words, mut n) = ([0u8; rp_mp3::id3::TEXT], 0);
+        for c in char::decode_utf16(units) {
+            let mut four = [0u8; 4];
+            let c = c.unwrap_or('?').encode_utf8(&mut four).as_bytes();
+            let Some(to) = words.get_mut(n..n + c.len()) else {
+                break;
+            };
+            to.copy_from_slice(c);
+            n += c.len();
+        }
+        put_tag(&mut tags, key, &words[..n], &mut album_artist);
+    }
+    tags
+}
+
 /// A WAV's tags: its `LIST` `INFO` words, or an ID3 tag in an `id3 `
 /// chunk (as MP3's, its places in the file).
 fn wav_tags(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> Tags {
@@ -2318,6 +2503,9 @@ fn secs_of(size: u64, read: &mut dyn FnMut(u64, &mut [u8]) -> usize) -> u32 {
     }
     if n >= 4 && &head[..4] == b"OggS" {
         return ogg_secs(size, read);
+    }
+    if let Some(asf) = asf_of(size, read) {
+        return asf.length / 1000;
     }
     if n >= 8 && &head[4..8] == b"ftyp" {
         // an M4A: the movie header's duration over its time scale
@@ -2815,11 +3003,87 @@ pub fn find_cover<D: BlockDevice>(
 /// `.lrc` is 2 to 6 KB; a longer one is cut at a line).
 pub const LYRICS_MAX: usize = 12 * 1024;
 
-/// R1062 (a community ask the user brought, 2026-12-24, MP3s and `.lrc`
-/// files side by side on the card as LCG Jukebox reads them): the `.lrc`
-/// beside `file` (its name with `.lrc` for its own ending, case
-/// ignored), as much as `out` holds: its length, 0 when the song has
-/// none.
+/// A name as lyrics are matched by (finding 47): its letters' case, and
+/// `_`, `-`, `.` and spaces between words, make no difference.
+fn name_hash(parts: &[&[u8]]) -> u64 {
+    let (mut h, mut gap, mut any) = (0xCBF2_9CE4_8422_2325_u64, false, false);
+    for (k, p) in parts.iter().enumerate() {
+        gap |= k > 0;
+        for &c in *p {
+            if b" _-.".contains(&c) {
+                gap = true;
+                continue;
+            }
+            let word = if gap && any { Some(b' ') } else { None };
+            for c in word.into_iter().chain([c.to_ascii_lowercase()]) {
+                h = (h ^ u64::from(c)).wrapping_mul(0x0100_0000_01B3);
+            }
+            (gap, any) = (false, true);
+        }
+    }
+    h
+}
+
+/// A file's name less its ending, as [`name_hash`] reads it: the track
+/// number it begins with (`01 `, `1-01 `, `03. `), and the hash of the rest.
+fn name_key(name: &[u8]) -> (Option<u32>, u64) {
+    let stem = name.iter().rposition(|&c| c == b'.');
+    let stem = stem.map_or(name, |d| &name[..d]).trim_ascii();
+    let (mut at, mut track) = (0, None);
+    // (a disc's number and the song's, at most)
+    for _ in 0..2 {
+        let rest = &stem[at..];
+        let n = rest.iter().take_while(|c| c.is_ascii_digit()).count();
+        let apart = |c: &&u8| b" _-.".contains(c);
+        let gap = rest[n..].iter().take_while(apart).count();
+        if !(1..=2).contains(&n) || gap == 0 || n + gap == rest.len() {
+            break;
+        }
+        for d in &rest[..n] {
+            track = Some(track.unwrap_or(0) * 10 + u32::from(d - b'0'));
+        }
+        at += n + gap;
+    }
+    (track, name_hash(&[&stem[at..]]))
+}
+
+/// Whether two names are one song's: the same but for a number only one has.
+fn one_song(a: (Option<u32>, u64), b: (Option<u32>, u64)) -> bool {
+    a.1 == b.1 && (a.0 == b.0 || a.0.is_none() || b.0.is_none())
+}
+
+/// A file's name kept while its folder is read.
+struct Beside {
+    name: [u8; NAME_MAX],
+    len: usize,
+    size: u64,
+    /// How many fitted.
+    of: u32,
+}
+
+impl Beside {
+    const NONE: Self = Self {
+        name: [0; NAME_MAX],
+        len: 0,
+        size: 0,
+        of: 0,
+    };
+    fn fits(&mut self, n: &[u8], size: u64) {
+        self.of += 1;
+        if let Some(o) = self.name.get_mut(..n.len()) {
+            o.copy_from_slice(n);
+            (self.len, self.size) = (n.len(), size);
+        }
+    }
+}
+
+/// R1062 (a community ask, 2026-12-24: `.lrc` files beside the songs, as LCG
+/// Jukebox reads them): the lyrics beside `file`, as much as `out` holds:
+/// their length, 0 when the song has none. The file of the song's own name
+/// first (case ignored). Finding 47: else the one whose name is the song's
+/// but for `_ - .` and spaces and a track number, else the one named
+/// "Artist - Title" as `tags` says them; never one of two that fit, nor one
+/// that fits another song in the folder too.
 ///
 /// # Errors
 /// The card not readable.
@@ -2829,6 +3093,7 @@ pub fn lyrics<D: BlockDevice>(
     card: &mut D,
     start: u32,
     file: &Opened,
+    tags: &Tags,
     out: &mut [u8],
 ) -> Result<usize, &'static str> {
     let p = &file.path[..file.len];
@@ -2837,30 +3102,51 @@ pub fn lyrics<D: BlockDevice>(
         Some(c) => (&p[..c], &p[c + 1..]),
         None => (&p[..0], p),
     };
-    let stem = name
-        .iter()
-        .rposition(|&c| c == b'.')
-        .map_or(name, |d| &name[..d]);
-    let mut want = [0u8; NAME_MAX];
-    if stem.is_empty() || stem.len() + 4 > want.len() {
-        return Ok(0);
-    }
-    want[..stem.len()].copy_from_slice(stem);
-    want[stem.len()..stem.len() + 4].copy_from_slice(b".lrc");
-    let want = &want[..stem.len() + 4];
+    let stem = |n: &[u8]| n.iter().rposition(|&c| c == b'.').unwrap_or(n.len());
+    let own = &name[..stem(name)];
     let Ok(dir_s) = core::str::from_utf8(dir) else {
         return Ok(0);
     };
+    if own.is_empty() {
+        return Ok(0);
+    }
+    let me = name_key(name);
+    let (artist, title) = (tags.artist.get(), tags.title.get());
+    let tagged = !artist.trim_ascii().is_empty() && !title.trim_ascii().is_empty();
+    let tagged = tagged.then(|| (None, name_hash(&[artist, title])));
     let mut vol = AnyVolume::mount(&mut *card, start).map_err(|_| "the card not readable")?;
-    let mut found: Option<([u8; NAME_MAX], usize, u64)> = None;
+    let (mut exact, mut near, mut named) = (Beside::NONE, Beside::NONE, Beside::NONE);
     walk(&mut vol, dir_s, &mut |n, size, is_dir, _| {
-        if !is_dir && found.is_none() && n.len() <= NAME_MAX && n.eq_ignore_ascii_case(want) {
-            let mut k = [0u8; NAME_MAX];
-            k[..n.len()].copy_from_slice(n);
-            found = Some((k, n.len(), size));
+        let k = stem(n);
+        if is_dir || n.len() > NAME_MAX || !n[k..].eq_ignore_ascii_case(b".lrc") {
+            return;
+        }
+        if n[..k].eq_ignore_ascii_case(own) {
+            exact.fits(n, size);
+        }
+        let key = name_key(n);
+        if one_song(key, me) {
+            near.fits(n, size);
+        }
+        if tagged.is_some_and(|t| one_song(key, t)) {
+            named.fits(n, size);
         }
     });
-    let Some((n, len, size)) = found else {
+    let loose = if near.of > 0 { near } else { named };
+    let found = if exact.of > 0 {
+        exact
+    } else if loose.of == 1 {
+        let key = name_key(&loose.name[..loose.len]);
+        let mut others = 0;
+        walk(&mut vol, dir_s, &mut |n, _, is_dir, _| {
+            let other = !is_dir && is_kind(n, b"mus") && !n.eq_ignore_ascii_case(name);
+            others += u32::from(other && one_song(name_key(n), key));
+        });
+        if others > 0 {
+            return Ok(0);
+        }
+        loose
+    } else {
         return Ok(0);
     };
     let mut path = [0u8; PATH];
@@ -2870,12 +3156,24 @@ pub fn lyrics<D: BlockDevice>(
         path[c] = b'/';
         at = c + 1;
     }
-    path[at..at + len].copy_from_slice(&n[..len]);
-    let named = core::str::from_utf8(&path[..at + len]).map_err(|_| "a name that isn't text")?;
-    let take = size.min(out.len() as u64);
+    path[at..at + found.len].copy_from_slice(&found.name[..found.len]);
+    let named =
+        core::str::from_utf8(&path[..at + found.len]).map_err(|_| "a name that isn't text")?;
+    lyrics_read(&mut vol, named, Some(found.size), out)
+}
+
+/// The lyrics file at `path` into `out`, cut at its last whole line when it
+/// is longer (`size` unknown: `out` holds it): its length.
+fn lyrics_read<D: BlockDevice>(
+    vol: &mut AnyVolume<D>,
+    path: &str,
+    size: Option<u64>,
+    out: &mut [u8],
+) -> Result<usize, &'static str> {
     let mut got = 0;
-    crate::cardread::with(|scratch| {
-        vol.read_range(named, 0, take, scratch, &mut |c| {
+    let (whole, _) = crate::cardread::with(|scratch| {
+        let take = size.unwrap_or(u64::MAX).min(out.len() as u64);
+        vol.read_range(path, 0, take, scratch, &mut |c| {
             if let Some(o) = out.get_mut(got..got + c.len()) {
                 o.copy_from_slice(c);
             }
@@ -2883,15 +3181,166 @@ pub fn lyrics<D: BlockDevice>(
         })
     })
     .map_err(|_| "not readable")?;
-    // a cut file ends at its last whole line
     let mut got = got.min(out.len());
-    if (got as u64) < size {
+    if (got as u64) < size.unwrap_or(whole) {
         got = out[..got]
             .iter()
             .rposition(|&c| c == b'\n')
             .map_or(0, |e| e + 1);
     }
     Ok(got)
+}
+
+/// Where lyrics found online are kept, each by its song's key: never among
+/// the user's own songs, whose files always come first.
+pub const LYRICS: &str = "RetroPane/lyrics";
+/// The songs nobody had lyrics for: [`MISSED`] of them, the key and the day
+/// of each asking.
+const NOT_FOUND: &[u8] = b"none.rpl";
+const MISSED: usize = 256;
+/// Asked again after so many days: the collection grows.
+const AGAIN_DAYS: u32 = 30;
+
+/// A song as its lyrics are kept by: who, what and how long.
+#[must_use]
+pub fn lyrics_key(artist: &[u8], title: &[u8], secs: u32) -> u32 {
+    let h = name_hash(&[artist, title]) ^ u64::from(secs).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    ((h >> 32) as u32 ^ h as u32).max(1)
+}
+
+/// `LYRICS/xxxxxxxx.lrc`.
+fn lyrics_path(key: u32) -> [u8; LYRICS.len() + 13] {
+    let mut p = [0u8; LYRICS.len() + 13];
+    p[..LYRICS.len()].copy_from_slice(LYRICS.as_bytes());
+    p[LYRICS.len()..].copy_from_slice(b"/00000000.lrc");
+    for k in 0..8 {
+        p[LYRICS.len() + 1 + k] = b"0123456789abcdef"[(key >> (28 - 4 * k) & 15) as usize];
+    }
+    p
+}
+
+/// What the card says of lyrics looked for online before.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kept {
+    /// Found: so many bytes of them, read.
+    Words(usize),
+    /// Nobody had them, not long ago.
+    Nobody,
+    /// Never asked, or long ago.
+    Unknown,
+}
+
+/// The lyrics kept for `key` into `out`, `today` a day's number.
+#[optimize(size)]
+#[inline(never)]
+pub fn lyrics_kept<D: BlockDevice>(
+    card: &mut D,
+    start: u32,
+    key: u32,
+    today: u32,
+    out: &mut [u8],
+) -> Kept {
+    let Ok(mut vol) = AnyVolume::mount(&mut *card, start) else {
+        return Kept::Unknown;
+    };
+    let path = lyrics_path(key);
+    let named = core::str::from_utf8(&path).unwrap_or("");
+    if let Ok(n @ 1..) = lyrics_read(&mut vol, named, None, out) {
+        return Kept::Words(n);
+    }
+    let mut list = [0u8; MISSED * 8];
+    if missed(&mut vol, &mut list) {
+        for e in list.as_chunks::<8>().0 {
+            let [a, b, c, d, day @ ..] = *e;
+            let age = today.wrapping_sub(u32::from_le_bytes(day));
+            if u32::from_le_bytes([a, b, c, d]) == key && age < AGAIN_DAYS {
+                return Kept::Nobody;
+            }
+        }
+    }
+    Kept::Unknown
+}
+
+fn missed<D: BlockDevice>(vol: &mut AnyVolume<D>, list: &mut [u8; MISSED * 8]) -> bool {
+    let mut path = [0u8; LYRICS.len() + 1 + NOT_FOUND.len()];
+    path[..LYRICS.len()].copy_from_slice(LYRICS.as_bytes());
+    path[LYRICS.len()] = b'/';
+    path[LYRICS.len() + 1..].copy_from_slice(NOT_FOUND);
+    let named = core::str::from_utf8(&path).unwrap_or("");
+    let n = lyrics_read(vol, named, Some(list.len() as u64), list);
+    let whole = n == Ok(list.len());
+    if !whole {
+        list.fill(0);
+    }
+    whole
+}
+
+/// The list of songs nobody has lyrics for, `key` put in on day `today`: a
+/// frame of its own, so the card's mount is not under the write.
+#[optimize(size)]
+#[inline(never)]
+fn missed_with<D: BlockDevice>(
+    card: &mut D,
+    start: u32,
+    key: u32,
+    today: u32,
+    list: &mut [u8; MISSED * 8],
+) -> Result<(), &'static str> {
+    let mut vol = AnyVolume::mount(card, start).map_err(|_| "the card not readable")?;
+    missed(&mut vol, list);
+    // the newest first, the oldest off the end; a song once
+    let same = |e: &[u8; 8]| e[..4] == key.to_le_bytes();
+    let entries = list.as_chunks_mut::<8>().0;
+    let at = entries.iter().position(same).unwrap_or(MISSED - 1);
+    entries[..=at].rotate_right(1);
+    entries[0][..4].copy_from_slice(&key.to_le_bytes());
+    entries[0][4..].copy_from_slice(&today.to_le_bytes());
+    Ok(())
+}
+
+/// What was found online for `key` kept: its lyrics, or that there are none
+/// (`None`), on day `today`. `scratch` as [`put`]'s.
+///
+/// # Errors
+/// As [`put_from`].
+#[optimize(size)]
+#[inline(never)]
+pub fn lyrics_keep<D: BlockDevice>(
+    card: &mut D,
+    start: u32,
+    key: u32,
+    words: Option<&[u8]>,
+    today: u32,
+    scratch: &mut [u8],
+) -> Result<(), &'static str> {
+    if scratch.len() < SCRATCH + 512 {
+        return Err("no room");
+    }
+    let mut list = [0u8; MISSED * 8];
+    let path = lyrics_path(key);
+    let (name, data): (&[u8], &[u8]) = match words {
+        Some(w) => (&path[LYRICS.len() + 1..], w),
+        None => {
+            missed_with(card, start, key, today, &mut list)?;
+            (NOT_FOUND, &list[..])
+        }
+    };
+    let (scratch, piece) = scratch.split_at_mut(SCRATCH);
+    let mut fill = |at: usize, out: &mut [u8]| {
+        let n = out.len().min(data.len().saturating_sub(at));
+        out[..n].copy_from_slice(&data[at..at + n]);
+        n
+    };
+    put_as(
+        &mut *card,
+        start,
+        LYRICS,
+        name,
+        data.len(),
+        scratch,
+        piece,
+        &mut fill,
+    )
 }
 
 /// The picture beside an album folder's songs (R749: [`FOLDER_PICS`], in
@@ -3320,7 +3769,7 @@ mod tests {
                 if p.is_dir() {
                     walk(&p, out);
                 } else if p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-                    ["mp3", "m4a", "flac", "ogg", "opus", "wav", "aac"]
+                    ["mp3", "m4a", "flac", "ogg", "opus", "wav", "aac", "wma"]
                         .contains(&e.to_ascii_lowercase().as_str())
                 }) {
                     out.push(p);
@@ -4153,13 +4602,116 @@ mod tests {
         let mut lyr = [0u8; LYRICS_MAX];
         let mut of = |card: &mut Card, name: &str| {
             let s = song(&mut *card, start, at(name)).unwrap();
-            let n = lyrics(&mut *card, start, &s.file, &mut lyr).unwrap();
+            let n = lyrics(&mut *card, start, &s.file, &s.tags, &mut lyr).unwrap();
             lyr[..n].to_vec()
         };
         assert_eq!(of(&mut card, "Space Oddity.mp3"), lrc.to_vec());
         assert_eq!(of(&mut card, "Heroes.mp3"), b"".to_vec());
         assert_eq!(of(&mut card, "Loose.mp3"), b"[00:00.00]loose\n".to_vec());
         assert_eq!(of(&mut card, "ROOT.MP3"), b"".to_vec());
+    }
+
+    /// Finding 47: a name that differs in its dashes, dots, spaces or track
+    /// number is the song's still; "Artist - Title" is too; one that could
+    /// be two songs' is nobody's.
+    #[test]
+    fn lyrics_are_found_by_a_looser_name_and_never_for_two_songs() {
+        let key = |n: &str| name_key(n.as_bytes());
+        for (a, b, same) in [
+            ("03 - Glistening.mp3", "glistening.lrc", true),
+            ("Glistening.mp3", "03_Glistening.lrc", true),
+            ("1-03 The_Long.Way.mp3", "The Long Way.lrc", true),
+            ("01 Intro.mp3", "09 Intro.lrc", false),
+            ("Low.mp3", "Lower.lrc", false),
+            ("1979.mp3", "1980.lrc", false),
+            ("99.mp3", "98.lrc", false),
+            ("TheLong.mp3", "The Long.lrc", false),
+        ] {
+            assert_eq!(one_song(key(a), key(b)), same, "{a}, {b}");
+        }
+        let plain = tagged(&[(b"TPE1", "Low Band"), (b"TIT2", "A Song")], None, false);
+        let (mut card, start) = card_of(&[("ROOT.MP3", &plain)]);
+        let (mut scratch, mut piece) = (vec![0u8; SCRATCH], vec![0u8; 2048]);
+        for (dir, name, data) in [
+            ("Music/A", "03 - Glistening.mp3", &plain[..]),
+            ("Music/A", "glistening.lrc", b"[00:01.00]loose\n"),
+            // two songs of one name but for the number: nobody's
+            ("Music/A", "01 Intro.mp3", &plain),
+            ("Music/A", "09 Intro.mp3", &plain),
+            ("Music/A", "Intro.lrc", b"[00:01.00]whose\n"),
+            // two files that fit: neither
+            ("Music/A", "Twice.mp3", &plain),
+            ("Music/A", "01 Twice.lrc", b"[00:01.00]one\n"),
+            ("Music/A", "02 Twice.lrc", b"[00:01.00]two\n"),
+            // by its tags
+            ("Music/B", "Track 7.mp3", &plain),
+            ("Music/B", "low band - a song.lrc", b"[00:01.00]tags\n"),
+        ] {
+            let mut fill = |at: usize, out: &mut [u8]| {
+                let n = out.len().min(data.len() - at);
+                out[..n].copy_from_slice(&data[at..at + n]);
+                n
+            };
+            let n = name.as_bytes();
+            put_as(
+                &mut card,
+                start,
+                dir,
+                n,
+                data.len(),
+                &mut scratch,
+                &mut piece,
+                &mut fill,
+            )
+            .unwrap();
+        }
+        let mut out = [0u8; 1024];
+        let n = list(&mut card, start, b"mus", &mut out).unwrap();
+        let listed = text(&out[..n]);
+        for (name, want) in [
+            ("Glistening.mp3", &b"[00:01.00]loose\n"[..]),
+            ("01 Intro.mp3", b""),
+            ("09 Intro.mp3", b""),
+            ("Twice.mp3", b""),
+            ("Track 7.mp3", b"[00:01.00]tags\n"),
+        ] {
+            let line = listed.lines().find(|l| l.ends_with(name)).unwrap();
+            let at = line.split('|').next().unwrap().parse().unwrap();
+            let s = song(&mut card, start, at).unwrap();
+            let mut lyr = [0u8; 64];
+            let n = lyrics(&mut card, start, &s.file, &s.tags, &mut lyr).unwrap();
+            assert_eq!(&lyr[..n], want, "{name}");
+        }
+    }
+
+    /// Finding 47: what was found online is kept by the song, and so is that
+    /// nobody had any, for a month; the list of those keeps the newest.
+    #[test]
+    fn lyrics_found_online_are_kept_and_a_miss_is_too() {
+        let (mut card, start) = card_of(&[("ONE.TXT", b"x")]);
+        let (mut scratch, mut out) = (vec![0u8; SCRATCH + 4096], [0u8; 256]);
+        let a = lyrics_key(b"Low Band", b"A Song", 257);
+        assert_eq!(a, lyrics_key(b"low_band", b"a-song", 257));
+        assert_ne!(
+            a,
+            lyrics_key(b"Low Band", b"A Song", 240),
+            "another version"
+        );
+        let mut kept = |card: &mut Card, k, day| lyrics_kept(card, start, k, day, &mut out);
+        assert_eq!(kept(&mut card, a, 9_000), Kept::Unknown);
+        lyrics_keep(&mut card, start, a, None, 9_000, &mut scratch).unwrap();
+        assert_eq!(kept(&mut card, a, 9_029), Kept::Nobody);
+        assert_eq!(kept(&mut card, a, 9_030), Kept::Unknown, "asked again");
+        for k in 0..MISSED as u32 - 1 {
+            lyrics_keep(&mut card, start, 1_000 + k, None, 9_001, &mut scratch).unwrap();
+        }
+        assert_eq!(kept(&mut card, a, 9_001), Kept::Nobody);
+        lyrics_keep(&mut card, start, 5, None, 9_001, &mut scratch).unwrap();
+        assert_eq!(kept(&mut card, a, 9_001), Kept::Unknown, "off the end");
+        let words = b"[00:01.00]words\n";
+        lyrics_keep(&mut card, start, a, Some(words), 9_002, &mut scratch).unwrap();
+        assert_eq!(kept(&mut card, a, 20_000), Kept::Words(words.len()));
+        assert_eq!(&out[..words.len()], words);
     }
 
     /// R749: a picture of the card chosen by hand is copied on the card
@@ -4604,7 +5156,106 @@ mod tests {
                 b".aac",
                 b".ogg",
                 b".oga",
-                b".opus"
+                b".opus",
+                b".wma"
+            ]
+        );
+    }
+
+    /// A Windows Media song is listed by its own tags, its length and its
+    /// picture (added here: a kind, a length and two names before it); one
+    /// copy-protected, or of a coding that isn't played, says so.
+    #[test]
+    fn a_wma_is_listed_by_its_own_tags() {
+        let wma = &include_bytes!("../../../lib/asf/data/tones.wma")[..];
+        let file = |b: Vec<u8>| {
+            move |at: u64, out: &mut [u8]| {
+                let from = b.get(at as usize..).unwrap_or(&[]);
+                let n = out.len().min(from.len());
+                out[..n].copy_from_slice(&from[..n]);
+                n
+            }
+        };
+        let t = tags_of(wma.len() as u64, &mut file(wma.to_vec()));
+        assert_eq!(
+            [t.title, t.artist, t.album, t.genre]
+                .each_ref()
+                .map(rp_mp3::id3::Text::get),
+            [&b"Two Tones"[..], b"RetroPane", b"Test Album", b"Test"]
+        );
+        assert_eq!((t.track, t.cover.is_none()), (7, true));
+        let whole = rp_asf::Asf::open(&mut { wma }).unwrap();
+        assert_eq!(
+            secs_of(wma.len() as u64, &mut file(wma.to_vec())),
+            whole.length / 1000
+        );
+        // the genre's place taken by a picture
+        let wide = |s: &str| {
+            s.encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>()
+        };
+        let (was, name) = (wide("WM/Genre"), wide("WM/Picture"));
+        let at = wma.windows(was.len()).position(|w| w == was).unwrap();
+        let old = usize::from(u16::from_le_bytes([wma[at - 2], wma[at - 1]]));
+        let mut pic = vec![3, 7, 0, 0, 0];
+        pic.extend(wide("image/jpeg\0front\0"));
+        pic.extend(b"\xFF\xD8\xFF\xE0abc");
+        let mut new = ((name.len() + 2) as u16).to_le_bytes().to_vec();
+        new.extend(&name);
+        new.extend([0, 0, 1, 0]);
+        new.extend((pic.len() as u16).to_le_bytes());
+        new.extend(&pic);
+        let words = usize::from(u16::from_le_bytes([wma[at + old + 2], wma[at + old + 3]]));
+        let mut b = wma.to_vec();
+        b.splice(at - 2..at + old + 4 + words, new.iter().copied());
+        let grown = (new.len() - (2 + old + 4 + words)) as u64;
+        // (its part's length says so)
+        let part = b"\x40\xA4\xD0\xD2\x07\xE3\xD2\x11\x97\xF0\x00\xA0\xC9\x5E\xA8\x50";
+        let p = b.windows(16).position(|w| w == part).unwrap() + 16;
+        let long = u64::from_le_bytes(b[p..p + 8].try_into().unwrap()) + grown;
+        b[p..p + 8].copy_from_slice(&long.to_le_bytes());
+        let t = tags_of(b.len() as u64, &mut file(b.clone()));
+        let c = t.cover.expect("a cover");
+        assert_eq!((c.len, c.kind), (7, Kind::Jpeg));
+        assert_eq!(&b[c.at as usize..][..7], b"\xFF\xD8\xFF\xE0abc");
+        assert_eq!(t.title.get(), b"Two Tones");
+        // why the others aren't played
+        let coding = wma
+            .windows(4)
+            .position(|w| w == [0x61, 1, 2, 0] || w == [0x61, 1, 1, 0]);
+        let coding = coding.expect("its coding");
+        let with = |v: u8| {
+            let mut b = wma.to_vec();
+            b[coding] = v;
+            b
+        };
+        let mut locked = wma.to_vec();
+        locked[p - 16..p]
+            .copy_from_slice(b"\xFB\xB3\x11\x22\x23\xBD\xD2\x11\xB4\xB7\x00\xA0\xC9\x55\xFC\x6E");
+        let (mut pro, mut lossless) = (with(0x62), with(0x63));
+        (pro[coding + 2], lossless[coding + 2]) = (6, 6);
+        let (mut card, start) = card_of(&[
+            ("A.WMA", wma),
+            ("B.WMA", &pro),
+            ("C.WMA", &lossless),
+            ("D.WMA", &locked),
+            ("E.MP3", b"no such file"),
+        ]);
+        let why: Vec<_> = (0..5)
+            .map(|n| {
+                let song = open(&mut card, start, b"mus", n).unwrap();
+                unplayable(&mut card, start, &song)
+            })
+            .collect();
+        assert_eq!(
+            why,
+            [
+                None,
+                Some("it is surround or studio sound"),
+                Some("it is surround or studio sound"),
+                Some("it is copy-protected"),
+                None
             ]
         );
     }
@@ -4839,6 +5490,9 @@ mod tests {
         // no list: as mastered
         let tone = open(&mut card, start, b"mus", 0).unwrap();
         assert_eq!(gain_of(&mut card, start, &tone), none);
+        // no title of its own: its file's name (R136)
+        let title = name_and_gain(&mut card, start, &tone, false).0;
+        assert!(title.get().eq_ignore_ascii_case(b"Tone"));
         let list = b"tone.FLAC\t-310\t891\r\nbroken line\nOther.mp3\t500\t1000\n";
         put(
             &mut card,

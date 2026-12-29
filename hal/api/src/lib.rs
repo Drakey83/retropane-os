@@ -83,6 +83,14 @@ pub trait DmaEngine {
     fn arm_from_device(&mut self, port: Port, buf: &mut [u8]) -> bool;
     /// Arms a transfer of `buf` into `port`.
     fn arm_to_device(&mut self, port: Port, buf: &[u8]) -> bool;
+    /// As [`arm_to_device`](Self:arm_to_device), but nothing moves until
+    /// [`go`](Self:go): for a device that must not find its FIFO filled
+    /// before it is ready (the PXA27x's card controller, R1344). Between
+    /// the two only `go` or `abort` may be called.
+    fn ready_to_device(&mut self, port: Port, buf: &[u8]) -> bool;
+    /// Starts the transfer [`ready_to_device`](Self:ready_to_device) made
+    /// ready.
+    fn go(&mut self);
     /// `None` while the armed transfer runs; once it has ended, `Some(true)`
     /// (or `Some(false)` on a bus error) and the engine is disarmed.
     fn done(&mut self) -> Option<bool>;
@@ -214,6 +222,10 @@ impl DmaEngine for NoDma {
     fn arm_to_device(&mut self, _: Port, _: &[u8]) -> bool {
         false
     }
+    fn ready_to_device(&mut self, _: Port, _: &[u8]) -> bool {
+        false
+    }
+    fn go(&mut self) {}
     fn done(&mut self) -> Option<bool> {
         Some(false)
     }
@@ -231,6 +243,14 @@ impl<D: DmaEngine> DmaEngine for Option<D> {
     }
     fn arm_to_device(&mut self, port: Port, buf: &[u8]) -> bool {
         self.as_mut().is_some_and(|d| d.arm_to_device(port, buf))
+    }
+    fn ready_to_device(&mut self, port: Port, buf: &[u8]) -> bool {
+        self.as_mut().is_some_and(|d| d.ready_to_device(port, buf))
+    }
+    fn go(&mut self) {
+        if let Some(d) = self.as_mut() {
+            d.go();
+        }
     }
     fn done(&mut self) -> Option<bool> {
         self.as_mut().map_or(Some(false), DmaEngine::done)

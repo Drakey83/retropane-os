@@ -363,6 +363,11 @@ impl<M: AsRef<[u8]> + AsMut<[u8]>> Twin<M> {
 impl<M: AsRef<[u8]> + AsMut<[u8]>> Port for Twin<M> {
     const TICKS_PER_MS: u32 = 1_000;
 
+    fn store(&mut self, at: usize, bytes: &[u8]) -> bool {
+        let to = self.memory.as_mut().get_mut(at..at + bytes.len());
+        to.map(|m| m.copy_from_slice(bytes)).is_some()
+    }
+
     fn read(&mut self, off: usize) -> u32 {
         assert!(crate::may_read(off), "a read the bus may never answer");
         match off {

@@ -37,10 +37,14 @@ rp-gfx = { path = "../../drivers/gfx" }
 rp-touch-cal = { path = "../../drivers/touch-cal" }
 rp-mbx-render = { path = "../../drivers/mbx-render" }
 rp-drv-blit2d = { path = "../../drivers/blit2d" }
+rp-drv-mbx3d = { path = "../../drivers/mbx3d" }
 rp-inflate = { path = "../../lib/inflate" }
+rp-drawn-by = { path = "../../lib/drawn-by" }
 # The radar map kept on the card (R184 step 3, `kept`): also on the host,
 # where its tests write and read a card image.
 rp-fat = { path = "../../kernel/fat" }
+# The list an old program's files are read by (`oldfiles`, ADR-0043).
+rp-kernel-gamemode = { path = "../../kernel/gamemode" }
 # The organiser store on the card (`organiser`).
 rp-pim = { path = "../pim" }
 # App programs loaded from storage (`program`): the kernel's own PE loader.
@@ -68,7 +72,11 @@ rp-draw = { path = "../../drivers/draw" }
 rp-inflate = { path = "../../lib/inflate", features = ["pack"] }
 
 [dev-dependencies]
+# the question's names, held to the games' (R482)
+rp-graphics = { path = "../../services/graphics" }
 rp-hal-mock = { path = "../../hal/mock" }
+# `MSC1` as the chip holds it (`bustiming`).
+rp-hal-pxa27x = { path = "../../hal/pxa27x" }
 rp-inflate = { path = "../../lib/inflate", features = ["pack"] }
 rp-fat = { path = "../../kernel/fat", features = ["std"] }
 # Bluetooth's shared folder on a card image (`btshare`, R1162).
@@ -97,6 +105,8 @@ rp-drv-switches = { path = "../../drivers/switches" }
 rp-drv-pxa-gpio = { path = "../../drivers/pxa-gpio" }
 rp-drv-pxa-ssp = { path = "../../drivers/pxa-ssp" }
 rp-drv-pxa-udc = { path = "../../drivers/pxa-udc" }
+# Both cards on the PC in the dock (ADR-0037), as the loader has them.
+rp-usb-mtp = { path = "../../drivers/usb-mtp", features = ["fat"] }
 rp-drv-pxa-mmc = { path = "../../drivers/pxa-mmc" }
 rp-drv-sdcard = { path = "../../drivers/sdcard" }
 rp-drv-cf = { path = "../../drivers/cf" }

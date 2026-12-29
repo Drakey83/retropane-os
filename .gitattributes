@@ -3,3 +3,6 @@
 services/devdb/data/*.bin binary
 *.jpg binary
 *.ico binary
+shell/core/src/radio-map.* binary
+# LegacySync's driver package: its catalog holds each file's hash
+pc/legacysync/explorer-icons/pkg/* binary

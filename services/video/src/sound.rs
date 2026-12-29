@@ -77,7 +77,9 @@ impl<'a> Voice<'a> {
                 room.aac.start(config);
                 (rate, channels) = (config.out_rate(), usize::from(config.channels));
             }
-            Coding::Pcm => {}
+            Coding::Wave {
+                tag: 1, bits: 16, ..
+            } => {}
             _ => return None,
         }
         if rate == 0 || !(1..=2).contains(&channels) {
@@ -128,7 +130,7 @@ impl<'a> Voice<'a> {
                 let _ = self.room.aac.frame(self.room.arena, packet);
                 Some(self.room.aac.config().frame_len())
             }
-            Coding::Pcm => {
+            Coding::Wave { .. } => {
                 let each = 2 * self.channels;
                 let left = packet.get(*at..)?;
                 let count = (left.len() / each).min(1152);

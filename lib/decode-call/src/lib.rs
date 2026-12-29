@@ -24,6 +24,7 @@
 
 #![cfg_attr(target_os = "none", no_std)]
 #![forbid(unsafe_code)]
+#![cfg_attr(target_os = "none", feature(optimize_attribute))]
 
 pub mod wire;
 
@@ -82,6 +83,9 @@ pub enum Op {
     Restart,
     /// An MP3 frame (header to end) decoded into the sample buffer.
     Mp3Frame(Bytes),
+    /// Half an AC-3 frame (header to end) decoded into the sample buffer:
+    /// its first, then (`true`) its second. Answered as MP3's.
+    Ac3Half(Bytes, bool),
     /// MP3's bit reservoir and overlap forgotten (a seek).
     Mp3Reset,
     /// A FLAC stream's info, for the frames that take theirs from it.
@@ -115,6 +119,17 @@ pub enum Op {
     OpusPacket(Pieces),
     /// Opus's state forgotten (a seek).
     OpusReset,
+    /// A Windows Media song set up: answered [`Reply::Size`] with a frame's
+    /// samples, `None` for one that isn't WMA 1 or 2.
+    WmaStart(Wma),
+    /// WMA's next packet: how many frames it ends ([`Reply::Size`]), each
+    /// asked for with [`Op::WmaFrame`] before the next packet.
+    WmaPacket(Bytes),
+    /// The packet's next frame decoded: its samples, `None` for a damaged
+    /// one, which is silent.
+    WmaFrame,
+    /// WMA's sound so far forgotten (a seek).
+    WmaReset,
     /// `n` samples from `from` of the last frame decoded by `codec` put in
     /// the sample buffer as 16-bit.
     Out {
@@ -125,6 +140,23 @@ pub enum Op {
         /// How many (at most [`PCM`]).
         n: usize,
     },
+}
+
+/// A Windows Media song as its file describes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Wma {
+    /// WAV's number for its coding: 0x160 is WMA 1, 0x161 WMA 2.
+    pub coding: u16,
+    /// Channels.
+    pub channels: u16,
+    /// Samples a second.
+    pub rate: u32,
+    /// Bytes a second.
+    pub speed: u32,
+    /// A packet's bytes.
+    pub block: u32,
+    /// The start of the coding's own description, zeros past its end.
+    pub setup: [u8; 8],
 }
 
 /// A decoder whose frame [`Op::Out`] reads.
@@ -140,6 +172,8 @@ pub enum Codec {
     Vorbis,
     /// Opus.
     Opus,
+    /// Windows Media Audio.
+    Wma,
 }
 
 /// What the server answered.
@@ -148,7 +182,7 @@ pub enum Reply {
     /// Nothing to say (a set-up step, a reset, samples put out).
     #[default]
     Done,
-    /// The MP3 frame's samples, or `None`.
+    /// The MP3 or AC-3 frame's samples, or `None`.
     Mp3(Option<rp_mp3::Made>),
     /// The FLAC frame.
     Flac(rp_flac::Frame),
@@ -160,7 +194,7 @@ pub enum Reply {
     VorbisHeader(Result<bool, rp_vorbis::Bad>),
     /// A Vorbis packet's samples, or why not.
     Vorbis(Result<usize, rp_vorbis::Bad>),
-    /// A Vorbis block's size, or `None`.
+    /// A Vorbis block's size, or WMA's answers ([`Op::WmaStart`]).
     Size(Option<usize>),
     /// An Opus header's answer, or why not.
     OpusHeader(Result<bool, rp_opus::Bad>),
@@ -229,7 +263,7 @@ pub struct Call<'a> {
     pub op: Op,
     /// The player's window (read only).
     pub win: &'a [u8],
-    /// The player's sample buffer (MP3's frames and [`Op::Out`] write it).
+    /// The player's sample buffer (MP3's and AC-3's frames and [`Op::Out`] write it).
     pub pcm: &'a mut Pcm,
     /// The answer.
     pub reply: Reply,
@@ -525,6 +559,7 @@ pub fn pack(
     };
     Ok(match op {
         Op::Mp3Frame(b) => Op::Mp3Frame(take(b)?),
+        Op::Ac3Half(b, second) => Op::Ac3Half(take(b)?, second),
         Op::FlacFrame(b) => Op::FlacFrame(take(b)?),
         Op::AacFrame(b) => Op::AacFrame(take(b)?),
         Op::AlacFrame(b) => Op::AlacFrame(take(b)?),
@@ -532,6 +567,7 @@ pub fn pack(
         Op::VorbisFrame(p) => Op::VorbisFrame(pieces(p)?),
         Op::OpusHeader(p) => Op::OpusHeader(pieces(p)?),
         Op::OpusPacket(p) => Op::OpusPacket(pieces(p)?),
+        Op::WmaPacket(b) => Op::WmaPacket(take(b)?),
         other => other,
     })
 }
@@ -541,7 +577,7 @@ pub fn pack(
 #[must_use]
 pub const fn samples_made(op: &Op, reply: &Reply) -> usize {
     match (op, reply) {
-        (Op::Mp3Frame(_), Reply::Mp3(Some(m))) => m.samples,
+        (Op::Mp3Frame(_) | Op::Ac3Half(..), Reply::Mp3(Some(m))) => m.samples,
         (Op::Out { n, .. }, _) => *n,
         _ => 0,
     }
@@ -643,16 +679,20 @@ pub fn through<R: Reach + ?Sized>(
     }
 }
 
+const _: () = assert!(rp_wma::ROOM == 2 * rp_flac::MAX_BLOCK, "WMA's room");
+
 /// Every decoder and their shared work block (FLAC's block, ALAC's, AAC's
 /// spectra and overlap, Vorbis's and Opus's arenas: the largest's size,
 /// not the sum, R758).
 pub struct Decoders {
     mp3: rp_mp3::Decoder,
+    ac3: rp_ac3::Decoder,
     flac: rp_flac::Decoder,
     aac: rp_aac::Decoder,
     alac: rp_alac::Decoder,
     vorbis: rp_vorbis::Decoder,
     opus: rp_opus::Decoder,
+    wma: rp_wma::Decoder,
     block: rp_flac::Block,
 }
 
@@ -662,11 +702,13 @@ impl Decoders {
     pub fn make(m: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
         rp_hal_mem::in_place!(m, Decoders {
             mp3: @with rp_mp3::Decoder::make,
+            ac3: rp_ac3::Decoder::new(),
             flac: @with rp_flac::Decoder::make,
             aac: @with rp_aac::Decoder::make,
             alac: rp_alac::Decoder::new(rp_alac::Config::EMPTY),
             vorbis: rp_vorbis::Decoder::new(),
             opus: rp_opus::Decoder::new(),
+            wma: rp_wma::Decoder::new(),
             block: @each [0; rp_flac::MAX_BLOCK],
         })
     }
@@ -693,9 +735,11 @@ impl Decoders {
         Some(match op {
             Op::Restart => {
                 self.mp3.reset();
+                self.ac3.reset();
                 self.aac.reset();
                 self.vorbis.restart();
                 self.opus.restart();
+                self.wma = rp_wma::Decoder::new();
                 // the work block too (Opus' and Vorbis' overlap live in
                 // it): a song decodes the same whatever played before it
                 for row in &mut self.block {
@@ -703,7 +747,26 @@ impl Decoders {
                 }
                 Reply::Done
             }
-            Op::Mp3Frame(b) => Reply::Mp3(self.mp3.frame(bytes(b)?, pcm)),
+            // Layer II's frames too (a film's sound): the header says which.
+            Op::Mp3Frame(b) => {
+                let b = bytes(b)?;
+                let head = b.first_chunk().copied();
+                Reply::Mp3(if head.and_then(rp_mp3::layer2::Header::parse).is_some() {
+                    self.mp3.layer2(b, pcm)
+                } else {
+                    self.mp3.frame(b, pcm)
+                })
+            }
+            Op::Ac3Half(b, second) => {
+                let frame = bytes(b)?;
+                let pcm = pcm.each_mut().map(|c| &mut c[..]);
+                let made = self.ac3.half(arena, frame, second, pcm);
+                Reply::Mp3(made.map(|h| rp_mp3::Made {
+                    samples: rp_ac3::SAMPLES,
+                    channels: h.channels,
+                    rate: h.rate,
+                }))
+            }
             Op::Mp3Reset => {
                 self.mp3.reset();
                 Reply::Done
@@ -759,6 +822,27 @@ impl Decoders {
                 self.opus.reset(arena);
                 Reply::Done
             }
+            Op::WmaStart(w) => {
+                let (channels, block) = (w.channels.into(), w.block as usize);
+                let song =
+                    rp_wma::Config::new(w.coding, channels, w.rate, w.speed, block, &w.setup);
+                Reply::Size(song.map(|c| {
+                    self.wma.start(arena, c);
+                    c.frame()
+                }))
+            }
+            Op::WmaPacket(b) => Reply::Size(Some(self.wma.packet(arena, bytes(b)?))),
+            Op::WmaFrame => {
+                let frame = self.wma.config().frame();
+                let good = self.wma.frame(arena);
+                // (0: the packet had no more)
+                let n = if self.wma.over() { 0 } else { frame };
+                Reply::Size((good || n == 0).then_some(n))
+            }
+            Op::WmaReset => {
+                self.wma.reset(arena);
+                Reply::Done
+            }
             Op::Out { codec, from, n } => {
                 let n = n.min(PCM);
                 match codec {
@@ -766,6 +850,10 @@ impl Decoders {
                     Codec::Alac => self.alac.out16(&self.block, from, pcm, n),
                     Codec::Vorbis => self.vorbis.out16(self.block.as_flattened(), from, pcm, n),
                     Codec::Opus => self.opus.out16(self.block.as_flattened(), from, pcm, n),
+                    Codec::Wma => {
+                        let pcm = pcm.each_mut().map(|c| &mut c[..]);
+                        self.wma.out16(self.block.as_flattened(), from, pcm, n);
+                    }
                     Codec::Aac => {
                         let ch = usize::from(self.aac.config().channels).clamp(1, 2);
                         for (c, row) in pcm.iter_mut().enumerate().take(ch) {

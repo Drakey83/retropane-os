@@ -19,6 +19,11 @@
 //! it) wakes the thread; only while the loop is busy does it look at the
 //! pen line every 5 ms (one register read).
 //!
+//! In a drag it samples every 3 ms (R1151): Dell's driver reads every 4 ms
+//! from the first touch to the last, a hold included. Ours reads faster only
+//! where more positions show, in a stroke, and only while the loop keeps up
+//! with them ([`KEEP_UP`]): a heavy frame gets its time back, not a queue.
+//!
 //! A reading costs the loop little (R813, 2026-12-15): the panel takes
 //! 0.5-0.8 ms a channel to settle, and Dell's driver, Windows Mobile's and
 //! ours clocked conversions through it with the processor waiting, 2 ms of
@@ -39,6 +44,8 @@ use rp_hal_pxa27x::{Mmio, rt};
 use rp_image::crash;
 use rp_kernel_os::{ShellEvent, ShellMutex, ShellShared};
 use rp_today::keytrack::{Change, Track as KeyTrack};
+use rp_today::penstat;
+use rp_touch_cal::Pen;
 
 /// The touch controller on SSP1, its chip select and pen line the
 /// thread's own pins.
@@ -58,6 +65,18 @@ const _: () = assert!(rp_kernel_os::shell_priority_ok(PRIORITY));
 
 /// The thread's stack (words): a sample and a lock's call.
 pub(super) const STACK_WORDS: usize = 1024;
+
+/// Samples waiting from which a drag goes back to the 5 ms pace: half as many
+/// again as a 60 fps frame's at 3 ms, so the loop is behind its frames.
+const KEEP_UP: usize = 8;
+
+/// The loop's filter says a drag is under way.
+static DRAG: rt::Global<bool> = rt::Global::new(false);
+
+/// What the filter says of a drag, after each sample.
+pub(super) fn dragging(on: bool) {
+    DRAG.with(|d| *d = on);
+}
 
 /// Samples held for the loop: 64 at 5 ms is 320 ms of a busy loop; past
 /// that the newest moves are dropped (the press, the last place and the
@@ -145,12 +164,38 @@ pub(super) fn faulted() -> (u32, Option<(rt::Fault, u32)>) {
     FAULTED.with(|f| *f)
 }
 
+/// The positions handed on, for the drivers' record ([`penstat`]).
+static HANDED: rt::Global<penstat::PenStat> = rt::Global::new(penstat::PenStat::new());
+
+/// What the filter said of a sample at `ms`, its place on screen by `map`.
+pub(super) fn handed(ev: Pen, ms: u32, map: impl Fn(u16, u16) -> (u16, u16)) {
+    let map = |x, y| {
+        let (x, y) = map(x, y);
+        (i32::from(x), i32::from(y))
+    };
+    HANDED.with(|h| match ev {
+        Pen::Down(x, y) => h.down(ms, map(x, y)),
+        Pen::Move(x, y) | Pen::Hold(x, y) => h.moved(ms, map(x, y)),
+        Pen::Up(..) => h.up(ms),
+        Pen::Nothing => {}
+    });
+}
+
+/// The last long touches' figures.
+pub(super) fn handed_seen() -> penstat::Seen {
+    HANDED.with(|h| h.seen())
+}
+
 /// The keypad controller: this thread looks while the loop is busy, the
 /// loop as each pass starts.
 static KEYPAD: ShellShared<Keypad<Mmio>> = ShellShared::new();
 
 /// The changes it saw, for the loop ([`rp_today::keytrack`]).
 static KEYS: rt::Global<KeyTrack> = rt::Global::new(KeyTrack::new());
+
+/// The keypad's place in [`rt::time_line`], and the pen's.
+pub(super) const KEY_LINE: usize = 0;
+pub(super) const PEN_LINE: usize = 1;
 
 /// The controller put in, enabled.
 pub(super) fn keypad_in(k: Keypad<Mmio>) {
@@ -159,7 +204,8 @@ pub(super) fn keypad_in(k: Keypad<Mmio>) {
     }
 }
 
-/// One look at the buttons, a change kept with the time it was seen. The
+/// One look at the buttons, a change kept with its interrupt's time where
+/// it had one, else the time it was seen. The
 /// thread's (`moved` true) is one register read, the latch, and goes on only
 /// if a key moved. The loop's always reads what is held: a button let go
 /// inside a game, whose own reads cleared the latch, is seen up.
@@ -172,7 +218,8 @@ pub(super) fn look_at_keys(moved: bool) {
     // meanwhile, and the next look made a second press of it.
     let done = KEYPAD.with_guarded(|k| {
         rp_today::keytrack::look_into(k, moved, |scan| {
-            KEYS.with(|t| t.look(scan, rt::ticks()));
+            let at = rt::line_came(KEY_LINE).unwrap_or_else(rt::ticks);
+            KEYS.with(|t| t.look(scan, at));
         })
     });
     match done {
@@ -195,6 +242,14 @@ static BUSY: rt::Global<[u32; 2]> = rt::Global::new([0; 2]);
 /// [`BUSY`]'s counts.
 pub(super) fn busy_looks() -> [u32; 2] {
     BUSY.with(|b| *b)
+}
+
+/// What is held this moment, the controller's latch left as it is (it is
+/// a game's meanwhile: R482's question).
+pub(super) fn held_now() -> rp_drv_pxa_keypad::Pressed {
+    KEYPAD
+        .with(Keypad::pressed)
+        .unwrap_or(rp_drv_pxa_keypad::Pressed::NONE)
 }
 
 /// The changes the loop hasn't had, dropped: from before a game.
@@ -349,6 +404,36 @@ pub(super) fn loop_asleep(asleep: bool) {
     }
 }
 
+/// The deadline the thread waits for with the pen up and nothing to do but
+/// look again, if it does.
+static LOOK_AT: rt::Global<Option<u32>> = rt::Global::new(None);
+/// How often its wait has ended ([`super::wakes`]).
+static WAKES: rt::Global<u32> = rt::Global::new(0);
+
+/// The looks left to run out, as before R659: only to measure what that
+/// costs (`cargo xtask emu-wakes`, and on the X51v).
+const LOOK_ALWAYS: bool = option_env!("RP_TODAY_LOOK_ALWAYS").is_some();
+
+/// [`WAKES`].
+pub(super) fn wakes() -> u32 {
+    WAKES.with(|w| *w)
+}
+
+/// The loop going to sleep until `until`. A look due before that is called
+/// off: the thread runs now, sees the loop asleep and waits with no timer.
+/// Left to run out it cut the sleep short, and the loop's pass set the next
+/// one: 200 wakes a second on a still screen (R659, found by the rule 0
+/// session). A touch keeps its rhythm: its waits aren't looks.
+pub(super) fn loop_sleeps(until: u32) {
+    STATE.with(|s| s.0 = true);
+    if !LOOK_ALWAYS
+        && LOOK_AT.with(|d| d.is_some_and(|d| rp_today::pentrack::cuts_short(d, until)))
+        && let Some((wake, _)) = EVENTS.with(|e| *e)
+    {
+        wake.set();
+    }
+}
+
 /// The thread parked (a game is next: the shell's RAM is frozen until
 /// [`resume`]); whether it is. Never from inside [`with`].
 pub(super) fn park() -> bool {
@@ -454,6 +539,7 @@ extern "C" fn thread(_: usize) -> ! {
         crash(format_args!("the pen's thread without its events"))
     };
     let every = super::PEN_DOWN_SLEEP_MS * super::TICKS_MS;
+    let drag = super::PEN_DRAG_SLEEP_MS * super::TICKS_MS;
     // a touch in progress: sampled until the pen has read up as many
     // times in a row as the loop's filter takes for a lift
     // (rp_today::pentrack: one empty sample was queued and the filter,
@@ -499,9 +585,13 @@ extern "C" fn thread(_: usize) -> ! {
                 push((s, at));
             }
             // the next at the proven rate after this one (O5 P6: a sample's
-            // work done, its host closed)
+            // work done, its host closed); sooner in a drag, never after an
+            // empty sample (the lift's rule counts them) nor with the whole
+            // readings that hold the processor 2 ms
+            let sooner = s.is_some() && !spread.off && pending() < KEEP_UP && DRAG.with(|d| *d);
+            let next = if sooner { drag } else { every };
             rp_hal_pxa27x::hosts::close();
-            overran = !wake.wait(Some(at.wrapping_add(every)));
+            overran = !wake.wait(Some(at.wrapping_add(next)));
             continue;
         }
         // the pen up: untimed while the loop sleeps (its wake wakes this),
@@ -511,7 +601,11 @@ extern "C" fn thread(_: usize) -> ! {
             s.0
         });
         rp_hal_pxa27x::hosts::close();
-        overran = !wake.wait((!asleep).then(|| at.wrapping_add(every)));
+        let look = (!asleep).then(|| at.wrapping_add(every));
+        LOOK_AT.with(|d| *d = look);
+        overran = !wake.wait(look);
+        LOOK_AT.with(|d| *d = None);
+        WAKES.with(|w| *w = w.wrapping_add(1));
         STATE.with(|s| s.1 = false);
     }
 }

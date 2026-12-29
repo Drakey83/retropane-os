@@ -9,7 +9,6 @@ publish.workspace = true
 
 [build-dependencies]
 rp-drv-mved = { path = "../../drivers/mved" }
-rp-mpeg4 = { path = "../../lib/mpeg4" }
 rp-video = { path = "../../services/video" }
 
 [target.'cfg(target_os = "none")'.dependencies]
@@ -24,7 +23,6 @@ rp-drv-mbx-display = { path = "../../drivers/mbx-display" }
 rp-drv-mved = { path = "../../drivers/mved" }
 rp-drv-pxa-gpio = { path = "../../drivers/pxa-gpio" }
 rp-drv-wm8750 = { path = "../../drivers/wm8750" }
-rp-mpeg4 = { path = "../../lib/mpeg4" }
 rp-mp3 = { path = "../../lib/mp3" }
 rp-aac = { path = "../../lib/aac" }
 rp-audio = { path = "../../services/audio" }

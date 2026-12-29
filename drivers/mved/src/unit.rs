@@ -31,6 +31,11 @@ pub trait Port {
     fn window(&mut self, at: usize, v: u32);
     /// A free-running count that wraps at 32 bits.
     fn ticks(&mut self) -> u32;
+    /// Bytes put into 2700G memory at `at`, both a multiple of 4: a frame
+    /// the CPU made. False where the machine has no way to it.
+    fn store(&mut self, _at: usize, _bytes: &[u8]) -> bool {
+        false
+    }
 }
 
 /// The unit's two word queues.

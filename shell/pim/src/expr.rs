@@ -434,13 +434,16 @@ pub fn eval(text: &[u8], radians: bool) -> Result<Dec, Fault> {
                 if expect_value && op == b'-' {
                     op = b'~';
                 }
-                while no > 0 {
+                // A sign before its value works nothing to its left: that
+                // still waits for this value ("4^-1", the 1/x key's sum,
+                // was worked with no power yet and never gave an answer).
+                while no > 0 && op != b'~' {
                     let top = ops[no - 1];
                     if top == b'(' || top == b'F' {
                         break;
                     }
-                    // ^ and ~ bind to the right.
-                    let right = op == b'^' || op == b'~';
+                    // ^ binds to the right.
+                    let right = op == b'^';
                     if prec(top) > prec(op) || (!right && prec(top) == prec(op)) {
                         reduce(&mut vals, &mut nv, top)?;
                         no -= 1;
@@ -563,6 +566,19 @@ mod tests {
         assert_eq!(show(b"200-10%"), "180");
         assert_eq!(show(b"50x10%"), "5");
         assert_eq!(show(b"15%"), "0.15");
+    }
+
+    /// The 1/x key types `^~1`, EE a power of ten that may be small: both
+    /// were "Incomplete" until R689's check.
+    #[test]
+    fn a_power_may_be_negative() {
+        assert_eq!(show(b"4^~1"), "0.25");
+        assert_eq!(show(b"4^-1"), "0.25");
+        assert_eq!(show(b"5x10^~3"), "0.005");
+        assert_eq!(show(b"2+4^~1x8"), "4");
+        assert_eq!(show(b"~2^2"), "-4");
+        assert_eq!(show(b"2x~3+1"), "-5");
+        assert_eq!(show(b"2^~"), "Incomplete");
     }
 
     #[test]

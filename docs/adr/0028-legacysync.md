@@ -96,6 +96,13 @@ from a new PC needs the device's approval (a partnership, L5).
 | Pass-through | yes, **off by default**: the device online through the PC (useful before Wi-Fi works, and on networks that refuse 802.11b), only when the user turns it on in LegacySync |
 | File conversion | no: modern formats instead (the device opens .docx/.xlsx-lite or plain text); revisit if users ask |
 
+> **2026-12-25 (R1141): pass-through is on.** The goal is the dock to
+> have internet with nothing to start by hand, so LegacySync gives it from
+> Windows' start, no switch. The X51v's own connections reach the
+> internet's addresses only, and what is the user's on the PC (clipboard,
+> pictures, files, calendars) is given only while the PC is unlocked.
+> Compared with a USB network adapter in docs/design/legacysync-dock.md.
+
 ### L5. Trust (partnerships)
 
 **Recommended:** the first time a PC connects, the device shows a code
@@ -128,6 +135,22 @@ permissions (install, files, sync, pass-through).
   partnerships signed and kept in the built-in flash's system store at
   the end state (the card, guarded from the drive, as the SD-stage
   stand-in).
+
+## Windows' own calls behind one small layer (2026-12-27)
+
+A LegacySync for Linux is wanted later. So new work leans on Windows as
+little as it can: a call only Windows has sits behind a small layer that
+says what is wanted (a video made, a drive list read), with a way that
+needs no Windows beside it. Existing Windows code moves behind such a
+layer when it is next worked on, not before.
+
+- **Videos made** (`capture/video.rs`): the PC's FFmpeg where there is
+  one, else Windows' own encoder. Both take the same planes of the same
+  frames, and one test holds both to the same count of frames.
+- **Films read** (`capture/film.rs`): FFmpeg first, else Windows' reader.
+- **Building FFmpeg into LegacySync** is asked for and fits our license
+  (GPL-2.0-or-later, without `--enable-nonfree` or `--enable-version3`).
+  It isn't started: its download and build wait for approval.
 
 ## The four lenses
 

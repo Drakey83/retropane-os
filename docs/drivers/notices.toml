@@ -1,0 +1,48 @@
+title = "What Dell's drivers tell the user and programs"
+dell = ["OemNotify.dll", "AximSDK.dll", "PowerStateManager.dll", "RunCpy.exe", "RunReg.exe"]
+code = ["hal/x51v/src/board.rs"]
+
+[[measure]]
+id = "delay"
+what = "From the hardware changing to its notice on screen"
+unit = "ms"
+better = "lower"
+test = "the lock tab moved ten times, filmed, the median to the notice on each system"
+note = "Never timed on either"
+
+[[job]]
+id = "23.1"
+what = "The hardware's own notices"
+read = "read"
+source = "`OemNotify.dll`"
+state = "part"
+code = ["shell/core/src/lib.rs"]
+note = "`shell/core/src/lib.rs`; the missing ones are rows 2.6, 2.7, 2.9"
+
+[[job]]
+id = "23.2"
+what = "What the device is: model, memory, versions, addresses"
+read = "read"
+source = "`AximSDK.dll`"
+state = "part"
+code = []
+note = "Settings' About; the flash and panel makers not shown"
+
+[[job]]
+id = "23.3"
+what = "Old Axim programs calling Dell's library"
+read = "read"
+source = "docs/hw/axim-sdk.md"
+state = "missing"
+code = []
+note = "for the legacy layer (ADR-0043), after its base"
+reminder = "R740"
+
+[[job]]
+id = "23.4"
+what = "First start: know which of the four Axim models this is, set defaults to suit"
+read = "read"
+source = "`RunReg.exe` `0x00012140`, `RunCpy.exe`"
+state = "proven"
+code = ["hal/x51v/src/board.rs"]
+note = "`hal/x51v/src/board.rs`"

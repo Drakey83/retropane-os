@@ -115,6 +115,154 @@ pub fn anchor(time_file: &[u8; LEN], rtc: u32) -> [u8; ANCHOR_LEN] {
     a
 }
 
+/// This unit's own crystal, learned from the PC's times (R1310,
+/// docs/hw/rtc.md). Rule 0: Dell divides every unit's crystal by the same
+/// number and locks it, so its clock is off by whatever its crystal is (a
+/// common one, 20 parts in a million: 50 s a month). Ours keeps the count
+/// beside the PC's time at each docking and takes the crystal's error off as
+/// the seconds are added: no register written, nothing for the user to set.
+///
+/// Three times are kept, not two: Windows Mobile may set the counter in
+/// between, which over one stretch looks like a crystal that is off. Only two
+/// stretches of [`STRETCH_S`] or more that agree are believed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rate {
+    /// The count and the PC's UTC seconds the learning began at, and the
+    /// last stretch's end.
+    base: (u32, i64),
+    mid: (u32, i64),
+    /// Parts in a million the counter runs fast; `None`: not known yet.
+    ppm: Option<i16>,
+}
+
+/// A stretch between two of the PC's times: a second's rounding at each end
+/// is then under 12 parts in a million.
+const STRETCH_S: i64 = 2 * 24 * 3600;
+/// How far two stretches may differ (their rounding), parts in a million.
+const AGREE: i64 = 24;
+/// The worst crystal believed: past it the counter was set, or reset.
+const WORST: i64 = 200;
+/// [`Rate`] as kept: magic, the two times, the rate, a CRC-32.
+pub const RATE_LEN: usize = 4 + 12 + 12 + 4 + 4;
+const RATE_MAGIC: &[u8; 4] = b"RPRT";
+/// No rate known, as kept.
+const NO_RATE: i32 = i32::MIN;
+/// The clock's file: the anchor, then the rate (a file from before the rate
+/// holds the anchor alone, and reads as it did).
+pub const KEPT_LEN: usize = ANCHOR_LEN + RATE_LEN;
+
+impl Rate {
+    /// The PC's time `utc` (seconds) met with the counter at `count`.
+    pub fn meet(&mut self, count: u32, utc: i64) {
+        if self.base.1 == 0 {
+            (self.base, self.mid) = ((count, utc), (count, utc));
+            return;
+        }
+        if !self.due(utc) {
+            return;
+        }
+        let of = |(c, u): (u32, i64), (c1, u1): (u32, i64)| {
+            let gone = u1 - u;
+            (i64::from(c1.wrapping_sub(c)) - gone) * 1_000_000 / gone
+        };
+        let now = (count, utc);
+        let new = of(self.mid, now);
+        if new.abs() > WORST {
+            // the counter was set or reset in between: from here again, the
+            // crystal still the same one
+            (self.base, self.mid) = (now, now);
+            return;
+        }
+        if self.mid != self.base {
+            if (of(self.base, self.mid) - new).abs() <= AGREE {
+                self.ppm = Some(of(self.base, now) as i16);
+            } else {
+                self.base = self.mid;
+            }
+        }
+        self.mid = now;
+    }
+
+    /// Whether the PC's time `utc` ends a stretch: worth keeping.
+    #[must_use]
+    pub const fn due(&self, utc: i64) -> bool {
+        self.base.1 == 0 || utc - self.mid.1 >= STRETCH_S
+    }
+
+    /// The crystal's error, once believed.
+    #[must_use]
+    pub const fn ppm(&self) -> Option<i16> {
+        self.ppm
+    }
+
+    /// The true seconds in `counted` of the counter's.
+    #[must_use]
+    pub fn seconds(&self, counted: u32) -> u32 {
+        let off = i64::from(counted) * i64::from(self.ppm.unwrap_or(0)) / 1_000_000;
+        (i64::from(counted) - off).clamp(0, i64::from(u32::MAX)) as u32
+    }
+
+    /// How far (ms) the running clock, `shown`, is from the counter's own
+    /// time since `mark` (its count and the clock then): the running clock
+    /// counts another crystal, which nothing corrects. `None` under 2 s, or
+    /// before the counter's error is known.
+    #[must_use]
+    pub fn off_by(&self, mark: (u32, i64), count: u32, shown: i64) -> Option<i64> {
+        self.ppm?;
+        let gone = count.wrapping_sub(mark.0);
+        if gone > CARRY_MAX_S {
+            return None;
+        }
+        let off = mark.1 + i64::from(self.seconds(gone)) * 1_000 - shown;
+        (off.abs() >= 2_000).then_some(off)
+    }
+
+    /// `anchor` and the rate as the clock's file.
+    #[must_use]
+    pub fn keep(&self, anchor: &[u8; ANCHOR_LEN]) -> [u8; KEPT_LEN] {
+        let mut f = [0u8; KEPT_LEN];
+        let (a, r) = f.split_at_mut(ANCHOR_LEN);
+        a.copy_from_slice(anchor);
+        r[..4].copy_from_slice(RATE_MAGIC);
+        for (at, (c, u)) in [(4, self.base), (16, self.mid)] {
+            r[at..at + 4].copy_from_slice(&c.to_le_bytes());
+            r[at + 4..at + 12].copy_from_slice(&u.to_le_bytes());
+        }
+        let ppm = self.ppm.map_or(NO_RATE, i32::from);
+        r[28..32].copy_from_slice(&ppm.to_le_bytes());
+        let crc = rp_weather::store::crc32(&r[..32]);
+        r[32..].copy_from_slice(&crc.to_le_bytes());
+        f
+    }
+
+    /// The rate in the clock's file, checked as hostile input: none kept,
+    /// damaged or out of range is one not begun.
+    #[must_use]
+    pub fn of(file: &[u8]) -> Self {
+        Self::read(file).unwrap_or_default()
+    }
+
+    fn read(file: &[u8]) -> Option<Self> {
+        let r = file.get(ANCHOR_LEN..KEPT_LEN)?;
+        let crc = u32::from_le_bytes(r[32..].try_into().ok()?);
+        if &r[..4] != RATE_MAGIC || rp_weather::store::crc32(&r[..32]) != crc {
+            return None;
+        }
+        let time = |at: usize| {
+            let c = u32::from_le_bytes(r[at..at + 4].try_into().ok()?);
+            let u = i64::from_le_bytes(r[at + 4..at + 12].try_into().ok()?);
+            SANE.contains(&u.div_euclid(60)).then_some((c, u))
+        };
+        let (base, mid) = (time(4)?, time(16)?);
+        let ppm = match i32::from_le_bytes(r[28..32].try_into().ok()?) {
+            NO_RATE => None,
+            p if i64::from(p).abs() <= WORST => Some(p as i16),
+            _ => return None,
+        };
+        (mid.1 >= base.1).then_some(Self { base, mid, ppm })
+    }
+}
+
 /// Where the start's time came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum How {
@@ -351,6 +499,73 @@ mod tests {
         // A dock anchor the clock can't carry (a reset clock) never wins.
         let (f, how, _) = resolve(Some(&tf), Some(&dock), 9_000);
         assert_eq!((f, how), (Some(tf), How::Pc));
+    }
+
+    /// R1310: a crystal 40 parts fast is learned from three of the PC's
+    /// times and taken off; two times alone, or a counter set in between,
+    /// never are; the running clock is held to it.
+    #[test]
+    fn the_crystals_own_error_is_learned_and_taken_off() {
+        const DAY: i64 = 24 * 3600;
+        let utc = 1_796_578_200i64;
+        let count = |days: i64, ppm: i64| {
+            {
+                u32::MAX - 100_000 // (the counter's wrap on the way)
+            }
+            .wrapping_add((days * DAY + days * DAY * ppm / 1_000_000) as u32)
+        };
+        for ppm in [40, -35, 0] {
+            let mut r = Rate::default();
+            for d in [0, 1, 2, 3] {
+                r.meet(count(d, ppm), utc + d * DAY);
+                assert_eq!(r.ppm(), None, "day {d}: one stretch is not enough");
+            }
+            r.meet(count(5, ppm), utc + 5 * DAY);
+            let got = i64::from(r.ppm().expect("two that agree"));
+            assert!((got - ppm).abs() <= 6, "{got} for {ppm}");
+            r.meet(count(40, ppm), utc + 40 * DAY);
+            let got = i64::from(r.ppm().unwrap());
+            assert!((got - ppm).abs() <= 1, "{got} for {ppm} after 40 days");
+            // A month on its own: within 3 s, where the plain count is ~100.
+            let month = (30 * DAY + 30 * DAY * ppm / 1_000_000) as u32;
+            assert!((i64::from(r.seconds(month)) - 30 * DAY).abs() <= 3);
+            // Kept and read back; damaged, short or from before: not begun.
+            let a = dock_anchor(utc, 0, 5);
+            let f = r.keep(&a);
+            assert_eq!(Rate::of(&f), r);
+            assert_eq!(f[..ANCHOR_LEN], a);
+            assert_eq!(Rate::of(&a), Rate::default());
+            for i in ANCHOR_LEN..KEPT_LEN {
+                let mut bad = f;
+                bad[i] ^= 0x10;
+                assert_eq!(Rate::of(&bad), Rate::default(), "byte {i}");
+            }
+            // The counter reset to 0: begun again, the crystal still known.
+            let known = r.ppm();
+            r.meet(77, utc + 50 * DAY);
+            assert_eq!(r.ppm(), known);
+            r.meet(77 + (3 * DAY) as u32, utc + 53 * DAY);
+            assert_eq!(r.ppm(), known);
+        }
+        // Windows Mobile set the counter 20 s on in the second stretch: the
+        // two don't agree, and nothing is learned from them.
+        let mut r = Rate::default();
+        for (d, set) in [(0, 0), (2, 0), (4, 20)] {
+            r.meet(count(d, 10).wrapping_add(set), utc + d * DAY);
+        }
+        assert_eq!(r.ppm(), None);
+        r.meet(count(6, 10).wrapping_add(20), utc + 6 * DAY);
+        assert_eq!(r.ppm(), None);
+        r.meet(count(8, 10).wrapping_add(20), utc + 8 * DAY);
+        assert!((i64::from(r.ppm().unwrap()) - 10).abs() <= 6);
+        // The running clock against it.
+        let mark = (1_000, 5_000_000);
+        let day = 1_000 + DAY as u32;
+        assert_eq!(r.off_by(mark, day, 5_000_000 + DAY * 1_000), None);
+        let off = r.off_by(mark, day, 5_000_000 + DAY * 1_000 + 9_000);
+        assert!(off.is_some_and(|o| (o + 9_000).abs() <= 2_000), "{off:?}");
+        assert_eq!(r.off_by(mark, 900, 0), None, "a counter gone back");
+        assert_eq!(Rate::default().off_by(mark, day, 0), None, "none known");
     }
 
     #[test]

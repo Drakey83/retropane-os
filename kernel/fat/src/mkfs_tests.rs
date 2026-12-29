@@ -771,8 +771,90 @@ fn a_range_of_any_file_reads_exactly_those_bytes_on_every_format() {
             v.read_back(name, &mut scratch, &mut |c| plain.extend_from_slice(c))
                 .unwrap();
             assert_eq!(&plain, data);
+            // And its runs, read with no file system, are the file.
+            let mut runs = Vec::new();
+            let whole = v
+                .runs(name, &mut |lba, n| {
+                    runs.push((lba, n));
+                    true
+                })
+                .unwrap();
+            assert_eq!(whole, size);
+            // The same from the folder's listing and from its path, kept in
+            // nine bytes between, with no search for the name.
+            let mut listed = Vec::new();
+            v.for_each_found("", &mut |n, folder, at| {
+                if n.eq_ignore_ascii_case(name.as_bytes()) {
+                    listed.push((folder, at));
+                }
+            })
+            .unwrap();
+            let at = v.found(name).unwrap();
+            assert_eq!(listed, [(false, at)], "{fs:?} {name}");
+            assert!(at.written && at.size == size);
+            let at = crate::Found::unpack(&at.pack().unwrap());
+            let mut again = Vec::new();
+            v.runs_of(&at, &mut |lba, n| {
+                again.push((lba, n));
+                true
+            })
+            .unwrap();
+            assert_eq!(again, runs, "{fs:?} {name}: listed");
+            let mut raw = Vec::new();
+            for (lba, n) in runs {
+                let mut part = vec![0; n as usize * 512];
+                v.device_mut().read_blocks(lba, &mut part).unwrap();
+                raw.extend(part);
+            }
+            assert!(raw.len() - data.len() < 1024, "{fs:?} {name}: too long");
+            assert_eq!(raw[..data.len()], data[..], "{fs:?} {name}: its runs");
         }
     }
+}
+
+/// exFAT keeps how much of a file was ever written: past that a read gives
+/// zeros, but its sectors hold what lay there before, which a reader by
+/// `runs` would see. `all_written` tells the two apart (ADR-0043).
+#[test]
+fn a_file_with_sectors_never_written_is_told_from_a_whole_one() {
+    let (mut d, l) = format(64 * MIB, &opts(Some(Fs::ExFat)));
+    let mut scratch = vec![0u8; 8192];
+    {
+        let mut v = AnyVolume::mount(&mut d, l.part_start).unwrap();
+        v.put("part.bin", &[7; 5000], &mut scratch).unwrap();
+        v.put("whole.bin", &[8; 5000], &mut scratch).unwrap();
+        assert_eq!(v.all_written("part.bin"), Ok(true));
+    }
+    // its "valid length" cut to 1000, as a PC leaves a file made longer
+    let mut cut = 0;
+    for s in d.sectors.values_mut() {
+        for at in (0..SECTOR - 64).step_by(32) {
+            let (file, stream) = (s[at] == 0x85, &s[at + 32..at + 64]);
+            if cut > 0 || !file || stream[0] != 0xC0 || stream[24..28] != 5000u32.to_le_bytes() {
+                continue;
+            }
+            let end = at + 32 * (1 + usize::from(s[at + 1]));
+            s[at + 40..at + 48].copy_from_slice(&1000u64.to_le_bytes());
+            let set: Vec<[u8; 32]> = s[at..end]
+                .chunks(32)
+                .map(|e| e.try_into().unwrap())
+                .collect();
+            let sum = crate::exfat::set_checksum(&set);
+            s[at + 2..at + 4].copy_from_slice(&sum.to_le_bytes());
+            cut += 1;
+        }
+    }
+    assert_eq!(cut, 1);
+    let mut v = AnyVolume::mount(&mut d, l.part_start).unwrap();
+    assert_eq!(v.all_written("part.bin"), Ok(false));
+    let at = v.found("part.bin").unwrap();
+    assert!(!at.written && !crate::Found::unpack(&at.pack().unwrap()).written);
+    assert!(v.found("none.bin").is_err());
+    assert_eq!(v.all_written("whole.bin"), Ok(true));
+    assert!(v.all_written("none.bin").is_err());
+    let mut want = vec![7; 1000];
+    want.resize(5000, 0);
+    assert_eq!(read(&mut v, "part.bin").0, want);
 }
 
 /// R783 (Settings > Memory & programs): the free space counted a piece at

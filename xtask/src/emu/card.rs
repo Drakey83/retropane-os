@@ -957,9 +957,175 @@ pub fn boot_loader_storfast(root: &Path) -> Result<(), String> {
             return Err(format!("storfast: {line}"));
         }
     }
+    storfast_files(root, &loader, &sd, &cf_drive)?;
+    // One load for both, as the device's visit has it.
+    let log = storfast_variant(
+        root,
+        &loader,
+        &sd,
+        &cf_drive,
+        &[("RP_STORFAST_PARTS", "1"), ("RP_STORFAST_COMMANDS", "1")],
+    )?;
+    storfast_parts(&log)?;
+    storfast_commands(&log)?;
     eprintln!(
         "    storfast OK (short run): CF read paths equal, attach cycles good; SD every size class by one DMA transfer; the DMA write soak read back exact; test files removed; run log:{log}"
     );
+    Ok(())
+}
+
+/// `rp-storfast` built with `flag`, run on the two cards: its log.
+fn storfast_variant(
+    root: &Path,
+    loader: &Path,
+    sd: &Path,
+    cf_drive: &str,
+    flags: &[(&str, &str)],
+) -> Result<String, String> {
+    let image = variant_image_envs(root, "rp-storfast", flags)?;
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let input = rp_loadproto::frame(&payload);
+    let output = boot(
+        root,
+        &Boot {
+            image: loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: Some(sd),
+            steps: &[],
+            extra: &["-drive", cf_drive],
+            input: Some((&input, "RPL END")),
+            during: None,
+            then: None,
+            timeout: Duration::from_secs(300),
+        },
+    )?;
+    let log = output
+        .rsplit_once("RPL LOG")
+        .map(|(_, l)| l.to_string())
+        .ok_or("storfast: no run log")?;
+    if crashed(&log) || !log.contains("RETROPANE-STORFAST: done") {
+        return Err(format!("storfast: didn't finish cleanly:{log}"));
+    }
+    Ok(log)
+}
+
+/// `RP_STORFAST_COMMANDS` (R1151): the CF card taken and commanded at three
+/// timings. The emulator's socket ignores them, so all must be right; the
+/// times are the device's to give.
+fn storfast_commands(log: &str) -> Result<(), String> {
+    let right = log
+        .lines()
+        .filter(|l| {
+            l.starts_with("T1 ")
+                && l.contains(": 3 of 3 right")
+                && l.contains(" 0 of 120000 register bytes wrong")
+                && l.contains(", 0 failed")
+        })
+        .count();
+    if right != 3 || !log.contains("T1 done") || log.contains(": STOPPED in round") {
+        return Err(format!(
+            "storfast commands: {right} of 3 timings right:{log}"
+        ));
+    }
+    eprintln!("    storfast commands OK");
+    Ok(())
+}
+
+/// `RP_STORFAST_PARTS` (R1151): five SD files written, every command timed,
+/// read back whole and removed. The speeds are the device's to give.
+fn storfast_parts(log: &str) -> Result<(), String> {
+    let lines = |what: &str, end: &str| {
+        log.lines()
+            .filter(|l| {
+                l.starts_with("F4 rp-part-") && l.contains(what) && l.trim_end().ends_with(end)
+            })
+            .count()
+    };
+    let (written, closed, back) = (
+        lines(" KiB commands, ", ", ok"),
+        lines("closed in ", ", ok"),
+        lines(" 4096 KiB read back, 0 blocks differ", ", ok"),
+    );
+    if (written, closed, back) != (10, 5, 5)
+        || !log.contains("F4 done: 5 of 5 files; 0 left on the card")
+    {
+        return Err(format!(
+            "storfast parts: {written} of 10 passes written, {closed} of 5 files closed, {back} read back right:{log}"
+        ));
+    }
+    eprintln!("    storfast parts OK: run log:{log}");
+    Ok(())
+}
+
+/// `rp-storfast` as the drivers' run builds it (`RP_STORFAST_FILES`,
+/// R1151): the waits (W1, W2) and Windows Mobile's own file test (F0-F3)
+/// alone, on the cards the short run left. The emulator's slot is ready at
+/// once, so every set of waits must read right here; the times are the
+/// device's to give.
+fn storfast_files(root: &Path, loader: &Path, sd: &Path, cf_drive: &str) -> Result<(), String> {
+    let run = || storfast_variant(root, loader, sd, cf_drive, &[("RP_STORFAST_FILES", "1")]);
+    let log = run()?;
+    let log = log.as_str();
+    // The card log leaves each card as the program takes it: SD's, then CF's,
+    // its pause said beside the line, the last before the slot's first
+    // power-off (`compact_flash`'s own attach, whose C1 line comes after it).
+    // The loader adds the rest after the run.
+    let at = |what: &str| {
+        log.find(what)
+            .ok_or_else(|| format!("storfast files: no `{what}`:{log}"))
+    };
+    let moved = at("[card log: the SD card was taken by the program; continuing on the CF card]")?;
+    let paused = at(
+        "[card log paused: the SD card was taken by the program; the CF card was taken by the program;",
+    )?;
+    let back = at("W2 the CF card back on 308 ms off")?;
+    let taken = at("C0 DMA channel 2 ")?;
+    let first = at("C1 attach ")?;
+    let beside = log[taken..]
+        .lines()
+        .nth(1)
+        .is_some_and(|l| l.starts_with("[card log paused: "));
+    if !(moved < taken && beside && paused < first && back < at("F1 CF write")?) {
+        return Err(format!(
+            "storfast files: the card log's or the slot's order is wrong:{log}"
+        ));
+    }
+    for (start, end, n) in [
+        ("W1 the panel read after ", " 0 of 100 wrong", 6),
+        ("W2 the CF slot off ", " after the reset", 5),
+        ("F1 ", ", ok", 2),
+        ("F2 ", ", ok", 2),
+        ("F3 SD read ", ", ok, 0 blocks differ", 1),
+        ("F3 CF read ", ", ok, 0 blocks differ", 1),
+    ] {
+        let got = log
+            .lines()
+            .filter(|l| l.starts_with(start) && l.ends_with(end))
+            .count();
+        if got != n {
+            return Err(format!(
+                "storfast files: {got} of {n} lines `{start}...{end}`:{log}"
+            ));
+        }
+    }
+    if log.matches(": 3 of 3 right").count() != 5 {
+        return Err(format!("storfast files: a set of waits failed:{log}"));
+    }
+    // A test file left by a run that didn't finish is kept, and nothing is
+    // written beside it.
+    let left = b"left by a run that did not finish";
+    super::loader::card_put(sd, "rp-file-b.tmp", left, "storfast files")?;
+    let again = run()?;
+    if !again.contains("F1 SD rp-file-b.tmp is already on the card")
+        || again.contains("F1 SD write")
+        || card_file(sd, "rp-file-b.tmp")? != left
+    {
+        return Err(format!(
+            "storfast files: a file left on the card wasn't kept:{again}"
+        ));
+    }
+    eprintln!("    storfast files OK: run log:{log}");
     Ok(())
 }
 

@@ -30,7 +30,7 @@ item 74 work (`cargo xtask usbbench`, 2026-10-16).
 | `UDCICR0` | `0x004` | interrupt enables, 2 bits per endpoint 0, A–O: `[0]` packet complete, `[1]` FIFO error | likely | (M) |
 | `UDCICR1` | `0x008` | the same for P–X, plus `[27]` reset, `[28]` suspend, `[29]` resume, `[30]` SOF, `[31]` configuration change | likely | (M) |
 | `UDCISR0` / `UDCISR1` | `0x00C` / `0x010` | interrupt status, same layout as the enables; write 1 to clear | likely | (M) |
-| `UDCFNR` | `0x014` | frame number | likely | (M) |
+| `UDCFNR` | `0x014` | frame number, 11 bits: the PC's own millisecond count. The OS takes "stands still" as "the cable is out" (`link::Cable`), since `configured` and the port's DTR stay set after the cable is pulled (X51v, `today-0303`, 2026-12-27: pings to nobody for the rest of the run). That it stands still with the cable out is not seen on the X51v yet | likely | (M) |
 | `UP2OCR` | `0x020` | port 2 transceiver control: `[26:24]` SEOS (0 = on-chip transceiver; 2/4/6 = device controller through GPIO pads / external OTG transceiver / external charge pump; odd values the host controller), `[17]` HXOE transceiver output enable, `[16]` HXS output select (0 device, 1 host), `[7:6]` D−/D+ pull-up bypass, `[5:4]` D−/D+ pull-up enable, `[3:2]` D−/D+ pull-down enable, `[1:0]` charge pump. Reset: HXOE = HXS = 1, all resistors off. **WM leaves it `0x00020000`: on-chip transceiver, device output, and no on-chip D+ pull-up, yet the PC enumerates the device: the X51v has an external D+ pull-up resistor** (no software control found, see wiring) | confirmed (manual + measured) | PXA27x manual §12.5.2–12.6.3, real X51v |
 | `UDCCSR0` | `0x100` | endpoint 0 control/status, see below | likely | (M) |
 | `UDCCSRx` | `0x100 + 4x` | endpoint x = 1..23 (A..X) control/status | likely | (M) |
@@ -135,6 +135,12 @@ buffering either", and no DMA), so none of this came from it.
 | **Windows moves at most 128 blocks (64 KiB) per READ(10)/WRITE(10)** to this full-speed drive | confirmed | (U) `udc stats` "largest transfer" |
 | Windows sometimes refuses to reopen the serial port for a moment after a program closed it ("access denied"): xtask's scripts retry the open | likely | (U) the first of several back-to-back commands died right after finding the port |
 
+Measured on the X51v on 2026-12-28, the cards as PC drives at our loader,
+files read by the PC: the SD card 1,118 KB/s (twice the same), the CF card
+990 and 1,005 KB/s. Dell's plain transfer over the cable gave 757 KB/s
+(`docs/drivers/usb-pc.toml`). That is another kind of transfer, so it is a
+finding, not a comparison: the record waits for the same one of ours.
+
 ## The X50v (2026-11-13: first run, and Dell's X50v USB driver read)
 
 Facts for the X50v port (R193); every row names the unit. The X51v's
@@ -146,6 +152,8 @@ rows above are unchanged.
 | The boot left no card log: the loader (before 2026-11-13) wrote the card log only for an image's run; its own start-up stayed in RAM and on screen (the start-up log below fixes it) | confirmed | `rplog/index.txt` on the CF card read on the X51v (newest gpubench-0137) |
 | **Dell's X50v USB driver switches CPLD `0x1C` bit 3 itself:** on when its cable check says attached, off when not and at its power-down (`usbfndrv` `0x257abf0`, `0x257b390`, through `0x257b45c`; Windows Mobile's shared shadow at `0xAC001320`, as on the X51v). AxDroid's X50 board file sets the same bit at boot ("USB power?") | likely (X50v; code) | (D) `usbfndrv.dll` of `WM50_K_A12_X50v` (a WM6.5 ROM built on Dell's X50v A12; romdump reads its StrataFlash layout since 2026-11-13); AxDroid `aximx50.c` |
 | Dell's X50v USB driver turns the USB client clock on itself (`CKEN` bit 11, mapping `0x41300000`) and steps power through `KernelIoControl` `0x010100A0` / `0x010100A4` (`0x257a3b8`, `0x2578fe4`); the X51v A08 driver does neither (89 of its 347 functions identical to the X50v's) | likely (X50v; code) | (D) the same two drivers, `tools/rea/fdiff.py` |
+| **The X51v's own driver (a08) switches CPLD `0x1C` bit 3 too:** `0x23b93dc` sets or clears slot 7 mask 8 (read in the machine code); on when its cable check says attached, off when it says not (`0x23b8bd8`) and at its power-down (`0x23b9310`) | confirmed (X51v; code); what it saves is not measured | (D) `usbfndrv.dll` a08, 2026-12-25 |
+| **CPLD `0x1C` bit 3 off with the USB cable in, on this X51v: no harm seen, and the PC sees nothing** (`rp-reconnect`, 2026-10-11, the D+ row above: off and on, alone and with `UDE`; no bus reset, no SETUP). It shares its register with Wi-Fi's step 2 (bit 0), the codec's power (bit 1) and bit 2 (unknown); a change through the shadow leaves them as they are. `rp-power` puts it back as found, and after a crash the loader does (`board::CPLD1C_BITS`) | confirmed (X51v) for the switch; the put-back is code, its X51v run to come | (U) |
 | Neither driver writes `UP2OCR`, and neither kernel (the X51v's OAL, the X50v A12 `nk.exe`) names the UDC block's address as a literal: the transceiver set-up Windows Mobile leaves is not found in code yet | open | (D) a search of both drivers and both kernels |
 
 **The lead (unproven):** the loader keeps CPLD `0x1C`'s bits as Windows

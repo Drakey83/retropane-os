@@ -100,7 +100,7 @@ public static class RpRain
         return Encode(got, ox, oy);
     }
 
-    static async Task<byte[]> Get(string url, string ua)
+    public static async Task<byte[]> Get(string url, string ua)
     {
         using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Get, url))
         {
@@ -149,12 +149,19 @@ public static class RpRain
                 bmp.UnlockBits(d);
             }
         }
+        return Runs(grid, 768, oy * 768 + ox);
+    }
+
+    // The view's W x H pixels (ARGB) of `grid`, `stride` a row, its first at
+    // `from`, as RPRN; null if it holds more than 255 colours.
+    public static byte[] Runs(int[] grid, int stride, int from)
+    {
         List<uint> pal = new List<uint>();
         Dictionary<uint, int> index = new Dictionary<uint, int>();
         MemoryStream runs = new MemoryStream();
         for (int y = 0; y < H; y++)
         {
-            int at = (oy + y) * 768 + ox;
+            int at = from + y * stride;
             int x = 0;
             while (x < W)
             {

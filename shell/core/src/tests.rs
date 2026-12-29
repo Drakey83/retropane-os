@@ -318,6 +318,25 @@ fn the_d_pad_reaches_every_target() {
 }
 
 #[test]
+fn todays_note_button_opens_notes_on_a_new_note() {
+    let mut s = shell(true);
+    s.use_programs(true);
+    // (Down first: with nothing focused, Left and Right turn to the card
+    // beside, R701)
+    while s.focus() != Some(Target::Quick(0)) {
+        let was = s.focus();
+        s.input(Input::Key(if matches!(was, Some(Target::Quick(_))) {
+            Key::Left
+        } else {
+            Key::Down
+        }));
+        assert_ne!(s.focus(), was, "the D-pad never reached Note");
+    }
+    assert_eq!(s.input(Input::Key(Key::Enter)), Action::OpenProgram(3));
+    assert_eq!(s.take_intent(), rp_app::INTENT_NEW);
+}
+
+#[test]
 fn the_d_pad_walks_the_menu_and_home_goes_back() {
     let mut s = shell(true);
     s.input(Input::Key(Key::Enter)); // focus Start
@@ -605,6 +624,7 @@ fn incremental_frames_match_full_redraws() {
         let mut g = as_framed(&s);
         s.scene(&mut g);
         s.look(&mut g);
+        g.tint_the_glass(); // (as `frame` ends, R487)
         g.damage(Rect::new(0, 0, W, H));
         full.draw(&g);
         let first = inc
@@ -661,6 +681,10 @@ fn the_align_screen_finds_the_panel() {
         panic!("not calibrated");
     };
     assert!(!s.aligning());
+    // its readings, once, as the new map sees them
+    let points = s.aligned().expect("the readings kept");
+    assert!(points.iter().all(|p| cal.miss(p) <= 1));
+    assert!(s.aligned().is_none());
     // Anywhere on screen now maps back within a pixel.
     for (x, y) in [(10, 10), (470, 630), (240, 500), (100, 200)] {
         let (rx, ry) = raw_at(x, y, false);
@@ -845,6 +869,61 @@ fn weather(page: u8) -> Shell {
     s
 }
 
+/// R1198: nothing on the radar's page moves as it comes, so it has no
+/// entrance: the X51v's log called 634 ms of the same page a movement at 10
+/// frames a second.
+#[test]
+fn the_radar_comes_whole_with_no_entrance() {
+    use rp_app::system::Light;
+    let page = |s: &mut Shell| {
+        let mut f = Frame::new();
+        s.redraw_all();
+        s.frame(&mut f);
+        std::format!("{:?}", f.cmds().collect::<Vec<_>>())
+    };
+    for light in [false, true] {
+        let mut s = weather(0);
+        let mut sys = s.system();
+        sys.light = if light { Light::Light } else { Light::Dark };
+        s.set_system(sys);
+        s.set_tab(weather_app::RADAR);
+        assert!(s.anim.is_none() && !s.animating());
+        let whole = page(&mut s);
+        // with the entrance it had: the same page at every step of it
+        s.anim = Some(s.now);
+        for ms in [0, 16, 100, 270, 500] {
+            s.anim = Some(s.now.wrapping_sub(ms));
+            assert!(page(&mut s) == whole, "{ms} ms in");
+        }
+        s.anim = None;
+        // the other pages keep theirs
+        s.set_tab(1);
+        assert!(s.animating());
+    }
+}
+
+/// R1198: the place's map may be made ready while another of Weather's
+/// pages is up; Radar then asks for it in the same pass as its tap.
+#[test]
+fn the_radar_s_map_is_wanted_ahead_and_at_the_tap() {
+    let mut s = weather(0);
+    assert_eq!(s.radar_ahead(), Some(s.radar_key()));
+    assert!(!s.radar_told());
+    s.set_tab(weather_app::RADAR);
+    assert_eq!(s.radar_ahead(), None);
+    assert_eq!(s.radar_map_wanted(), Some(s.radar_key()));
+    s.radar_map_card(Some(7));
+    assert!(s.radar_told());
+    s.radar_map_in();
+    assert!(!s.radar_told());
+    s.set_tab(0);
+    assert_eq!(s.radar_ahead(), None, "it is in");
+    s.radar_released();
+    assert!(s.radar_ahead().is_some());
+    s.go_today();
+    assert_eq!(s.radar_ahead(), None);
+}
+
 #[test]
 fn the_hero_opens_weather_and_home_comes_back() {
     let mut s = weather(0);
@@ -867,9 +946,10 @@ fn the_hero_opens_weather_and_home_comes_back() {
 }
 
 /// Today's five days are buttons, by stylus and D-pad (the user on the
-/// X51v 2026-12-03): each opens Weather on its 10 Day page.
+/// X51v 2026-12-03): each opens Weather on that day's page (R476), over
+/// 10 Day.
 #[test]
-fn each_of_today_s_days_opens_the_ten_days() {
+fn each_of_today_s_days_opens_its_own_page() {
     for i in 0..5 {
         let mut s = weather(0);
         s.input(Input::Key(Key::Home));
@@ -877,10 +957,19 @@ fn each_of_today_s_days_opens_the_ten_days() {
         let r = s.rect_of(Target::Day(i));
         tap(&mut s, r);
         assert_eq!(
-            (s.screen(), s.weather_page().0),
-            (Screen::Weather, 2),
+            (s.screen(), s.weather_page().0, s.day_open()),
+            (Screen::Weather, 2, Some(i + 1)),
             "day {i}"
         );
+        s.settle();
+        // Back: 10 Day, then Today.
+        s.go_back();
+        assert_eq!(
+            (s.screen(), s.weather_page().0, s.day_open()),
+            (Screen::Weather, 2, None)
+        );
+        s.go_back();
+        assert_eq!(s.screen(), Screen::Today);
     }
     let mut s = weather(0);
     s.input(Input::Key(Key::Home));
@@ -890,9 +979,215 @@ fn each_of_today_s_days_opens_the_ten_days() {
     assert_eq!(s.focus(), Some(Target::Day(2)));
     s.input(Input::Key(Key::Enter));
     assert_eq!(
-        (s.screen(), s.weather_page().0, s.focus()),
-        (Screen::Weather, 2, Some(Target::Tab(2)))
+        (s.screen(), s.day_open(), s.focus()),
+        (Screen::Weather, Some(3), Some(Target::Chip(1)))
     );
+}
+
+/// The hours the picked picture shows, as the X51v reads them, and the
+/// forecast's days around them (Wednesday 9 December 2026 first).
+fn with_hours(s: &mut Shell) {
+    use rp_weather::dayhours::{DayHours, Reader};
+    for (k, d) in s.wx.days.iter_mut().enumerate() {
+        d.weekday = (2 + k as u8) % 7;
+    }
+    let p = s.wset.place();
+    let (mut r, mut h) = (Reader::START, DayHours::EMPTY);
+    r.begin(p.lat, p.lon, &mut h);
+    r.feed(
+        include_bytes!("../../weather/tests/data/open-meteo-days-made.json"),
+        &mut h,
+    );
+    assert!(r.end(&mut h));
+    s.day_hours(Some(&h));
+}
+
+/// R476, the pick A: a strip of days, the day, its hours as one graph,
+/// its wind, by the stylus and the D-pad.
+#[test]
+fn a_day_opens_its_own_page_and_the_days_turn() {
+    let mut s = weather(2);
+    with_hours(&mut s);
+    let says = |s: &mut Shell, t: &[u8]| {
+        s.dirty(Rect::new(0, 0, W, H));
+        let f = drawn(s);
+        let all = texts(&f);
+        assert_eq!(kit_clip(&f), None);
+        assert!(
+            all.contains(&t.to_vec()),
+            "{:?} in {:?}",
+            String::from_utf8_lossy(t),
+            all.iter()
+                .map(|t| String::from_utf8_lossy(t))
+                .collect::<Vec<_>>()
+        );
+    };
+    let row = s.rect_of(Target::DayRow(1));
+    tap(&mut s, row);
+    s.settle();
+    assert_eq!(s.day_open(), Some(1));
+    for t in [
+        &b"Thursday"[..],
+        b"THURSDAY, DECEMBER 10",
+        b"Rain from noon to 5 PM",
+        b"Seattle \x80 rain from noon to 5 PM",
+        b"Sunrise 7:51 AM",
+        b"Sunset 4:19 PM",
+        b"SW 12 mph, gusts 24",
+        b"Noon",
+        b"Wed",
+        b"Sun",
+    ] {
+        says(&mut s, t);
+    }
+    // A chip, then a swipe each way.
+    let r = s.rect_of(Target::Chip(2));
+    tap(&mut s, r);
+    assert_eq!(s.day_open(), Some(2));
+    for (x0, x1, want) in [(400u16, 60u16, 3), (60, 400, 2)] {
+        s.input(Input::PenDown { x: x0, y: 400 });
+        s.input(Input::PenMove { x: x1, y: 400 });
+        s.input(Input::PenUp { x: x1, y: 400 });
+        assert_eq!((s.day_open(), s.weather_page().0), (Some(want), 2));
+    }
+    // The D-pad: a day a press, to both ends, the day's chip always there.
+    for _ in 0..12 {
+        s.input(Input::Key(Key::Right));
+        let k = s.day_open().unwrap();
+        assert!((0..5).any(|i| s.chip_day(i) == k));
+    }
+    assert_eq!(s.day_open(), Some(9));
+    says(&mut s, b"FRIDAY, DECEMBER 18");
+    for _ in 0..12 {
+        s.input(Input::Key(Key::Left));
+    }
+    assert_eq!(s.day_open(), Some(0));
+    says(&mut s, b"WEDNESDAY, DECEMBER 9");
+    // Its own tab closes it, another leaves for that page.
+    tap(&mut s, weather_app::tab_rect(2));
+    assert_eq!((s.day_open(), s.weather_page().0), (None, 2));
+    tap(&mut s, row);
+    tap(&mut s, weather_app::tab_rect(1));
+    assert_eq!((s.day_open(), s.weather_page().0), (None, 1));
+}
+
+/// Finding 46: a day's page has the dots and Weather's menu under them, by
+/// the stylus and the D-pad; Back closes the menu, then the day.
+#[test]
+fn a_day_s_page_has_weather_s_menu() {
+    let mut s = weather(2);
+    with_hours(&mut s);
+    s.open_day(2);
+    s.settle();
+    let more = rp_app::menu::MORE;
+    let up = |s: &mut Shell| {
+        s.dirty(Rect::new(0, 0, W, H));
+        texts(&drawn(s)).contains(&b"Version, credits".to_vec())
+    };
+    tap(&mut s, more);
+    assert!(up(&mut s) && s.day_open() == Some(2));
+    // (what lies under the menu isn't pressed through it)
+    assert!(!s.targets().any(|t| matches!(t, Target::Chip(_))));
+    s.go_back();
+    assert!(!up(&mut s) && s.day_open() == Some(2), "the menu alone");
+    tap(&mut s, more);
+    let n = s.weather_actions().1;
+    let row = s.rect_of(Target::MoreItem(n));
+    tap(&mut s, row);
+    assert_eq!(s.screen(), Screen::WeatherSettings);
+    let mut s = weather(2);
+    s.open_day(2);
+    s.go_back();
+    assert_eq!((s.screen(), s.day_open()), (Screen::Weather, None));
+}
+
+/// Minimized with a day open: back at that day.
+#[test]
+fn a_day_minimized_comes_back() {
+    let mut s = weather(2);
+    let row = s.rect_of(Target::DayRow(4));
+    tap(&mut s, row);
+    s.minimize_app();
+    assert_eq!((s.screen(), s.day_open()), (Screen::Today, None));
+    tap(&mut s, HERO);
+    assert_eq!((s.screen(), s.day_open()), (Screen::Weather, Some(4)));
+}
+
+/// No hours (a place chosen away from any network): the forecast's own
+/// words, and what the graph waits for; asked for once a forecast is in,
+/// again in five minutes, and good for three hours.
+#[test]
+fn a_day_without_its_hours_says_so_and_they_are_asked_for_sparingly() {
+    let mut s = weather(2);
+    s.came_at = None;
+    assert_eq!(s.day_hours_wanted(), None, "no forecast yet");
+    s.came_at = Some(s.now);
+    let p = s.wset.place();
+    assert_eq!(s.day_hours_wanted(), Some((p.lat, p.lon)));
+    let row = s.rect_of(Target::DayRow(1));
+    tap(&mut s, row);
+    s.settle();
+    s.dirty(Rect::new(0, 0, W, H));
+    let f = drawn(&mut s);
+    assert!(texts(&f).contains(&b"The hours come with the internet".to_vec()));
+    assert!(!texts(&f).contains(&b"Wind".to_vec()), "no empty wind card");
+    assert_eq!(kit_clip(&f), None);
+    // With a way to the internet it is never the internet that is blamed.
+    let says = |s: &mut Shell, t: &[u8]| {
+        s.dirty(Rect::new(0, 0, W, H));
+        assert!(texts(&drawn(s)).contains(&t.to_vec()));
+    };
+    s.day_hours_online(true);
+    says(&mut s, b"Getting the hours...");
+    s.day_hours(None);
+    says(&mut s, b"The hours didn't come. Asking again soon");
+    assert_eq!(s.day_hours_wanted(), None, "not at once again");
+    s.now += 5 * 60_000;
+    assert!(s.day_hours_wanted().is_some());
+    // (a day opened after a miss asks at once)
+    s.day_hours(None);
+    s.close_day();
+    assert_eq!(s.day_hours_wanted(), None);
+    s.open_day(1);
+    assert!(s.day_hours_wanted().is_some());
+    with_hours(&mut s);
+    // The place's midnight passes and the forecast is a day on: its last
+    // day has no hours yet, so they are asked for, not three hours later.
+    let was = s.wx.days;
+    for d in &mut s.wx.days {
+        d.weekday = (d.weekday + 1) % 7;
+    }
+    s.now += 5 * 60_000;
+    assert!(s.day_hours_wanted().is_some());
+    s.wx.days = was;
+    s.now -= 5 * 60_000;
+    s.now += 3 * 3_600_000 - 1;
+    assert_eq!(s.day_hours_wanted(), None);
+    s.now += 1;
+    assert!(s.day_hours_wanted().is_some());
+}
+
+/// Metric, a 24-hour clock and the day first, on every day.
+#[test]
+fn a_day_reads_in_every_country() {
+    let mut s = weather(2);
+    with_hours(&mut s);
+    s.set_region(rp_weather::Region::METRIC);
+    let row = s.rect_of(Target::DayRow(1));
+    tap(&mut s, row);
+    s.settle();
+    for k in 0..10 {
+        s.turn_day(k);
+        s.dirty(Rect::new(0, 0, W, H));
+        let f = drawn(&mut s);
+        assert_eq!(kit_clip(&f), None, "day {k}");
+        assert!(!f.overflowed());
+        assert!(!texts(&f).iter().any(|t| t.ends_with(b" PM")));
+        if k == 1 {
+            assert!(texts(&f).contains(&b"THURSDAY, 10 DECEMBER".to_vec()));
+            assert!(texts(&f).contains(&b"Rain from 12:00 to 17:00".to_vec()));
+        }
+    }
 }
 
 #[test]
@@ -1652,6 +1947,70 @@ fn a_translated_forecast_is_asked_changed_since_and_same_keeps_it() {
     s.want(Ask::Forecast);
     let q = s.next_ask().unwrap();
     assert_eq!(q.line(), b"RPNET OPENMETEO 47.606 -122.332\n");
+}
+
+/// A forecast chosen that doesn't answer is never passed over in silence:
+/// Open-Meteo's comes in its place and is said to be, for that place only.
+#[test]
+fn a_forecast_that_does_not_answer_gives_way_to_open_meteo_and_says_so() {
+    use rp_weather::settings::Provider;
+    let asked = |s: &mut Shell| loop {
+        let q = s.next_ask()?;
+        if q.ask == Ask::Forecast {
+            return Some(q.line().to_vec());
+        }
+        s.net_answer(false, b"");
+    };
+    for (p, word, said) in [
+        (
+            Provider::MetNo,
+            &b"RPNET METNO "[..],
+            "Open-Meteo: MET Norway didn't answer",
+        ),
+        (
+            Provider::Nws,
+            b"RPNET NWS ",
+            "Open-Meteo: the NWS didn't answer",
+        ),
+    ] {
+        let mut s = clocked(SLOT);
+        s.wset.provider = p;
+        assert!(asked(&mut s).unwrap().starts_with(word));
+        s.net_answer(false, b"");
+        assert_ne!(s.notice.map(|n| n.0), Some(said), "not before it comes");
+        assert!(asked(&mut s).unwrap().starts_with(b"RPNET OPENMETEO "));
+        s.net_answer(true, SEATTLE_JSON);
+        assert_eq!(s.notice.map(|n| n.0), Some(said));
+        // (a notice holds 40 letters: the first words picked were cut)
+        s.settle();
+        s.dirty(Rect::new(0, 0, W, H));
+        let f = drawn(&mut s);
+        assert!(texts(&f).contains(&said.as_bytes().to_vec()), "{said}: cut");
+        assert!(s.stood_in() && s.came_at.is_some());
+        assert_eq!(s.wset.provider, p, "his choice is kept");
+        // The settings' row says whose it is.
+        s.open(Screen::WeatherSettings);
+        s.settle();
+        s.dirty(Rect::new(0, 0, W, H));
+        let f = drawn(&mut s);
+        assert!(texts(&f).contains(&b"Open-Meteo for now".to_vec()));
+        // Later ones go to Open-Meteo and say nothing again; Refresh tries
+        // the one chosen.
+        s.notice = None;
+        s.want(Ask::Forecast);
+        assert!(asked(&mut s).unwrap().starts_with(b"RPNET OPENMETEO "));
+        s.net_answer(true, SEATTLE_JSON);
+        assert_eq!(s.notice, None);
+        s.refresh();
+        assert!(asked(&mut s).unwrap().starts_with(word));
+        // Neither answers: nothing is said to be Open-Meteo's, no asking
+        // round and round.
+        s.net_answer(false, b"");
+        assert!(asked(&mut s).unwrap().starts_with(b"RPNET OPENMETEO "));
+        s.net_answer(false, b"");
+        assert!(!s.stood_in());
+        assert_eq!(asked(&mut s), None);
+    }
 }
 
 #[test]
@@ -2490,7 +2849,10 @@ fn the_radar_asks_its_frames_then_the_map_then_each_rain_frame_in_one_answer() {
     s.set_tab(weather_app::RADAR);
     s.tick(s.now + 10);
     let q = s.next_ask().expect("the frames");
-    assert_eq!(q.line(), b"RPNET FRAMES\n");
+    // (the view goes with it: the relay picks the source by it, R159)
+    let v = s.radar_view();
+    let asked = format!("RPNET FRAMES 7 {} {} {} {}\n", v.tx, v.ty, v.ox, v.oy);
+    assert_eq!(q.line(), asked.as_bytes());
     s.net_answer(true, b"1793457000 1793457600 1793458200");
     assert_eq!(s.radar_real(), None, "no map yet");
     let mut lines = std::vec::Vec::new();
@@ -3104,6 +3466,27 @@ fn a_radar_refresh_fetches_only_the_frames_it_has_not_got() {
     assert_eq!(all(&mut s), 1 + 4, "the map's layers, then four frames");
 }
 
+/// R159: a list the relay marks MRMS is the US weather service's: named on
+/// the map, and no frame kept from RainViewer passes for one of its own.
+#[test]
+fn the_weather_service_s_rain_is_named_and_never_mixed_with_rainviewer_s() {
+    let mut s = weather(0);
+    s.radar_map = true;
+    s.radar_n = 2;
+    s.radar_times[..2].copy_from_slice(&[1_793_457_000, 1_793_457_600]);
+    s.radar_have = 0b11;
+    s.radar_refresh = true;
+    s.frames_answer(b"MRMS 1793457000 1793457600 1793457720");
+    assert!(s.radar_us);
+    assert_eq!((s.radar_n, s.radar_have), (3, 0), "all asked for again");
+    s.radar_have = 0b111;
+    s.radar_refresh = true;
+    s.frames_answer(b"MRMS 1793457000 1793457600 1793457840");
+    assert_eq!(s.radar_have, 0b011, "the same source's two kept");
+    s.frames_answer(b"1793457000 1793457600");
+    assert!(!s.radar_us);
+}
+
 /// R184 step 2 (R177): two hours of frames (13, RainViewer's whole past
 /// list, the newest kept if it lists more); the newest is shown still
 /// while the rest come; the loop starts only once all are in; the
@@ -3411,7 +3794,7 @@ fn a_pressed_button_is_solid_under_its_label() {
     let cmds: Vec<&Cmd> = f.cmds().collect();
     let fill = cmds
         .iter()
-        .position(|c| matches!(c, Cmd::Fill { r: fr, color } if *fr == r && color >> 24 == 0xFF))
+        .position(|c| matches!(c, Cmd::Tint { r: fr, color } if *fr == r && color >> 24 == 0xFF))
         .expect("a solid fill over the pressed tab");
     let label = cmds
         .iter()
@@ -3421,7 +3804,7 @@ fn a_pressed_button_is_solid_under_its_label() {
     assert!(
         !cmds[fill + 1..]
             .iter()
-            .any(|c| matches!(c, Cmd::Fill { r: fr, color } if *fr == r && color >> 24 != 0xFF)),
+            .any(|c| matches!(c, Cmd::Fill { r: fr, color } | Cmd::Tint { r: fr, color } if *fr == r && color >> 24 != 0xFF)),
         "nothing see-through over it"
     );
 }
@@ -3483,22 +3866,6 @@ fn the_weather_app_has_no_ok_in_its_title_bar() {
             "{screen:?}"
         );
     }
-}
-
-#[test]
-fn the_play_mark_is_a_smooth_triangle() {
-    // R161: the stepped one looked broken. Solid at its left middle, see-
-    // through at its right corners, and its edge shades between.
-    let img = &weather_app::play_icon();
-    let a = |x: usize, y: usize| img.px[y * usize::from(img.w) + x] >> 24;
-    let (w, h) = (usize::from(img.w), usize::from(img.h));
-    assert_eq!(a(1, h / 2), 255);
-    assert_eq!(a(w - 1, 0), 0);
-    assert_eq!(a(w - 1, h - 1), 0);
-    assert!(
-        img.px.iter().any(|p| (1..255).contains(&(p >> 24))),
-        "anti-aliased"
-    );
 }
 
 #[test]
@@ -3579,8 +3946,7 @@ fn the_cards_settings_name_the_pack_and_place_from_the_start() {
 #[test]
 fn with_a_station_now_shows_its_live_readings_and_what_matters_now() {
     // N1 and N2 (docs/design/station-everywhere.md): the big temperature
-    // and the cards are the station's, marked live; the strip puts a
-    // storm's lightning first.
+    // and the fields are the station's, marked live.
     let storm: &[u8] = br#"{"current_conditions": {"time": 1761900000,
       "air_temperature": 20.0, "feels_like": 19.5, "relative_humidity": 61, "dew_point": 12.2,
       "wind_avg": 12.9, "wind_gust": 33.8, "wind_direction": 315, "uv": 3,
@@ -3597,14 +3963,9 @@ fn with_a_station_now_shows_its_live_readings_and_what_matters_now() {
     let has = |b: &[u8]| t.iter().any(|x| x.as_slice() == b);
     assert!(has(b" LIVE"));
     assert!(has(b"68;"), "the station's 20.0 C as 68 F: {t:?}");
-    assert!(has(b"LIGHTNING") && has(b"GUSTS") && has(b"PRESSURE"));
-    let order: Vec<&[u8]> = s
-        .strip_readings(&s.station.unwrap())
-        .iter()
-        .flatten()
-        .map(|r| r.0)
-        .collect();
-    assert_eq!(order, [&b"LIGHTNING"[..], b"GUSTS", b"PRESSURE"]);
+    // (R157: the gusts are the wind dial's second line, 33.8 km/h as mph)
+    assert!(has(b"LIGHTNING") && has(b"WIND NW") && has(b"PRESSURE"));
+    assert!(has(b"to 21"), "{t:?}");
     // Stale (an hour old): the forecast's again.
     s.now = s.station_at.wrapping_add(61 * 60_000);
     s.dirty(Rect::new(0, 0, W, H));
@@ -3708,6 +4069,39 @@ fn a_reading_opens_its_chart_the_marker_scrubs_and_the_sheet_closes() {
     tap(&mut s, station::reading_rect(1));
     assert_eq!(s.chart.map(|c| c.reading), Some(chart::Reading::Wind));
     assert!(!drawn(&mut s).overflowed());
+}
+
+#[test]
+fn the_sky_asks_for_no_step_where_today_is_not_drawn() {
+    // R1192: the step is never taken there, so asking for it kept the loop
+    // awake as long as the clock was up.
+    let mut s = shell(false);
+    drawn(&mut s);
+    s.set_battery(Battery {
+        mv: 3_800,
+        docked: false,
+        level: 64,
+    });
+    s.preview_sky(true);
+    s.input(Input::Key(Key::Down));
+    let t = s.now + IDLE_BATTERY_MS + 10;
+    assert!(s.sky_due_in(s.now).is_some(), "moving on Today");
+    s.tick(t);
+    assert!(s.on_standby());
+    drawn(&mut s);
+    assert_eq!(s.sky_due_in(t + 60_000), None, "still behind the clock");
+    // awake again, it moves on
+    s.input(Input::PenDown { x: 20, y: 620 });
+    s.input(Input::PenUp { x: 20, y: 620 });
+    assert!(!s.on_standby());
+    drawn(&mut s);
+    assert!(s.sky_due_in(s.now).is_some(), "moving again");
+    // nor under the PIN's page, drawn in Today's place
+    s.lock_up(lock::Mode::New);
+    drawn(&mut s);
+    let t = s.now + 1_000;
+    assert_eq!(s.sky_due_in(t), None, "still behind the PIN's page");
+    assert_eq!(s.tick(t), Action::Nothing, "no frame for it");
 }
 
 #[test]
@@ -4010,9 +4404,9 @@ fn every_station_field_opens_its_own_chart() {
     assert_eq!(
         seen.len(),
         8,
-        "the panel, four cards, three strip items: {seen:?}"
+        "the panel, three dials, four readings: {seen:?}"
     );
-    assert!(seen.contains(&R::Sun) && seen.contains(&R::Lightning) && seen.contains(&R::Gust));
+    assert!(seen.contains(&R::Sun) && seen.contains(&R::Lightning) && seen.contains(&R::Uv));
     s.open(Screen::Station);
     drawn(&mut s);
     let mut seen = Vec::new();
@@ -4095,10 +4489,53 @@ fn todays_card_and_the_now_panel_are_one_card() {
 
 #[test]
 fn clouds_move_a_whole_pixel_at_an_even_pace() {
+    for small in [false, true] {
+        clouds_move_evenly(small);
+    }
+}
+
+/// R1274: a storm lights a whole large cloud, its underside too, and one
+/// that isn't on the card is never the one struck.
+#[test]
+fn a_storm_lights_a_large_cloud_from_within() {
+    let mut s = shell(false);
+    let mut wx = s.wx;
+    wx.now.sky.wmo = 95;
+    wx.now.sky.cover = 90;
+    s.set_forecast(wx);
+    s.preview_sky(true);
+    let (mut lit, mut now) = (0, 0);
+    for _ in 0..900 {
+        now += sky::STEP_MS;
+        s.tick(now);
+        let f = drawn(&mut s);
+        let inks: Vec<(u8, Argb)> = f
+            .cmds()
+            .filter_map(|c| match c {
+                Cmd::Text {
+                    font, color, text, ..
+                } if sky::is_clouds(font) => Some((f.text_of(*text)[0], *color)),
+                _ => None,
+            })
+            .collect();
+        // (a cover's glyph is one of the first four, its light's the next)
+        let struck = inks
+            .chunks(2)
+            .filter(|p| p[0].0 < p[1].0 && p[0].1 == p[1].1)
+            .count();
+        assert!(struck <= 1);
+        lit += struck;
+    }
+    // 30 s: five or six flashes of 140 ms
+    assert!((15..=35).contains(&lit), "{lit} steps lit");
+}
+
+fn clouds_move_evenly(small: bool) {
     // The runs (2026-11-01): by the clock, under a pixel a step, the clouds
     // stood and hopped; a pixel every step, they raced. Now each cloud
     // moves at most 1 px a step, one step in four in a breeze.
     let mut s = shell(false);
+    s.wset.small_clouds = small;
     let mut wx = s.wx;
     wx.now.sky.wmo = 3;
     wx.now.sky.cover = 90;
@@ -4107,14 +4544,18 @@ fn clouds_move_a_whole_pixel_at_an_even_pace() {
     s.preview_sky(true);
     let puffs = |s: &mut Shell| -> Vec<(u16, u16)> {
         let f = drawn(s);
-        f.cmds()
+        let mut at: Vec<_> = f
+            .cmds()
             .filter_map(|c| match *c {
                 Cmd::Text {
                     x, baseline, font, ..
-                } if core::ptr::eq(font, &sky::CLOUDS) => Some((baseline, x)),
+                } if sky::is_clouds(font) => Some((baseline, x)),
                 _ => None,
             })
-            .collect()
+            .collect();
+        // (a large one's shade and its light lie on each other)
+        at.dedup();
+        at
     };
     let mut now = 1000;
     s.tick(now);
@@ -4140,8 +4581,10 @@ fn clouds_move_a_whole_pixel_at_an_even_pace() {
         last = next;
     }
     let share = moves as f64 / pairs as f64;
+    // (a large one, up to half as fast again)
+    let even = if small { 0.2..0.3 } else { 0.2..0.4 };
     assert!(
-        pairs > 400 && (0.2..0.3).contains(&share),
+        pairs > 400 && even.contains(&share),
         "{moves} of {pairs} moved"
     );
 }
@@ -4205,20 +4648,26 @@ pub(crate) fn unreadable_words(
                     2]
             }
             (None, Some(m)) => m,
-            (None, None) => rp_gfx::readable::ANY_WALL,
+            // (the picture's darkest and lightest as the shell was told
+            // them, R901; black and white where it was told nothing)
+            (None, None) if s.wall == NO_SHADES => rp_gfx::readable::ANY_WALL,
+            (None, None) => [s.wall.0, s.wall.1].map(|g| 0xFF00_0000 | (u32::from(g) * 0x01_0101)),
         };
-        for w in rp_gfx::readable::words(
-            &g,
-            Some(store()),
-            None,
-            &walls,
-            s.graph(),
-            &crate::is_word,
-            true,
-        ) {
-            *words += 1;
-            if w.faint() {
-                bad.push(format!("{what} ({look:?}): {}", w.said()));
+        // each shade judged alone (R901); a window has the one
+        for end in 0..if window.is_some() { 1 } else { 2 } {
+            for w in rp_gfx::readable::words(
+                &g,
+                Some(store()),
+                None,
+                &|x, y| [walls(x, y)[end]; 2],
+                s.graph(),
+                &crate::is_word,
+                true,
+            ) {
+                *words += 1;
+                if w.faint() {
+                    bad.push(format!("{what} ({look:?}): {}", w.said()));
+                }
             }
         }
     }
@@ -4241,22 +4690,34 @@ fn every_word_reads_in_both_looks() {
         sets: [glass::NO_SET; glass::GRID],
         glows: crate::glass::NO_GLOWS,
     })));
-    for (glass_at, tints, streaks) in [
-        (None, [50, 50], 50),
+    let mut cases = vec![
+        (None, [50, 50], 50, None),
         // the (kit d91b8edc's card log, R1010), and two more of the
         // glass slider's steps at the shade's ends
-        (Some(60), [50, 40], 50),
-        (Some(70), [0, 0], 0),
-        (Some(90), [50, 50], 50),
-        (Some(80), [20, 10], 40),
-        (Some(100), [100, 100], 100),
-        (Some(100), [0, 0], 0),
-        (Some(50), [0, 100], 100),
-        // (R901, to be fixed next: glass 0, fully clear, fails on a white
-        // or black wallpaper; and the dark look's lightest shade at glass
-        // 50 gives white words 4.18:1 over a white wallpaper, the shade's
-        // band kept at 7:1 on the glass alone, not over the wallpaper)
-    ] {
+        (Some(60), [50, 40], 50, None),
+        (Some(70), [0, 0], 0, None),
+        (Some(90), [50, 50], 50, None),
+        (Some(80), [20, 10], 40, None),
+        (Some(100), [100, 100], 100, None),
+        (Some(100), [0, 0], 0, None),
+        (Some(50), [0, 100], 100, None),
+    ];
+    // R901 (the pick, 2026-12-25): the glass as clear as it goes, and the
+    // shades each look finds hardest (the dark look's lightest at 50 too),
+    // over a black, a grey and a white picture the shell was told of: the
+    // glass thickened as each needs
+    for wall in [0, 0x60, 0xC0, 0xFF] {
+        for (g, tints) in [
+            (0, [50, 50]),
+            (0, [100, 0]),
+            (0, [0, 100]),
+            (20, [80, 20]),
+            (50, [100, 0]),
+        ] {
+            cases.push((Some(g), tints, 50, Some(wall)));
+        }
+    }
+    for (glass_at, tints, streaks, wall) in cases {
         let set = |s: &mut Shell| {
             if let Some(g) = glass_at {
                 s.give_glass(Some(sets));
@@ -4264,8 +4725,11 @@ fn every_word_reads_in_both_looks() {
                 (sys.glass, sys.tints, sys.streaks) = (g, tints, streaks);
                 s.set_system(sys);
             }
+            if let Some(w) = wall {
+                s.set_wall((rp_app::system::NO_HUE, (w, w)));
+            }
         };
-        let at = format!("glass {glass_at:?} shades {tints:?} streaks {streaks}");
+        let at = format!("glass {glass_at:?} shades {tints:?} streaks {streaks} wall {wall:?}");
         let mut s = shell(true);
         set(&mut s);
         s.set_station_from_tempest(storm);
@@ -4439,9 +4903,7 @@ fn the_living_sky_moves_inside_the_weather_card() {
     for c in f.cmds() {
         match *c {
             Cmd::Clip { r } => clip = Some(r),
-            Cmd::Text { font, .. }
-                if core::ptr::eq(font, &sky::SKY) || core::ptr::eq(font, &sky::CLOUDS) =>
-            {
+            Cmd::Text { font, .. } if core::ptr::eq(font, &sky::SKY) || sky::is_clouds(font) => {
                 let r = clip.expect("the sky is clipped");
                 assert_eq!(r.intersect(&HERO), r, "{r:?} outside the card {HERO:?}");
                 seen += 1;
@@ -4566,7 +5028,7 @@ fn the_living_sky_can_be_turned_off_and_stays_off() {
     for c in f.cmds() {
         if let Cmd::Text { font, .. } = *c {
             assert!(
-                !core::ptr::eq(font, &sky::SKY) && !core::ptr::eq(font, &sky::CLOUDS),
+                !core::ptr::eq(font, &sky::SKY) && !sky::is_clouds(font),
                 "sky drawn while off"
             );
         }
@@ -4633,6 +5095,7 @@ fn the_sky_drawn_where_it_changes_matches_it_drawn_whole() {
         let mut g = as_framed(&s);
         s.scene(&mut g);
         s.look(&mut g);
+        g.tint_the_glass(); // (as `frame` ends, R487)
         g.damage(Rect::new(0, 0, W, H));
         full.draw(&g);
         assert!(
@@ -5236,6 +5699,112 @@ impl rp_app::Program for Plain {
     }
 }
 
+/// A program whose left softkey answers with its one reply: another app
+/// opened, or itself closed.
+struct Answers(rp_app::Reply);
+
+impl rp_app::Program for Answers {
+    fn title(&self) -> &'static str {
+        "Answers"
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        ("Back", "")
+    }
+    fn draw(&mut self, _: &mut Frame, _: &rp_app::Ctx) {}
+    fn event(&mut self, e: rp_app::Event, _: &rp_app::Ctx) -> rp_app::Reply {
+        match e {
+            rp_app::Event::Key(rp_app::Key::SoftLeft) => self.0,
+            _ => rp_app::Reply::Nothing,
+        }
+    }
+}
+
+#[test]
+fn back_goes_to_the_app_that_opened_it_and_home_to_today() {
+    // Kit 22.1: Contacts opened from LegacySync went back to Today.
+    use rp_app::{Reply, system::Place};
+    let leak = |r| Box::leak(Box::new(Answers(r)));
+    let two = || {
+        let mut s = shell(true);
+        s.use_programs(true);
+        s.open_program_n(1, leak(Reply::Open(Place::App(3))));
+        s.end_opening();
+        assert_eq!(
+            s.program_event(rp_app::Event::Key(rp_app::Key::SoftLeft)),
+            Action::OpenProgram(3)
+        );
+        s.open_program_n(3, leak(Reply::Close));
+        s.end_opening();
+        s
+    };
+    let mut s = two();
+    assert_eq!(
+        s.program_event(rp_app::Event::Key(rp_app::Key::SoftLeft)),
+        Action::OpenProgram(1)
+    );
+    // once there, its own Back is Today's
+    s.open_program_n(1, leak(Reply::Close));
+    s.end_opening();
+    let done = s.program_event(rp_app::Event::Key(rp_app::Key::SoftLeft));
+    assert!(!matches!(done, Action::OpenProgram(_)));
+    assert_eq!(s.screen(), Screen::Today);
+    // left by Home and opened from Start: nothing to go back to
+    let mut s = two();
+    s.go_today();
+    s.open_program_n(3, leak(Reply::Close));
+    s.end_opening();
+    let done = s.program_event(rp_app::Event::Key(rp_app::Key::SoftLeft));
+    assert!(!matches!(done, Action::OpenProgram(_)));
+    assert_eq!(s.screen(), Screen::Today);
+    // the one that opened it closed meanwhile
+    let mut s = two();
+    s.end_app(1);
+    let done = s.program_event(rp_app::Event::Key(rp_app::Key::SoftLeft));
+    assert!(!matches!(done, Action::OpenProgram(_)));
+    assert_eq!(s.screen(), Screen::Today);
+}
+
+/// A page whose film may lie at a row.
+struct FilmCard;
+
+impl rp_app::Program for FilmCard {
+    fn title(&self) -> &'static str {
+        "Videos"
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        ("Music", "Calendar")
+    }
+    fn draw(&mut self, _: &mut Frame, _: &rp_app::Ctx) {}
+    fn event(&mut self, _: rp_app::Event, _: &rp_app::Ctx) -> rp_app::Reply {
+        rp_app::Reply::Nothing
+    }
+    fn film_at(&self) -> Option<u16> {
+        Some(52)
+    }
+}
+
+/// Findings 11, 12 and 21: Back from Videos is the ring's Videos page, and
+/// a film may lie on its card there, never under the menu or the ring.
+#[test]
+fn back_from_videos_is_its_card_where_the_film_goes_on() {
+    use rp_app::{Reply, system};
+    let mut s = shell(true);
+    s.use_programs(true);
+    s.open_program_n(system::VIDEOS, Box::leak(Box::new(Answers(Reply::Close))));
+    s.end_opening();
+    assert!(s.film_open() && !s.film_card());
+    let a = s.program_event(rp_app::Event::Key(rp_app::Key::SoftLeft));
+    assert_eq!(a, Action::OpenProgram(system::PAGES));
+    s.open_program_n(system::PAGES, Box::leak(Box::new(FilmCard)));
+    s.end_opening();
+    assert_eq!(s.ring_page_shown(), Some(system::PAGE_VIDEOS));
+    assert!(s.film_card() && s.film_front() && !s.film_open());
+    assert_eq!(s.film_at(), Some(52));
+    assert!(s.film_clear());
+    s.lift_ring(4, None);
+    assert!(!s.film_card() && s.film_at().is_none() && !s.film_clear());
+}
+
 /// A program that asks the system's settings to change on its left soft
 /// key (as Settings' Done on Wallpaper) and on its clock's step.
 struct Changer(Option<rp_app::system::Change>);
@@ -5297,6 +5866,52 @@ fn a_change_asked_on_a_soft_key_or_a_clock_step_reaches_the_caller() {
         }
     }
     assert_eq!(got, Action::Changed(Change::Motion(Motion::None)));
+}
+
+/// A program that waits on its clock and at its second step asks for a light
+/// no screen has.
+struct Refused(u32);
+
+/// The steps [`Refused`] was given.
+static REFUSED_TICKS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+impl rp_app::Program for Refused {
+    fn title(&self) -> &'static str {
+        "Refused"
+    }
+    fn softkeys(&self) -> (&'static str, &'static str) {
+        ("", "")
+    }
+    fn draw(&mut self, _f: &mut Frame, _cx: &rp_app::Ctx) {}
+    fn event(&mut self, e: rp_app::Event, _cx: &rp_app::Ctx) -> rp_app::Reply {
+        if e == rp_app::Event::Tick {
+            self.0 += 1;
+            REFUSED_TICKS.store(self.0, core::sync::atomic::Ordering::Relaxed);
+        }
+        rp_app::Reply::Wait
+    }
+    fn change(&mut self) -> Option<rp_app::system::Change> {
+        (self.0 == 2).then_some(rp_app::system::Change::LightLevel(0))
+    }
+}
+
+/// A change refused doesn't stop the program that asked: its clock goes on
+/// (the drivers' test stood still for good after one, 2026-12-28).
+#[test]
+fn a_refused_change_leaves_the_programs_clock_going() {
+    let mut s = shell(true);
+    s.open_program(Box::leak(Box::new(Refused(0))));
+    drawn(&mut s);
+    let was = s.system().light_level;
+    for _ in 0..60 {
+        if s.needs_frame() {
+            drawn(&mut s);
+        }
+        s.tick(s.now + 40);
+    }
+    assert_eq!(s.system().light_level, was, "the change was refused");
+    let n = REFUSED_TICKS.load(core::sync::atomic::Ordering::Relaxed);
+    assert!(n > 10, "{n} steps");
 }
 
 /// A program that asks the card one question and starts motion with its
@@ -5430,7 +6045,10 @@ fn motion_by_the_clock_steps_a_frame_of_the_screen() {
     for (quick, steps) in [(true, 55..=63), (false, 30..=34)] {
         let ticks = Box::leak(Box::new(core::sync::atomic::AtomicU32::new(0)));
         let mut s = shell(true);
-        s.open_program(Box::leak(Box::new(Roller { quick, ticks })));
+        s.open_program_n(
+            rp_app::system::MUSIC,
+            Box::leak(Box::new(Roller { quick, ticks })),
+        );
         drawn(&mut s);
         let _ = s.tick(10_000);
         let _ = s.input(Input::Key(Key::Enter));
@@ -5441,6 +6059,46 @@ fn motion_by_the_clock_steps_a_frame_of_the_screen() {
         let n = ticks.load(core::sync::atomic::Ordering::Relaxed);
         assert!(steps.contains(&n), "quick {quick}: {n} steps in a second");
     }
+}
+
+/// R1111: the image grades what a page moves by itself only where the page
+/// says it moves: never a clock that ticks, a page only stepped by its
+/// ticks, or the radar's loop, which has a pace of its own.
+#[test]
+fn only_a_page_that_says_so_moves_by_itself() {
+    let roller = |quick| {
+        let ticks = Box::leak(Box::new(core::sync::atomic::AtomicU32::new(0)));
+        let mut s = shell(true);
+        s.open_program_n(
+            rp_app::system::MUSIC,
+            Box::leak(Box::new(Roller { quick, ticks })),
+        );
+        drawn(&mut s);
+        s
+    };
+    assert_eq!(roller(true).page_moves(), Some("Music"));
+    assert_eq!(roller(false).page_moves(), None);
+    // A clock.
+    let mut s = shell(true);
+    s.open_program(Box::leak(Box::new(Clocked(1))));
+    for t in 0..40 {
+        s.program_net(true, b"1");
+        let _ = s.tick(t * 30);
+        drawn(&mut s);
+        assert_eq!(s.page_moves(), None);
+    }
+    // The radar playing, every step of its loop.
+    let mut s = weather(weather_app::RADAR);
+    s.radar_play = true;
+    for t in 0..100 {
+        let _ = s.tick(20_000 + t * 30);
+        drawn(&mut s);
+        assert_eq!(s.page_moves(), None);
+    }
+    // ... with a moving app still open behind it.
+    let mut s = roller(true);
+    s.screen = Screen::Weather;
+    assert_eq!(s.page_moves(), None);
 }
 
 /// R1049: a program's word for the player is taken while its own card
@@ -6459,7 +7117,10 @@ fn a_programs_map_is_the_radars_coloured_into_its_picture() {
         got.get().flatten().is_some(),
         "coloured again, the old one given back"
     );
-    // A zoom the relay can't draw is never asked.
+    // (the one picture given back)
+    s.input(Input::Key(Key::Home));
+    // Closer than the relay draws: street tiles' (R477), the place
+    // whole, never asked of the card's maps or the relay.
     let mut s = shell(true);
     s.give_pics(pics);
     s.open_program(Box::leak(Box::new(Mapper {
@@ -6467,6 +7128,26 @@ fn a_programs_map_is_the_radars_coloured_into_its_picture() {
         got: got.clone(),
     })));
     assert_eq!(s.prog_map_wanted(), None);
+    let closer = rp_app::MapAsk { zoom: 11, ..ask };
+    assert_eq!(s.prog_streets(), Some(closer));
+    let key = s.prog_map_key().expect("wanted");
+    assert_eq!((key.lat, key.lon, key.zoom), (ask.lat, ask.lon, 11));
+    got.set(None);
+    s.prog_map_layers(key, &layers);
+    assert!(got.get().flatten().is_some() && s.prog_streets().is_none());
+    // Wi-Fi alone, no relay ever: the town from street tiles too (the page
+    // waited for the dock without end).
+    let mut s = shell(true);
+    s.give_pics(pics);
+    s.open_program(Box::leak(Box::new(Mapper {
+        ask: Some(ask),
+        got: got.clone(),
+    })));
+    s.prog_map_wanted();
+    s.prog_map_card(None);
+    assert_eq!(s.prog_streets(), None, "the relay's first");
+    s.net_link(false);
+    assert_eq!(s.prog_streets(), Some(ask));
     // No connection and none kept: the program is told none can be had.
     got.set(None);
     s.open_program(Box::leak(Box::new(Mapper {
@@ -6482,6 +7163,9 @@ fn a_programs_map_is_the_radars_coloured_into_its_picture() {
             break;
         }
     }
+    assert_eq!(got.get(), None, "street tiles are looked for first");
+    assert_eq!(s.prog_streets(), Some(ask));
+    s.prog_map_failed();
     assert_eq!(got.get(), Some(None), "told: no map");
     // Back to Today: forgotten (its picture went with its others).
     s.input(Input::Key(Key::Home));
@@ -7265,11 +7949,9 @@ fn the_phone_pads_done_keeps_the_number_where_the_pen_lifts() {
     assert_eq!(kept.len(), 1);
     // Kept in full form (+1, the US plan).
     assert_eq!(kept[0], b"15095550100");
+    // (Contacts' own marks, R689, come first in the log)
     let log = log_of(&mut s);
-    assert!(
-        log.starts_with("keyboard: DONE to Contacts, down "),
-        "{log}"
-    );
+    assert!(log.contains("\nkeyboard: DONE to Contacts, down "), "{log}");
     assert!(log.contains("(landed on another key)"), "{log}");
     assert!(log.contains("kept as new record"), "{log}");
     assert!(log.ends_with('\n'));
@@ -7914,10 +8596,10 @@ fn a_swipe_across_today_opens_the_carousel_and_enter_opens_the_glowing_card() {
 }
 
 #[test]
-fn the_carousels_softkeys_say_today_and_open_and_a_tap_on_each_does_it() {
+fn the_carousels_softkeys_open_a_card_and_move_one_and_the_order_is_kept() {
     // No dead control under the ring (D-pad and stylus everywhere): Open
-    // swoops into the card in the glow as Enter does, Today back as Home.
-    for (x, opens) in [(SOFT_RIGHT.x + 40, true), (SOFT_LEFT.x + 40, false)] {
+    // swoops into the card in the glow as Enter does, Edit lifts it (R1146).
+    for (x, opens) in [(SOFT_LEFT.x + 40, true), (SOFT_RIGHT.x + 40, false)] {
         let mut s = shell(true);
         s.use_programs(true);
         let mut t = 10_000;
@@ -7938,7 +8620,7 @@ fn the_carousels_softkeys_say_today_and_open_and_a_tap_on_each_does_it() {
             s.tick(t);
         }
         assert_eq!(s.carousel_view().expect("open").focus, 1);
-        assert_eq!(s.softkeys(), ("Today", "Open"));
+        assert_eq!(s.softkeys(), ("Open", "Edit"));
         // A stroke down on the key and off it presses nothing.
         let y = SOFT_LEFT.y + 20;
         s.input(Input::PenDown { x, y });
@@ -7947,6 +8629,33 @@ fn the_carousels_softkeys_say_today_and_open_and_a_tap_on_each_does_it() {
         // Down and up on it: pressed.
         s.input(Input::PenDown { x, y });
         assert_eq!(s.input(Input::PenUp { x, y }), Action::Redraw);
+        if !opens {
+            // Edit lifts the card in the glow; its softkeys, then a move
+            // and Done, which keeps the order (R1146).
+            assert_eq!(s.softkeys(), ("Done", "Cancel"));
+            s.input(Input::Key(Key::Right));
+            let done = SOFT_LEFT.x + 40;
+            s.input(Input::PenDown { x: done, y });
+            let Action::Changed(rp_app::system::Change::Ring(o)) =
+                s.input(Input::PenUp { x: done, y })
+            else {
+                panic!("the new order kept")
+            };
+            assert_eq!(o.cards(), [0, 2, 1, 3, 4, 5, 6, 7]);
+            assert_eq!(s.system().ring, o);
+            assert_eq!(s.softkeys(), ("Open", "Edit"));
+            // Edit again and Cancel: nothing to keep, the order as it was.
+            s.input(Input::PenDown { x, y });
+            s.input(Input::PenUp { x, y });
+            s.input(Input::Key(Key::Left));
+            s.input(Input::PenDown { x, y });
+            assert_eq!(s.input(Input::PenUp { x, y }), Action::Redraw);
+            assert_eq!(s.system().ring, o);
+            assert_eq!(s.softkeys(), ("Open", "Edit"));
+            // Today by Home, and Right from it: the first card is now
+            // Applications.
+            s.input(Input::Key(Key::Home));
+        }
         let mut opened = None;
         for _ in 0..40 {
             t += 16;
@@ -7962,6 +8671,15 @@ fn the_carousels_softkeys_say_today_and_open_and_a_tap_on_each_does_it() {
             assert_eq!(opened, None);
             assert_eq!(s.screen(), Screen::Today);
             assert_eq!(s.softkeys(), ("Calendar", "Edit"));
+            // (turned to, finding 42)
+            assert_eq!(s.input(Input::Key(Key::Right)), Action::Redraw);
+            assert_eq!(s.title(), "Applications");
+            let there = (0..60).any(|_| {
+                t += 16;
+                s.tick(t) == Action::OpenProgram(rp_app::system::PAGES)
+            });
+            assert!(there);
+            assert_eq!(s.take_intent(), rp_app::INTENT_PAGE + 1);
         }
     }
 }
@@ -8124,6 +8842,44 @@ fn the_orb_in_the_bars_middle_lifts_the_ring_by_tap_by_enter_and_by_a_drag_up() 
     );
     assert_eq!(s.take_intent(), rp_app::INTENT_PAGE + 2);
     assert!(s.carousel_view().is_none());
+}
+
+#[test]
+fn nothing_is_drawn_under_the_ring_s_scene_and_today_comes_back_whole() {
+    // today-0274 on the X51v: all of Today drawn and dithered under the
+    // opaque ring before its first frame, 46 ms.
+    let (cx, cy) = (ORB.x + ORB.w / 2, ORB.y + ORB.h / 2);
+    for from_page in [false, true] {
+        let mut s = shell(true);
+        s.use_programs(true);
+        s.tick(10_000);
+        let _ = drawn(&mut s);
+        if from_page {
+            s.open_program(Box::leak(Box::new(RingPage(rp_app::system::RING_PAGES[2]))));
+            s.settle();
+            let _ = drawn(&mut s);
+        }
+        assert_eq!(s.may_lift(), None);
+        s.input(Input::PenDown { x: cx, y: cy });
+        assert_eq!(s.may_lift(), Some(if from_page { 3 } else { 0 }));
+        s.input(Input::PenUp { x: cx, y: cy });
+        assert!(s.carousel_view().is_some());
+        assert_eq!(s.may_lift(), None);
+        s.set_scene_rows(Some((36, 596)));
+        let f = drawn(&mut s);
+        assert!(!f.dirty().is_empty(), "the bars");
+        for r in f.dirty() {
+            assert!(r.y + r.h <= 36 || r.y >= 596, "{r:?} under the ring");
+        }
+        assert!(f.dirty().iter().any(|r| r.y + r.h == H), "its softkeys");
+        // Closed with the scene still standing (the core busy): whole.
+        s.input(Input::Key(Key::Home));
+        for k in 0..60 {
+            s.tick(10_100 + k * 16);
+        }
+        assert!(s.carousel_view().is_none());
+        assert_eq!(drawn(&mut s).dirty(), &[Rect::new(0, 0, W, H)]);
+    }
 }
 
 #[test]
@@ -8301,6 +9057,57 @@ impl rp_app::Program for BehindPage {
         self.answered = ok;
         rp_app::Reply::Redraw
     }
+}
+
+/// One program behind Today for every face: turned to the next page it is
+/// told what is so now, asks again, and Today isn't redrawn; one that can't
+/// turn is let go.
+#[test]
+fn the_program_behind_today_turns_to_the_next_page() {
+    struct Turns(u8, std::rc::Rc<core::cell::Cell<u32>>);
+    impl rp_app::Program for Turns {
+        fn title(&self) -> &'static str {
+            "Turns"
+        }
+        fn softkeys(&self) -> (&'static str, &'static str) {
+            ("", "")
+        }
+        fn draw(&mut self, _: &mut Frame, _: &rp_app::Ctx) {}
+        fn event(&mut self, _: rp_app::Event, _: &rp_app::Ctx) -> rp_app::Reply {
+            rp_app::Reply::Nothing
+        }
+        fn system(&mut self, _: &rp_app::system::System) -> rp_app::Reply {
+            self.1.set(self.1.get() + 1);
+            rp_app::Reply::Redraw
+        }
+        fn radio(&mut self, _: rp_app::radio::Note, _: &rp_app::Ctx) -> rp_app::Reply {
+            self.1.set(self.1.get() + 100);
+            rp_app::Reply::Redraw
+        }
+        fn reopen(&mut self, intent: u8) -> bool {
+            self.0 = intent;
+            intent < rp_app::INTENT_PAGE + 7
+        }
+    }
+    let mut s = shell(true);
+    s.use_programs(true);
+    s.tick(10_000);
+    assert!(!s.turn_behind(rp_app::INTENT_PAGE), "none held");
+    let told = std::rc::Rc::new(core::cell::Cell::new(0));
+    drawn(&mut s);
+    assert!(!s.needs_frame());
+    assert!(s.hold_behind(Box::leak(Box::new(Turns(0, told.clone())))));
+    assert!(told.get() >= 100, "the radios told");
+    assert!(!s.needs_frame(), "nor for it held");
+    told.set(0);
+    assert!(s.turn_behind(rp_app::INTENT_PAGE + 3));
+    assert_eq!(told.get() % 100, 1, "the settings now");
+    assert!(told.get() >= 100, "the radios now");
+    assert!(!s.needs_frame(), "Today is not redrawn for it");
+    assert_eq!(s.screen(), Screen::Today);
+    assert!(s.holds_behind());
+    assert!(!s.turn_behind(rp_app::INTENT_PAGE + 7), "no such page");
+    assert!(!s.holds_behind(), "let go");
 }
 
 /// R504: a ring page held behind Modern's Today reads its files, draws in
@@ -9132,6 +9939,8 @@ fn the_keyboard_button_puts_the_keyboard_away_and_brings_it_back() {
 #[test]
 fn the_battery_low_notice_comes_once_a_drain_and_never_docked() {
     let mut s = shell(false);
+    // (awake: under the standby clock a notice waits for the wake, R1182)
+    s.allow_standby(false);
     s.set_battery(Battery {
         mv: 3_900,
         docked: false,
@@ -9164,6 +9973,20 @@ fn the_battery_low_notice_comes_once_a_drain_and_never_docked() {
         level: 5,
     });
     assert_ne!(s.notice(), Some("Battery low: dock it"));
+    // nearly gone: said once more, in its own words
+    s.set_battery(Battery {
+        mv: 3_540,
+        docked: false,
+        level: 3,
+    });
+    assert_eq!(s.notice(), Some("Battery almost empty"));
+    s.tick(s.now.wrapping_add(60_000));
+    s.set_battery(Battery {
+        mv: 3_530,
+        docked: false,
+        level: 2,
+    });
+    assert_eq!(s.notice(), None);
     // charged on the dock, then drained again: warned again
     s.set_battery(Battery {
         mv: 4_000,
@@ -9187,8 +10010,13 @@ fn the_battery_low_notice_comes_once_a_drain_and_never_docked() {
 fn left_and_right_turn_to_the_card_beside_and_a_page_s_swipe_lifts_the_carousel() {
     // The D-pad past Today's side: straight to the card beside, Games on
     // the right, System on the left (R730, 2026-12-11), no carousel and
-    // not the focus on Start.
-    for (k, page) in [(Key::Right, 0u8), (Key::Left, 6)] {
+    // not the focus on Start. Turned to as a face of the ring at full
+    // size (finding 42), its name and softkeys there from the first
+    // frame, then its page.
+    for (k, page, name, keys) in [
+        (Key::Right, 0u8, "Games", ("Today", "Applications")),
+        (Key::Left, 6, "System", ("Agenda", "Today")),
+    ] {
         let mut want = shell(true);
         want.use_programs(true);
         want.tick(10_000);
@@ -9198,8 +10026,30 @@ fn left_and_right_turn_to_the_card_beside_and_a_page_s_swipe_lifts_the_carousel(
         s.use_programs(true);
         s.tick(10_000);
         assert_eq!(s.screen(), Screen::Today);
-        assert_eq!(s.input(Input::Key(k)), want, "{k:?}");
-        assert!(s.carousel_view().is_none(), "{k:?}: no carousel");
+        assert_eq!(s.input(Input::Key(k)), Action::Redraw, "{k:?}");
+        assert_eq!((s.title(), s.softkeys()), (name, keys));
+        let (mut t, mut half) = (10_000, false);
+        let got = loop {
+            t += 16;
+            let a = s.tick(t);
+            if a == want {
+                break t - 10_000;
+            }
+            let v = s.carousel_view().expect("turning");
+            assert_eq!(v.pull, 0.0, "the card stays full size");
+            half |= (0.2..0.8).contains(&v.spin.abs());
+            assert!(t < 11_000, "{k:?}: never there");
+        };
+        assert!(half, "{k:?}: seen on its way");
+        assert!((200..=700).contains(&got), "{k:?}: {got} ms");
+        assert!(s.carousel_view().is_none(), "{k:?}: over");
+        // Motion None: there at once, no turn.
+        let mut s = shell(true);
+        s.use_programs(true);
+        s.system.motion = rp_app::system::Motion::None;
+        s.tick(10_000);
+        assert_eq!(s.input(Input::Key(k)), want, "{k:?}: at once");
+        assert!(s.carousel_view().is_none());
     }
     let mut s = shell(true);
     s.use_programs(true);
@@ -9331,6 +10181,15 @@ fn a_minute_idle_on_battery_brings_the_clock_face_and_a_touch_wakes_it() {
     assert!(!s.on_standby(), "awake");
     assert_eq!(s.menu_open, menu_before, "the waking tap pressed nothing");
     assert_eq!(s.backlight_level(), s.system().light_level);
+    // a night level: a touch keeps it, a button never wakes to a dark screen
+    s.system.light_level = 2;
+    s.enter_standby();
+    assert_eq!(s.backlight_level(), 2, "the face no brighter than chosen");
+    s.input(Input::PenUp { x: 20, y: 620 });
+    assert_eq!(s.backlight_level(), 2);
+    s.enter_standby();
+    s.input(Input::Key(Key::Down));
+    assert_eq!(s.backlight_level(), rp_app::system::LIGHT_LEVEL_WAKE);
     // docked: five minutes
     s.set_battery(Battery {
         mv: 4_100,
@@ -9346,39 +10205,165 @@ fn a_minute_idle_on_battery_brings_the_clock_face_and_a_touch_wakes_it() {
     assert!(texts(&f).iter().any(|w| w == b"90%, charging"));
 }
 
-/// R707: the battery empty off the dock: the face at once with its words,
-/// the light off; docked, back to the brightness chosen.
+/// R740: the power button puts the screen out at once, with no battery read
+/// too; a touch or the D-pad in a pocket doesn't bring it back, a program
+/// button or power does and does nothing else; a hot or empty battery
+/// meanwhile leaves it out.
 #[test]
-fn an_empty_battery_brings_the_face_with_the_light_off() {
+fn the_power_button_puts_the_screen_out_and_a_pocket_does_not_wake_it() {
     let mut s = shell(false);
-    s.set_battery(Battery {
-        mv: 3_600,
-        docked: false,
-        level: 4,
-    });
-    assert!(!s.on_standby());
+    drawn(&mut s);
+    s.power_off();
+    assert!(s.is_off() && s.on_standby());
+    assert_eq!(s.backlight_level(), 0);
+    s.input(Input::PenDown { x: 20, y: 620 });
+    s.input(Input::PenUp { x: 20, y: 620 });
+    s.input(Input::Key(Key::Enter));
+    assert!(s.is_off(), "a pocket's touch");
+    s.set_battery_hot(true);
     s.set_battery(Battery {
         mv: 3_500,
         docked: false,
         level: 0,
     });
-    assert!(s.on_standby(), "at once");
-    assert_eq!(s.backlight_level(), 0);
-    assert!(!s.needs_frame(), "the light off: nothing drawn");
-    let f = drawn(&mut s);
-    let said = f.cmds().any(|c| {
-        matches!(c, Cmd::Text { text, .. } if f.text_of(*text) == b"Battery empty: dock to charge")
+    assert!(s.is_off(), "still off");
+    s.set_battery(Battery {
+        mv: 3_800,
+        docked: false,
+        level: 64,
     });
-    assert!(said, "the face says it");
+    let screen = s.screen();
+    assert_eq!(s.input(Input::Key(Key::Calendar)), Action::Redraw);
+    assert!(!s.is_off() && !s.on_standby());
+    assert_eq!(s.screen(), screen, "the waking press opened nothing");
+    assert_eq!(s.backlight_level(), s.system().light_level);
+    s.power_off();
+    s.power_on();
+    assert!(!s.on_standby());
+    assert_eq!(s.backlight_level(), s.system().light_level);
+}
+
+/// R740: the dock's power and the battery each keep the brightness last
+/// chosen on them, and a restart (the record) knows whose is whose.
+#[test]
+fn the_battery_and_the_dock_each_keep_their_brightness() {
+    use rp_app::system::{Change, light_level_of, light_level_record};
+    let mut s = shell(false);
+    let on = |s: &mut Shell, docked| {
+        s.set_battery(Battery {
+            mv: 3_900,
+            docked,
+            level: 64,
+        });
+    };
+    let set = |s: &mut Shell, l| s.system = s.system.with(Change::LightLevel(l)).unwrap();
+    on(&mut s, false);
+    set(&mut s, 40);
+    on(&mut s, true);
+    assert_eq!(s.backlight_level(), 40, "none chosen for the dock yet");
+    set(&mut s, 90);
+    on(&mut s, false);
+    assert_eq!(s.backlight_level(), 40);
+    let kept = light_level_record(s.system.light_level, s.system.light_other);
+    on(&mut s, true);
+    assert_eq!(s.backlight_level(), 90);
+    // restarted from the record made on battery, now docked
+    let mut t = shell(false);
+    (t.system.light_level, t.system.light_other) = light_level_of(&kept).unwrap();
+    on(&mut t, true);
+    assert_eq!(t.backlight_level(), 90);
+}
+
+/// R740: the power button held puts the light out with everything working,
+/// and a wake from standby always comes back lit.
+#[test]
+fn the_light_put_out_by_hand_stays_out_until_asked_or_woken() {
+    let mut s = shell(false);
+    s.toggle_light();
+    assert!(!s.on_standby());
+    assert_eq!(s.backlight_level(), 0);
+    s.input(Input::Key(Key::Down));
+    assert_eq!(s.backlight_level(), 0, "a key works in the dark");
+    s.toggle_light();
+    assert_eq!(s.backlight_level(), s.system().light_level);
+    s.toggle_light();
+    s.power_off();
+    s.input(Input::Key(Key::Home));
+    assert_eq!(s.backlight_level(), s.system().light_level);
+}
+
+/// R707: the battery empty off the dock: the face at once, its words lit low
+/// for 10 s, then dark; a touch in the dark lights them 5 s more, one in
+/// their light wakes the OS; docked, back to the brightness chosen.
+#[test]
+fn an_empty_battery_says_so_then_goes_dark() {
+    let empty = Battery {
+        mv: 3_500,
+        docked: false,
+        level: 0,
+    };
+    let said = |s: &mut Shell| {
+        texts(&drawn(s))
+            .iter()
+            .any(|w| w == b"Battery empty: dock to charge")
+    };
+    let mut s = shell(false);
+    s.tick(1_000);
+    s.set_battery(Battery { level: 4, ..empty });
+    assert!(!s.on_standby());
+    s.set_battery(empty);
+    assert!(s.on_standby(), "at once");
+    assert_eq!(s.backlight_level(), STANDBY_LIGHT, "lit low");
+    assert!(s.needs_frame() && said(&mut s), "the face says it");
+    s.tick(1_000 + EMPTY_LIT_MS - 1);
+    assert_eq!(s.backlight_level(), STANDBY_LIGHT);
+    s.tick(1_000 + EMPTY_LIT_MS);
+    assert_eq!(s.backlight_level(), 0, "then dark");
+    s.redraw(Rect::new(0, 0, 1, 1));
+    assert!(!s.needs_frame(), "the light off: nothing drawn");
+    // a touch, and a button: the words again, nothing woken
+    let mut t = 20_000;
+    for by in [Input::PenUp { x: 20, y: 620 }, Input::Key(Key::Down)] {
+        s.tick(t);
+        assert_eq!(s.input(by), Action::Redraw);
+        assert!(s.on_standby(), "only lit");
+        assert_eq!(s.backlight_level(), STANDBY_LIGHT);
+        assert!(s.needs_frame() && said(&mut s));
+        s.tick(t + EMPTY_AGAIN_MS);
+        assert_eq!(s.backlight_level(), 0);
+        t += 20_000;
+    }
+    // a second one in their light: the OS, for a minute at most
+    s.tick(t);
+    s.input(Input::Key(Key::Down));
+    s.input(Input::Key(Key::Down));
+    assert!(!s.on_standby(), "a gauge too early locks nobody out");
+    assert_eq!(s.backlight_level(), s.system().light_level);
+    s.tick(t + IDLE_BATTERY_MS);
+    assert!(s.on_standby());
+    assert_eq!(s.backlight_level(), STANDBY_LIGHT);
+    s.tick(t + IDLE_BATTERY_MS + EMPTY_LIT_MS);
+    assert_eq!(s.backlight_level(), 0);
+    // on the dock: lit as the clock is, and a key wakes it
     s.set_battery(Battery {
         mv: 3_700,
         docked: true,
         level: 0,
     });
+    assert_eq!(s.backlight_level(), STANDBY_LIGHT);
     s.input(Input::Key(Key::Down));
     assert!(!s.on_standby());
     assert_eq!(s.backlight_level(), s.system().light_level);
     assert!(s.needs_frame(), "the light back: drawn");
+    // over an open app: the same face
+    let mut s = shell(false);
+    s.screen = Screen::Program;
+    s.tick(1_000);
+    s.set_battery(empty);
+    assert_eq!(s.backlight_level(), STANDBY_LIGHT);
+    assert!(said(&mut s), "the face says it over an app too");
+    s.tick(1_000 + EMPTY_LIT_MS);
+    assert_eq!(s.backlight_level(), 0);
 }
 
 #[test]
@@ -10141,7 +11126,7 @@ fn settings_sounds_page_rules_the_chimes_and_asks_the_volume() {
     let mut s = organiser_at(14, 49);
     s.change_system(Change::Sounds(Sounds {
         reminders: false,
-        alarms_through_mute: true,
+        ..Sounds::DEFAULT
     }));
     put(&mut s, 0);
     s.tick(1_000);
@@ -10152,7 +11137,7 @@ fn settings_sounds_page_rules_the_chimes_and_asks_the_volume() {
     let mut s = organiser_at(14, 49);
     s.change_system(Change::Sounds(Sounds {
         reminders: false,
-        alarms_through_mute: true,
+        ..Sounds::DEFAULT
     }));
     s.change_system(Change::Mute(true));
     assert_eq!(s.take_volume(), Some(crate::volume::VolAct::Level(0)));
@@ -10161,11 +11146,20 @@ fn settings_sounds_page_rules_the_chimes_and_asks_the_volume() {
     s.tick(1_000);
     s.set_time(at(14, 50));
     assert!(s.take_chime().is_some(), "the alarm rings while muted");
+    // the OS's own sounds (R860): never while muted, nor switched off
+    assert!(!s.may_sound_itself(), "muted");
+    s.change_system(Change::Mute(false));
+    assert!(s.may_sound_itself());
+    s.change_system(Change::Sounds(Sounds {
+        start_stop: false,
+        ..Sounds::DEFAULT
+    }));
+    assert!(!s.may_sound_itself(), "switched off");
     // unless the page says it follows mute
     let mut s = organiser_at(14, 49);
     s.change_system(Change::Sounds(Sounds {
-        reminders: true,
         alarms_through_mute: false,
+        ..Sounds::DEFAULT
     }));
     s.change_system(Change::Mute(true));
     put(&mut s, 1);
@@ -10741,8 +11735,37 @@ fn the_keyboard_button_puts_musics_search_keys_away_and_they_stay_away() {
 }
 
 /// 2026-12-18. Weather has both, on every one of its screens: minimize
-/// leaves it where it was, opened there again; X closes it, opened fresh
-/// at its first view; Back is the left softkey (R867).
+/// leaves it where it was, opened there again; X closes it, opened fresh at
+/// its first view; Back is the left softkey (R867). R860; and the way out
+/// begins from Today, whatever is open.
+#[test]
+fn start_has_no_globe_until_it_lands_and_the_way_out_begins_from_today() {
+    let mark = |f: &Frame| {
+        f.cmds()
+            .filter(
+                |c| matches!(c, Cmd::Image { img, .. } if core::ptr::eq(*img, &start_art::MARK)),
+            )
+            .count()
+    };
+    let mut s = shell(false);
+    s.start_bare(true);
+    let f = drawn(&mut s);
+    assert_eq!(mark(&f), 0, "empty until it lands");
+    assert!(texts(&f).contains(&b"Start".to_vec()), "the button stays");
+    s.start_bare(false);
+    assert!(s.needs_frame());
+    assert_eq!(mark(&drawn(&mut s)), 1);
+    s.start_bare(false);
+    assert!(!s.needs_frame(), "nothing new to draw");
+
+    let mut s = weather(0);
+    tap(&mut s, START);
+    assert!(s.menu_open);
+    s.leaving();
+    assert!(!s.menu_open);
+    assert_eq!(s.screen(), Screen::Today);
+}
+
 #[test]
 fn weather_has_the_minimize_and_x_every_full_screen_app_has() {
     let mut s = weather(0);
@@ -11017,9 +12040,9 @@ fn radar_in(full: bool) -> Shell {
 #[test]
 fn the_radar_plays_through_the_owners_touches_on_kit_20() {
     let shows_play = |s: &mut Shell| {
-        drawn(s)
-            .cmds()
-            .any(|c| matches!(c, Cmd::Image { img, .. } if weather_app::is_play_icon(img)))
+        texts(&drawn(s))
+            .iter()
+            .any(|t| t[..] == [crate::marks::PLAY])
     };
     for full in [true, false] {
         let mut s = radar_in(full);
@@ -11405,8 +12428,7 @@ fn an_alarm_under_the_standby_clock_is_seen_and_rings_on() {
 }
 
 /// An organiser at 6:59 on the battery, one appointment a minute off (its
-/// ring `ring`: 1 an alarm), idle until standby is up; `app` an app open
-/// (dimmed, no face).
+/// ring `ring`: 1 an alarm), idle until standby is up; `app` an app open.
 fn asleep_before(ring: u8, app: bool, level: u8) -> Shell {
     use rp_pim::date::{self, Date};
     let mut s = organiser_at(6, 59);
@@ -11434,7 +12456,6 @@ fn asleep_before(ring: u8, app: bool, level: u8) -> Shell {
         });
     }
     assert!(s.on_standby());
-    assert_eq!(s.standby.unwrap().face, !app || level == 0 && !app);
     let _ = s.take_chime();
     s
 }
@@ -11454,7 +12475,7 @@ fn put_ring(s: &mut Shell, title: &[u8], at: u32, ring: u8) {
 }
 
 /// R1182: an alarm due on standby is seen, lit and heard until STOP: with
-/// the clock face up, the light dimmed over an app, and the battery empty
+/// the clock face up, over an app too, and the battery empty
 /// with the light off. Then standby comes back as ever.
 #[test]
 fn an_alarm_wakes_standby_and_rings_on_until_stopped() {
@@ -11526,6 +12547,159 @@ fn a_reminder_wakes_standby_and_waits_for_him() {
     assert!(s.on_standby() && s.take_chime().is_none());
     s.leave_standby();
     assert!(texts(&drawn(&mut s)).iter().any(|w| w == b"Wake up"));
+}
+
+const DOCKED: Battery = Battery {
+    mv: 3_700,
+    docked: true,
+    level: 1,
+};
+
+/// 2026-12-26 (relayed): at 0% an alarm still rings. Dark, it lights the
+/// screen and rings on until stopped.
+#[test]
+fn at_empty_an_alarm_still_rings() {
+    let mut s = asleep_before(1, false, 0);
+    s.tick(s.now + EMPTY_LIT_MS);
+    assert_eq!(s.backlight_level(), 0, "dark");
+    let t = s.now;
+    s.set_time(clock(7, 0));
+    assert!(!s.on_standby());
+    assert_eq!(s.backlight_level(), s.system().light_level);
+    assert!(s.take_chime().is_some());
+    s.tick(t + 2_600);
+    assert!(s.take_chime().is_some(), "and on");
+}
+
+/// What the sleep wakes for: at 0% the alarm, past a plain reminder before
+/// it; and its snooze.
+#[test]
+fn at_empty_the_sleep_waits_for_the_alarm_alone() {
+    for (level, first) in [(0, 10), (64, 5)] {
+        let mut s = asleep_before(0, false, level);
+        let now = s.minute_now();
+        put_ring(&mut s, b"Plain", now + 5, 0);
+        put_ring(&mut s, b"Alarm", now + 10, 1);
+        s.set_time(clock(7, 0));
+        assert_eq!(s.next_wake(), Some(now + first), "level {level}");
+    }
+    let mut s = asleep_before(1, false, 0);
+    s.set_time(clock(7, 0));
+    let (_, keys) = s.banner_layout();
+    tap(&mut s, keys[1]);
+    assert_eq!(s.next_wake(), Some(s.minute_now() + 5), "its snooze");
+    assert_eq!(asleep_before(0, false, 0).next_wake(), None, "a plain one");
+}
+
+/// So does one set a few minutes ahead, by its snooze: the way a timer
+/// rings (the OS has no countdown timer yet; one will ring as an alarm).
+#[test]
+fn at_empty_a_timed_alarm_still_rings() {
+    let mut s = asleep_before(1, false, 0);
+    s.set_time(clock(7, 0));
+    let _ = s.take_chime();
+    let (_, keys) = s.banner_layout();
+    tap(&mut s, keys[1]);
+    s.tick(s.now + IDLE_BATTERY_MS + 10);
+    s.tick(s.now + EMPTY_LIT_MS);
+    assert_eq!(s.backlight_level(), 0, "dark again");
+    s.set_time(clock(7, 5));
+    assert!(!s.on_standby());
+    assert!(s.take_chime().is_some());
+}
+
+/// A plain reminder doesn't: no sound, no light. On the dock it comes up as
+/// missed, silent.
+#[test]
+fn at_empty_a_reminder_waits_and_shows_as_missed_on_the_dock() {
+    let mut s = asleep_before(0, false, 0);
+    s.tick(s.now + EMPTY_LIT_MS);
+    for m in 0..3 {
+        s.set_time(clock(7, m));
+        s.tick(s.now + 1_000);
+        assert!(s.on_standby() && s.backlight_level() == 0, "7:0{m}");
+        assert!(s.take_chime().is_none(), "7:0{m}");
+    }
+    s.set_battery(DOCKED);
+    assert!(!s.on_standby(), "shown");
+    assert!(s.take_chime().is_none(), "silent");
+    let shown = texts(&drawn(&mut s));
+    assert!(shown.iter().any(|w| w == b"MISSED  CALENDAR"), "{shown:?}");
+    assert!(shown.iter().any(|w| w == b"Wake up"), "{shown:?}");
+    // answered, it is gone; the next plain one rings as ever
+    let (_, keys) = s.banner_layout();
+    tap(&mut s, keys[2]);
+    assert!(!s.reminder_shown());
+    let at = s.minute_now() + 1;
+    put_ring(&mut s, b"Next", at, 0);
+    s.set_time(clock(7, 3));
+    assert!(s.take_chime().is_some());
+}
+
+/// An alarm and more reminders than the banner holds, all at empty: the
+/// alarm rings, stopping it sounds none of the others, none is lost.
+#[test]
+fn at_empty_a_full_banner_loses_nothing() {
+    let mut s = asleep_before(1, false, 0);
+    let day = s.minute_now() - (6 * 60 + 59);
+    for k in 0..6 {
+        put_ring(&mut s, b"Plain", day + 7 * 60 + 1 + k, 0);
+    }
+    s.set_time(clock(7, 0));
+    let _ = s.take_chime();
+    for m in 1..8 {
+        s.set_time(clock(7, m));
+    }
+    assert!(s.alarm_up(), "it rings on");
+    let _ = s.take_chime();
+    let (_, keys) = s.banner_layout();
+    tap(&mut s, keys[0]);
+    assert!(s.take_chime().is_none(), "the others are plain");
+    s.set_battery(DOCKED);
+    let mut n = 0;
+    while s.reminder_shown() {
+        let (_, keys) = s.banner_layout();
+        tap(&mut s, keys[2]);
+        n += 1;
+        s.set_time(clock(7, 8 + n));
+        assert!(n < 10);
+    }
+    assert_eq!(n, 6, "each one shown");
+}
+
+/// The power gone before the dock: the minute it ran out is on the card, so
+/// a plain reminder since, over by now, still shows as missed.
+#[test]
+fn a_reminder_missed_at_empty_outlives_the_power() {
+    let mut s = asleep_before(0, false, 0);
+    let kept = s.apps.owed.expect("owed");
+    let mut b = [0u8; 4];
+    assert!(rp_app::menu::load_from(
+        s.pim().unwrap(),
+        b"Empty battery",
+        &mut b
+    ));
+    assert_eq!(u32::from_le_bytes(b), kept);
+    // a cold start on the dock, that afternoon, on the same card
+    let mut s = organiser_at(15, 0);
+    let day = s.minute_now() - 15 * 60;
+    put_ring(&mut s, b"Early", day + 6 * 60 + 30, 0);
+    put_ring(&mut s, b"Wake up", day + 7 * 60, 0);
+    put_ring(&mut s, b"Rang", day + 7 * 60 + 5, 1);
+    assert_eq!(kept, day + 6 * 60 + 59);
+    assert!(rp_app::menu::save_to(
+        s.pim().unwrap(),
+        b"Empty battery",
+        &b
+    ));
+    s.set_battery(DOCKED);
+    s.pim_loaded();
+    assert!(s.take_chime().is_none());
+    let shown = texts(&drawn(&mut s));
+    assert!(shown.iter().any(|w| w == b"MISSED  CALENDAR"), "{shown:?}");
+    assert!(shown.iter().any(|w| w == b"Wake up"), "{shown:?}");
+    assert_eq!(s.apps.n_due, 1, "neither the one before nor the old alarm");
+    assert!(s.apps.owed.is_none(), "shown: owed no more");
 }
 
 /// R1182: with the ring of pages open, an alarm closes it, shows its card
@@ -11651,7 +12825,10 @@ fn a_slow_rolls_frame_is_apart_only_by_itself() {
     let mut s = shell(false);
     assert!(!s.paced().alone, "Today");
     assert_eq!(s.app_seen(), None, "Today");
-    s.open_program(std::boxed::Box::leak(std::boxed::Box::new(Lyrical)));
+    s.open_program_n(
+        rp_app::system::MUSIC,
+        std::boxed::Box::leak(std::boxed::Box::new(Lyrical)),
+    );
     if s.opening_app() {
         s.redraw_all();
         s.frame(&mut Frame::new());
@@ -11661,10 +12838,45 @@ fn a_slow_rolls_frame_is_apart_only_by_itself() {
     drawn(&mut s);
     assert!(s.paced().alone, "by itself");
     assert!(!s.paced().alone, "told once a drawing");
-    assert_eq!(s.app_seen(), Some(Lyrical.title()));
+    assert_eq!(s.app_seen(), Some("Music"));
     s.show_notice("Battery low: dock it");
     drawn(&mut s);
     assert!(!s.paced().alone, "a notice over it");
+}
+
+/// R1238: the open app's name is kept past the app (the lyrics' roll, the
+/// movements' closing lines), and the app's own copy of it goes with its
+/// memory: what is handed out is always the shell's.
+#[test]
+fn the_open_apps_name_is_never_a_pointer_into_the_app() {
+    struct Titled(&'static str);
+    impl rp_app::Program for Titled {
+        fn title(&self) -> &'static str {
+            self.0
+        }
+        fn softkeys(&self) -> (&'static str, &'static str) {
+            ("", "")
+        }
+        fn draw(&mut self, _f: &mut Frame, _cx: &rp_app::Ctx) {}
+        fn event(&mut self, _e: rp_app::Event, _cx: &rp_app::Ctx) -> rp_app::Reply {
+            rp_app::Reply::Nothing
+        }
+    }
+    use rp_app::system::{APPS, PAGES, RING_PAGES};
+    let pages = RING_PAGES.iter().map(|&t| (PAGES, t, t));
+    let apps = (0u8..).zip(APPS).map(|(n, t)| (n, t, t));
+    // (a page's title that is no name of ours: the app's own)
+    let odd = [(rp_app::system::MUSIC, "Now playing", "Music")];
+    for (n, title, name) in apps.chain(pages).chain(odd) {
+        // the app's copy, in memory of its own
+        let its: &'static str = std::boxed::Box::leak(std::string::String::from(title).into());
+        let mut s = shell(false);
+        s.open_program_n(n, std::boxed::Box::leak(std::boxed::Box::new(Titled(its))));
+        s.end_opening();
+        let seen = s.app_seen().expect("an app on the screen");
+        assert_eq!(seen, name);
+        assert_ne!(seen.as_ptr(), its.as_ptr(), "{title}: the app's own memory");
+    }
 }
 
 /// The bars' marks are one shade in either look: the X, Bluetooth, the
@@ -11707,4 +12919,474 @@ fn the_bars_marks_are_one_shade_in_either_look() {
             assert_eq!(mark(m), battery, "{look:?}: mark {m}");
         }
     }
+}
+
+/// R157: every layout of the station's gauges fits Now's page with nothing
+/// to scroll, no field over another, each field opening its own chart, and
+/// a station with nothing to say drawing no marker.
+#[test]
+fn the_stations_gauges_fit_now_and_each_opens_its_chart() {
+    let storm: &[u8] = br#"{"current_conditions": {"time": 1761900000,
+      "air_temperature": 20.0, "relative_humidity": 61, "dew_point": 12.2, "wind_avg": 12.9,
+      "wind_gust": 33.8, "wind_direction": 315, "sea_level_pressure": 1016.4,
+      "pressure_trend": "rising", "uv": 6, "solar_radiation": 420,
+      "precip_accum_local_day": 3.0, "lightning_strike_count_last_3hr": 4,
+      "lightning_strike_last_distance": 10}}"#;
+    let mut s = weather(0);
+    s.set_station_from_tempest(storm);
+    assert_eq!(weather_app::max_scroll(0), 0, "Now fits its page");
+    let slots: Vec<_> = Shell::now_slots().into_iter().collect();
+    for (i, (a, _)) in slots.iter().enumerate() {
+        assert!(a.x >= 16 && a.x + a.w <= W - 16, "{i}: {a:?}");
+        assert!(a.y + a.h <= now_gauges::END, "{i}: {a:?}");
+        for (b, _) in &slots[i + 1..] {
+            let apart =
+                a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
+            assert!(apart, "{a:?} over {b:?}");
+        }
+    }
+    // No reading twice.
+    for (i, (_, r)) in slots.iter().enumerate() {
+        assert!(!slots[i + 1..].iter().any(|(_, q)| q == r), "{r:?}");
+    }
+    let f = drawn(&mut s);
+    assert!(!f.overflowed());
+    // Every word inside a field's own edges, not only the page's.
+    for c in f.cmds() {
+        if let Cmd::Text {
+            x,
+            baseline,
+            text,
+            font,
+            ..
+        } = *c
+            && (weather_app::CARD_Y..now_gauges::END).contains(&baseline)
+        {
+            let end = x + font.width(f.text_of(text));
+            assert!(
+                slots
+                    .iter()
+                    .any(|(r, _)| r.contains_point(x, baseline + 6) && end <= r.x + r.w),
+                "{:?} at {x}-{end}, {baseline}",
+                String::from_utf8_lossy(f.text_of(text))
+            );
+        }
+    }
+    for i in 0..now_gauges::SLOTS as u8 {
+        if s.reading_shown(i) {
+            let r = s.now_reading_rect(i);
+            tap(&mut s, r);
+            assert_eq!(s.chart.map(|c| c.reading), Some(s.reading_of(i)));
+            s.close_chart();
+            drawn(&mut s);
+        }
+    }
+    // A station with no instrument answering: dashes, no crash.
+    s.set_station_from_tempest(br#"{"current_conditions": {"time": 1761900000}}"#);
+    assert!(!drawn(&mut s).overflowed());
+}
+
+/// R856: the headset that takes no music is said by name on any screen,
+/// PLAY ON SPEAKER asks for the speaker as the volume sheet does, KEEP
+/// TRYING only puts the card away, and the card goes by itself when the
+/// music gets through.
+#[test]
+fn a_headset_that_takes_no_music_is_said_with_the_speaker_offered() {
+    use crate::recorder::banner_key;
+    use crate::volume::VolAct;
+    let words = |s: &mut Shell| texts(&drawn(s)).concat();
+    let has = |all: &[u8], w: &[u8]| all.windows(w.len()).any(|x| x == w);
+    let mut s = weather(0);
+    let mut name = [0u8; 32];
+    name[..3].copy_from_slice(b"A50");
+    s.radio_note(rp_app::radio::Note::Found {
+        id: 1,
+        name,
+        len: 3,
+        kind: rp_app::radio::Kind::Headset,
+        paired: true,
+        connected: true,
+    });
+    drawn(&mut s);
+    s.headset_silent(true);
+    assert!(s.overlay_up());
+    let w = words(&mut s);
+    assert!(has(&w, b"A50") && has(&w, b"PLAY ON SPEAKER"));
+    tap(&mut s, banner_key(1));
+    assert!(!s.headset_note_up());
+    assert_eq!(s.take_volume(), None, "KEEP TRYING changes nothing");
+    s.headset_silent(true);
+    tap(&mut s, banner_key(0));
+    assert!(!s.headset_note_up());
+    assert_eq!(s.take_volume(), Some(VolAct::Speaker(true)));
+    // The D-pad: Enter on the first key, Right then Enter on the other.
+    s.headset_silent(true);
+    s.input(Input::Key(Key::Right));
+    s.input(Input::Key(Key::Enter));
+    assert_eq!(s.take_volume(), None);
+    s.headset_silent(true);
+    s.input(Input::Key(Key::Enter));
+    assert_eq!(s.take_volume(), Some(VolAct::Speaker(true)));
+    // The music through after all: the card goes, a pen still down on it
+    // pressing nothing under it.
+    s.headset_silent(true);
+    let k = banner_key(0);
+    s.input(Input::PenDown {
+        x: k.x + 5,
+        y: k.y + 5,
+    });
+    s.headset_silent(false);
+    assert!(!s.headset_note_up() && !has(&words(&mut s), b"PLAY ON SPEAKER"));
+    let screen = s.screen();
+    s.input(Input::PenUp {
+        x: k.x + 5,
+        y: k.y + 5,
+    });
+    assert_eq!((s.screen(), s.take_volume()), (screen, None));
+}
+
+/// R487's one sheet of glass holds in every picture the shell makes, not
+/// only the frame shown: the Weather pages' own pictures kept the old cut,
+/// so their glass changed as they slid in (found 2026-12-26 by rp-today's
+/// `reveal_s_glide_on_the_planes_is_the_2d_path_s_picture_inside_the_window`).
+#[test]
+fn every_picture_made_beside_the_frame_has_its_glass_tinted_too() {
+    use rp_weather::settings::Appearance;
+    for look in [Appearance::Light, Appearance::Dark] {
+        let mut f = Frame::new();
+        let mut s = weather(0);
+        s.wset.appearance = look;
+        for tab in 0..3 {
+            s.page_band(tab, &mut f, 0, weather_app::picture_rows(tab));
+            assert_eq!(f.tint_the_glass(), 0, "page {tab}, {look:?}");
+        }
+        s.weather_after_entrance(&mut f);
+        assert_eq!(f.tint_the_glass(), 0, "after the entrance");
+        s.keep_today_list(vec![0; LIST_WORDS].leak());
+        let _ = s.today_ahead(&mut f);
+        assert!(!f.is_empty() && f.tint_the_glass() == 0, "Today ahead");
+    }
+}
+
+/// An app's list as the X51v's loop drives it: each touch with its sample's
+/// time, many of them handed over at once behind a slow frame (R1239).
+#[test]
+fn a_list_goes_with_a_swipe_the_panel_broke_and_flies_on_after_a_slow_frame() {
+    use rp_app::scroll::{Answer, List};
+    #[derive(Default)]
+    struct Seen {
+        taps: u32,
+        list: List,
+        ink: bool,
+        lands: u32,
+    }
+    struct Rows(std::rc::Rc<core::cell::RefCell<Seen>>);
+    impl rp_app::Program for Rows {
+        fn title(&self) -> &'static str {
+            "Rows"
+        }
+        fn softkeys(&self) -> (&'static str, &'static str) {
+            ("", "")
+        }
+        fn draw(&mut self, _f: &mut Frame, _cx: &rp_app::Ctx) {}
+        fn event(&mut self, e: rp_app::Event, cx: &rp_app::Ctx) -> rp_app::Reply {
+            let mut s = self.0.borrow_mut();
+            s.list.fit(8000, 400);
+            s.lands += u32::from(matches!(e, rp_app::Event::PenDown { .. }));
+            let a = s.list.event(e, Rect::new(0, 100, 480, 400), cx.ms);
+            s.taps += u32::from(matches!(a, Answer::Tap(..)));
+            match a {
+                Answer::Moved if s.list.moving() => rp_app::Reply::Animate,
+                _ => rp_app::Reply::Nothing,
+            }
+        }
+        fn written_on(&self) -> bool {
+            self.0.borrow().ink
+        }
+    }
+    let open = |ink| {
+        let seen = std::rc::Rc::new(core::cell::RefCell::new(Seen {
+            ink,
+            ..Seen::default()
+        }));
+        let mut s = shell(true);
+        s.open_program(Box::leak(Box::new(Rows(seen.clone()))));
+        drawn(&mut s);
+        s.tick(10_000);
+        (s, seen)
+    };
+    let at = |s: &mut Shell, ms: u32, e: Input| {
+        s.pen_at(ms);
+        let _ = s.input(e);
+    };
+    let (down, mv, up) = (
+        |y| Input::PenDown { x: 200, y },
+        |y| Input::PenMove { x: 200, y },
+        |y| Input::PenUp { x: 200, y },
+    );
+    // Lost for 30 ms as it lands, then on: no tap, the list goes with it.
+    let (mut s, seen) = open(false);
+    at(&mut s, 10_010, down(400));
+    at(&mut s, 10_020, up(400));
+    assert!(s.animating(), "the loop comes back for the lift held");
+    s.tick(10_030);
+    at(&mut s, 10_050, down(390));
+    // the rest of it behind one slow frame, all handed over at once
+    for k in 1..=8u16 {
+        at(&mut s, 10_050 + 8 * u32::from(k), mv(390 - 20 * k));
+    }
+    at(&mut s, 10_120, up(230));
+    assert_eq!((seen.borrow().taps, seen.borrow().lands), (0, 1));
+    assert_eq!(seen.borrow().list.offset(), 170, "from where it landed");
+    assert!(seen.borrow().list.moving(), "and flies on");
+    // Broken off at its end, a part that goes nowhere is no tap either.
+    at(&mut s, 10_140, down(222));
+    at(&mut s, 10_170, up(221));
+    s.tick(10_400);
+    s.tick(10_430);
+    assert_eq!(seen.borrow().taps, 0);
+    // A tap acts as it lifts; one shorter than any recorded, 90 ms on.
+    let (mut s, seen) = open(false);
+    at(&mut s, 10_010, down(300));
+    at(&mut s, 10_040, up(300));
+    assert_eq!(seen.borrow().taps, 1);
+    at(&mut s, 11_000, down(300));
+    at(&mut s, 11_008, up(300));
+    s.tick(11_020);
+    assert_eq!(seen.borrow().taps, 1);
+    s.tick(11_100);
+    assert_eq!(seen.borrow().taps, 2);
+    // A button pressed meanwhile: the tap first.
+    at(&mut s, 12_000, down(300));
+    at(&mut s, 12_008, up(300));
+    let _ = s.input(Input::Key(Key::Down));
+    assert_eq!(seen.borrow().taps, 3);
+    // Written on, each touch is its own.
+    let (mut s, seen) = open(true);
+    for k in 0..3 {
+        at(&mut s, 10_010 + 40 * k, down(300));
+        at(&mut s, 10_020 + 40 * k, up(300));
+    }
+    assert_eq!((seen.borrow().taps, seen.borrow().lands), (3, 3));
+}
+
+/// R1146: the desktop's Radar widget has the newest frame alone until the
+/// hour is wanted, then the hour; its picture had, nothing is held for it,
+/// and Radar's own page gets the frames it left out.
+#[test]
+fn the_radar_widget_asks_for_one_frame_then_the_hour_and_gives_it_back() {
+    use radar_widget::Said;
+    let mut s = weather(0);
+    while s.next_ask().is_some() {
+        s.net_answer(false, b"");
+    }
+    let list: Vec<u8> = (0..13)
+        .flat_map(|k| std::format!("{} ", 1_700_000_000 + k * 600).into_bytes())
+        .collect();
+    (s.wset.places[0].lat, s.wset.places[0].lon) = (31_000, -97_000);
+    assert_eq!(s.radar_widget_asked(b"0 0"), Said::Wait(0));
+    assert!(s.radar_for_widget() && !s.radar_idle(false) && s.radar_idle(true));
+    s.tick(s.now + 10);
+    assert!(s.radar_map_wanted().is_some());
+    s.radar_map_card(Some(9));
+    s.radar_map_in();
+    // Every rain frame asked for, answered; how many.
+    let run = |s: &mut Shell| {
+        let mut n = 0;
+        while let Some(q) = s.next_ask() {
+            n += u32::from(q.line().starts_with(b"RPNET RAIN "));
+            let body = if q.ask == Ask::Frames { &list[..] } else { b"" };
+            s.net_answer(true, body);
+        }
+        n
+    };
+    assert_eq!(run(&mut s), 1, "the newest alone");
+    let Said::Rain { f, minute, n } = s.radar_widget_asked(b"0 0") else {
+        panic!("no rain");
+    };
+    let at = (1_700_000_000 + 12 * 600) / 60 % 1440;
+    assert_eq!((f, u32::from(minute), n), (12, at, 1));
+    s.radar_widget_got();
+    assert!(
+        !s.radar_up() && s.radar_idle(false),
+        "its memory given back"
+    );
+    // Play: the six before it, and no more.
+    assert_eq!(s.radar_widget_asked(b"6 1"), Said::Wait(1));
+    assert_eq!(run(&mut s), 6);
+    let Said::Rain { f, n, .. } = s.radar_widget_asked(b"6 1") else {
+        panic!("no hour");
+    };
+    assert_eq!((f, n), (6, 7));
+    s.radar_widget_got();
+    assert!(
+        !s.radar_idle(false),
+        "the hour held while it may be dragged"
+    );
+    // Its page left.
+    assert_eq!(s.radar_widget_asked(b"off"), Said::None);
+    assert!(s.radar_idle(false));
+    // Radar opened before that: the frames the widget left out.
+    s.set_tab(weather_app::RADAR);
+    s.tick(s.now + 10);
+    assert_eq!(run(&mut s), 6, "the older ones");
+    assert_eq!(s.radar_have().count_ones(), 13);
+}
+
+/// The widget with no network: the kept map alone, or a word, never a wait
+/// without end.
+#[test]
+fn the_radar_widget_with_no_network_says_so() {
+    use radar_widget::Said;
+    let mut s = weather(0);
+    while s.next_ask().is_some() {
+        s.net_answer(false, b"");
+    }
+    (s.wset.places[0].lat, s.wset.places[0].lon) = (31_000, -97_000);
+    s.radar_widget_asked(b"0 0");
+    s.tick(s.now + 10);
+    s.radar_map_card(None);
+    while s.next_ask().is_some() {
+        s.net_answer(false, b"");
+    }
+    assert_eq!(s.radar_widget_asked(b"0 0"), Said::None);
+    s.radar_map_in();
+    assert_eq!(s.radar_widget_asked(b"0 0"), Said::Dry);
+}
+
+/// R1146: the Radio widget's stations found in the store by their place:
+/// eight in each of Radio's two records, then the one played last.
+#[test]
+fn a_station_is_found_by_its_place_in_the_store() {
+    let mut s = shell(true);
+    s.give_apps(std::vec![0u8; crate::apps::MEMORY].leak());
+    let mut b = [0u8; 4096];
+    assert_eq!(s.station_url(0, &mut b), None, "none kept");
+    {
+        let p = s.pim().unwrap();
+        p.load_start(None);
+        let list: String = (0..8)
+            .map(|k| format!("http://{k}/\tS{k}\tPop\n"))
+            .collect();
+        for (name, l) in [
+            (&b"Music radio"[..], list.as_bytes()),
+            (b"Music radio 2", b"http://8/x\n"),
+            (
+                b"Music station",
+                b"http://last/\tLast\t\t\tradio:960cf833-0601-11e8-ae97-52543be04c81\n",
+            ),
+        ] {
+            assert!(rp_app::menu::save_to(p, name, l));
+        }
+    }
+    // R1050: its number in the directory, where it has one
+    let id = s.station_logo(16, &mut b).unwrap();
+    assert_eq!(&id, b"960cf833-0601-11e8-ae97-52543be04c81");
+    assert_eq!(
+        (s.station_logo(0, &mut b), s.station_logo(8, &mut b)),
+        (None, None)
+    );
+    let mut at = |k| s.station_url(k, &mut b).map(|n| b[..n].to_vec());
+    assert_eq!(at(0).unwrap(), b"http://0/");
+    assert_eq!(at(7).unwrap(), b"http://7/");
+    assert_eq!(at(8).unwrap(), b"http://8/x");
+    assert_eq!(at(16).unwrap(), b"http://last/");
+    assert_eq!((at(9), at(24)), (None, None));
+}
+
+/// A cloud's pixel read alone is the one its row has.
+#[test]
+fn a_cloud_s_pixel_is_its_row_s() {
+    let small = sky::SKY.glyphs.iter();
+    let large = sky::start_large().unwrap().iter().flat_map(|f| f.glyphs);
+    for g in small.chain(large).filter(|g| g.whole()) {
+        let mut row = [0u8; 256];
+        for y in 0..usize::from(g.h) {
+            assert!(g.row_into(y, &mut row));
+            for (x, &c) in row[..usize::from(g.w)].iter().enumerate() {
+                assert_eq!(g.cover_at(x, y), c, "{x} {y} {}", g.sub);
+            }
+        }
+        assert_eq!(g.cover_at(usize::from(g.w), 0), 0);
+    }
+}
+
+/// No cloud ends in a straight line at the card's sides: its last pixels
+/// there are a strip of its own, each column a little thicker than the one
+/// before it, the last as thick as the cloud beside it; and the clouds take
+/// no strength of their own for it, so the 2D engine keeps no more glyphs.
+#[test]
+fn a_cloud_thins_toward_the_card_s_sides() {
+    use rp_draw::pics::Pics;
+    let classes = [(sky::EDGE_PIC.0, sky::EDGE_PIC.1, sky::EDGES as u8)];
+    let words = Pics::words(&classes);
+    let block: &'static mut [Argb] = Box::leak(vec![0; words].into_boxed_slice());
+    let pics: &'static Pics<'static> = Box::leak(Box::new(Pics::new(block, &classes)));
+    for small in [false, true] {
+        let mut bare = shell(false);
+        let mut s = shell(false);
+        s.give_pics(pics);
+        for s in [&mut bare, &mut s] {
+            s.wset.small_clouds = small;
+            let mut wx = s.wx;
+            wx.now.sky.wmo = 3;
+            wx.now.sky.cover = 90;
+            s.set_forecast(wx);
+            s.preview_sky(true);
+        }
+        let pairs = |f: &Frame| {
+            let mut p: Vec<(usize, u32)> = f
+                .cmds()
+                .filter_map(|c| match *c {
+                    Cmd::Text { font, color, .. } => {
+                        Some((core::ptr::from_ref(font) as usize, color))
+                    }
+                    _ => None,
+                })
+                .collect();
+            p.sort_unstable();
+            p.dedup();
+            p
+        };
+        let (mut left, mut right, mut most, mut now) = (0, 0, 0, 0);
+        for _ in 0..1500 {
+            now += sky::STEP_MS;
+            s.tick(now);
+            bare.tick(now);
+            let f = drawn(&mut s);
+            let (with, without) = (pairs(&f), pairs(&drawn(&mut bare)));
+            assert!(with.iter().all(|p| without.contains(p)), "a new pair");
+            let mut n = 0;
+            let mut clip = sky::AREA;
+            for c in f.cmds() {
+                match *c {
+                    Cmd::Clip { r } => clip = r,
+                    Cmd::Text { font, .. } if sky::is_clouds(font) => {
+                        assert_eq!((clip.x, clip.w), (sky::AREA.x + 24, sky::AREA.w - 48));
+                    }
+                    Cmd::Cover { x, pic, .. } => {
+                        n += 1;
+                        let at_left = x == sky::AREA.x;
+                        assert!(at_left || x + 24 == sky::AREA.right());
+                        *(if at_left { &mut left } else { &mut right }) += 1;
+                        let col = |n: usize| {
+                            let n = if at_left { n } else { 23 - n };
+                            let of = |w: u32| w >> (n % 8 / 2 * 8 + (1 - n % 2) * 4) & 15;
+                            pics.read(pic, |px| px.chunks(3).map(|r| of(r[n / 8])).max().unwrap())
+                                .expect("a picture that is there")
+                        };
+                        assert_eq!(col(0), 0, "clear at the side");
+                        assert!(col(4) <= 3 && col(11) <= 8);
+                    }
+                    _ => {}
+                }
+            }
+            most = most.max(n);
+        }
+        assert!(
+            left > 40 && right > 40 && most <= 6,
+            "{left} {right} {most}"
+        );
+    }
+    assert!(pics.owned(0) <= sky::EDGES);
 }

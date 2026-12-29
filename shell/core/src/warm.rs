@@ -152,12 +152,20 @@ impl Shell {
     /// fault, no question of its unanswered), else let go with its
     /// pictures.
     pub(crate) fn leave_program(&mut self) {
+        // what it did last, said before it goes (R689: a row worked just
+        // before Home or the X was never in the log)
+        self.program_said();
         let g = self.program.borrow_mut().take();
         let owner = core::mem::replace(&mut self.prog_owner, PROGRAM_PICS);
         let open = self.open_n.take();
         let Some(g) = g else {
             return;
         };
+        // The desktop's dials never take a picture of the app just left, nor
+        // of a film's: coming back to it is as quick as without them.
+        if let Some(pics) = self.app_pics {
+            pics.spare(1 << (owner & 31) | 1 << warm_owner(rp_app::system::VIDEOS));
+        }
         match open {
             Some((n, day)) if !g.fault() && self.prog_held.is_none() && usize::from(n) < WARM => {
                 self.warm[usize::from(n)] = Some((g, day));
@@ -288,6 +296,60 @@ mod tests {
         crate::tests::tap_target(&mut s, Target::CloseApp);
         assert!(!s.is_warm(3));
         assert!(!s.take_stop_music());
+    }
+
+    /// Today's Music page, all of it the card that opens the app.
+    struct Card;
+
+    impl Program for Card {
+        fn title(&self) -> &'static str {
+            "Music"
+        }
+        fn softkeys(&self) -> (&'static str, &'static str) {
+            ("", "")
+        }
+        fn draw(&mut self, _f: &mut Frame, _cx: &Ctx) {}
+        fn event(&mut self, e: Event, _cx: &Ctx) -> Reply {
+            if matches!(e, Event::PenUp { .. }) {
+                return Reply::Open(rp_app::system::Place::App(rp_app::system::MUSIC));
+            }
+            Reply::Nothing
+        }
+    }
+
+    /// R1194 (2026-12-26, kit 21, with Music, Calendar, Tasks and Pages
+    /// open): the card's word reaches the image as Music's opening
+    /// whatever is kept, and Music comes back as it was left.
+    #[test]
+    fn the_music_card_opens_music_with_it_and_three_more_kept_open() {
+        use crate::{Action, Input};
+        let mut s = shell(true);
+        s.use_programs(true);
+        drawn(&mut s);
+        let music = rp_app::system::MUSIC;
+        let named = |n: &[u8]| rp_app::system::app(n).unwrap();
+        for n in [music, named(b"Calendar"), named(b"Tasks")] {
+            s.open_program_n(n, counter(0));
+            s.end_opening();
+            s.go_today();
+        }
+        // twice: the card again after Music was left again
+        for round in 0..2 {
+            s.open_program_n(rp_app::system::PAGES, Box::leak(Box::new(Card)));
+            s.end_opening();
+            drawn(&mut s);
+            assert!(s.is_warm(music), "{round}");
+            s.input(Input::PenDown { x: 200, y: 300 });
+            let a = s.input(Input::PenUp { x: 200, y: 300 });
+            assert_eq!(a, Action::OpenProgram(music), "{round}");
+            let intent = s.take_intent();
+            let g = s.take_warm(music, intent).expect("as it was left");
+            s.resume_program(music, g);
+            s.end_opening();
+            drawn(&mut s);
+            assert!(s.program_open() && s.ring_page_shown().is_none());
+            s.go_today();
+        }
     }
 
     /// Steps counted by a program that moves by the clock (one test).

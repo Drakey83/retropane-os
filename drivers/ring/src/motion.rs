@@ -11,7 +11,7 @@
 //! is in closed form, so a frame late or early lands on the same curve
 //! (the emulator's hashes hold whatever the frame times).
 
-use super::{Cam, PAGES, PH, PW, add, cos, dot, mul, norm, sin, sub};
+use super::{Cam, PAGES, Places, dot, norm, sub};
 
 /// `e^-y` for `y >= 0` (no `libm` in the image): `2^-(y log2 e)`, its
 /// whole part an exponent, its fraction the series to degree 8 (within 1e-5 of the textbook).
@@ -142,7 +142,9 @@ impl Flick {
 
     /// The speed in units a second at `now_ms`: the slope of the
     /// least-squares line through the samples of the last [`FLICK_MS`]
-    /// (0 with fewer than two, or a pen held still past the window).
+    /// (0 with fewer than two, or a pen held still past the window). With
+    /// one moment alone in the window (a slow frame, or no move reported
+    /// between), the slope from the sample before it.
     #[must_use]
     #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
@@ -162,8 +164,17 @@ impl Flick {
             stx += t * self.x[i];
         }
         let d = n * stt - st * st;
-        if n < 2.0 || d.abs() < 1e-9 {
+        if n < 1.0 {
             return 0.0;
+        }
+        if n < 2.0 || d.abs() < 1e-9 {
+            let of = |k: usize| (self.at + self.t.len() - 1 - k) % self.t.len();
+            let last = of(0);
+            let before = (1..self.n).map(of).find(|&i| self.t[i] != self.t[last]);
+            return before.map_or(0.0, |i| {
+                let ms = self.t[last].wrapping_sub(self.t[i]);
+                (self.x[last] - self.x[i]) * 1000.0 / ms as f32
+            });
         }
         (n * stx - st * sx) / d
     }
@@ -173,29 +184,19 @@ impl Flick {
 /// bottom left), its depth, whether it faces the camera.
 pub type Card = ([(f32, f32); 4], f32, bool);
 
-/// Page `i`'s corners on the screen (top left, top right, bottom right,
+/// Card `i`'s corners on the screen (top left, top right, bottom right,
 /// bottom left), its depth and whether it faces the camera, with the ring
 /// turned `spin` (as [`super::scene`] places it); `None` behind the camera.
 #[must_use]
 #[cfg_attr(target_os = "none", optimize(size))]
 #[inline(never)]
-pub fn card(cam: &Cam, spin: f32, i: usize) -> Option<Card> {
-    let th = (i as f32 - spin) * 2.0 * core::f32::consts::PI / PAGES as f32;
-    let (s, c) = (sin(th), cos(th));
-    let mid = [super::APOTHEM * s, 0.0, super::APOTHEM * c];
-    let u = mul([c, 0.0, -s], PW / 2.0);
-    let up = [0.0, PH / 2.0, 0.0];
-    let corners = [
-        add(sub(mid, u), up),
-        add(add(mid, u), up),
-        sub(add(mid, u), up),
-        sub(sub(mid, u), up),
-    ];
-    let p = corners.map(|q| cam.project(q));
+pub fn card(cam: &Cam, spin: f32, places: &Places, i: usize) -> Option<Card> {
+    let (mid, _, n) = places.frame(spin, i);
+    let p = places.corners(spin, i, 1.0).map(|q| cam.project(q));
     if p.iter().any(|q| q.2 <= 0.05) {
         return None;
     }
-    let facing = dot([s, 0.0, c], norm(sub(cam.eye, mid))) > 0.05;
+    let facing = dot(n, norm(sub(cam.eye, mid))) > 0.05;
     Some((p.map(|q| (q.0, q.1)), dot(sub(mid, cam.eye), cam.f), facing))
 }
 
@@ -203,10 +204,10 @@ pub fn card(cam: &Cam, spin: f32, i: usize) -> Option<Card> {
 #[must_use]
 #[cfg_attr(target_os = "none", optimize(size))]
 #[inline(never)]
-pub fn card_at(cam: &Cam, spin: f32, x: f32, y: f32) -> Option<usize> {
+pub fn card_at(cam: &Cam, spin: f32, places: &Places, x: f32, y: f32) -> Option<usize> {
     let mut best: Option<(f32, usize)> = None;
     for i in 0..PAGES {
-        let Some((q, z, true)) = card(cam, spin, i) else {
+        let Some((q, z, true)) = card(cam, spin, places, i) else {
             continue;
         };
         let side = |a: (f32, f32), b: (f32, f32)| (b.0 - a.0) * (y - a.1) - (b.1 - a.1) * (x - a.0);
@@ -232,7 +233,8 @@ pub fn card_at(cam: &Cam, spin: f32, x: f32, y: f32) -> Option<usize> {
 #[inline(never)]
 pub fn px_per_page(cam: &Cam) -> f32 {
     let mid = |spin: f32| {
-        card(cam, spin, 0).map_or(0.0, |(q, _, _)| (q[0].0 + q[1].0 + q[2].0 + q[3].0) / 4.0)
+        card(cam, spin, &Places::REST, 0)
+            .map_or(0.0, |(q, _, _)| (q[0].0 + q[1].0 + q[2].0 + q[3].0) / 4.0)
     };
     let d = (mid(0.05) - mid(-0.05)).abs() * 10.0;
     if d < 1.0 { 1.0 } else { d }
@@ -258,7 +260,8 @@ pub fn lifted(pull: f32) -> Cam {
 #[cfg_attr(target_os = "none", optimize(size))]
 #[inline(never)]
 pub fn tall(pull: f32) -> f32 {
-    card(&lifted(pull), 0.0, 0).map_or(0.0, |(q, _, _)| (q[2].1 + q[3].1 - q[0].1 - q[1].1) / 2.0)
+    card(&lifted(pull), 0.0, &Places::REST, 0)
+        .map_or(0.0, |(q, _, _)| (q[2].1 + q[3].1 - q[0].1 - q[1].1) / 2.0)
 }
 
 /// Pixels of [`tall`] per whole pull at `pull` (positive: the slope's
@@ -420,7 +423,13 @@ mod tests {
     fn the_front_card_is_under_the_middle_and_follows_the_drag() {
         let cam = overview();
         for spin in 0..PAGES {
-            let at = card_at(&cam, spin as f32, crate::W as f32 / 2.0, 400.0);
+            let at = card_at(
+                &cam,
+                spin as f32,
+                &Places::REST,
+                crate::W as f32 / 2.0,
+                400.0,
+            );
             assert_eq!(at, Some(spin), "spin {spin}");
         }
         let px = px_per_page(&cam);
@@ -429,14 +438,18 @@ mod tests {
         // about a page across.
         let lv = px_per_page(&level(0.0));
         assert!(lv > 300.0, "{lv}");
-        assert_eq!(card_at(&level(0.0), 0.0, 10.0, 50.0), Some(0));
+        assert_eq!(
+            card_at(&level(0.0), 0.0, &Places::REST, 10.0, 50.0),
+            Some(0)
+        );
     }
 
     #[test]
     fn the_focus_glow_frames_its_card_and_is_clear_over_it() {
         let cam = overview();
-        let h = crate::halo(&cam, 0.0, 0, crate::tests_tex()).expect("the front card's glow");
-        let (q, _, _) = card(&cam, 0.0, 0).unwrap();
+        let h = crate::halo(&cam, 0.0, &Places::REST, 0, crate::tests_tex())
+            .expect("the front card's glow");
+        let (q, _, _) = card(&cam, 0.0, &Places::REST, 0).unwrap();
         // Wider than the card on both sides.
         let x = |p: rp_mbx3d_render::Point| p.x as f32 / rp_mbx3d_render::SUB as f32;
         assert!(x(h.corners[0]) < q[0].0 && x(h.corners[1]) > q[1].0);
@@ -450,6 +463,6 @@ mod tests {
             crate::halo_texel(4, 32)
         );
         // A card facing away has none.
-        assert!(crate::halo(&cam, 0.0, 4, crate::tests_tex()).is_none());
+        assert!(crate::halo(&cam, 0.0, &Places::REST, 4, crate::tests_tex()).is_none());
     }
 }

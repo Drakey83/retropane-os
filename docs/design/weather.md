@@ -103,3 +103,46 @@ The five optional packs (made by hand), six icons each:
 What the mock-ups showed: the icons keep real transparency and clean edges on
 any wallpaper, and the sun, clouds and moon stay recognizable at 48 px; the fog
 and clear-night icons (07, 02) are the faintest on a bright wallpaper.
+
+## The live weather rests (R659, 2026-12-27)
+
+In Full motion the sky slows from 50 s after the last touch or button to a
+stand at 55 s, and starts again over 1.2 s at the next one. It has a time of its
+own that runs slower and slower at the full 30 steps a second, so nothing jumps
+and nothing stutters: the rain goes on from the very drop it stood at, and a
+storm never stands lit by a flash. At rest nothing is drawn and nothing asks the
+loop to wake (`shell/core/src/skyrest.rs`; the shell's test
+`the_sky_rests_after_a_minute_and_goes_on_from_where_it_stood`). How it looks on
+the X51v is not seen yet.
+
+## The large clouds (R1274, picked 2026-12-28)
+
+Seven clouds, each also mirrored: fourteen shapes. `tools/shell-assets/sky_cloud_3d.py
+bake` lights them in 3D on the PC and writes two masks a cloud, its cover and
+the light on it (`shell/core/src/sky-large.alpha`); the 2D engine blends the
+first in the shade's color and the second in the light's, so the billows and
+the dark underside cost it two blends and no computing. The undersides are
+deepened on purpose (the bottom third keeps 38% of its light): that is what makes
+a cloud look solid.
+
+- **How many:** one under 30% cloud cover, two under 80%, else three.
+- **No repeats to see:** they come in an order in which no two shapes follow
+  each other twice in a round of 42. Height, mirror, thickness and speed differ
+  from one to the next. A cloud never changes while it drifts.
+- **The words:** clouds behind the small words are thinner than those above.
+- **A storm** lights a whole cloud from within, its underside too, for 0.14 s
+  every 5.2 s.
+- **The card's sides:** a cloud, large or small, thins over the last 24 pixels
+  there, pixel by pixel, and none ends in a straight line. Those pixels are a
+  small picture of their own (`Cmd::Cover`, four bits a pixel, 24 x 54, 648
+  bytes; six at most, 3.9 KB), painted as the cloud moves, so the 2D engine
+  keeps no glyph at another strength (strips of the glyph itself took 27 font
+  and strength pairs, where the glyph memory's test allows 16).
+- **Cost of a step** (the frame price model over six minutes of drifting, cover
+  90, no rain; not measured on the X51v): large, light look 4.6 ms in the
+  middle and 5.5 at most, dark 4.7 and 6.0, the same with the thinned sides as
+  without. The model leaves out the processor's painting of the strips. A step
+  has 33 ms.
+- **Off or small:** Weather > Settings > Living sky has Large, Small (the first
+  clouds) and Off. Settings kept from before read as Large.
+- **Motion and rest** are the sky's own, unchanged (above).

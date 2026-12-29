@@ -59,3 +59,18 @@ copied from the log.
 | loader-0003 (X51v) | 2026-11-13 | R193: the loader names the X51v, no bit switched | [2026-11-13-loader-0003-x51v-unit.md](2026-11-13-loader-0003-x51v-unit.md) |
 | gpubench-0138 | 2026-11-14 | GC2DR on a cold X51v (R189 item 2): first wrong step 139.75 / 1 (3 of 400), 138.67 / 1 right | [2026-11-14-gpubench-0138-cold-gc2dr.md](2026-11-14-gpubench-0138-cold-gc2dr.md) |
 | port-runner 17, 18, 19, 0032 | 2026-11-16 | R295, the TA path's render hangs at 136.50 / 1 (Half-Life) | [2026-11-16-port-runner-17-18-19-32-r295.md](2026-11-16-port-runner-17-18-19-32-r295.md) |
+| rp-wmbench | 2026-10-23 | Windows Mobile's own baseline, stock clock: Dell's drivers | [2026-10-23-wm-baseline-stock.md](2026-10-23-wm-baseline-stock.md) |
+| rp-wmudp | 2026-12-09 | Windows Mobile's Wi-Fi sending | [2026-12-09-wm-udp.md](2026-12-09-wm-udp.md) |
+| wifistart-109 | 2026-12-09 | Our Wi-Fi sending, beside it | [2026-12-09-wifistart-109.md](2026-12-09-wifistart-109.md) |
+| rp-wmstates | 2026-12-09 | Windows Mobile's battery current per state | [2026-12-09-wm-states.md](2026-12-09-wm-states.md) |
+| rp-power 1 | 2026-12-09 | Our battery current per state (old scale) | [2026-12-09-power-1.md](2026-12-09-power-1.md) |
+| cpldbus | 2026-10-24 | The CPLD's reads at each bus timing | [2026-10-24-cpldbus-reads.md](2026-10-24-cpldbus-reads.md) |
+| storfast 1 | 2026-10-16 | SD and CF raw speeds by DMA | [2026-10-16-storfast-run1.md](2026-10-16-storfast-run1.md) |
+| storfast C11 | 2026-10-25 | CF writes at each bus timing | [2026-10-25-storfast-c11.md](2026-10-25-storfast-c11.md) |
+| rp-wmaudio | 2026-10-18 | Windows Mobile starting a sound | [2026-10-18-wm-audio.md](2026-10-18-wm-audio.md) |
+| rp-threads | 2026-12-26 | R1151: 3.6 us a switch, sleeps 10.8 us late at most, 9.8 us from an interrupt to its thread, in the kernel alone; not a win over Windows Mobile | [2026-12-26-rp-threads.md](2026-12-26-rp-threads.md) |
+| drivers 1a | 2026-12-26 | R1151: 2D and CF ahead of Dell's, SD reads ahead; SD writes and both 3D scenes behind | [2026-12-26-drivers-1a.md](2026-12-26-drivers-1a.md) |
+| rp-tone, heard | 2026-12-26 | R1151: testing by ear gave pops only with the amplifier on together with VMID (D, E); 5 ms after VMID quiet, where Dell waits 70 | [2026-12-26-rp-tone-listen.md](2026-12-26-rp-tone-listen.md) |
+| drivers visit 2, loader part | 2026-12-26 | R1151, R1220: the scaler's places and weights read whole; Half-Life's clock draws wrong pixels in small triangles; the microphone's four boosts heard | [2026-12-26-drivers-visit-2.md](2026-12-26-drivers-visit-2.md) |
+| rp-wmrest, second version | 2026-12-26 | R1219: Windows Mobile still and dark 47 mA against our 165; Dell's small triangles 7% ahead; 8 light levels; Bluetooth 55 mA; the wake refused by our own check | [2026-12-26-wmrest-2.md](2026-12-26-wmrest-2.md) |
+| rp-wmwake | 2026-12-26 | R1219: Windows Mobile wakes in 498 ms, alarm to lit and drawn on; still at full light 196 mA; what is missing on our side | [2026-12-26-wmwake.md](2026-12-26-wmwake.md) |

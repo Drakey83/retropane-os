@@ -229,17 +229,22 @@ pub(super) fn documents() -> Result<PathBuf, String> {
         0x46af,
         [0xad, 0xb4, 0x6c, 0x85, 0x48, 0x03, 0x69, 0xc7],
     );
+    known(&DOCUMENTS).ok_or_else(|| "this PC has no Documents folder".into())
+}
+
+/// A folder of the user's Windows knows by `id`, wherever it is kept.
+pub(crate) fn known(id: &Guid) -> Option<PathBuf> {
     let mut p: *mut u16 = null_mut();
     // SAFETY: the folder's id read, its path written and freed by us.
     unsafe {
-        let hr = SHGetKnownFolderPath(&raw const DOCUMENTS, 0, null_mut(), &raw mut p);
+        let hr = SHGetKnownFolderPath(id, 0, null_mut(), &raw mut p);
         if hr < 0 || p.is_null() {
-            return Err("this PC has no Documents folder".into());
+            return None;
         }
         let n = (0..).take_while(|&i| *p.add(i) != 0).count();
         let s = String::from_utf16_lossy(std::slice::from_raw_parts(p, n));
         CoTaskMemFree(p.cast());
-        Ok(s.into())
+        Some(s.into())
     }
 }
 

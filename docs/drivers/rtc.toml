@@ -1,0 +1,52 @@
+# Clock and calendar: Dell's figures and ours. Format: docs/drivers/README.md
+title = "Clock and calendar"
+dell = ["the OAL", "mmtimer.dll", "uptime.dll"]
+code = [
+    "hal/pxa27x/src/rtc.rs",
+]
+
+[[measure]]
+id = "drift"
+what = "Seconds gained or lost in a day"
+unit = "s"
+better = "lower"
+noise = 5
+test = "the count against the PC's time at two dockings a day or more apart (the run log's clock: count lines). Windows Mobile counts the same crystal: its trim (RTTR, rp-wmrest) against ours (rp-film) says whether its day is the same"
+note = "ours learns the crystal's error from the dock's times and takes it off since 2026-12-27 (`clock::Rate`, R1310): needs two stretches of two days with a docking at each end, then a day off the dock"
+
+[[job]]
+id = "22.1"
+what = "Keep the time"
+read = "read"
+source = "docs/hw/rtc.md"
+state = "proven"
+code = ["hal/pxa27x/src/rtc.rs"]
+note = "`hal/pxa27x/src/rtc.rs`"
+
+[[job]]
+id = "22.2"
+what = "Wake the device for an alarm"
+read = "read"
+source = "`nk.exe` `0x8c2496a0`"
+state = "missing"
+code = []
+note = "R372; with 1.5"
+reminder = "R372"
+
+[[job]]
+id = "22.3"
+what = "A one-millisecond timer for programs (16 at once, one thread)"
+read = "read"
+source = "`mmtimer.dll`"
+state = "proven"
+code = ["hal/pxa27x/src/rt.rs"]
+note = "`hal/pxa27x/src/rt.rs`: microseconds, any number"
+
+[[job]]
+id = "22.4"
+what = "Count how long the device has been on, awake and since new; keep why it last stopped"
+read = "read"
+source = "`uptime.dll`"
+state = "part"
+code = ["shell/today/src/ontime.rs"]
+note = "`shell/today/src/ontime.rs`: the counts and the reasons, in the OS (kept in the settings' sector, told to the log at each start); not in the emulator or on an X51v yet"

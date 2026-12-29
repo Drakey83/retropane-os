@@ -31,11 +31,34 @@ impl Shell {
         self.film_pick.take()
     }
 
+    fn uncovered(&self) -> bool {
+        self.lock.is_none() && self.standby.is_none() && self.align.is_none()
+    }
+
+    /// Whether the ring's Videos page is up, at rest on the screen: a film
+    /// plays on its card (findings 12 and 21, ADR-0042 decision 18). Not
+    /// while the ring or the open apps are lifted over it: they need the
+    /// 2700G's memory and its plane, and the film is heard on meanwhile.
+    #[must_use]
+    pub fn film_card(&self) -> bool {
+        self.ring_page_shown() == Some(rp_app::system::PAGE_VIDEOS)
+            && self.carousel.is_none()
+            && self.switcher().is_none()
+    }
+
+    /// The panel's row the film on that card begins on, while it may lie
+    /// there ([`rp_app::Program::film_at`]).
+    #[must_use]
+    pub fn film_at(&self) -> Option<u16> {
+        let p = self.program.try_borrow().ok()?;
+        p.as_ref()?.film_at().filter(|_| self.film_card())
+    }
+
     /// Whether Videos is the app in front, nothing in its place: its film
     /// goes on while it is (under the Start menu too, heard).
     #[must_use]
     pub fn film_front(&self) -> bool {
-        self.film_open() && self.lock.is_none() && self.standby.is_none() && self.align.is_none()
+        (self.film_open() || self.film_card()) && self.uncovered()
     }
 
     /// Whether Videos was closed since the last look (its X, a swipe in the
@@ -58,14 +81,17 @@ impl Shell {
     /// the screen, nothing of the shell's drawn over it.
     #[must_use]
     pub fn film_clear(&self) -> bool {
-        self.film_front() && !self.opening_app() && (self.whole() || !self.overlay_up())
+        self.film_front()
+            && !self.opening_app()
+            && (self.whole() || !self.overlay_up())
+            && (self.film_open() || self.film_at().is_some())
     }
 
     /// Its list has moved on and it was not told: a tick of its clock, on
     /// which it asks how things stand. It may be at rest, asking nothing.
     /// Whether one was set.
     pub fn film_news(&mut self) -> bool {
-        let at_rest = self.film_front() && self.prog_anim.is_none();
+        let at_rest = self.film_open() && self.uncovered() && self.prog_anim.is_none();
         if at_rest {
             // (as often as it asks at most: `rp_app_videos`' LOOK_MS)
             self.prog_anim = Some(self.now.wrapping_add(200));

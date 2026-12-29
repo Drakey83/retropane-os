@@ -96,6 +96,11 @@ Mobile's repeat-the-sound setting, iOS and Android alarm-style reminders).
   STOP or SNOOZE (5, 10 or 15 minutes), the notification light flashing;
   after 5 minutes unanswered it stops by itself and says the alarm was
   missed.
+- **With the PIN lock up** (the pick A, 2026-12-26, R1182;
+  `mockups/lock/lock-alarm-choices.png`): the same card over the lock, its
+  time and name and never its notes. By feel: an arrow or a program button
+  snoozes 5 minutes, the D-pad's middle held one second stops it. The PIN
+  is still needed for everything else.
 - **Six tones**, synthesized by `rp_audio::chime` (no sound files, 0 bytes
   stored), each played as it is tapped in the picker.
 - Test kits still ring at 5% volume.
@@ -121,6 +126,17 @@ SETTINGS opens it):
   never stalls a frame: chimes play synchronously in the loop today, so
   they wait for R779 M1b-2's sound thread.
 
+## A headset that takes no music (R856)
+
+629 refused STARTs in today-0164 played nothing and said nothing. A phone
+shows its headset as connected and stays silent, or plays aloud by
+surprise. Ours counts the blocks the headset really took: none for 3
+seconds while a song is due, and a card says which headset it is, with
+PLAY ON SPEAKER and KEEP TRYING. The tries go on behind it, and the card
+goes by itself when the music gets through. It wears the banner's picked
+look (A); the keys work by stylus and D-pad. The timing is
+`shell/player/src/untaken.rs`, the card `shell/core/src/headset_note.rs`.
+
 ## Build list
 
 | Item | Status | Code |
@@ -131,6 +147,7 @@ SETTINGS opens it):
 | Several alerts in Calendar's editor | built | apps/calendar/src/lib.rs, apps/calendar/src/tests.rs |
 | The chime | built | services/audio/src/chime.rs, shell/today/src/main.rs |
 | The banner's look: A, the pick (R373) | built | shell/core/src/apps/mod.rs, xtask/src/app_mockups.rs |
+| A headset that takes no music is said (R856) | built; not yet seen on the X51v | shell/player/src/untaken.rs, shell/core/src/headset_note.rs, shell/today/src/image/player.rs |
 | The RTC alarm wake when the OS sleeps | waiting: the OS's sleep (R372) | |
 
 ## What would overturn it

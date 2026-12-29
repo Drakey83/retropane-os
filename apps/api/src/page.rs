@@ -57,6 +57,13 @@ impl<H: Copy + PartialEq, const N: usize> Surface<H, N> {
     pub fn screen(&self, r: Rect) -> Option<Rect> {
         let y = i32::from(self.view.y) + i32::from(r.y) - self.list.offset();
         let (top, bottom) = (y.max(0), y + i32::from(r.h));
+        // Cut by the screen's top and all behind the page's own header: not
+        // drawn. Its last rows were handed on as if whole, and what a key
+        // or a panel lays out inside itself had less than no room there
+        // (Radio's page, found by the words check scrolling it, R1191).
+        if y < 0 && bottom <= i32::from(self.view.y) {
+            return None;
+        }
         (bottom > top && top < 640).then(|| Rect::new(r.x, top as u16, r.w, (bottom - top) as u16))
     }
 
@@ -182,6 +189,24 @@ mod tests {
         );
         assert_eq!(s.content(10, 130), Some((10, 30)));
         assert_eq!(s.content(10, 50), None);
+    }
+
+    /// R1191: what is cut by the screen's top is there while any of it is
+    /// past the header, and never as a last few rows behind it.
+    #[test]
+    fn a_piece_cut_behind_the_header_is_not_drawn() {
+        let mut up: Surface<u8, 4> = Surface::new(VIEW);
+        up.list.fit(1_000, VIEW.h);
+        up.list.scroll.set(130);
+        // -30..10, all behind the header's 100 rows
+        assert_eq!(up.screen(Rect::new(0, 0, 40, 40)), None);
+        // whole behind it: as before
+        assert!(up.screen(Rect::new(0, 40, 40, 40)).is_some());
+        // a tall panel cut at the top and seen under the header
+        assert_eq!(
+            up.screen(Rect::new(0, 0, 40, 200)),
+            Some(Rect::new(0, 0, 40, 170))
+        );
     }
 
     /// A target is found where it was drawn, the fixed ones first; the

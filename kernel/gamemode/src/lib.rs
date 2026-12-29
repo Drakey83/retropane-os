@@ -32,12 +32,14 @@
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
-/// A game's clock profiles (G7a-2).
 pub mod clock;
 /// A game's DMA chains and cache calls, checked and translated (G7a).
 pub mod dma;
+/// A game's clock profiles (G7a-2).
+pub mod files;
 /// Where a game's profile samples go (G7a-2).
 pub mod profile;
+pub mod space;
 pub mod tier;
 
 /// The reserve's size: 256 KiB (the ceiling, design B).

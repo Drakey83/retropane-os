@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 use rp_app::Text;
+use rp_app::did;
 use rp_app::kit::{self, DIM, TEXT, tint};
 use rp_app::menu::{self, Menu, Setting};
 use rp_app::words;
@@ -29,10 +30,45 @@ pub mod map;
 pub mod photo;
 
 pub use form::EditField;
+use rp_app::several::{self, Several};
+
 use form::{EXTRAS, Extra, FORM, ROOM, SLOTS};
 
 /// People a view holds.
-pub const MAX: usize = 48;
+pub const MAX: usize = 800;
+
+/// One of them as the list keeps them: where their record lies in the
+/// store, read from there when they are drawn. (A whole [`Person`] each,
+/// there was room for 48 in more memory than these 800 take, and the 49th
+/// was in no list, no search and no letter: R689.)
+#[derive(Clone, Copy, Debug)]
+struct Row {
+    /// The record's handle, good while the store is as [`Contacts::seen`].
+    at: u32,
+    id: u32,
+    favourite: bool,
+    /// A picture is kept for them.
+    photo: bool,
+    /// The letter they are listed under.
+    letter: u8,
+}
+
+impl Row {
+    const NONE: Self = Self {
+        at: 0,
+        id: 0,
+        favourite: false,
+        photo: false,
+        letter: 0,
+    };
+}
+
+/// In [`Contacts::found`]: the first of its group (a letter, a company).
+const FIRST: u16 = 0x8000;
+
+/// What the list was last found for: the store's change count, the
+/// search, the letter it starts at, the favourites alone, the order.
+type FoundFor = (Option<u32>, [u8; 32], usize, Option<u8>, bool, u8);
 /// Pictures drawn and kept at once (a page of the list, its favourites
 /// and a card).
 const FACES: usize = 20;
@@ -83,6 +119,65 @@ pub struct Person {
     /// Its categories, one name a line (the search finds them: Windows
     /// Mobile's category filter, typed).
     pub categories: Text<48>,
+}
+
+/// The three names a person is listed by: first, last, company.
+fn names_of<'a>(r: &rp_pim::store::Rec<'a>) -> [&'a [u8]; 3] {
+    [r.text(tag::FIRST), r.text(tag::LAST), r.text(tag::COMPANY)]
+}
+
+/// Where someone goes in the list, by the order `by` chosen: the last
+/// name, the first, or the company (and the last name within it; no
+/// company after everyone with one).
+fn sort_key(by: u8, [first, last, company]: [&[u8]; 3]) -> [u8; 48] {
+    let mut k = [0u8; 48];
+    let put = |k: &mut [u8], s: &[u8]| {
+        for (o, c) in k.iter_mut().zip(words::folded(s)) {
+            *o = c;
+        }
+    };
+    match by {
+        1 => put(&mut k[..24], first),
+        2 => {
+            if company.is_empty() {
+                k[0] = 0xFF;
+            } else {
+                put(&mut k[..32], company);
+            }
+            put(&mut k[32..], last);
+        }
+        _ => put(&mut k[..24], last),
+    }
+    k
+}
+
+/// The words over someone's group: their letter, or their company.
+fn group_of(by: u8, [first, last, company]: [&[u8]; 3]) -> ([u8; 32], usize) {
+    let mut g = [0u8; 32];
+    let field = match by {
+        1 => first,
+        2 => {
+            let c = if company.is_empty() {
+                &b"NO COMPANY"[..]
+            } else {
+                company
+            };
+            let mut n = 0;
+            for c in c.utf8_chunks().flat_map(|c| c.valid().chars()) {
+                if !words::put(&mut g, &mut n, words::upper(c)) {
+                    break;
+                }
+            }
+            return (g, n);
+        }
+        _ => last,
+    };
+    g[0] = match field.first() {
+        Some(c) if c.is_ascii() => c.to_ascii_uppercase(),
+        // É under E; another script's letters under '#'
+        _ => words::initial(field).unwrap_or(b'#'),
+    };
+    (g, 1)
 }
 
 impl Person {
@@ -150,13 +245,13 @@ pub enum View {
     /// Everyone, the favourites on top.
     List,
     /// One person.
-    Card(u8),
+    Card(u16),
     /// A new person being typed: the field typed.
     Edit(EditField),
     /// One person's picture being chosen.
-    Photo(u8),
+    Photo(u16),
     /// One person's address on the map (map.rs).
-    Map(u8),
+    Map(u16),
     /// Import, export and the doubles ([`io`]).
     Tools,
     /// Contacts' own Settings page (the kit's layout, R412).
@@ -216,6 +311,8 @@ const PREFS: [u8; SETTINGS.len()] = [0, 2, 0, 0, 0, 0];
 const SET_V4: usize = 0;
 const SET_SORT: usize = 4;
 const SET_ROWS: usize = 5;
+/// Settings' Sorted by, by company.
+const BY_COMPANY: u8 = 2;
 /// A list row's height, and a names-only one's.
 const ROW_H: i32 = 54;
 const ROW_SLIM: i32 = 34;
@@ -342,7 +439,21 @@ pub struct Contacts {
     /// and the address the editor opened with.
     geo_pick: Option<((i32, i32), u32)>,
     addr_was: u32,
-    people: [Option<Person>; MAX],
+    /// Everyone, in the store's order, and how many more there are than
+    /// there is room for.
+    people: [Row; MAX],
+    n_people: usize,
+    n_more: usize,
+    /// Their places in the order chosen, and the order it is.
+    order: [u16; MAX],
+    ordered: Option<u8>,
+    /// Who the list shows now ([`FIRST`] marks a group's first), and what
+    /// it was found for.
+    found: [u16; MAX],
+    n_found: usize,
+    found_for: Option<FoundFor>,
+    /// The address on the map page, as it is asked for.
+    map_line: Text<96>,
     /// The store's change count the people were copied at.
     seen: Option<u32>,
     view: View,
@@ -382,10 +493,16 @@ pub struct Contacts {
     n_form: usize,
     /// Suggestions for the street (from the network service).
     places: [Option<Place>; 5],
-    /// The list's page: the first person of it (among those shown), the
-    /// pages before it, the one after its last, how many are shown; where
-    /// the stylus went down (a drag turns the page).
-    first_row: u8,
+    /// Several chosen at once (R692): who; the name being held and since
+    /// when; the one held long enough with the key offered for it, and
+    /// whether the stylus that asked is still down; where it went down.
+    several: Several,
+    hold: Option<(u16, u32)>,
+    ask: Option<(u16, Rect)>,
+    ask_held: bool,
+    down_at: (u16, u16),
+    preview: &'static [&'static [u8]],
+    preview_slim: bool,
     /// The list's kinetic scroll (R414: the kit's one list).
     rows_scroll: rp_app::scroll::List,
     /// A card's lines under its keys (R475: the stylus scrolls them; they
@@ -395,10 +512,7 @@ pub struct Contacts {
     /// whose focus last placed them (a new focus puts its row second).
     form_scroll: rp_app::scroll::List,
     form_focus: Option<EditField>,
-    pages: [u8; 12],
-    n_pages: usize,
-    next_row: u8,
-    total: u8,
+    /// Where the stylus went down.
     down_y: Option<u16>,
     /// The card's targets (what each copies: 0-2 a phone, 3 the e-mail,
     /// 4 the address, 5 the Copy key), and the one just copied with the
@@ -443,7 +557,7 @@ pub struct Contacts {
     searching: bool,
     jump: Option<u8>,
     bubble: Option<u8>,
-    rows_at: [(Rect, u8); 16],
+    rows_at: [(Rect, u16); 16],
     n_rows: usize,
     /// The D-pad's place among the people drawn.
     focus: kit::Focus,
@@ -461,9 +575,8 @@ pub struct Contacts {
     /// The favourites' big glossy discs, one an identity colour.
     bigs: [Option<Pic>; 8],
     big: Option<Pic>,
-    painted: bool,
-    /// The people with a picture kept (by their place in `people`).
-    has_photo: [bool; MAX],
+    /// The look (light or not) the discs are painted for.
+    painted: Option<bool>,
     /// Pictures drawn (the person, the size, the picture), the next to
     /// give up its place.
     faces: [(u32, u8, Option<Pic>); FACES],
@@ -516,7 +629,15 @@ macro_rules! contacts_start {
             map: None,
             geo_pick: None,
             addr_was: 0,
-            people: @each None,
+            people: @each Row::NONE,
+            n_people: 0,
+            n_more: 0,
+            order: @each 0,
+            ordered: None,
+            found: @each 0,
+            n_found: 0,
+            found_for: None,
+            map_line: Text::EMPTY,
             seen: None,
             view: View::List,
             form: [[0; ROOM]; SLOTS],
@@ -537,15 +658,17 @@ macro_rules! contacts_start {
             form_at: [(Rect::new(0, 0, 0, 0), EditField::First); 16],
             n_form: 0,
             places: [None; 5],
-            first_row: 0,
+            several: Several::new(),
+            hold: None,
+            ask: None,
+            ask_held: false,
+            down_at: (0, 0),
+            preview: &[],
+            preview_slim: false,
             rows_scroll: rp_app::scroll::List::new(),
             card_scroll: rp_app::scroll::List::new(),
             form_scroll: rp_app::scroll::List::new(),
             form_focus: None,
-            pages: [0; 12],
-            n_pages: 0,
-            next_row: 0,
-            total: 0,
             down_y: None,
             card_at: [(Rect::new(0, 0, 0, 0), 0); 24],
             n_card: 0,
@@ -582,8 +705,7 @@ macro_rules! contacts_start {
             discs: [None; 8],
             bigs: [None; 8],
             big: None,
-            painted: false,
-            has_photo: @each false,
+            painted: None,
             faces: @each (0, 0, None),
             face_next: 0,
             pick: chooser::Chooser::new(),
@@ -592,6 +714,9 @@ macro_rules! contacts_start {
         })
     };
 }
+
+/// How much of its row an extra's label has while it is typed (px).
+const LABEL_TYPED: u16 = 212;
 
 impl Contacts {
     /// No one yet.
@@ -615,22 +740,46 @@ impl Contacts {
         if self.seen == Some(store.changes()) {
             return;
         }
+        // Who a card, a picture or a map is open for keeps their page
+        // whatever place they have now; gone, it is the list again.
+        let open = match self.view {
+            View::Card(i) | View::Photo(i) | View::Map(i) => self.id_of(i),
+            _ => None,
+        };
         self.seen = Some(store.changes());
-        self.people = [None; MAX];
-        for (slot, r) in self.people.iter_mut().zip(store.all(Kind::Contact)) {
-            *slot = Some(Person::of(&r));
+        self.ordered = None;
+        self.found_for = None;
+        self.n_people = 0;
+        self.n_more = 0;
+        for (at, r) in store.handles(Kind::Contact) {
+            let Some(row) = self.people.get_mut(self.n_people) else {
+                self.n_more += 1;
+                continue;
+            };
+            *row = Row {
+                at,
+                id: r.id,
+                favourite: r.num(tag::FAVOURITE) == Some(1),
+                ..Row::NONE
+            };
+            self.n_people += 1;
+        }
+        if let Some(id) = open {
+            let i = self.place_of(id).unwrap_or(u16::MAX);
+            match &mut self.view {
+                View::Card(k) | View::Photo(k) | View::Map(k) if i != u16::MAX => *k = i,
+                _ => self.view = View::List,
+            }
         }
         // Who has a picture, and the pictures drawn before made again
         // (one may have changed).
-        self.has_photo = [false; MAX];
         for r in store.all(Kind::Ink) {
             if let Some(parent) = r.num(tag::PARENT)
-                && let Some(k) = self
-                    .people
-                    .iter()
-                    .position(|p| p.is_some_and(|p| p.id == parent))
+                && let Some(row) = self.people[..self.n_people]
+                    .iter_mut()
+                    .find(|p| p.id == parent)
             {
-                self.has_photo[k] = true;
+                row.photo = true;
             }
         }
         for face in &mut self.faces {
@@ -639,6 +788,34 @@ impl Contacts {
             }
             face.0 = 0;
         }
+    }
+
+    /// The record of person `i`.
+    fn id_of(&self, i: u16) -> Option<u32> {
+        self.people[..self.n_people]
+            .get(usize::from(i))
+            .map(|p| p.id)
+    }
+
+    /// Where the person of record `id` is among [`Self::people`].
+    fn place_of(&self, id: u32) -> Option<u16> {
+        self.people[..self.n_people]
+            .iter()
+            .position(|p| p.id == id)
+            .map(|k| k as u16)
+    }
+
+    /// Person `i`, read from the store.
+    fn person(&self, cx: &Ctx, i: u16) -> Option<Person> {
+        let row = self.people[..self.n_people].get(usize::from(i))?;
+        let guard = cx.pim?.try_borrow().ok()?;
+        let store = guard.as_ref()?;
+        let r = if self.seen == Some(store.changes()) {
+            store.at(row.at)
+        } else {
+            store.get(row.id)
+        }?;
+        (r.id == row.id).then(|| Person::of(&r))
     }
 
     /// Person `id`'s picture pages in the store, in the order written.
@@ -671,11 +848,8 @@ impl Contacts {
     /// Person `id`'s picture as a disc `size` pixels across, drawn once
     /// and kept while there is room (`None`: no picture, or no room).
     fn face(&mut self, cx: &Ctx, id: u32, size: u8) -> Option<Pic> {
-        let k = self
-            .people
-            .iter()
-            .position(|p| p.is_some_and(|p| p.id == id))?;
-        if !self.has_photo[k] {
+        let k = self.place_of(id)?;
+        if !self.people[usize::from(k)].photo {
             return None;
         }
         if let Some(face) = self.faces.iter().find(|f| f.0 == id && f.1 == size) {
@@ -724,13 +898,15 @@ impl Contacts {
         name: &[u8],
     ) {
         if let Some(pic) = id.and_then(|id| self.face(cx, id, size)) {
+            did::shown(did::w(7));
             f.push(rp_app::Cmd::Pic {
                 x: at.0,
                 y: at.1 as i16,
                 pic,
             });
         } else {
-            kit::avatar(f, disc, at.0, at.1, u16::from(size), font, name);
+            did::shown(did::b(3));
+            kit::avatar(f, cx, disc, at.0, at.1, u16::from(size), font, name);
         }
     }
 
@@ -785,6 +961,13 @@ impl Contacts {
         let v = self.val(at);
         let mut n = v.len();
         b[..n].copy_from_slice(v);
+        if matches!(at, EditField::Birthday | EditField::Anniversary)
+            && let Ok(c) = u8::try_from(c)
+        {
+            let n = form::day_key(&mut b, n, c);
+            self.put(at, &b[..n]);
+            return;
+        }
         words::put(&mut b, &mut n, c);
         self.put(at, &b[..n]);
     }
@@ -900,6 +1083,9 @@ impl Contacts {
     /// `view` shown, the D-pad's focus and the marks of the last one gone.
     fn go(&mut self, view: View) {
         self.view = view;
+        self.several.end();
+        self.hold = None;
+        self.ask = None;
         self.form_focus = None;
         self.need_name = false;
         self.refused = None;
@@ -924,9 +1110,9 @@ impl Contacts {
     }
 
     /// The editor on person `i`: every field as kept.
-    fn open_edit(&mut self, i: u8, cx: &Ctx) {
+    fn open_edit(&mut self, i: u16, cx: &Ctx) {
         use EditField as E;
-        let Some(p) = self.people.get(usize::from(i)).copied().flatten() else {
+        let Some(p) = self.person(cx, i) else {
             return;
         };
         {
@@ -1145,6 +1331,7 @@ impl Contacts {
         let kept = match kept {
             Ok(id) => {
                 self.keep_geo(store, id);
+                self.said_kept();
                 self.said = Said::Kept(id, self.editing.is_some());
                 Some(id)
             }
@@ -1162,6 +1349,47 @@ impl Contacts {
             self.copy_of = None;
         }
         ok
+    }
+
+    /// The rows of the sheet the person just kept proves: those of the
+    /// fields the form holds.
+    fn said_kept(&self) {
+        use EditField as E;
+        did::stored(did::b(10));
+        let mail = !self.val(E::Email).is_empty();
+        let mails = self.extras[..self.n_extras].iter().any(|e| !e.phone);
+        for (row, fields) in [
+            (
+                did::w(6),
+                &[E::Prefix, E::Middle, E::Suffix, E::Nickname][..],
+            ),
+            (did::w(8), &[E::Company, E::Department, E::Job, E::Office]),
+            (did::w(9), &[E::Mobile, E::Home, E::Work]),
+            (did::w(11), &[E::Im]),
+            (did::w(12), &[E::Street, E::WorkStreet, E::OtherStreet]),
+            (did::w(13), &[E::Website]),
+            (did::w(14), &[E::Birthday, E::Anniversary]),
+            (
+                did::w(15),
+                &[E::Spouse, E::Children, E::Assistant, E::Manager],
+            ),
+            (did::w(16), &[E::Categories]),
+        ] {
+            if fields.iter().any(|&f| !self.val(f).is_empty()) {
+                did::stored(row);
+            }
+        }
+        for (row, yes) in [
+            (did::w(10), mail && mails),
+            (did::b(15), self.n_extras > 0),
+            (did::w(17), self.note_changed),
+            (did::w(18), self.copy_of.is_some()),
+            (did::b(13), self.geo_pick.is_some()),
+        ] {
+            if yes {
+                did::stored(row);
+            }
+        }
     }
 
     /// The name's parts, the department and the categories from the form
@@ -1243,7 +1471,7 @@ impl Contacts {
     /// Copy on a card's menu (Windows Mobile's Copy Contact): the editor
     /// opens as a new contact holding everything this one has; Done adds
     /// it, the original left as it was.
-    fn open_copy(&mut self, i: u8, cx: &Ctx) {
+    fn open_copy(&mut self, i: u16, cx: &Ctx) {
         self.open_edit(i, cx);
         if let Some(id) = self.editing.take() {
             self.copy_of = Some(id);
@@ -1280,8 +1508,8 @@ impl Contacts {
 
     /// The map page for person `i`: their kept place, or the address asked
     /// about once (map.rs).
-    fn open_map(&mut self, i: u8, cx: &Ctx) {
-        let Some(p) = self.people.get(usize::from(i)).copied().flatten() else {
+    fn open_map(&mut self, i: u16, cx: &Ctx) {
+        let Some(p) = self.person(cx, i) else {
             return;
         };
         let at = cx.pim.and_then(|c| c.try_borrow().ok()).and_then(|g| {
@@ -1289,6 +1517,7 @@ impl Contacts {
                 .and_then(|s| s.get(p.id).and_then(|r| map::geo_of(r.text(tag::GEO))))
         });
         self.map = Some(map::MapPage::new(p.id, at));
+        self.map_line = map::address_line(&p.address);
         self.go(View::Map(i));
     }
 
@@ -1297,12 +1526,7 @@ impl Contacts {
     fn geo_found(&mut self, ok: bool, body: &[u8], cx: &Ctx) -> Reply {
         // The page's address (its person's), for asking it wider (R415).
         let line = match self.view {
-            View::Map(i) => self
-                .people
-                .get(usize::from(i))
-                .copied()
-                .flatten()
-                .map(|p| map::address_line(&p.address)),
+            View::Map(_) => Some(self.map_line),
             _ => None,
         };
         let Some(page) = self.map.as_mut() else {
@@ -1353,13 +1577,8 @@ impl Contacts {
     }
 
     /// The previews' map page: person `i`, the picture lent.
-    pub fn mock_map(&mut self, i: u8, at: (i32, i32), pic: Option<Pic>) {
-        let id = self
-            .people
-            .get(usize::from(i))
-            .copied()
-            .flatten()
-            .map_or(0, |p| p.id);
+    pub fn mock_map(&mut self, i: u16, at: (i32, i32), pic: Option<Pic>) {
+        let id = self.id_of(i).unwrap_or(0);
         let mut page = map::MapPage::new(id, Some(at));
         if let Some(pic) = pic {
             page.pic = Some((pic, page.zoom));
@@ -1369,9 +1588,17 @@ impl Contacts {
         self.view = View::Map(i);
     }
 
+    /// Mock-ups only (R477): the map page as it would be with street data.
+    pub fn mock_streets(&mut self, area: map::Area) {
+        if let Some(page) = self.map.as_mut() {
+            page.zoom = 15;
+            page.area = area;
+        }
+    }
+
     /// The map page's taps and keys: zoom (the keys, or the D-pad's up and
     /// down), the address copied (its card, or the centre key), back.
-    fn map_event(&mut self, e: Event, i: u8, cx: &Ctx) -> Reply {
+    fn map_event(&mut self, e: Event, i: u16, cx: &Ctx) -> Reply {
         let Some(page) = self.map.as_mut() else {
             return Reply::Nothing;
         };
@@ -1381,6 +1608,24 @@ impl Contacts {
             Event::PenUp { x, y } if minus.contains_point(x, y) => -1,
             Event::Key(Key::Up) => 1,
             Event::Key(Key::Down) => -1,
+            Event::PenUp { x, y }
+                if map::KEEP_KEY.contains_point(x, y) && page.area != map::Area::None =>
+            {
+                return if page.press_keep() {
+                    Reply::Redraw
+                } else {
+                    Reply::Nothing
+                };
+            }
+            // Across to the keep key and back to the address.
+            Event::Key(Key::Left | Key::Right) if page.area != map::Area::None => {
+                (page.on_keep, page.sure) = (!page.on_keep, false);
+                return Reply::Redraw;
+            }
+            Event::Key(Key::Enter) if page.on_keep && page.area != map::Area::None => {
+                page.press_keep();
+                return Reply::Redraw;
+            }
             Event::Tick if page.copied > 0 => {
                 page.copied -= 1;
                 return if page.copied > 0 {
@@ -1409,8 +1654,8 @@ impl Contacts {
 
     /// The map page's address onto the clipboard, with its mark for a
     /// second (as the card's lines).
-    fn map_copy(&mut self, i: u8, cx: &Ctx) -> Reply {
-        if let Some(p) = self.people.get(usize::from(i)).copied().flatten() {
+    fn map_copy(&mut self, i: u16, cx: &Ctx) -> Reply {
+        if let Some(p) = self.person(cx, i) {
             *cx.clip.borrow_mut() = Text::of(map::address_line(&p.address).get());
         }
         if let Some(page) = self.map.as_mut() {
@@ -1489,16 +1734,89 @@ impl Contacts {
         if done {
             Self::photo_drop(cx, id);
             self.seen = None;
+            did::did(did::w(19));
             self.editing = None;
         }
         done
     }
 
+    /// The previews: those of these last names chosen, once the people are
+    /// read (the first draw).
+    /// `slim`: in the names-only list.
+    pub fn preview_several(&mut self, last: &'static [&'static [u8]], slim: bool) {
+        self.preview = last;
+        self.preview_slim = slim;
+        self.several.start(None);
+    }
+
+    /// Everyone chosen deleted, their pictures with them.
+    fn delete_several(&mut self, cx: &Ctx) {
+        for &id in self.several.ids() {
+            let gone = cx
+                .pim
+                .and_then(|c| c.try_borrow_mut().ok())
+                .is_some_and(|mut g| g.as_mut().is_some_and(|s| s.remove(id).is_ok()));
+            if gone {
+                Self::photo_drop(cx, id);
+            }
+        }
+        self.seen = None;
+        self.several.end();
+    }
+
+    /// A name under the stylus: held half a second, choosing several is
+    /// offered there (R692). A drag is no hold.
+    fn held(&mut self, e: Event, ms: u32) -> Reply {
+        match e {
+            Event::PenDown { x, y } if !self.several.on() && self.ask.is_none() => {
+                self.hold = self.rows_at[..self.n_rows]
+                    .iter()
+                    .find(|(r, _)| r.contains_point(x, y))
+                    .map(|t| (t.1, ms));
+                self.down_at = (x, y);
+            }
+            Event::PenMove { x, y } => {
+                let (x0, y0) = self.down_at;
+                if x.abs_diff(x0).max(y.abs_diff(y0)) > rp_app::scroll::DRAG_PX {
+                    self.hold = None;
+                }
+            }
+            Event::Tick => {
+                let (x, y) = self.down_at;
+                let row = self
+                    .hold
+                    .filter(|h| ms.wrapping_sub(h.1) >= several::HOLD_MS)
+                    .and_then(|_| {
+                        self.rows_at[..self.n_rows]
+                            .iter()
+                            .find(|(r, _)| r.contains_point(x, y))
+                    });
+                if let Some(&(r, i)) = row {
+                    // In the row's middle, or over a favorite's picture.
+                    let left = (r.x + r.w / 2).saturating_sub(90);
+                    let left = left.clamp(MARGIN, LIST_VIEW.right() - 184);
+                    let key = Rect::new(left, r.y + (r.h / 2).saturating_sub(20), 180, 40);
+                    self.hold = None;
+                    self.ask = Some((i, key));
+                    self.ask_held = true;
+                    return Reply::Redraw;
+                }
+            }
+            _ => {}
+        }
+        if self.hold.is_some() {
+            Reply::Animate
+        } else {
+            Reply::Nothing
+        }
+    }
+
     /// The list from its first page (the search or the letter changed).
     fn first_page(&mut self) {
-        self.first_row = 0;
-        self.n_pages = 0;
         self.rows_scroll.top();
+        if self.jump.is_some() {
+            did::did(did::b(7));
+        }
     }
 
     /// The list moved: drawn, and frames kept coming while it flies.
@@ -1517,40 +1835,12 @@ impl Contacts {
     }
 
     fn list_moved(&self) -> Reply {
+        did::did(did::b(11));
         if self.rows_scroll.moving() {
             Reply::Animate
         } else {
             Reply::Redraw
         }
-    }
-
-    /// The list's next page, if there is one.
-    #[allow(dead_code)]
-    fn page_on(&mut self) -> bool {
-        if self.next_row >= self.total || self.next_row <= self.first_row {
-            return false;
-        }
-        if self.n_pages < self.pages.len() {
-            self.pages[self.n_pages] = self.first_row;
-            self.n_pages += 1;
-        }
-        self.first_row = self.next_row;
-        true
-    }
-
-    /// The page before, if there is one.
-    #[allow(dead_code)]
-    fn page_back(&mut self) -> bool {
-        if self.n_pages == 0 {
-            if self.first_row == 0 {
-                return false;
-            }
-            self.first_row = 0;
-        } else {
-            self.n_pages -= 1;
-            self.first_row = self.pages[self.n_pages];
-        }
-        true
     }
 
     /// The text target `kind` of the card copies: a line (its two lines
@@ -1696,86 +1986,108 @@ impl Contacts {
         }
     }
 
-    fn sorted(&self) -> ([u8; MAX], usize) {
-        let mut idx = [0u8; MAX];
-        let mut n = 0;
-        for (i, p) in self.people.iter().enumerate() {
-            if p.is_some() {
-                idx[n] = i as u8;
-                n += 1;
+    /// Everyone put in the order chosen (Settings' Sorted by), once a
+    /// change of the store or of the setting: each found their place by
+    /// halves, so 800 people take some 8,000 looks at a name. (The
+    /// library's sort was 5,060 bytes of the program: R552.) Equal names
+    /// stay in the store's order.
+    fn sort(&mut self, store: &rp_pim::store::Store<'_>) {
+        let by = self.prefs[SET_SORT];
+        let key = |row: &Row| {
+            store
+                .at(row.at)
+                .map_or([0; 48], |r| sort_key(by, names_of(&r)))
+        };
+        for i in 0..self.n_people {
+            let k = key(&self.people[i]);
+            let (mut a, mut b) = (0, i);
+            while a < b {
+                let mid = (a + b) / 2;
+                if key(&self.people[usize::from(self.order[mid])]) > k {
+                    b = mid;
+                } else {
+                    a = mid + 1;
+                }
             }
+            self.order.copy_within(a..i, a + 1);
+            self.order[a] = i as u16;
+            let l = k[0].to_ascii_uppercase();
+            self.people[i].letter = if l == 0 { b'#' } else { l };
         }
-        let key = |i: &u8| self.people[usize::from(*i)].map_or([0u8; 48], |p| self.sort_key(&p));
-        // An insertion sort: 48 people at most, kept in order from one
-        // painting to the next, so it is a pass over them; the library's
-        // sort for this one call was 5,060 bytes of the program (R552).
-        // Equal names stay in the store's order.
-        for i in 1..n {
-            let (who, k) = (idx[i], key(&idx[i]));
-            let mut j = i;
-            while j > 0 && key(&idx[j - 1]) > k {
-                idx[j] = idx[j - 1];
-                j -= 1;
-            }
-            idx[j] = who;
-        }
-        (idx, n)
+        self.ordered = Some(by);
+        self.found_for = None;
     }
 
-    /// A person's place in the list by Settings' "Sorted by": the last
-    /// name, the first, or the company (and the last name within it; no
-    /// company after everyone with one).
-    fn sort_key(&self, p: &Person) -> [u8; 48] {
-        let mut k = [0u8; 48];
-        let put = |k: &mut [u8], s: &[u8]| {
-            for (o, c) in k.iter_mut().zip(words::folded(s)) {
-                *o = c;
-            }
+    /// Who the list shows: everyone the search, the letter and the
+    /// Favorites tab leave, in order. Looked for once a change of any.
+    fn find(&mut self, cx: &Ctx) {
+        let Some(guard) = cx.pim.and_then(|c| c.try_borrow().ok()) else {
+            return;
         };
-        match self.prefs[SET_SORT] {
-            1 => put(&mut k[..24], p.first.get()),
-            2 => {
-                if p.company.is_empty() {
-                    k[0] = 0xFF;
-                } else {
-                    put(&mut k[..32], p.company.get());
-                }
-                put(&mut k[32..], p.last.get());
-            }
-            _ => put(&mut k[..24], p.last.get()),
+        let Some(store) = guard.as_ref() else { return };
+        if self.seen != Some(store.changes()) {
+            return;
         }
-        k
+        if self.ordered != Some(self.prefs[SET_SORT]) {
+            self.sort(store);
+        }
+        let now = Some((
+            self.seen,
+            self.query,
+            self.query_n,
+            self.jump,
+            self.only_favourites,
+            self.prefs[SET_SORT],
+        ));
+        if self.found_for == now {
+            return;
+        }
+        self.found_for = now;
+        let q = &self.query[..self.query_n];
+        let mut last = None;
+        self.n_found = 0;
+        for &i in &self.order[..self.n_people] {
+            let row = self.people[usize::from(i)];
+            if self.jump.is_some_and(|j| row.letter < j) || (self.only_favourites && !row.favourite)
+            {
+                continue;
+            }
+            let Some(r) = store.at(row.at) else { continue };
+            if !q.is_empty() && !matches(&Person::of(&r), q) {
+                continue;
+            }
+            let group = Some(group_of(self.prefs[SET_SORT], names_of(&r)));
+            self.found[self.n_found] = if group == last { i } else { i | FIRST };
+            self.n_found += 1;
+            last = group;
+        }
     }
 
-    /// A person's group in the list: the sort's initial ('#' for none),
-    /// or by company the company's name (Windows Mobile's By Company,
-    /// each company one card).
-    fn group_of(&self, p: &Person) -> ([u8; 32], usize) {
-        let mut g = [0u8; 32];
-        let field = match self.prefs[SET_SORT] {
-            1 => p.first.get(),
-            2 => {
-                let c = if p.company.is_empty() {
-                    &b"NO COMPANY"[..]
-                } else {
-                    p.company.get()
-                };
-                let mut n = 0;
-                for c in c.utf8_chunks().flat_map(|c| c.valid().chars()) {
-                    if !words::put(&mut g, &mut n, words::upper(c)) {
-                        break;
-                    }
-                }
-                return (g, n);
-            }
-            _ => p.last.get(),
+    /// The D-pad's left and right on a person: the list from the letter
+    /// before or after theirs (the strip's letters are the stylus's).
+    fn letter_step(&mut self, on: bool) -> bool {
+        let Some(&(_, i)) = self.rows_at[..self.n_rows]
+            .iter()
+            .find(|t| Some(t.0) == self.focus.rect() && t.0.w > WIDE / 2)
+        else {
+            return false;
         };
-        g[0] = match field.first() {
-            Some(c) if c.is_ascii() => c.to_ascii_uppercase(),
-            // É under E; another script's letters under '#'
-            _ => words::initial(field).unwrap_or(b'#'),
+        let at = self.people[usize::from(i)].letter;
+        let there = |p: &&Row| !self.only_favourites || p.favourite;
+        let all = self.people[..self.n_people]
+            .iter()
+            .filter(there)
+            .map(|p| p.letter);
+        let to = if on {
+            all.filter(|&l| l > at).min()
+        } else {
+            all.filter(|&l| l < at).max()
         };
-        (g, 1)
+        let Some(to) = to else { return false };
+        self.jump = Some(to);
+        self.first_page();
+        self.focus_edge = Some(false);
+        true
     }
 
     /// The list's row height (Settings' "Rows").
@@ -1788,19 +2100,31 @@ impl Contacts {
     }
 
     fn paint(&mut self, cx: &Ctx) {
-        if self.painted {
+        // (again when the look changes under it, from the shade)
+        let light = Some(cx.look.light);
+        if self.painted == light {
             return;
         }
         if let Some(p) = cx.pics {
+            let old = self.discs.iter_mut().chain(&mut self.bigs);
+            for d in old.filter_map(Option::take) {
+                p.free(d);
+            }
             for (k, d) in self.discs.iter_mut().enumerate() {
-                *d = kit::gloss_disc(p, 40, kit::IDENTITY[k]);
+                *d = kit::gloss_disc(p, 40, kit::person_disc(cx, kit::IDENTITY[k]));
             }
             for (k, d) in self.bigs.iter_mut().enumerate() {
-                *d = kit::gloss_disc(p, 64, kit::IDENTITY[k]);
+                *d = kit::gloss_disc(p, 64, kit::person_disc(cx, kit::IDENTITY[k]));
             }
-            self.big = kit::disc(p, 96, tint::CONTACTS, None);
+            // (its slot the chooser's while that shows a picture there)
+            if self.painted.is_none() || self.big.is_some() {
+                if let Some(d) = self.big.take() {
+                    p.free(d);
+                }
+                self.big = kit::disc(p, 96, kit::person_disc(cx, tint::CONTACTS), None);
+            }
         }
-        self.painted = true;
+        self.painted = light;
     }
 
     /// A favourite's big disc, by the name's colour.
@@ -1818,31 +2142,27 @@ impl Contacts {
 
     fn list(&mut self, f: &mut Frame, cx: &Ctx) {
         self.n_rows = 0;
-        let (all, total) = self.sorted();
-        // The search keeps who matches; the strip's letter starts the list.
+        self.find(cx);
         let query = self.query;
         let q = &query[..self.query_n];
-        let mut idx = [0u8; MAX];
-        let mut n = 0;
-        for &i in &all[..total] {
-            let Some(p) = self.people[usize::from(i)] else {
-                continue;
-            };
-            let initial = self.sort_key(&p)[0].to_ascii_uppercase();
-            let initial = if initial == 0 { b'#' } else { initial };
-            if (q.is_empty() || matches(&p, q))
-                && self.jump.is_none_or(|j| initial >= j)
-                && (!self.only_favourites || p.favourite)
-            {
-                idx[n] = i;
-                n += 1;
+        let n = self.n_found;
+        if n > 0 {
+            did::shown(did::b(1));
+            did::shown(did::w(1));
+            if self.query_n > 0 {
+                did::did(did::b(6));
+                did::did(did::w(4));
+            }
+            if self.only_favourites {
+                did::did(did::b(2));
+            }
+            if self.prefs[SET_SORT] == BY_COMPANY {
+                did::shown(did::w(2));
+            }
+            if self.prefs[SET_ROWS] == 1 {
+                did::shown(did::w(3));
             }
         }
-        if usize::from(self.first_row) >= n {
-            self.first_row = 0;
-            self.n_pages = 0;
-        }
-        self.total = n as u8;
         let mut s = [0u8; 24];
         let mut k = 0;
         let mut num = n;
@@ -1862,8 +2182,11 @@ impl Contacts {
         }
         // The band (R469): the name, the count and the favourites, the
         // menu's dots at its right.
-        let favs = self.people.iter().flatten().filter(|p| p.favourite).count();
-        let mut live = [0u8; 40];
+        let favs = self.people[..self.n_people]
+            .iter()
+            .filter(|p| p.favourite)
+            .count();
+        let mut live = [0u8; 64];
         let mut ln = 0;
         for &c in s[..k].iter() {
             live[ln] = c;
@@ -1890,6 +2213,13 @@ impl Contacts {
             } else {
                 &b" favorites"[..]
             }) {
+                live[ln] = c;
+                ln += 1;
+            }
+        }
+        // Never left out in silence.
+        if self.n_more > 0 {
+            for &c in b" \x80 more on the card" {
                 live[ln] = c;
                 ln += 1;
             }
@@ -1942,17 +2272,21 @@ impl Contacts {
         // (not while searching: the matches come first).
         if !searching && !self.only_favourites {
             if vis(y, 22) && y >= 0 {
-                kit::section(f, cx, y as u16, b"FAVORITES", tint::CONTACTS);
+                kit::section_in(f, cx, y as u16, b"FAVORITES", tint::CONTACTS, WIDE - 24);
             }
             y += 22;
             let mut col = 0u16;
-            for &i in &idx[..n] {
-                let Some(p) = self.people[usize::from(i)] else {
-                    continue;
-                };
-                if !p.favourite || col == 4 {
+            for at in 0..n {
+                let i = self.found[at] & !FIRST;
+                if col == 4 {
+                    break;
+                }
+                if !self.people[usize::from(i)].favourite {
                     continue;
                 }
+                let Some(p) = self.person(cx, i) else {
+                    continue;
+                };
                 if vis(y, 100) && y >= 0 {
                     let cell = Rect::new(MARGIN + col * 104, y as u16, 104, 100);
                     let mut nm = [0u8; 64];
@@ -1985,20 +2319,19 @@ impl Contacts {
         let slim = rh == ROW_SLIM;
         let mut at = 0;
         while at < n {
-            let Some(first) = self.people[usize::from(idx[at])] else {
-                at += 1;
-                continue;
-            };
-            let (l, ln) = self.group_of(&first);
             let mut group = 1;
-            while at + group < n
-                && self.people[usize::from(idx[at + group])]
-                    .is_some_and(|p| self.group_of(&p) == (l, ln))
-            {
+            while at + group < n && self.found[at + group] & FIRST == 0 {
                 group += 1;
             }
-            if vis(y, 22) && y >= 0 {
-                kit::section(f, cx, y as u16, &l[..ln], DIM);
+            if vis(y, 22)
+                && y >= 0
+                && let Some(p) = self.person(cx, self.found[at] & !FIRST)
+            {
+                let (l, ln) = group_of(
+                    self.prefs[SET_SORT],
+                    [p.first.get(), p.last.get(), p.company.get()],
+                );
+                kit::section_in(f, cx, y as u16, &l[..ln], DIM, WIDE - 24);
             }
             y += 22;
             let h = group as i32 * rh;
@@ -2010,12 +2343,13 @@ impl Contacts {
                 // 3D core for the 2D engine all the way (R1152).
                 kit::panel_at(f, cx, MARGIN, y, WIDE - 24, h as u16);
             }
-            for (k, &i) in idx[at..at + group].iter().enumerate() {
+            for k in 0..group {
+                let i = self.found[at + k] & !FIRST;
                 let ry = y + k as i32 * rh;
                 if !vis(ry, rh) || ry < 0 {
                     continue;
                 }
-                let Some(p) = self.people[usize::from(i)] else {
+                let Some(p) = self.person(cx, i) else {
                     continue;
                 };
                 let r = Rect::new(MARGIN, ry as u16, WIDE - 24, rh as u16);
@@ -2035,9 +2369,16 @@ impl Contacts {
                 if slim {
                     // Names only: the name and the first number, no
                     // picture, a third more to a screen.
-                    kit::fitted(f, r.x + 14, r.y + 23, cx.fonts.ui, TEXT, &nm[..nn], 270);
+                    let left = if self.several.has(p.id) {
+                        self.several.check(f, cx, r.x + 8, r.y + 5, 24);
+                        r.x + 40
+                    } else {
+                        r.x + 14
+                    };
+                    let wide = r.x + 284 - left;
+                    kit::fitted(f, left, r.y + 23, cx.fonts.ui, TEXT, &nm[..nn], wide);
                     if let Some(m) = words::find(&nm[..nn], q) {
-                        let x = r.x + 14 + cx.fonts.ui.width(&nm[..m.start]);
+                        let x = left + cx.fonts.ui.width(&nm[..m.start]);
                         kit::text(f, x, r.y + 23, cx.fonts.ui, kit::FOCUS, &nm[m]);
                     }
                     if !p.phones[0].1.is_empty() {
@@ -2046,17 +2387,22 @@ impl Contacts {
                     }
                     continue;
                 }
-                let disc = self.disc_for(&nm[..nn]);
-                self.avatar(
-                    f,
-                    cx,
-                    Some(p.id),
-                    disc,
-                    (r.x + 12, r.y + 7),
-                    40,
-                    cx.fonts.ui,
-                    &nm[..nn],
-                );
+                // Chosen, the picture is the check (R692).
+                if self.several.has(p.id) {
+                    self.several.check(f, cx, r.x + 12, r.y + 7, 40);
+                } else {
+                    let disc = self.disc_for(&nm[..nn]);
+                    self.avatar(
+                        f,
+                        cx,
+                        Some(p.id),
+                        disc,
+                        (r.x + 12, r.y + 7),
+                        40,
+                        cx.fonts.ui,
+                        &nm[..nn],
+                    );
+                }
                 kit::fitted(f, r.x + 66, r.y + 24, cx.fonts.ui, TEXT, &nm[..nn], 220);
                 // The match in the name, in the system accent.
                 if let Some(m) = words::find(&nm[..nn], q) {
@@ -2105,7 +2451,10 @@ impl Contacts {
         self.rows_scroll.fit(content, view.h);
         self.rows_scroll
             .close(f, cx, Rect::new(0, view.y, W, view.h), outer);
-        self.next_row = n as u8;
+        // A name held: what is offered for it.
+        if let Some((_, key)) = self.ask {
+            several::offer(f, cx, key);
+        }
         // The letter strip; the letter under the pen large beside it.
         let strip = STRIP;
         for (k, c) in (b'A'..=b'Z').enumerate() {
@@ -2166,6 +2515,7 @@ impl Contacts {
         };
         for (label, number) in &p.phones {
             if !number.is_empty() {
+                did::shown(did::w(23));
                 add(self, label, shown(number.get()).get(), b"");
             }
         }
@@ -2325,9 +2675,9 @@ impl Contacts {
         add(self, b"NOTE", first, b"");
     }
 
-    fn card(&mut self, f: &mut Frame, cx: &Ctx, i: u8) {
+    fn card(&mut self, f: &mut Frame, cx: &Ctx, i: u16) {
         self.n_card = 0;
-        let Some(p) = self.people.get(usize::from(i)).copied().flatten() else {
+        let Some(p) = self.person(cx, i) else {
             return;
         };
         self.details_of(cx, &p);
@@ -2640,9 +2990,24 @@ impl Contacts {
                     }
                     let label = &label[..shown_label.len().min(24)];
                     if typing_label {
-                        // (the row whole: 92 px hold five large letters)
+                        // (92 px hold five large letters;
+                        // 2026-12-26: its number stays in view)
                         let hint = b"Its label";
-                        kit::typed(f, cx, r, &e.label[..e.label_n], hint, true);
+                        let own = Rect::new(r.x, r.y, LABEL_TYPED, r.h);
+                        kit::typed(f, cx, own, &e.label[..e.label_n], hint, true);
+                        let value = &e.value[..e.value_n];
+                        let number = phone::format(value, home);
+                        let value = if e.phone { number.get() } else { value };
+                        let at = own.right() + 6;
+                        kit::fitted(
+                            f,
+                            at,
+                            r.y + 29,
+                            cx.fonts.ui,
+                            TEXT,
+                            value,
+                            r.right() - at - 12,
+                        );
                         if self.n_form < self.form_at.len() {
                             self.form_at[self.n_form] = (r, fld);
                             self.n_form += 1;
@@ -2830,6 +3195,7 @@ impl Program for Contacts {
 
     fn softkeys(&self) -> (&'static str, &'static str) {
         match self.view {
+            View::List if self.several.on() => self.several.softkeys(),
             View::List => ("Back", "New"),
             View::Card(_) => ("Back", "Edit"),
             View::Edit(_) => ("Back", "Save"),
@@ -2854,6 +3220,19 @@ impl Program for Contacts {
             self.io.v4 = self.prefs[SET_V4] == 1;
         }
         self.prefs[SET_V4] = u8::from(self.io.v4);
+        for name in core::mem::take(&mut self.preview) {
+            let who = (0..self.n_people as u16)
+                .filter_map(|i| self.person(cx, i))
+                .find(|p| p.last.get() == *name);
+            if let Some(id) = who.map(|p| p.id) {
+                self.several.toggle(id);
+            }
+        }
+        if self.preview_slim {
+            self.prefs[SET_ROWS] = 1;
+        }
+        let slim = self.row_h() == ROW_SLIM;
+        self.several.ready(cx, if slim { 24 } else { 40 });
         match self.view {
             View::List => {
                 self.list(f, cx);
@@ -2869,7 +3248,7 @@ impl Program for Contacts {
                 self.focus.ring(f, self.targets());
             }
             View::Map(i) => {
-                let Some(p) = self.people.get(usize::from(i)).copied().flatten() else {
+                let Some(p) = self.person(cx, i) else {
                     return;
                 };
                 let mut nm = [0u8; 64];
@@ -2910,6 +3289,7 @@ impl Program for Contacts {
                     b"Contacts, version 2 (contacts-rule0.md)",
                     b"Address suggestions: Photon, OpenStreetMap contributors",
                     b"Maps: Natural Earth",
+                    b"Streets: OpenFreeMap, OpenMapTiles, OpenStreetMap",
                 ],
             ),
             View::Files => {
@@ -2933,10 +3313,14 @@ impl Program for Contacts {
     }
 
     fn quick(&self) -> bool {
-        self.rows_scroll.moving() || self.card_scroll.moving() || self.form_scroll.moving()
+        self.rows_scroll.moving()
+            || self.card_scroll.moving()
+            || self.form_scroll.moving()
+            || self.pick.scroll.moving()
     }
 
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
+        let _by = did::by(&e);
         // The stylus takes over from the D-pad (the centre key's tap is
         // a lift only).
         if matches!(e, Event::PenDown { .. }) {
@@ -2999,6 +3383,20 @@ impl Program for Contacts {
             && matches!(self.view, View::List | View::Card(_) | View::Photo(_))
             && !self.searching
         {
+            if matches!(self.view, View::Photo(_)) && k != Key::Enter {
+                if self.pick_arrow(k) {
+                    return Reply::Redraw;
+                }
+                if matches!(k, Key::Up | Key::Down | Key::Left | Key::Right) {
+                    return Reply::Nothing;
+                }
+            }
+            if self.view == View::List
+                && matches!(k, Key::Left | Key::Right)
+                && self.letter_step(k == Key::Right)
+            {
+                return Reply::Redraw;
+            }
             let mut focus = self.focus;
             // Up and down in the list walk its people before the foot
             // tabs (R469): the tabs are reached once the list is at its
@@ -3085,6 +3483,19 @@ impl Program for Contacts {
             self.confirm_delete = false;
             return Reply::Redraw;
         }
+        // An added number's label, and its value again (the stylus taps
+        // either end of the row).
+        match (e, self.view) {
+            (Event::Key(Key::Left), View::Edit(EditField::Extra(k))) => {
+                self.view = View::Edit(EditField::Label(k));
+                return Reply::Redraw;
+            }
+            (Event::Key(Key::Right), View::Edit(EditField::Label(k))) => {
+                self.view = View::Edit(EditField::Extra(k));
+                return Reply::Redraw;
+            }
+            _ => {}
+        }
         // The Contacts button, pressed in Contacts: back to the list.
         if e == Event::Key(Key::App) {
             self.searching = false;
@@ -3136,10 +3547,12 @@ impl Program for Contacts {
                     return Reply::Redraw;
                 }
                 if let Some(kind) = hit
-                    && let Some(p) = self.people.get(usize::from(i)).copied().flatten()
+                    && let Some(p) = self.person(cx, i)
                 {
                     *cx.clip.borrow_mut() = Text::of(self.card_text(&p, kind).get());
                     self.copied = Some((kind, 32));
+                    did::did(did::b(8));
+                    did::did(did::w(5));
                     return Reply::Animate;
                 }
                 Reply::Nothing
@@ -3161,6 +3574,17 @@ impl Program for Contacts {
                 }
                 None => Reply::Nothing,
             },
+            // Choosing: Cancel, or those chosen deleted (it asks once more).
+            (Event::Key(Key::SoftLeft), View::List) if self.several.on() => {
+                self.several.end();
+                Reply::Redraw
+            }
+            (Event::Key(Key::SoftRight), View::List) if self.several.on() => {
+                if self.several.delete() {
+                    self.delete_several(cx);
+                }
+                Reply::Redraw
+            }
             (Event::Key(Key::SoftLeft), View::List)
                 if self.searching || self.query_n > 0 || self.jump.is_some() =>
             {
@@ -3186,13 +3610,31 @@ impl Program for Contacts {
             (Event::PenDown { .. } | Event::PenMove { .. } | Event::Tick, View::List)
                 if !self.searching =>
             {
-                match self.rows_scroll.event(e, LIST_VIEW, cx.ms) {
-                    rp_app::scroll::Answer::Moved => self.list_moved(),
-                    _ => Reply::Nothing,
+                let a = self.rows_scroll.event(e, LIST_VIEW, cx.ms);
+                if a == rp_app::scroll::Answer::Moved {
+                    self.hold = None;
+                    return self.list_moved();
                 }
+                self.held(e, cx.ms)
             }
             (Event::PenUp { x, y }, View::List) => {
                 if self.bubble.take().is_some() {
+                    return Reply::Redraw;
+                }
+                self.hold = None;
+                // The lift that ends a hold leaves its key up; the next tap
+                // answers it, on the key or anywhere else.
+                if let Some((i, key)) = self.ask {
+                    let _ = self.rows_scroll.event(e, LIST_VIEW, cx.ms);
+                    if core::mem::take(&mut self.ask_held) {
+                        return Reply::Nothing;
+                    }
+                    self.ask = None;
+                    if key.contains_point(x, y)
+                        && let Some(p) = self.person(cx, i)
+                    {
+                        self.several.start(Some(p.id));
+                    }
                     return Reply::Redraw;
                 }
                 let (x, y) = match self.rows_scroll.event(e, LIST_VIEW, cx.ms) {
@@ -3222,7 +3664,12 @@ impl Program for Contacts {
                     .find(|(r, _)| r.contains_point(x, y))
                 {
                     Some(&(_, i)) => {
-                        self.go(View::Card(i));
+                        let p = self.person(cx, i);
+                        if let (true, Some(p)) = (self.several.on(), p) {
+                            self.several.toggle(p.id);
+                        } else {
+                            self.go(View::Card(i));
+                        }
                         Reply::Redraw
                     }
                     None => Reply::Nothing,
@@ -3242,9 +3689,20 @@ impl Program for Contacts {
                 self.searching = false;
                 Reply::Redraw
             }
-            // The chooser (chooser.rs): a cell tries its picture, USE
-            // PICTURE keeps it, MORE turns the page, REMOVE takes the kept.
+            // The chooser (chooser.rs): the grid follows the stylus, a cell
+            // tries its picture, USE PICTURE keeps it, REMOVE takes the kept.
+            (Event::PenDown { .. } | Event::PenMove { .. } | Event::Tick, View::Photo(_)) => {
+                match self.pick.scroll.event(e, chooser::GRID, cx.ms) {
+                    rp_app::scroll::Answer::Moved => self.pick_moved(),
+                    _ => Reply::Nothing,
+                }
+            }
             (Event::PenUp { x, y }, View::Photo(i)) => {
+                match self.pick.scroll.event(e, chooser::GRID, cx.ms) {
+                    rp_app::scroll::Answer::Moved => return self.pick_moved(),
+                    rp_app::scroll::Answer::Nothing => return Reply::Nothing,
+                    _ => {}
+                }
                 if !self.pick_press(cx, i, x, y) {
                     return Reply::Nothing;
                 }
@@ -3273,6 +3731,9 @@ impl Program for Contacts {
                 match e {
                     Event::Char(c) => {
                         self.push_char(at, c);
+                        if matches!(at, EditField::Mobile | EditField::Home | EditField::Work) {
+                            did::did(did::b(12));
+                        }
                         self.need_name = false;
                     }
                     Event::Delete => self.pop_char(at),
@@ -3306,12 +3767,8 @@ impl Program for Contacts {
                 let id = self.editing;
                 if self.keep(cx) {
                     self.refresh(cx);
-                    let i = self
-                        .people
-                        .iter()
-                        .position(|p| p.map(|p| p.id) == id && id.is_some());
-                    match i {
-                        Some(i) => self.open_photo(i as u8),
+                    match id.and_then(|id| self.place_of(id)) {
+                        Some(i) => self.open_photo(i),
                         None => self.go(View::List),
                     }
                 }
@@ -3341,7 +3798,14 @@ impl Program for Contacts {
                     .find(|(r, _)| r.contains_point(x, y))
                     .copied()
                 {
-                    Some((r, EditField::Extra(k))) if x < r.x + 100 => {
+                    Some((r, EditField::Extra(k)))
+                        if x < r.x
+                            + if at == EditField::Label(k) {
+                                LABEL_TYPED
+                            } else {
+                                100
+                            } =>
+                    {
                         self.view = View::Edit(EditField::Label(k));
                         self.confirm_delete = false;
                         Reply::Redraw
@@ -3501,25 +3965,22 @@ impl Program for Contacts {
         let Some(page) = self.map.as_mut().filter(|p| p.ask() == Some(ask)) else {
             return Reply::Nothing;
         };
-        page.pic = map.map(|m| (m, ask.zoom));
-        page.status = if map.is_some() {
-            map::Status::Shown
-        } else {
-            map::Status::NoMap
-        };
+        if map.is_some() {
+            did::did(did::b(16));
+        }
+        page.answered(map);
         Reply::Redraw
     }
 
     fn net_ask(&mut self) -> Option<rp_app::NetAsk> {
         // The map page's address, asked once when its place isn't kept.
-        if let (View::Map(i), Some(page)) = (self.view, self.map.as_mut())
+        if let (View::Map(_), Some(page)) = (self.view, self.map.as_mut())
             && matches!(page.status, map::Status::Finding | map::Status::Offline)
             && !page.asked
         {
             page.asked = true;
-            let p = self.people.get(usize::from(i)).copied().flatten()?;
             self.asked_for = Want::Geo;
-            let line = map::address_line(&p.address);
+            let line = self.map_line;
             let asked = if page.wider == 0 {
                 line.get()
             } else {
@@ -3554,6 +4015,15 @@ impl Program for Contacts {
     }
 
     fn net_answer(&mut self, ok: bool, body: &[u8], cx: &Ctx) -> Reply {
+        if let Some(page) = self.map.as_mut().filter(|p| p.area_asked) {
+            page.area_asked = false;
+            let area = map::Area::of(if ok { body } else { b"" });
+            if page.zoom < map::AREA_FROM || page.area == area {
+                return Reply::Nothing;
+            }
+            page.area = area;
+            return Reply::Redraw;
+        }
         if self.io.asking() {
             return self.io_answer(ok, body, cx);
         }
@@ -3581,6 +4051,14 @@ impl Program for Contacts {
     }
 
     fn card_ask(&mut self) -> Option<rp_app::NetAsk> {
+        if let (View::Map(_), Some(page)) = (self.view, self.map.as_mut())
+            && let Some(arg) = page.area_ask()
+        {
+            return Some(rp_app::NetAsk {
+                what: b"CARDAREA",
+                arg,
+            });
+        }
         self.io_card_ask()
     }
 
@@ -3591,10 +4069,11 @@ impl Program for Contacts {
 
 /// The list's actions in its three-dot menu (R412), before Settings and
 /// About.
-const LIST_ACTIONS: [menu::Action; 3] = [
+const LIST_ACTIONS: [menu::Action; 4] = [
     menu::Action::new(b"Import contacts", b".vcf from the card or your PC"),
     menu::Action::new(b"Export everyone", b"to the card or your PC"),
     menu::Action::new(b"Find doubles", b"the same number or e-mail"),
+    menu::Action::new(several::WORDS, b"to delete them together"),
 ];
 /// A card's.
 const CARD_ACTIONS: [menu::Action; 2] = [
@@ -3607,6 +4086,7 @@ impl Contacts {
     fn picked(&mut self, p: menu::Pick, cx: &Ctx) -> Reply {
         use menu::Pick;
         match (p, self.view) {
+            (Pick::Action(3), View::List) => self.several.start(None),
             (Pick::Action(0), View::List) => self.ask_import(),
             (Pick::Action(1), View::List) => self.open_tools(cx),
             (Pick::Action(2), View::List) => {

@@ -76,6 +76,10 @@ pub struct Roll {
     /// that waited with it there: the page stood still.
     away: u32,
     stood: u32,
+    /// The first stutters: when each was drawn, how late, and the longest the
+    /// loop slept past what it asked since the step before (ms).
+    when: [(u32, u32, u32); 16],
+    over: u32,
     /// The app that rolls, by its title.
     app: Option<&'static str>,
     /// The last pass's time, whether the page was off the screen at it, and
@@ -109,6 +113,8 @@ impl Roll {
         paused: 0,
         away: 0,
         stood: 0,
+        when: [(0, 0, 0); 16],
+        over: 0,
         app: None,
         seen: 0,
         off: false,
@@ -136,6 +142,14 @@ impl Roll {
             self.gone = self.gone.saturating_add(now.wrapping_sub(self.seen));
         }
         (self.seen, self.off) = (now, off);
+    }
+
+    /// The loop asked to sleep `asked` ticks of the CPU timer and slept
+    /// `took`. A late step the CPU was busy through and one it slept through
+    /// look alike in a log; under `-icount` the emulator adds the PC's own
+    /// delays to a sleep, so only the second can be the PC's.
+    pub fn slept(&mut self, asked: u32, took: u32) {
+        self.over = self.over.max(took.saturating_sub(asked) / 3250);
     }
 
     /// The shell's step by the clock took `t` of the CPU timer's ticks: what
@@ -183,10 +197,15 @@ impl Roll {
             } else {
                 self.late.add(s.late);
                 self.stood += u32::from(s.late > GONE_MS);
-                self.stutters += u32::from(s.late > LATE_MS || (s.jump && s.late > FRAME_MS));
+                if s.late > LATE_MS || (s.jump && s.late > FRAME_MS) {
+                    if let Some(w) = self.when.get_mut(self.stutters as usize) {
+                        *w = (now, s.late, self.over);
+                    }
+                    self.stutters += 1;
+                }
                 self.paused += u32::from(s.held);
             }
-            self.gone = 0;
+            (self.gone, self.over) = (0, 0);
         }
         p.alone
     }
@@ -217,7 +236,8 @@ impl Roll {
 }
 
 /// Its three lines (`cargo xtask motion` grades the first two; the third is
-/// what it cost a second, measured).
+/// what it cost a second, measured), and when its stutters came, for the
+/// log's other lines to say what was going on then.
 impl core::fmt::Display for Roll {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let a_second = |v: u32| u64::from(v) * 1000 / u64::from(self.ms.max(1));
@@ -242,7 +262,17 @@ impl core::fmt::Display for Roll {
             a_second(self.cpu_us),
             a_second(self.ticks.0),
             a_second(self.ticks.1) * 4 / 13,
-        )
+        )?;
+        for (k, (at, late, over)) in self.when.iter().take(self.stutters as usize).enumerate() {
+            let head = if k == 0 { "\nlyrics roll late: " } else { ", " };
+            write!(f, "{head}{late} ms at {at} ms (slept {over} ms too long)")?;
+        }
+        if self.frames.n == 0 {
+            f.write_str(
+                "\nlyrics roll untimed: no frame was the roll's alone, something else drew the page",
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -264,6 +294,23 @@ mod tests {
             s.add(9);
         }
         assert_eq!((s.median(), s.worst), (12, 70));
+    }
+
+    /// A late step names the sleep that ran over before it, and the next
+    /// one never inherits it.
+    #[test]
+    fn a_late_step_says_how_long_the_loop_overslept() {
+        let mut r = Roll::EMPTY;
+        r.drawn(1_000, Some("Music"), step(8), 900, 1);
+        r.slept(4 * 3250, 294 * 3250);
+        r.slept(4 * 3250, 4 * 3250);
+        r.drawn(1_300, Some("Music"), step(266), 900, 1);
+        r.drawn(1_400, Some("Music"), step(40), 900, 1);
+        let said = std::format!("{r}");
+        assert!(
+            said.contains("late: 266 ms at 1300 ms (slept 290 ms too long), 40 ms at 1400 ms (slept 0 ms too long)"),
+            "{said}"
+        );
     }
 
     fn step(late: u32) -> Paced {
@@ -337,6 +384,16 @@ mod tests {
             p.step.as_mut().unwrap().jump = jump;
             r.drawn(0, Some("Music"), p, 0, 0);
             assert_eq!(r.stutters, bad, "{late} {jump}");
+            let said = std::format!("{r}");
+            assert_eq!(
+                said.contains(&std::format!("\nlyrics roll late: {late} ms at 0 ms")),
+                bad == 1,
+                "{said}"
+            );
+            assert!(
+                said.contains("lyrics roll untimed: "),
+                "none landed: {said}"
+            );
         }
     }
 

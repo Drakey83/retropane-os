@@ -1,0 +1,15 @@
+[package]
+name = "rp-drv-cf-serial"
+description = "Serial cards in the CompactFlash slot (R740): found by the card's own description, driven as the common 16550 part"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rp-hal-api = { path = "../../hal/api" }
+rp-drv-brf6150 = { path = "../brf6150" }
+
+[lints]
+workspace = true

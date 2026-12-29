@@ -1,0 +1,60 @@
+# Video decoder: Dell's figures and ours. Format: docs/drivers/README.md
+title = "Video decoder"
+dell = ["Dell's 2700G decoder library (WMV9)", "pvrvadd.dll", "wmv9decoder2700G.dll"]
+code = [
+    "drivers/mved/",
+    "services/video/",
+]
+
+[[measure]]
+id = "decode"
+what = "Pictures decoded a second, the same 320 x 240 clip"
+unit = "pictures/s"
+better = "higher"
+noise = 5
+test = "the same silent pictures (clip-mute, tools/wmbench/make-clip.ps1) with nothing pacing them: WMV9 through Dell's decoder, MPEG-4 through ours by rp-film built with RP_FILM=clip; each over the pictures it really decoded"
+note = "Dell's side has no test yet: this ROM gives his decoder to Windows Media Player's own engine only, DirectShow can't render the film (0x80040218, docs/reports/runs/2026-12-26-wmrest.md); his library's own CreateCodecDMO, fed the pictures by hand (rp-wmdec, written 2026-12-26, not run), is the way left. Dell's way also puts each picture on the screen, ours checks it and leaves the screen out: the check's time is taken off, the screen's must be added before anything says ahead. Ours 2026-12-26: 4,097 us a picture, 244 a second (docs/reports/runs/2026-12-26-drivers-visit-1.md)"
+
+[[measure]]
+id = "cpu"
+what = "Processor used playing that clip at its own rate"
+unit = "%"
+better = "lower"
+noise = 5
+test = "the same 30 s of pictures, WMV9 for Dell's, MPEG-4 for ours (tools/wmbench/make-clip.ps1), 500 kbit/s: rp-wmdrivers video_cpu, what an idle-priority counter loses over 20 s in Windows Media Player; RetroPane's run log, films: the thread's and the loop's time of the time seen"
+note = "rp-film alone, without the OS round it, took 13.8% on 2026-12-26 (docs/reports/runs/2026-12-26-drivers-visit-1.md): not booked, the OS's own figure comes with kit 22. Dell's 81 % is the CPU's own drawing: his decoder gives the chip no Windows Media 9 film of this clip's shape (read 2026-12-27, docs/adr/0042-video-playback.md). Kit 22.1 plays the same WMV9 clip through ours, the CPU's drawing too: the log's films: FILM WMV3 line has its share, the like for like figure"
+
+[[measure.dell]]
+value = 81
+date = "2026-12-25"
+run = "docs/reports/runs/2026-12-25-wmdrivers.md"
+log = "local/rp-wm-drivers-20261225.txt"
+quote = "BENCH video_cpu 81 %"
+
+[[job]]
+id = "11.1"
+what = "Decode MPEG-4 video on the 2700G"
+read = "read"
+source = "docs/hw/2700g.md"
+state = "emulator"
+code = ["drivers/mved"]
+note = "`drivers/mved` (ADR-0025, ADR-0042)"
+
+[[job]]
+id = "11.2"
+what = "Decode Windows Media video on the 2700G"
+read = "part"
+source = "docs/hw/2700g.md"
+state = "missing"
+code = []
+note = "with the Videos session (R1122, branch `claude/night-video-76c504`): the container built, the picture and sound to come"
+reminder = "R740"
+
+[[job]]
+id = "11.3"
+what = "Scale and colour-convert the picture onto the screen"
+read = "read"
+source = "docs/hw/2700g.md"
+state = "proven"
+code = ["drivers/mbx-display"]
+note = "`drivers/mbx-display`"

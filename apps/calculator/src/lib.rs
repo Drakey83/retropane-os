@@ -14,6 +14,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+use rp_app::did;
 use rp_app::kit::{self, DIM, TEXT, tint};
 use rp_app::menu::{self, Menu, Setting};
 use rp_app::{Ctx, Event, Field, Frame, Key, MARGIN, Program, Rect, Reply, Text, W, WIDE};
@@ -551,8 +552,12 @@ impl Calculator {
 
     fn press(&mut self, k: &[u8]) {
         match k {
-            b"C" => self.n = 0,
+            b"C" => {
+                self.n = 0;
+                did::did(did::w(2));
+            }
             b"DEL" => {
+                did::did(did::w(3));
                 self.n = self.n.saturating_sub(1);
                 // A function's letter goes with its bracket.
                 if self.n > 0 && b"sctSCTlLq".contains(&self.expr[self.n - 1]) {
@@ -563,6 +568,18 @@ impl Calculator {
                 if let Some(v) = self.value() {
                     let mut shown = [0u8; 64];
                     let sn = self.shown(&mut shown);
+                    let sum = &self.expr[..self.n];
+                    let has = |of: &[u8]| sum.iter().any(|c| of.contains(c));
+                    for (row, yes) in [
+                        (did::w(1), has(b"+-x/")),
+                        (did::b(2), has(b"(")),
+                        (did::b(5), has(b"sctSCTlLe^!")),
+                        (did::w(4), has(b"q%~")),
+                    ] {
+                        if yes {
+                            did::did(row);
+                        }
+                    }
                     let mut ans = [0u8; 32];
                     let an = v.show(b',', &mut ans);
                     // The answer just given, "=" pressed again: nothing
@@ -616,6 +633,7 @@ impl Calculator {
             b"MS" => {
                 if let Some(v) = self.value() {
                     self.memory = Some(v);
+                    did::did(did::w(6));
                 }
             }
             b"MR" => {
@@ -624,6 +642,8 @@ impl Calculator {
                         self.push(b"x");
                     }
                     self.put_dec(m);
+                    did::did(did::w(5));
+                    did::did(did::b(4));
                 }
             }
             b"M+" | b"M-" => {
@@ -1591,6 +1611,7 @@ impl Program for Calculator {
     }
 
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
+        let _by = did::by(&e);
         // The stylus takes over from the D-pad (the centre key's tap is
         // a lift only).
         if matches!(e, Event::PenDown { .. }) {
@@ -1637,6 +1658,7 @@ impl Program for Calculator {
     fn net_answer(&mut self, ok: bool, body: &[u8], cx: &Ctx) -> Reply {
         if ok && self.set_rates_from(body) {
             self.keep_rates(cx);
+            did::stored(did::b(6));
             return Reply::Redraw;
         }
         Reply::Nothing
@@ -1679,6 +1701,46 @@ impl Calculator {
     fn event_in(&mut self, e: Event, cx: &Ctx) -> Reply {
         match e {
             Event::Key(Key::SoftLeft) => Reply::Close,
+            // A keyboard's keys (Bluetooth or the dock's): what their
+            // signs say. Return is the centre key, so with nothing
+            // focused it works the sum out.
+            Event::Char(_) | Event::Delete => {
+                let k = match e {
+                    // (a letter past ASCII is no sign of any mode)
+                    Event::Char(c) => u8::try_from(c).unwrap_or(b' '),
+                    _ => 0,
+                };
+                match self.mode {
+                    Mode::Basic | Mode::Scientific => match k {
+                        0 => self.press(b"DEL"),
+                        b'*' | b'x' | b'X' => self.press(b"x"),
+                        b'0'..=b'9'
+                        | b'.'
+                        | b'+'
+                        | b'-'
+                        | b'/'
+                        | b'%'
+                        | b'('
+                        | b')'
+                        | b'^'
+                        | b'!'
+                        | b'=' => self.press(&[k]),
+                        _ => return Reply::Nothing,
+                    },
+                    Mode::Units | Mode::Money | Mode::Tip => match k {
+                        0 => self.entry_n = self.entry_n.saturating_sub(1),
+                        b'0'..=b'9' | b'.' if self.entry_n < self.entry.len() => {
+                            self.entry[self.entry_n] = k;
+                            self.entry_n += 1;
+                        }
+                        _ => return Reply::Nothing,
+                    },
+                    Mode::Dates => return Reply::Nothing,
+                }
+                self.focus.clear();
+                did::did(did::w(7));
+                Reply::Redraw
+            }
             // Copy: the answer (or the money, tip or dates result typed).
             Event::Key(Key::SoftRight) => {
                 let mut b = [0u8; 32];
@@ -1688,6 +1750,7 @@ impl Calculator {
                 };
                 if n > 0 {
                     *cx.clip.borrow_mut() = Text::of(&b[..n]);
+                    did::did(did::b(9));
                 }
                 Reply::Redraw
             }
@@ -1808,6 +1871,7 @@ impl Calculator {
                         }
                         *cx.clip.borrow_mut() = Text::of(&b[..n]);
                         self.copied = Some((line, COPIED_TICKS));
+                        did::did(did::b(3));
                         return Reply::Animate;
                     }
                 }
@@ -1838,6 +1902,7 @@ impl Calculator {
                         if let Some(line) = self.tape_line_at(x, y) {
                             {
                                 let ans = self.tape[line].1;
+                                did::did(did::b(3));
                                 if self.last_is_value() {
                                     self.push(b"x");
                                 }
@@ -1882,6 +1947,12 @@ impl Calculator {
                                     } else if self.entry_n < self.entry.len() {
                                         self.entry[self.entry_n] = w[0];
                                         self.entry_n += 1;
+                                    }
+                                    match self.mode {
+                                        Mode::Units => did::did(did::b(5)),
+                                        Mode::Money if self.n_rates > 0 => did::did(did::b(6)),
+                                        Mode::Tip => did::did(did::b(7)),
+                                        _ => {}
                                     }
                                     return Reply::Redraw;
                                 }
@@ -1939,6 +2010,7 @@ impl Calculator {
                                 } else {
                                     self.d1 += step;
                                 }
+                                did::did(did::b(8));
                                 return Reply::Redraw;
                             }
                         }

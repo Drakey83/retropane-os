@@ -116,6 +116,66 @@ impl Calibration {
         )
     }
 
+    /// As kept on the card ([`KEPT_PATH`]): a mark, the six coefficients,
+    /// their sum, little-endian.
+    #[must_use]
+    pub fn to_kept(&self) -> [u8; KEPT] {
+        let v = [self.a, self.b, self.c, self.d, self.e, self.f];
+        let mut out = [0; KEPT];
+        out[..4].copy_from_slice(&KEPT_MARK);
+        for (o, w) in out[4..].as_chunks_mut::<4>().0.iter_mut().zip(v) {
+            *o = w.to_le_bytes();
+        }
+        let sum = kept_sum(&out);
+        out[KEPT - 4..].copy_from_slice(&sum.to_le_bytes());
+        out
+    }
+
+    /// A kept map read back: `None` for a file cut short, changed, or whose
+    /// map puts a corner of the panel more than [`KEPT_OFF`] pixels from
+    /// where [`Self::X51V_DEFAULT`] does. (Such a map would leave the
+    /// screen, and the way back to the align screen, out of the stylus's
+    /// reach at every start; Windows Mobile takes its registry's numbers as
+    /// they are.)
+    #[must_use]
+    pub fn from_kept(bytes: &[u8]) -> Option<Self> {
+        let b: &[u8; KEPT] = bytes.try_into().ok()?;
+        let word = |i: usize| i32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+        if b[..4] != KEPT_MARK || word(KEPT - 4) as u32 != kept_sum(b) {
+            return None;
+        }
+        let cal = Self {
+            a: word(4),
+            b: word(8),
+            c: word(12),
+            d: word(16),
+            e: word(20),
+            f: word(24),
+        };
+        // the raw ends of the panel, from the corner taps
+        // (docs/hw/touch.md)
+        let near = [(99, 319), (99, 3719), (2741, 319), (2741, 3719)]
+            .iter()
+            .all(|&(rx, ry)| {
+                let (at, was) = (cal.map(rx, ry), Self::X51V_DEFAULT.map(rx, ry));
+                at.0.abs_diff(was.0) <= KEPT_OFF && at.1.abs_diff(was.1) <= KEPT_OFF
+            });
+        near.then_some(cal)
+    }
+
+    /// How far (whole pixels, rounded down) this map puts `p`'s reading
+    /// from where the target was.
+    #[must_use]
+    pub fn miss(&self, p: &Point) -> u32 {
+        let (x, y) = self.map(p.rx, p.ry);
+        let far = |d: u64| d.min(10_000);
+        let (dx, dy) = (
+            far(x.abs_diff(i64::from(p.sx))),
+            far(y.abs_diff(i64::from(p.sy))),
+        );
+        (dx * dx + dy * dy).isqrt() as u32
+    }
+
     /// The least-squares affine map through `points` (3 to [`MAX_POINTS`],
     /// not all in a line). `None` when they don't determine one (too few or
     /// too many, collinear: the same raw reading for different targets).
@@ -211,6 +271,23 @@ impl Calibration {
             .max((y - i64::from(p.sy)).unsigned_abs());
         u32::try_from(miss).ok()
     }
+}
+
+/// Where the owner's alignment is kept, on the storage the OS is installed
+/// on: every start and every game reads it.
+pub const KEPT_PATH: &str = "RetroPane/touch/align.bin";
+/// Its size.
+pub const KEPT: usize = 32;
+const KEPT_MARK: [u8; 4] = *b"RPT1";
+/// The furthest (pixels) a kept map may put a corner from the default:
+/// four alignments of one X51v lay within ~9.
+pub const KEPT_OFF: u64 = 80;
+
+/// The kept file's check: FNV-1a over all but its own four bytes.
+fn kept_sum(b: &[u8; KEPT]) -> u32 {
+    b[..KEPT - 4].iter().fold(0x811C_9DC5, |h, &v| {
+        (h ^ u32::from(v)).wrapping_mul(0x0100_0193)
+    })
 }
 
 /// A raw channel, for [`Calibration::from_axes`].
@@ -325,6 +402,10 @@ pub const LAND_MOVING: u8 = 3;
 /// pressed hard to land then slides lighter (2026-10-30: a 1,887 landing,
 /// the slide at 1,000-1,500, read as a lift at 1,061).
 pub const DRAG_PEAK_FADE: u16 = 16;
+/// ... once every so many ms at most (R1151: a drag is sampled every 3 ms, and
+/// a peak fading each sample would fade with the rate, so a pen easing off
+/// would read as pressed): every sample at 5 ms apart, every other at 3.
+pub const FADE_MS: u32 = 4;
 /// While dragging, a lift undone at this many 1/256ths of the recent peak
 /// (80%).
 pub const Z_BACK_DRAG: u32 = 205;
@@ -396,6 +477,8 @@ pub struct Filter {
     gap: u8,
     /// While dragging, the recent peak pressure ([`DRAG_PEAK_FADE`]).
     drag_peak: u16,
+    /// When it last faded ([`FADE_MS`]).
+    faded: u32,
 }
 
 impl Filter {
@@ -416,6 +499,7 @@ impl Filter {
             first_at: (0, 0),
             gap: 0,
             drag_peak: 0,
+            faded: 0,
         }
     }
 
@@ -423,6 +507,14 @@ impl Filter {
     #[must_use]
     pub const fn down(&self) -> bool {
         self.landed.is_some()
+    }
+
+    /// Whether a drag is under way, pressed: the samples may come faster
+    /// (R1151). A landing, a hold, a lift and a dropout keep the pace the
+    /// taps' rules were fitted at.
+    #[must_use]
+    pub const fn dragging(&self) -> bool {
+        self.dragging && !self.lifting && self.gap == 0
     }
 
     /// When the pen landed, if it is down (for latency: the person's
@@ -470,7 +562,12 @@ impl Filter {
         // steady samples). Pressing firmly again undoes it.
         let z = u32::from(s.z1) * 256;
         if self.dragging {
-            self.drag_peak = s.z1.max(self.drag_peak - self.drag_peak / DRAG_PEAK_FADE);
+            let fade = now_ms.wrapping_sub(self.faded) >= FADE_MS;
+            if fade {
+                self.faded = now_ms;
+                self.drag_peak -= self.drag_peak / DRAG_PEAK_FADE;
+            }
+            self.drag_peak = self.drag_peak.max(s.z1);
             let peak = u32::from(self.drag_peak);
             if z < z_held * peak {
                 self.lifting = true;

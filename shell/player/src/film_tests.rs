@@ -24,17 +24,34 @@ struct Rig {
     heard: Option<(u32, i64)>,
     bytes: Vec<u8>,
     deaf: bool,
+    /// What a turn of the film's thread takes (us).
+    cost: i64,
+    /// The sound taken no faster than it plays: its bytes a second. And
+    /// the bytes taken.
+    rate: Option<i64>,
+    took: usize,
+    /// The film's thread sleeps this much longer (us).
+    sleep: i64,
 }
 
 impl Rig {
     fn open(file: &'static [u8], place: i64, playing: bool) -> Self {
-        let bases: Vec<usize> = (0..6).map(|k| k * EACH).collect();
+        Self::with(file, place, playing, EACH)
+    }
+
+    /// In frames for 160 x 120, playing from its start.
+    fn open_large(file: &'static [u8]) -> Self {
+        Self::with(file, 0, true, 256 * 160 * 3 / 2)
+    }
+
+    fn with(file: &'static [u8], place: i64, playing: bool, each: usize) -> Self {
+        let bases: Vec<usize> = (0..6).map(|k| k * each).collect();
         let mut rig = Self {
             film: Film::new(
-                Unit::new(Twin::new(vec![0; 6 * EACH])),
+                Unit::new(Twin::new(vec![0; 6 * each])),
                 &bases,
-                EACH,
-                6 * EACH,
+                each,
+                6 * each,
                 vec![0; WINDOW].leak(),
             ),
             engine: InPlace::new(24 * 1024),
@@ -44,6 +61,10 @@ impl Rig {
             heard: None,
             bytes: vec![],
             deaf: false,
+            cost: 0,
+            rate: None,
+            took: 0,
+            sleep: 0,
         };
         let how = (file.len() as u64, Turn::Upright, place, playing);
         rig.film
@@ -55,11 +76,10 @@ impl Rig {
     /// The shell's threads for `us`, a millisecond at a time.
     fn run(&mut self, us: i64) {
         let end = self.wall + us;
-        let mut sleep = 0;
         while self.wall < end {
-            if sleep <= 0 {
+            if self.sleep <= 0 {
                 let next = self.film.turn(&mut self.engine, self.wall).unwrap();
-                sleep = i64::from(next.sleep);
+                self.sleep = i64::from(next.sleep).max(self.cost);
                 if let Some(s) = next.show {
                     self.shown.push((self.wall, s.time));
                 }
@@ -75,13 +95,18 @@ impl Rig {
             }
             if let Some((n, since)) = self.heard {
                 let mut b = vec![0; OUT];
-                if let Some(k) = self.film.sound(&mut self.engine, &mut b) {
+                // (a quarter of a second ahead, as the mixer's ring)
+                let due = self.rate.is_none_or(|r| {
+                    (self.bytes.len() as i64) < (self.wall - since + 250_000) * r / 1_000_000
+                });
+                if due && let Some(k) = self.film.sound(&mut self.engine, &mut b) {
+                    self.took += k;
                     self.bytes.extend_from_slice(&b[..k]);
                 }
                 self.film.heard(n, self.wall - since, self.wall);
             }
             self.wall += 1_000;
-            sleep -= 1_000;
+            self.sleep -= 1_000;
         }
     }
 }
@@ -236,6 +261,89 @@ fn a_drag_shows_the_newest_place_and_the_sound_starts_there() {
         r.run(300_000);
         assert!(r.film.over());
     }
+}
+
+/// A break in the sound and a late picture are each told, how long and
+/// where; a film that runs, is held up or sought has none.
+#[test]
+fn a_break_in_the_sound_and_a_late_picture_are_counted() {
+    let mut r = Rig::open(MP4, 0, true);
+    r.run(500_000);
+    r.film.play(false, r.wall);
+    r.run(700_000);
+    r.film.seek(200_000);
+    r.film.play(true, r.wall);
+    r.run(400_000);
+    assert_eq!(r.film.steady(), Steady::default());
+    // The film's thread kept from its work for 200 ms.
+    r.wall += 200_000;
+    r.run(200_000);
+    let s = r.film.steady();
+    assert_eq!(s.pictures.count, 1, "{s:?}");
+    assert!((140_000..=200_000).contains(&s.pictures.longest), "{s:?}");
+    assert_eq!(s.sound, Broken::default());
+    // The sound held up for 150 ms.
+    let (n, since) = r.heard.unwrap();
+    r.heard = Some((n, since + 150_000));
+    r.run(300_000);
+    let s = r.film.steady();
+    assert_eq!(s.sound.count, 1, "{s:?}");
+    assert!((130_000..=160_000).contains(&s.sound.longest), "{s:?}");
+    assert_eq!(r.film.steady(), Steady::default(), "said once");
+}
+
+/// The user on the X51v, kit 21. Every move of a drag began its seek over,
+/// so with the X51v's 6 ms a picture none was shown while the stylus
+/// moved.
+#[test]
+fn a_drag_shows_the_film_as_it_goes_on_a_player_as_slow_as_the_x51vs() {
+    for (file, every) in [AVI, MP4]
+        .into_iter()
+        .flat_map(|f| [(f, 8), (f, 16), (f, 33)])
+    {
+        let mut r = Rig::open(file, 0, true);
+        r.run(300_000);
+        r.shown.clear();
+        r.cost = 6_000;
+        // 1.5 s of moves, up and down as a hand's.
+        for k in 0..1_500 / every {
+            let to = 300_000 + k * every * 1_000 + [0, 9_000, -7_000, 4_000][k as usize % 4];
+            r.film.drag(to, r.wall);
+            assert_eq!(r.film.time(), to, "the time follows at once");
+            r.run(every * 1_000);
+            assert!(r.film.stream().is_none(), "silent while it is held");
+        }
+        let n = r.shown.len();
+        assert!(n >= 25, "{n} pictures, a move each {every} ms");
+        assert!(r.film.dragged().is_some_and(|d| d as usize == n));
+        // The finger rests: the very place, and it waits there.
+        r.film.drag(1_200_000, r.wall);
+        r.run(500_000);
+        assert_eq!(r.film.shown().unwrap().time, 1_200_000);
+        let n = r.shown.len();
+        r.run(500_000);
+        assert!(r.shown.len() == n && !r.film.seeking() && r.film.playing());
+        // Let go: from there, with its sound.
+        r.film.seek(1_200_000);
+        r.shown.clear();
+        r.run(400_000);
+        assert!(r.film.dragged().is_none() && r.film.stream().is_some());
+        assert_eq!(r.shown[0].1, 1_200_000);
+        assert!(r.shown.len() > 3, "it goes on");
+    }
+}
+
+/// However a drag ends, the film isn't left waiting.
+#[test]
+fn a_drag_cut_short_by_minimizing_goes_on_from_there() {
+    let mut r = Rig::open(MP4, 0, true);
+    r.run(300_000);
+    r.film.drag(1_000_000, r.wall);
+    r.run(20_000);
+    r.film.hide(&mut r.engine, r.wall).unwrap();
+    r.run(300_000);
+    assert!(r.film.dragged().is_none() && r.film.playing());
+    assert!(r.film.time() >= 1_000_000, "{}", r.film.time());
 }
 
 #[test]
@@ -406,6 +514,34 @@ fn a_film_is_as_large_as_its_room_and_keeps_its_shape() {
     assert_eq!(lay((1400, 800), (1, 1), Turn::Left, FULL), None);
 }
 
+/// The ring's card is lower than half of a 480 row film: such a film would
+/// be heard there with nothing seen.
+#[test]
+fn a_film_too_large_for_its_room_is_shown_with_its_edges_off() {
+    let (w, h) = (424, 238);
+    let room = (28, 150, w, h);
+    for size in [(640, 480), (720, 480), (720, 576), (854, 480), (1280, 720)] {
+        assert_eq!(lay(size, (1, 1), Turn::Upright, room), None, "{size:?}");
+        let l = lay_filling(size, (1, 1), room).unwrap();
+        for (p, o) in [(l.part.0, l.out.0), (l.part.1, l.out.1)] {
+            assert!(p % 2 == 0 && o % 2 == 0 && p <= 2 * o, "{size:?} {l:?}");
+        }
+        assert!(l.at.0 >= 28 && l.at.0 + l.out.0 <= 28 + w, "{size:?} {l:?}");
+        assert!(
+            l.at.1 >= 150 && l.at.1 + l.out.1 <= 150 + h,
+            "{size:?} {l:?}"
+        );
+        assert!(
+            l.row.is_multiple_of(2) && l.row + l.part.1 <= size.1,
+            "{l:?}"
+        );
+    }
+    let l = lay_filling((640, 480), (1, 1), room).unwrap();
+    assert_eq!((l.row, l.part, l.out), (2, (640, 476), (320, 238)));
+    let small = lay((320, 240), (1, 1), Turn::Upright, room);
+    assert_eq!(lay_filling((320, 240), (1, 1), room), small);
+}
+
 #[test]
 fn every_lay_is_one_the_plane_takes() {
     for w in (16..=720).step_by(6) {
@@ -490,4 +626,124 @@ fn the_pen_in_full_screen_is_where_the_eye_sees_it() {
     // The panel's bottom left is the held screen's top left.
     assert_eq!(held_turned((0, 639)), (0, 0));
     assert_eq!(held_turned((479, 0)), (639, 479));
+}
+
+/// `film` with no index, as one never finished or cut short; `length`:
+/// whether its head says how long it is.
+fn no_index(film: &[u8], length: bool) -> &'static [u8] {
+    let at = film.windows(4).rposition(|w| w == b"idx1").unwrap();
+    let mut b = film[..at].to_vec();
+    let head = film.windows(4).position(|w| w == b"movi").unwrap();
+    for k in (0..head).filter(|_| !length) {
+        let at = match &film[k..k + 4] {
+            b"strh" => k + 40,
+            b"avih" => k + 24,
+            _ => continue,
+        };
+        b[at..at + 4].fill(0);
+    }
+    b.leak()
+}
+
+/// Kit 21 on the X51v: the bar let go further on, a film without a usable
+/// index played on from where it was, silent up to that place.
+#[test]
+fn a_film_with_no_index_goes_where_asked_and_is_never_silent() {
+    /// 160 x 120, 24 s.
+    const LONG: &[u8] = include_bytes!("../../../services/video/testdata/long.avi");
+    let at = LONG.windows(4).position(|w| w == b"auds").unwrap();
+    let strf = LONG[at..].windows(4).position(|w| w == b"strf").unwrap() + at + 8;
+    let rate = u32::from_le_bytes(LONG[strf + 8..strf + 12].try_into().unwrap());
+    let two_seconds = |file, to: Option<i64>| {
+        let mut r = Rig::open_large(file);
+        r.rate = Some(rate.into());
+        r.run(2_000_000);
+        let before = r.film.time();
+        if let Some(to) = to {
+            r.film.seek(to);
+        }
+        r.took = 0;
+        r.run(2_000_000);
+        assert!(r.film.playing());
+        (r.film.time() - before, r.took)
+    };
+    let (_, usual) = two_seconds(LONG, None);
+    let least = usual / 2;
+    let (went, heard) = two_seconds(no_index(LONG, true), Some(12_000_000));
+    assert!((8_000_000..16_000_000).contains(&went), "{went}");
+    assert!(heard > least, "{heard} bytes of {usual}");
+    // Nowhere to go: it plays on, heard, and its time runs.
+    let (went, heard) = two_seconds(no_index(LONG, false), Some(12_000_000));
+    assert!((1_000_000..3_000_000).contains(&went), "{went}");
+    assert!(heard > least, "{heard} bytes of {usual}");
+}
+
+/// A recording's film (R1243): in step with the picture up, held where a
+/// pause, a seek or a film shut holds it.
+#[test]
+fn a_recording_hears_where_the_picture_is() {
+    let mut r = Rig::open(MP4, 0, true);
+    assert!(!r.film.glass(r.wall).1, "no picture yet");
+    for _ in 0..20 {
+        r.run(37_000);
+        let (at, runs) = r.film.glass(r.wall);
+        if runs {
+            let up = r.film.shown().unwrap().time;
+            assert!((up..=up + 2 * STEP).contains(&at), "{at}, its picture {up}");
+        }
+    }
+    assert!(r.film.glass(r.wall).1);
+    r.film.play(false, r.wall);
+    let up = r.film.shown().unwrap().time;
+    r.run(300_000);
+    assert_eq!(r.film.glass(r.wall), (up, false), "paused");
+    r.film.seek(400_000);
+    r.run(300_000);
+    let (at, runs) = r.film.glass(r.wall);
+    assert_eq!((at, runs), (r.film.shown().unwrap().time, false));
+    assert!(at.abs_diff(400_000) <= STEP as u64, "sought to {at}");
+    // Its pictures no longer come, its clock goes on: it stands.
+    r.film.play(true, r.wall);
+    r.run(200_000);
+    let up = r.film.shown().unwrap().time;
+    assert_eq!(r.film.glass(r.wall + 1_000_000), (up, true));
+    r.film.close(&mut r.engine);
+    assert_eq!(r.film.glass(r.wall), (0, false));
+}
+
+/// R1255: a place far from its key picture, at a cost a picture that can't
+/// get there in a second: the sound is heard a second after, at the very
+/// place, and the pictures come up to it. A film held up, or one whose
+/// picture is there sooner, waits for the picture as before.
+#[test]
+fn after_a_second_a_seek_is_heard_and_its_pictures_catch_up() {
+    const TO: i64 = 1_400_000;
+    let sought = |cost: i64, playing: bool| {
+        let mut r = Rig::open(MP4, 0, true);
+        r.run(200_000);
+        r.film.play(playing, r.wall);
+        r.film.seek(TO);
+        (r.cost, r.heard) = (cost, None);
+        r.shown.clear();
+        let (since, mut heard, mut back) = (r.wall, None, i64::MAX);
+        while r.wall < since + 4_000_000 && !r.film.over() {
+            r.run(1_000);
+            if heard.is_none() && r.film.stream().is_some() {
+                heard = Some(r.wall - since);
+            }
+            back = back.min(r.film.time());
+        }
+        (r, heard, back)
+    };
+    let (r, heard, back) = sought(300_000, true);
+    let heard = heard.expect("a sound");
+    assert!((1_000_000..1_310_000).contains(&heard), "{heard}");
+    assert_eq!(back, TO, "its bar never goes back");
+    assert!(!r.film.seeking());
+    // soon enough, or held up: the picture first, the very one
+    for (cost, playing) in [(1_000, true), (300_000, false)] {
+        let (r, heard, _) = sought(cost, playing);
+        assert_eq!(r.shown[0].1, TO, "{cost} {playing}");
+        assert!(heard.is_some());
+    }
 }

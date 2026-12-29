@@ -17,15 +17,32 @@ use rp_app_videos::{BAR, FILM, FULL_AT, ROW, VIEW, bar};
 use rp_draw::Rect;
 use rp_shell::{Input, Shell};
 
-/// The films on the card: 24 s of ffmpeg's test pattern, two of 2 s, and
+/// The films on the card: 24 s of ffmpeg's test pattern, two of 2 s, 6 s of
+/// MPEG-2 with AC-3 sound as a recorder keeps it, 7 s of Windows Media 9, and
 /// one that is no film.
-const LONG: &[u8] = include_bytes!("../../../services/video/testdata/long.avi");
-const AVI: &[u8] = include_bytes!("../../../services/video/testdata/small.avi");
+pub(super) const LONG: &[u8] = include_bytes!("../../../services/video/testdata/long.avi");
+pub(super) const AVI: &[u8] = include_bytes!("../../../services/video/testdata/small.avi");
 const MP4: &[u8] = include_bytes!("../../../services/video/testdata/small.mp4");
+const TS: &[u8] = include_bytes!("../../../services/video/testdata/tape.ts");
+pub(super) const WMV: &[u8] = include_bytes!("../../../services/video/testdata/echo.wmv");
+const FLV: &[u8] = include_bytes!("../../../services/video/testdata/page.flv");
+const MOV: &[u8] = include_bytes!("../../../services/video/testdata/shoot.mov");
+const MKV: &[u8] = include_bytes!("../../../services/video/testdata/anime.mkv");
+const VGA: &[u8] = include_bytes!("../../../services/video/testdata/vga.avi");
 const W: usize = rp_today::W;
 
+/// Whether this line says a small film was lent frames enough: the player
+/// starts none on fewer than five.
+fn small_lent(line: &str) -> bool {
+    (5..=6).any(|n| {
+        line.contains(&format!(
+            "films: {n} frames of 184320 bytes lent; given way:"
+        ))
+    })
+}
+
 /// Pixels of `r` that differ between two screens.
-fn differ(a: &[u8], b: &[u8], r: Rect) -> usize {
+pub(super) fn differ(a: &[u8], b: &[u8], r: Rect) -> usize {
     (r.y..r.bottom())
         .flat_map(|y| (r.x..r.right()).map(move |x| 3 * (usize::from(y) * W + usize::from(x))))
         .filter(|&i| a[i..i + 3] != b[i..i + 3])
@@ -33,7 +50,7 @@ fn differ(a: &[u8], b: &[u8], r: Rect) -> usize {
 }
 
 /// Different colors in `r`, up to 65.
-fn colors(a: &[u8], r: Rect) -> usize {
+pub(super) fn colors(a: &[u8], r: Rect) -> usize {
     let mut seen = std::collections::HashSet::new();
     for y in r.y..r.bottom() {
         for x in r.x..r.right() {
@@ -78,6 +95,93 @@ fn bars(like: &[u8], a: &[u8]) -> usize {
         .count()
 }
 
+/// The ring's card alone (`RP_FILM_CARD=1`, findings 11, 12 and 21): turned
+/// to by the D-pad, a film played on it, held, a row's film, heard on from
+/// Today, seen again on the page, then in the app and back by its Back.
+fn on_card(
+    hands: &Hands,
+    qmp: &mut crate::screen::Qmp,
+    shot: &dyn Fn(&str) -> Result<Vec<u8>, String>,
+    logged: &dyn Fn(&str, usize) -> Result<(), String>,
+) -> Result<(), String> {
+    const SEEN: &str = "films: the picture at";
+    let log = || super::game::ram_log(hands.root, hands.wsl);
+    let count = |what: &str| -> Result<usize, String> { Ok(log()?.matches(what).count()) };
+    let (x, w, h) = rp_app::system::FILM_CARD;
+    let film = Rect::new(x, 52, w, h);
+    let plays = |name: &str, want: bool| -> Result<(), String> {
+        let a = shot(name)?;
+        hands.hold(1_500)?;
+        let n = differ(&a, &shot(&format!("{name}-on"))?, film);
+        eprintln!("    {name}: {n} pixels of the film moved in 1.5 s");
+        if (n >= 500) == want {
+            Ok(())
+        } else {
+            Err(format!("videos: {name}: {n} pixels moved, playing: {want}"))
+        }
+    };
+    // (the soft keys turn the ring whatever has the focus; a page's first
+    // D-pad press only puts it on something: Applications kept them)
+    let soft = |right: bool| {
+        let x = if right { rp_today::W as u16 - 160 } else { 0 };
+        tap(Rect::new(x, rp_today::H as u16 - 40, 160, 40))
+    };
+    for k in 0..4 {
+        if k == 0 {
+            hands.press_key(qmp, "right")?;
+        } else {
+            hands.play(qmp, &soft(true))?;
+        }
+        hands.hold(1_500)?;
+        shot(&format!("turn-{k}"))?;
+    }
+    hands.hold(4_000)?;
+    plays("card", false)?;
+    hands.play(qmp, &tap(film))?;
+    logged(SEEN, 1)?;
+    hands.hold(1_000)?;
+    plays("card-plays", true)?;
+    hands.play(qmp, &tap(film))?;
+    logged("films: shut at", 1)?;
+    hands.hold(2_000)?;
+    plays("card-held", false)?;
+    // The second row's film: the large one from then on.
+    hands.play(qmp, &tap(Rect::new(200, 380, 20, 10)))?;
+    logged(SEEN, 2)?;
+    hands.hold(1_000)?;
+    shot("card-row")?;
+    // Home: heard on; the page again: seen on it.
+    hands.play(qmp, &tap(film))?;
+    logged("films: shut at", 2)?;
+    hands.hold(2_000)?;
+    hands.play(qmp, &tap(film))?;
+    logged(SEEN, 3)?;
+    let (n, unseen) = (count(SEEN)?, count("films: seen for")?);
+    hands.play(qmp, &soft(false))?;
+    logged("films: seen for", unseen + 1)?;
+    hands.hold(500)?;
+    shot("card-left")?;
+    hands.play(qmp, &soft(true))?;
+    logged(SEEN, n + 1)?;
+    hands.hold(500)?;
+    shot("card-again")?;
+    // The app (ALL FILMS), and its Back.
+    let n = count(SEEN)?;
+    hands.play(qmp, &tap(Rect::new(230, 500, 20, 10)))?;
+    hands.hold(3_000)?;
+    shot("card-to-app")?;
+    // (its left soft key)
+    hands.play(qmp, &soft(false))?;
+    hands.hold(3_000)?;
+    shot("app-to-card")?;
+    eprintln!(
+        "    pictures shown after the app and back: {}",
+        count(SEEN)? - n
+    );
+    hands.press_key(qmp, "f4")?;
+    hands.hold(1_500)
+}
+
 /// The check.
 pub fn videos(root: &Path) -> Result<(), String> {
     let release = crate::arm_release(root);
@@ -97,13 +201,59 @@ pub fn videos(root: &Path) -> Result<(), String> {
             super::loader::card_put(&sd, &part, &data, "videos")?;
         }
     }
+    // The 24 s film as the owner's that no seek worked in, or
+    // (`RP_FILM_NO_INDEX=1`) as one never finished; the other two are plain.
+    let long = if std::env::var_os("RP_FILM_NO_INDEX").is_some() {
+        let at = LONG.windows(4).rposition(|w| w == b"idx1");
+        LONG[..at.unwrap_or(LONG.len())].to_vec()
+    } else {
+        odd_index(LONG)?
+    };
+    // The game the card opens: the check's own, which leaves by itself.
+    let probe = release.join("rp-game-probe.pe");
+    let probe = std::fs::read(&probe).map_err(|e| format!("{}: {e}", probe.display()))?;
+    let stem = rp_today::program::GAMES[0].stem;
+    for (part, data) in card_parts(&String::from_utf8_lossy(&stem), &probe) {
+        super::loader::card_put(&sd, &part, &data, "videos")?;
+    }
     for (path, data) in [
-        ("Films/Alpha pattern.avi", LONG),
+        ("Films/Alpha pattern.avi", &long[..]),
         ("Films/Trips/Beta small.mp4", MP4),
         ("Gamma small.avi", AVI),
+        ("Delta tape.ts", TS),
+        ("Echo nine.wmv", WMV),
         ("Not a film.avi", &[7; 5000][..]),
+        ("Papa page.flv", FLV),
+        ("Quebec shoot.mov", MOV),
+        ("Romeo anime.mkv", MKV),
+        ("Sierra large.avi", VGA),
+        // (the game's own folder, as the Games card looks for it, R682)
+        ("Ports/valve/probe.txt", b"the probe game"),
     ] {
         super::loader::card_put(&sd, path, data, "videos")?;
+    }
+    // Films too large to keep (`RP_FILM_DISC`, the folder they were made in):
+    // a disc's 720 x 480, and Windows Media at 24.09 pictures a second and
+    // 512 x 384. Its 720 x 576 lies in the list too and must be passed over:
+    // the emulator's build has no room for its frames (`film.rs`'s STEPS), so
+    // only the X51v can show one (R1251).
+    let disc = std::env::var_os("RP_FILM_DISC").map(std::path::PathBuf::from);
+    for (path, file) in [
+        ("Tango ntsc.avi", "ntsc.avi"),
+        ("Uniform pal.avi", "pal.avi"),
+        ("Victor nine.wmv", "nine-2409.wmv"),
+        ("Whiskey eight.wmv", "eight-512.wmv"),
+    ] {
+        if let Some(d) = &disc {
+            let film = std::fs::read(d.join(file)).map_err(|e| format!("videos: {file}: {e}"))?;
+            super::loader::card_put(&sd, path, &film, "videos")?;
+        }
+    }
+    // A kept list as kit 21 left it (`RP_FILM_KEPT`, a file on the PC): its
+    // refused film must be tried again by itself.
+    if let Some(kept) = std::env::var_os("RP_FILM_KEPT") {
+        let kept = std::fs::read(&kept).map_err(|e| format!("videos: the kept list: {e}"))?;
+        super::loader::card_put(&sd, "RPSYS/FILMS.RPC", &kept, "videos")?;
     }
     let hands = Hands {
         root,
@@ -145,6 +295,9 @@ pub fn videos(root: &Path) -> Result<(), String> {
             Err(format!("videos: {name} never came"))
         };
         hands.hold(3000)?;
+        if std::env::var_os("RP_FILM_CARD").is_some() {
+            return on_card(&hands, qmp, &shot, &logged);
+        }
         // The case on kit 20: apps open already, each with its picture
         // for the switcher in the 2700G's memory.
         for app in [
@@ -204,8 +357,11 @@ pub fn videos(root: &Path) -> Result<(), String> {
         hands.hold(6000)?;
         let page = shot("page")?;
         let lent = log()?;
-        if lent.contains("films: no room") || !lent.contains("films: 6 frames of 184320 bytes") {
-            return Err("videos: with seven apps open a small film has no six frames".into());
+        // Five frames play a film whole (rp-video's
+        // `five_frames_play_every_film_as_six_do`); six come where a page of
+        // Today's was being made and gives way, which is a matter of when.
+        if lent.contains("films: no room") || !lent.lines().any(small_lent) {
+            return Err("videos: with seven apps open a small film has no five frames".into());
         }
         // Both rows on the page have their film's picture.
         let pictures = (0..VIEW.h / ROW)
@@ -263,6 +419,65 @@ pub fn videos(root: &Path) -> Result<(), String> {
             (BAR.x + r.x, r.w)
         };
         let y = BAR.y + bar::PAGE.rect(BarKey::Seek).y + 8;
+        // A film heard on from Today while the open apps come up over it (the
+        // tape, stopped so by a check that had failed, broke 9 times in
+        // 1.6 s): the long one's MP3, then the tape's AC-3, from its start.
+        // `RP_FILM_BEHIND` asks for this alone.
+        let behind = |qmp: &mut crate::screen::Qmp, mut open: bool| -> Result<(), String> {
+            for (size, name) in [("(160 x 120)", "long"), ("(128 x 96)", "tape")] {
+                // (the film before leaves Videos open)
+                if !open {
+                    let n = log()?.matches("films: the picture at").count();
+                    hands.play(qmp, &tap(rp_shell::START))?;
+                    hands.hold(1_000)?;
+                    hands.play(qmp, &tap(Shell::menu_entry(Shell::menu_row("Videos"))))?;
+                    logged("films: the picture at", n + 1)?;
+                    open = true;
+                }
+                let next = bar::PAGE.rect(BarKey::Next);
+                for _ in 0..5 {
+                    if last(&log()?).contains(size) {
+                        break;
+                    }
+                    let n = log()?.matches("films: the picture at").count();
+                    hands.play(
+                        qmp,
+                        &tap(Rect::new(BAR.x + next.x, BAR.y + next.y, next.w, next.h)),
+                    )?;
+                    logged("films: the picture at", n + 1)?;
+                }
+                if !last(&log()?).contains(size) {
+                    return Err(format!("videos: the {name} film never opened again"));
+                }
+                let n = log()?.matches("films: the picture at").count();
+                let x = sx + 2;
+                hands.play(qmp, &[Input::PenDown { x, y }, Input::PenUp { x, y }])?;
+                logged("films: the picture at", n + 1)?;
+                hands.hold(500)?;
+                let before = log()?.matches("breaks in its sound").count();
+                hands.press_key(qmp, "f4")?;
+                hands.hold(700)?;
+                hands.press_key(qmp, "f4")?;
+                hands.hold(1_500)?;
+                hands.play(qmp, &tap(rp_shell::START))?;
+                hands.hold(1_000)?;
+                hands.play(qmp, &tap(Shell::menu_entry(Shell::menu_row("Videos"))))?;
+                // (one line as it is put away, one as it is back)
+                logged("breaks in its sound", before + 2)?;
+                for l in log()?
+                    .lines()
+                    .filter(|l| l.contains("breaks in its sound"))
+                    .skip(before)
+                {
+                    eprintln!("    {name}, the open apps over it: {l}");
+                }
+                hands.hold(1_000)?;
+            }
+            Ok(())
+        };
+        if std::env::var_os("RP_FILM_BEHIND").is_some() {
+            return behind(qmp, true);
+        }
         let x = sx + sw * 3 / 4;
         hands.play(qmp, &[Input::PenDown { x, y }, Input::PenUp { x, y }])?;
         logged("films: the picture at", n + 1)?;
@@ -279,6 +494,98 @@ pub fn videos(root: &Path) -> Result<(), String> {
             ));
         }
         shot("sought")?;
+        // The bar dragged as a hand does it, begun 12 rows over its line and
+        // wandering (kit 21, the user; a tap alone was tried here): the
+        // film's pictures come while the stylus moves, and it stands where
+        // it was let go.
+        let n = log()?.matches("films: the picture at").count();
+        let line = bar::PAGE.rect(BarKey::Seek);
+        let line = BAR.y + line.y + line.h / 2;
+        let mut stroke: Vec<Input> = (0..=30u16)
+            .map(|k| Input::PenMove {
+                x: sx + sw * (6 + k) / 48,
+                y: line - 12 + [0, 5, 9, 14, 8, 3][usize::from(k) % 6],
+            })
+            .collect();
+        let end = sx + sw * 36 / 48;
+        stroke.push(Input::PenUp { x: end, y: line });
+        hands.play(qmp, &stroke)?;
+        logged("films: the picture at", n + 1)?;
+        let text = log()?;
+        let shown = text
+            .lines()
+            .rfind(|l| l.contains("films: dragged along the bar for "))
+            .ok_or("videos: a crooked drag never reached the film")?;
+        eprintln!("    {shown}");
+        let pictures: u32 = shown
+            .split(" ms: ")
+            .nth(1)
+            .and_then(|r| r.split(' ').next()?.parse().ok())
+            .unwrap_or(0);
+        if pictures < 8 {
+            return Err(format!(
+                "videos: a drag of 31 moves showed {pictures} pictures"
+            ));
+        }
+        let at = place(&last(&log()?));
+        if !(15_000..=21_000).contains(&at) {
+            return Err(format!(
+                "videos: let go at 3/4 of 24 s, it stands at {at} ms"
+            ));
+        }
+        shot("dragged")?;
+        // The order on kit 21 (2026-12-26): apps open, a film, full screen
+        // and back three times, the volume, a game; and then the seek bar
+        // did not answer. After each, one tap and one drag.
+        let scrub = |qmp: &mut crate::screen::Qmp, after: &str| -> Result<(), String> {
+            let mid = line;
+            for (what, to, stroke) in [
+                (
+                    "a tap",
+                    3_500..=9_000,
+                    vec![Input::PenDown {
+                        x: sx + sw / 4,
+                        y: mid,
+                    }],
+                ),
+                (
+                    "a drag",
+                    9_500..=15_000,
+                    (0..=12u16)
+                        .map(|k| Input::PenMove {
+                            x: sx + sw * (12 + k) / 48,
+                            y: mid - 6 + k % 5 * 3,
+                        })
+                        .collect(),
+                ),
+            ] {
+                let n = log()?.matches("films: the picture at").count();
+                let drags = log()?.matches("films: dragged along").count();
+                let x = match stroke.last() {
+                    Some(Input::PenDown { x, .. } | Input::PenMove { x, .. }) => *x,
+                    _ => sx,
+                };
+                hands.play(qmp, &stroke)?;
+                hands.play(qmp, &[Input::PenUp { x, y: mid }])?;
+                logged("films: the picture at", n + 1)?;
+                if what == "a drag" {
+                    logged("films: dragged along", drags + 1)?;
+                    hands.hold(500)?;
+                }
+                let at = place(&last(&log()?));
+                eprintln!("    videos: after {after}, {what}: the film at {at} ms");
+                if !to.contains(&at) {
+                    return Err(format!("videos: after {after}, {what} left it at {at} ms"));
+                }
+            }
+            // It goes on from there.
+            let a = hands.dump("scrubbed")?;
+            hands.hold(1_500)?;
+            if differ(&a, &hands.dump("scrubbed-on")?, FILM) < 200 {
+                return Err(format!("videos: after {after} and a drag it stands still"));
+            }
+            Ok(())
+        };
         let whole = bar::PAGE.rect(BarKey::Whole);
         let whole = Rect::new(BAR.x + whole.x, BAR.y + whole.y, whole.w, whole.h);
         // Its frames came with the pool filled to the last 64 KB (this
@@ -288,8 +595,8 @@ pub fn videos(root: &Path) -> Result<(), String> {
         let text = log()?;
         let line = text
             .lines()
-            .find(|l| l.contains("films: 6 frames of 184320 bytes lent; given way:"))
-            .ok_or("videos: no six frames with the pool filled")?;
+            .find(|l| small_lent(l))
+            .ok_or("videos: no five frames with the pool filled")?;
         eprintln!("    {line}");
         if line.contains(" 0 pages, 0 open apps' pictures") {
             return Err("videos: the pool was full, yet nothing gave way".into());
@@ -352,6 +659,22 @@ pub fn videos(root: &Path) -> Result<(), String> {
             }
             hands.press_key(qmp, "f4")?;
             until("back-again", &|s| differ(s, &held, page_part) == 0)?;
+            scrub(
+                qmp,
+                if k == 2 {
+                    "the volume in full screen"
+                } else {
+                    "full screen three times"
+                },
+            )?;
+        }
+        // The bar's way in or out takes 200 ms whatever the film costs (the
+        // user on the X51v: very slow).
+        for line in log()?.lines().filter(|l| l.contains("films: the bar slid")) {
+            eprintln!("    {line}");
+            if slid_ms(line).is_none_or(|n| n > 260) {
+                return Err(format!("videos: the bar is slow: {line}"));
+            }
         }
         if bars(&playing, &hands.dump("after-full")?) < 4 {
             return Err("videos: back from the full screen, the film is garbled".into());
@@ -501,6 +824,119 @@ pub fn videos(root: &Path) -> Result<(), String> {
                 "videos: the same list dragged after the films differs in {off} pixels"
             ));
         }
+        // A game played over the film and left (it closes every app: what the
+        // switcher holds is looked at before), then the film again, tapped
+        // and dragged.
+        let n = log()?.matches("films: the picture at").count();
+        hands.play(qmp, &tap(rp_shell::START))?;
+        hands.play(qmp, &tap(Shell::menu_entry(Shell::menu_row("Videos"))))?;
+        logged("films: the picture at", n + 1)?;
+        hands.hold(1_000)?;
+        hands.play(qmp, &tap(Rect::new(BAR.x + go.x, BAR.y + go.y, go.w, go.h)))?;
+        hands.hold(1_500)?;
+        hands.press_key(qmp, "f4")?;
+        hands.hold(3_000)?;
+        shot("before-game")?;
+        // (the ring's swipe has Games in the glow; Enter, then Play)
+        hands.play(qmp, &super::happy::swipe(470, 400, 140))?;
+        hands.hold(3_000)?;
+        hands.press_key(qmp, "ret")?;
+        hands.hold(4_000)?;
+        hands.press_key(qmp, "down")?;
+        hands.hold(1_000)?;
+        shot("games-card")?;
+        hands.press_key(qmp, "ret")?;
+        logged("game: Game Mode out", 1)?;
+        hands.hold(6_000)?;
+        shot("after-game")?;
+        let n = log()?.matches("films: the picture at").count();
+        hands.play(qmp, &tap(rp_shell::START))?;
+        hands.play(qmp, &tap(Shell::menu_entry(Shell::menu_row("Videos"))))?;
+        logged("films: the picture at", n + 1)?;
+        until("film-after-game", &|s| colors(s, FILM) > 16)?;
+        // (it stands where it was: played on by its key)
+        let a = hands.dump("after-game-a")?;
+        hands.hold(1_500)?;
+        if differ(&a, &hands.dump("after-game-b")?, FILM) < 200 {
+            hands.play(qmp, &tap(Rect::new(BAR.x + go.x, BAR.y + go.y, go.w, go.h)))?;
+            hands.hold(500)?;
+        }
+        scrub(qmp, "a game")?;
+        // On to the tape: MPEG-2 pictures, its AC-3 sound the clock. Then
+        // Windows Media Video 9, its pictures the CPU's and its sound WMA;
+        // Flash's H.263 with MP3; a camera's JPEG pictures with plain
+        // samples; Matroska with B pictures and AAC.
+        for (k, (size, name)) in [
+            ("(128 x 96)", "mpeg2"),
+            ("(144 x 112)", "wmv9"),
+            ("(176 x 144)", "flash"),
+            ("(128 x 80)", "camera"),
+            ("(112 x 96)", "matroska"),
+            // (frames of 552,960 bytes: what is on the card gives way)
+            ("(640 x 480)", "large"),
+            // (a disc's; PAL's is passed over on the way to the next)
+            ("(720 x 480)", "ntsc"),
+            ("(320 x 240)", "nine"),
+            ("(512 x 384)", "eight"),
+        ]
+        .into_iter()
+        .take(if disc.is_some() { 9 } else { 6 })
+        .enumerate()
+        {
+            if k > 0 {
+                let n = log()?.matches("films: the picture at").count();
+                hands.play(qmp, &tap(rp_shell::START))?;
+                hands.play(qmp, &tap(Shell::menu_entry(Shell::menu_row("Videos"))))?;
+                logged("films: the picture at", n + 1)?;
+            }
+            let next = bar::PAGE.rect(BarKey::Next);
+            for _ in 0..5 {
+                if last(&log()?).contains(size) {
+                    break;
+                }
+                let n = log()?.matches("films: the picture at").count();
+                hands.play(
+                    qmp,
+                    &tap(Rect::new(BAR.x + next.x, BAR.y + next.y, next.w, next.h)),
+                )?;
+                logged("films: the picture at", n + 1)?;
+            }
+            if !last(&log()?).contains(size) {
+                return Err(format!("videos: the {name} film never opened"));
+            }
+            let a = shot(name)?;
+            hands.hold(3000)?;
+            if differ(&a, &shot(&format!("{name}-on"))?, FILM) < 500 {
+                return Err(format!("videos: the {name} film doesn't play"));
+            }
+            // The large ones sought too, on and back, and played 4 s after
+            // each. (Its breaks are the emulator's: they say whether the
+            // player is right, not how fast the X51v is.)
+            for part in if k < 6 { &[][..] } else { &[6, 2, 5][..] } {
+                let n = log()?.matches("films: the picture at").count();
+                let x = sx + sw * part / 8;
+                hands.play(qmp, &[Input::PenDown { x, y }, Input::PenUp { x, y }])?;
+                logged("films: the picture at", n + 1)?;
+                hands.hold(4_000)?;
+            }
+            hands.play(qmp, &tap(rp_shell::CAPTION_X))?;
+            logged("films: shut at", 3 + k)?;
+            let heard = log()?
+                .rsplit("its sound heard to ")
+                .next()
+                .and_then(|r| r.split(' ').next()?.parse::<u32>().ok())
+                .unwrap_or(0);
+            if let Some(l) = log()?.lines().rfind(|l| l.contains("breaks in its sound")) {
+                eprintln!("    {name}: {l}");
+            }
+            if heard < 1_500 {
+                return Err(format!("videos: the {name} film's sound: {heard} ms heard"));
+            }
+        }
+        if log()?.contains("(720 x 576)") {
+            return Err("videos: a PAL film opened with no room for its frames".into());
+        }
+        behind(qmp, false)?;
         if torn > 0 {
             return Err(format!(
                 "videos: the list under the open volume was wrong at {torn} of 12 looks"
@@ -508,6 +944,7 @@ pub fn videos(root: &Path) -> Result<(), String> {
         }
         Ok(())
     };
+    let live = std::cell::RefCell::new(String::new());
     let run = || -> Result<(), String> {
         let mut qmp = crate::screen::Qmp::connect(monitor_port() + 1)?;
         if let Err(e) = walk(&mut qmp) {
@@ -521,6 +958,19 @@ pub fn videos(root: &Path) -> Result<(), String> {
         hands.play(&mut qmp, &tap(rp_shell::START))?;
         hands.hold(1000)?;
         hands.play(&mut qmp, &tap(Shell::menu_entry(entries - 1)))?;
+        // The log past the loader's 64 KB, as the image leaves (a walk of
+        // seven films is longer: its last lines never came home).
+        for _ in 0..15 {
+            let now = log()?;
+            let mut live = live.borrow_mut();
+            if now.len() >= live.len() {
+                *live = now;
+            }
+            if live.contains("stack: deepest ") {
+                break;
+            }
+            hands.hold(200)?;
+        }
         hands.hold(3000)
     };
     let out = boot(
@@ -544,20 +994,96 @@ pub fn videos(root: &Path) -> Result<(), String> {
         .rsplit_once("RPL LOG")
         .map(|(_, l)| l)
         .ok_or("videos: the image never came back to the loader")?;
+    if crashed(log) {
+        let kept = scratch(root, "videos-runlog.txt")?;
+        std::fs::write(&kept, log).map_err(|e| format!("{}: {e}", kept.display()))?;
+        return Err(format!("videos: the image crashed ({})", kept.display()));
+    }
+    // More films than the log kept in memory holds (its 64 KiB): its end,
+    // the stack's depth with it, is in the card's own, which must then be
+    // whole and closed by a clean return.
+    let whole;
+    let log = if log.contains("[run log full") {
+        let none = root.join("no-cf-card");
+        whole = super::card::joined_card_log(&sd, &none, "run", 1)?;
+        let shut = whole
+            .lines()
+            .rfind(|l| l.contains("[card log closed: "))
+            .unwrap_or("no closing line");
+        if !shut.contains("the run returned") || !shut.contains(" 0 bytes dropped") {
+            return Err(format!(
+                "videos: the run's log is full, and the card's isn't whole: {shut}"
+            ));
+        }
+        &whole[..]
+    } else {
+        log
+    };
     let kept = scratch(root, "videos-runlog.txt")?;
-    std::fs::write(&kept, log).map_err(|e| format!("{}: {e}", kept.display()))?;
-    for l in log.lines().filter(|l| l.contains("films: ")) {
+    // (what the loader sent says how the run ended)
+    let live = live.into_inner();
+    let whole = format!("{live}\n=== as the loader sent it ===\n{log}");
+    std::fs::write(&kept, &whole).map_err(|e| format!("{}: {e}", kept.display()))?;
+    for l in live.lines().filter(|l| l.contains("films: ")) {
         eprintln!("    {}", l.trim());
     }
     if let Some(e) = failed.borrow().clone() {
         return Err(format!("{e} ({}, {})", kept.display(), shots.display()));
     }
-    if crashed(log) || log.contains("did not return") || log.contains("LAYER STUCK") {
+    if crashed(&whole) || log.contains("did not return") || whole.contains("LAYER STUCK") {
         return Err(format!("videos: not a clean run ({})", kept.display()));
     }
-    let (used, size) = check_stack(log)?.ok_or("videos: no stack depth in the log")?;
+    let (used, size) = check_stack(&whole)?.ok_or("videos: no stack depth in the log")?;
     eprintln!(
         "    videos OK: a film opened from the list, sought, full and back, minimized and back, closed; the stack's deepest {used} of {size}"
     );
     Ok(())
+}
+
+/// The film `whole` with an `ix00` chunk first in its pictures' list, an
+/// index that begins with an entry "7Fxx" for it, and places counted from
+/// the file's start: the shape of the film no seek worked in on the X51v
+/// (kit 21, 2026-12-26). A made-up film, none of the user's.
+fn odd_index(whole: &[u8]) -> Result<Vec<u8>, String> {
+    let find = |name: &[u8]| whole.windows(4).position(|w| w == name);
+    let (Some(movi), Some(index)) = (find(b"movi"), find(b"idx1")) else {
+        return Err("videos: the long film has no index".into());
+    };
+    let more = |b: &mut [u8], at: usize, n: usize| {
+        let mut v = [0; 4];
+        v.copy_from_slice(&b[at..at + 4]);
+        b[at..at + 4].copy_from_slice(&(u32::from_le_bytes(v) + n as u32).to_le_bytes());
+    };
+    let odd = [&b"ix00"[..], &24u32.to_le_bytes(), &[0; 24]].concat();
+    let mut film = whole[..movi + 4].to_vec();
+    film.extend(&odd);
+    film.extend(&whole[movi + 4..index + 8]);
+    more(&mut film, movi - 4, odd.len());
+    more(&mut film, index + odd.len() + 4, 16);
+    film.extend(b"7Fxx\0\0\0\0");
+    film.extend((movi as u32 + 4).to_le_bytes());
+    film.extend([0; 4]);
+    for e in whole[index + 8..].as_chunks::<16>().0 {
+        let mut e = *e;
+        more(&mut e, 8, movi + odd.len());
+        film.extend(e);
+    }
+    Ok(film)
+}
+
+/// The time in a line of the bar's slide ("slid in in 213 ms, ...").
+fn slid_ms(line: &str) -> Option<u32> {
+    line.split(" ms,").next()?.rsplit(' ').next()?.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_bars_time_is_read_both_ways() {
+        let line =
+            |way: &str| format!("films: the bar slid {way} in 213 ms, 12 steps, 33138 us apart");
+        assert_eq!(super::slid_ms(&line("in")), Some(213));
+        assert_eq!(super::slid_ms(&line("out")), Some(213));
+        assert_eq!(super::slid_ms("films: the bar slid"), None);
+    }
 }

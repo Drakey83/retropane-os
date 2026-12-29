@@ -102,6 +102,8 @@ pub struct Timing {
     pub hold: u32,
     /// Before Enter's (a letter's accents: a stylus holds a key as long).
     pub hold_enter: u32,
+    /// Before Home's (the open apps, R1197).
+    pub hold_home: u32,
 }
 
 impl Timing {
@@ -112,6 +114,7 @@ impl Timing {
         repeat_every: 50,
         hold: 1000,
         hold_enter: 450,
+        hold_home: 500,
     };
 }
 
@@ -178,6 +181,8 @@ impl Keys {
                         self.timing.repeat_delay
                     } else if matches!(b, Button::Enter) {
                         self.timing.hold_enter
+                    } else if matches!(b, Button::Home) {
+                        self.timing.hold_home
                     } else {
                         self.timing.hold
                     });

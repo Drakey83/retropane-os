@@ -8,9 +8,9 @@
 //! has shown this board waking from standby. If it doesn't, only the reset
 //! button brings it back.
 //!
-//! It also reads `PRER`, `PFER` and `PKWR`, three of the eleven registers
-//! whose reads came before every hang of quality audit C126; Dell's own
-//! suspend writes the first two, but no run has shown their reads safe.
+//! `PRER`, `PFER` and `PKWR` are written, never read: they are three of the
+//! eleven registers whose reads came before every hang of quality audit
+//! C126. After a standby they stay at none.
 //!
 //! What is known of the entry (Linux's working PXA27x standby, read for its
 //! facts 2026-12-25): the voltage sequencer's `PCFR` FVC must be off, or
@@ -18,8 +18,14 @@
 //! the wake `PSSR`'s PH and STS are cleared, so the pins are the GPIO's
 //! again. The memory controller does the SDRAM's self-refresh itself.
 //!
-//! Ours over it: the clock's alarm is always armed, so no call can sleep
-//! without a way back by itself; every power register, the alarm and the
+//! **Only on a voltage made for it** ([`fit`]). Intel's datasheet (280002,
+//! table 5-6) gives the core 1.045 to 1.21 V in standby; at 624 MHz Dell's
+//! code asks for 1.574. And its pin note 3 has the pins hold a "standby"
+//! state until PH is cleared, so the voltage's three pins may move to their
+//! `PGSR` levels: those must be the levels they have (docs/hw/clocks.md).
+//!
+//! Ours over it: the clock's alarm is always armed and read back, so no call
+//! can sleep without a way back by itself; every power register, the alarm and the
 //! interrupt mask are put back; and the time the 3.25 MHz timer stood
 //! still is given to the caller from the real-time clock.
 
@@ -92,6 +98,44 @@ pub const fn allowed(seconds: u32) -> bool {
     seconds >= 2 && seconds <= LONGEST_S
 }
 
+/// The fastest core a standby may be entered from (kHz): what Dell's two
+/// lowest voltages carry, with no turbo to be lost at the wake.
+pub const FASTEST_KHZ: u32 = 208_000;
+
+/// Why a standby or a sleep was not entered. Nothing is left changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// A time that is no use ([`allowed`]).
+    Seconds,
+    /// The core is faster than [`FASTEST_KHZ`], or its clock would not go
+    /// where a sleep needs it.
+    Clock,
+    /// The voltage pins aren't at one of Dell's two codes inside Intel's
+    /// range for standby (`000`, 1050 mV; `100`, 1163 mV).
+    Voltage,
+    /// The voltage pins would move: their `PGSR` levels aren't their levels.
+    PinsAsleep,
+    /// The clock's alarm did not read back as armed ([`crate::rtc::will_come`],
+    /// [`PWER_RTC`]).
+    Alarm,
+    /// Something of ours lies where the wake comes back (a sleep's).
+    Place,
+}
+
+/// Whether a standby may be entered with the core at `khz`, the voltage
+/// pins' code as it reads and as `PGSR0` and `PGSR1` have it.
+pub const fn fit(khz: u32, code: u32, asleep: u32) -> Result<(), Refused> {
+    if khz > FASTEST_KHZ {
+        Err(Refused::Clock)
+    } else if code != 0b000 && code != 0b100 {
+        Err(Refused::Voltage)
+    } else if asleep != code {
+        Err(Refused::PinsAsleep)
+    } else {
+        Ok(())
+    }
+}
+
 /// How a standby went.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Woke {
@@ -108,6 +152,13 @@ pub struct Woke {
     pub by_alarm: bool,
 }
 
+/// The voltage's code in the pins' levels, as Dell's table writes it:
+/// GPIO38, GPIO4, GPIO3.
+#[must_use]
+pub const fn voltage_code(levels: [u32; 4]) -> u32 {
+    (levels[1] >> 6 & 1) << 2 | (levels[0] >> 4 & 1) << 1 | levels[0] >> 3 & 1
+}
+
 #[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
 mod dev {
     use super::*;
@@ -115,7 +166,7 @@ mod dev {
 
     use crate::devmap::va;
     use crate::soc::{intc_reg, irq};
-    use crate::{rt, rtc};
+    use crate::{clocks, rt, rtc};
 
     fn rd(a: usize) -> u32 {
         // SAFETY: a power-manager register in the peripheral window both
@@ -129,19 +180,20 @@ mod dev {
     }
 
     impl Wake {
-        /// As the registers are now.
+        /// As the registers are now, `PRER`, `PFER` and `PKWR` as none:
+        /// never read (C126).
         #[must_use]
         pub fn read() -> Self {
             Self {
                 pwer: rd(PWER),
-                prer: rd(PRER),
-                pfer: rd(PFER),
-                pkwr: rd(PKWR),
+                prer: 0,
+                pfer: 0,
+                pkwr: 0,
                 pcfr: rd(PCFR),
             }
         }
 
-        fn write(self) {
+        pub(crate) fn write(self) {
             wr(PCFR, self.pcfr);
             wr(PRER, self.prer);
             wr(PFER, self.pfer);
@@ -150,15 +202,35 @@ mod dev {
         }
     }
 
+    /// `PGSR0` to `PGSR3`: a pin's level in a low-power mode. No read of one
+    /// is known from the X51v, so whoever reads it puts a line on the card
+    /// first.
+    #[must_use]
+    pub fn pins_asleep(word: usize) -> u32 {
+        rd(0x40F0_0020 + 4 * (word & 3))
+    }
+
+    /// The pins' levels, `GPLR0` and `GPLR1`.
+    fn levels() -> [u32; 4] {
+        [rd(0x40E0_0000), rd(0x40E0_0004), 0, 0]
+    }
+
     /// Standby for `seconds` of the real-time clock, or until the power
-    /// button if `button`; `None` (nothing done) when [`allowed`] refuses.
+    /// button if `button`; refused, nothing done, when [`allowed`] or
+    /// [`fit`] says so or the alarm doesn't read back. `asleep` is `PGSR0`
+    /// and `PGSR1`, read by the caller ([`pins_asleep`]).
     ///
     /// The caller has finished with everything that runs from a clock:
     /// DMA, the card, sound, USB. The core runs on from here at the wake.
-    pub fn enter(seconds: u32, button: bool) -> Option<Woke> {
+    pub fn enter(seconds: u32, button: bool, asleep: [u32; 2]) -> Result<Woke, Refused> {
         if !allowed(seconds) {
-            return None;
+            return Err(Refused::Seconds);
         }
+        fit(
+            clocks::read().point().core_khz(),
+            voltage_code(levels()),
+            voltage_code([asleep[0], asleep[1], 0, 0]),
+        )?;
         let was = rt::irq_save();
         let mut intc = rt::intc();
         let masks = [intc_reg::ICMR, intc_reg::ICMR2].map(|r| intc.0.read32(r));
@@ -174,7 +246,16 @@ mod dev {
         wr(PEDR, u32::MAX);
 
         let (s0, t0) = (rtc::seconds(), rt::ticks());
-        alarm.set(s0.wrapping_add(seconds));
+        let at = s0.wrapping_add(seconds);
+        alarm.set(at);
+        if !alarm.set_for(at) || rd(PWER) & PWER_RTC == 0 {
+            found.write();
+            alarm.give_back();
+            intc.0.write32(intc_reg::ICMR, masks[0]);
+            intc.0.write32(intc_reg::ICMR2, masks[1]);
+            rt::irq_restore(was);
+            return Err(Refused::Alarm);
+        }
         halt();
         let pssr = rd(PSSR);
         wr(PSSR, PSSR_WOKE);
@@ -192,7 +273,7 @@ mod dev {
         intc.0.write32(intc_reg::ICMR, masks[0]);
         intc.0.write32(intc_reg::ICMR2, masks[1]);
         rt::irq_restore(was);
-        Some(woke)
+        Ok(woke)
     }
 
     /// `PWRMODE` 2 at the start of a cache line, so the first instructions
@@ -216,7 +297,7 @@ mod dev {
 }
 
 #[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
-pub use dev::enter;
+pub use dev::{enter, pins_asleep};
 
 #[cfg(test)]
 mod tests {
@@ -229,6 +310,13 @@ mod tests {
         pkwr: 0x000A_0000,
         pcfr: 0x5031 | PCFR_FVC,
     };
+
+    #[test]
+    fn the_voltage_s_code_is_read_in_dells_order() {
+        assert_eq!(voltage_code([1 << 3, 1 << 6, 0, 0]), 0b101);
+        assert_eq!(voltage_code([1 << 4, 0, 0, 0]), 0b010);
+        assert_eq!(voltage_code([!(1 << 3 | 1 << 4), !(1 << 6), !0, !0]), 0);
+    }
 
     #[test]
     fn only_the_alarm_and_the_button_wake() {
@@ -244,7 +332,30 @@ mod tests {
     }
 
     #[test]
+    fn only_on_a_voltage_made_for_it() {
+        // as the X51v runs: 624 MHz at Dell's 1574 mV
+        assert_eq!(fit(624_000, 0b111, 0b111), Err(Refused::Clock));
+        // the turbo alone off, the voltage still up
+        assert_eq!(fit(208_000, 0b111, 0b111), Err(Refused::Voltage));
+        for code in [0b001, 0b010, 0b011, 0b101, 0b110] {
+            assert_eq!(fit(208_000, code, code), Err(Refused::Voltage));
+        }
+        // the pins would move as the chip stops
+        assert_eq!(fit(208_000, 0b100, 0b000), Err(Refused::PinsAsleep));
+        assert_eq!(fit(91_000, 0b000, 0b111), Err(Refused::PinsAsleep));
+        assert_eq!(fit(208_000, 0b100, 0b100), Ok(()));
+        assert_eq!(fit(91_000, 0b000, 0b000), Ok(()));
+    }
+
+    #[test]
     fn no_standby_without_a_wake_that_comes() {
+        use crate::rtc::{AL, ALE, will_come};
+        assert!(will_come(105, ALE, 100, 105));
+        assert!(will_come(3, ALE | AL, u32::MAX, 3), "over the wrap");
+        assert!(!will_come(104, ALE, 100, 105), "another second");
+        assert!(!will_come(105, AL, 100, 105), "not enabled");
+        assert!(!will_come(105, ALE, 105, 105), "already there");
+        assert!(!will_come(105, ALE, 106, 105), "already past");
         assert!(!allowed(0) && !allowed(1) && allowed(2));
         assert!(allowed(LONGEST_S) && !allowed(LONGEST_S + 1));
     }

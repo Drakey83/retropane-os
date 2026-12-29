@@ -1,0 +1,29 @@
+title = "Infrared"
+dell = ["irsir.dll", "ircomm.dll"]
+code = ["services/ir/", "drivers/pxa-uart/src/sir.rs"]
+
+[[measure]]
+id = "beam"
+what = "A 100 KB file beamed to another device"
+unit = "s"
+better = "lower"
+test = "the same file sent to the same Pocket PC, first press to done, on Windows Mobile and on ours"
+note = "Ours is not in the system yet; needs a second device with infrared"
+
+[[job]]
+id = "18.1"
+what = "The infrared port's pins, power and clock"
+read = "read"
+source = "docs/hw/serial.md (GPIO46, GPIO47, GPIO81)"
+state = "emulator"
+code = ["drivers/switches", "shell/today/src/image/switches.rs"]
+note = "off in the OS until `rp-boardbit` shows it on the X51v: only a build with `RP_TODAY_IR_OFF` writes it. `drivers/switches`, `shell/today/src/image/switches.rs`: switched off at the start (Windows Mobile hands over with it on in every saved log)"
+
+[[job]]
+id = "18.2"
+what = "Beam contacts, notes and files"
+read = "read"
+source = "docs/hw/other-attachments.md"
+state = "part"
+code = ["services/ir", "drivers/pxa-uart/src/sir.rs"]
+note = "`services/ir`, `drivers/pxa-uart/src/sir.rs`: the link and a file given or taken, both ends run against each other in tests; not in the OS yet, no Beam command yet"

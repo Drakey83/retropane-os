@@ -374,3 +374,106 @@ fn what_isnt_ours_is_dropped_and_a_new_address_closes_the_sockets() {
         "its packets would carry the old address"
     );
 }
+
+/// A UDP datagram to us from a device answering for its own name.
+fn from_near(src: Ip, sport: u16, msg: &[u8]) -> Vec<u8> {
+    let mut b = std::vec![0u8; 1600];
+    let n = ip::udp(&mut b, (src, sport), (ME, 53_000), 3, msg).unwrap();
+    b.truncate(n);
+    b
+}
+
+/// The one frame sent, a question to the network's group: what it asks.
+fn near_query(f: &[(Mac, u16, Vec<u8>)]) -> Vec<u8> {
+    assert_eq!(f.len(), 1);
+    assert_eq!(f[0].0, [1, 0, 0x5E, 0, 0, 0xFB]);
+    let p = ip::parse(&f[0].2).unwrap();
+    assert_eq!(p.dst, crate::mdns::GROUP4);
+    let (sport, dport, q) = ip::parse_udp(&p).unwrap();
+    // (from a port of our own: the answer comes to us alone, and nobody is
+    // told a name of ours)
+    assert_eq!((sport, dport), (53_000, 5353));
+    assert_eq!(q[4..12], [0, 1, 0, 0, 0, 0, 0, 0], "a question, no records");
+    q.to_vec()
+}
+
+#[test]
+fn a_local_name_is_asked_of_the_network_and_answered_by_its_owner() {
+    let mut s = up();
+    s.resolve("NAS.local", (0x1234, 0b101, 53_000)).unwrap();
+    let q = near_query(&polled(&mut s, 0));
+    // answered by our own responder, as any printer, PC or phone answers
+    let mut peer = crate::mdns::Responder::new("nas", 0, 0).unwrap();
+    peer.set_addresses(Some(NEAR), &[], 0);
+    let mut o = [0u8; 600];
+    for t in 0..60 {
+        let _ = peer.poll(t * 100, &mut o);
+    }
+    let r = peer.on_message(&q, 53_000, 6_000, &mut o).unwrap();
+    assert!(r.unicast);
+    let good = o[..r.len].to_vec();
+    // not from the network, not mDNS's port, another ID, an address
+    // elsewhere, or cut anywhere: still waiting
+    let mut id = good.clone();
+    id[1] ^= 1;
+    let mut far = good.clone();
+    let at = far.windows(4).position(|w| w == NEAR).unwrap();
+    far[at..at + 4].copy_from_slice(&FAR);
+    for bad in [
+        from_near(FAR, 5353, &good),
+        from_near(NEAR, 5354, &good),
+        from_near(NEAR, 5353, &id),
+        from_near(NEAR, 5353, &far),
+        from_near(NEAR, 5353, &q),
+    ] {
+        s.input(ethertype::IPV4, &bad, 10);
+        assert_eq!(s.resolved(), None);
+    }
+    for n in 0..at + 4 {
+        s.input(ethertype::IPV4, &from_near(NEAR, 5353, &good[..n]), 11);
+        assert_eq!(s.resolved(), None, "cut to {n}");
+    }
+    s.input(ethertype::IPV4, &from_near(NEAR, 5353, &good), 12);
+    assert_eq!(s.resolved(), Some(Ok(NEAR)));
+    assert!(polled(&mut s, 5_000).is_empty());
+}
+
+#[test]
+fn a_local_name_nobody_has_goes_to_the_servers_or_ends() {
+    let mut s = up();
+    s.input(ethertype::ARP, &arp_reply(GW, GW_MAC), 0);
+    s.resolve("files.office.local.", (7, 0, 53_000)).unwrap();
+    for t in [0, 400, 800] {
+        near_query(&polled(&mut s, t));
+        assert_eq!(s.timer(), Some(t + 400));
+        assert!(polled(&mut s, t + 399).is_empty());
+    }
+    let (to, q) = query_of(&polled(&mut s, 1_200)[0]);
+    assert_eq!(to, GW);
+    s.input(
+        ethertype::IPV4,
+        &from_dns(GW, 53_000, &dns_answer(&q, Some(NEAR))),
+        1_210,
+    );
+    assert_eq!(s.resolved(), Some(Ok(NEAR)));
+    // a network with no name server: still asked, then said
+    let mut l = lease();
+    l.dns = [None, None];
+    s.set_lease(Some(l));
+    s.resolve("nas.local", (7, 0, 53_000)).unwrap();
+    for t in [2_000, 2_400, 2_800] {
+        let q = near_query(&polled(&mut s, t));
+        // (a server's answer is nobody's here)
+        s.input(
+            ethertype::IPV4,
+            &from_dns(GW, 53_000, &dns_answer(&q, Some(FAR))),
+            t,
+        );
+        assert_eq!(s.resolved(), None);
+    }
+    assert!(polled(&mut s, 3_200).is_empty());
+    assert_eq!(s.resolved(), Some(Err(Error::Dns(dns::Error::Server(3)))));
+    for name in ["local", ".local", "example.com", "mylocal", "nas.locale"] {
+        assert!(!crate::mdns::is_near(name), "{name}");
+    }
+}

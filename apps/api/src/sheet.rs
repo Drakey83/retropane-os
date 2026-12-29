@@ -4,7 +4,7 @@
 //! them on the shell's frame. A frame holds addresses (a font, a glass
 //! panel's art) the renderer follows with the OS's rights, so one taken as
 //! it lies would lend an app those rights; here a font is one of the
-//! shell's five by number and a panel one of the look's, and a command that
+//! shell's six by number and a panel one of the look's, and a command that
 //! is neither is no command.
 //!
 //! Rule 0: Windows CE let every program draw straight on the screen's
@@ -39,14 +39,14 @@ pub struct With<'a> {
 }
 
 impl With<'_> {
-    fn fonts(&self) -> [&'static Font; 5] {
+    fn fonts(&self) -> [&'static Font; 6] {
         let f = self.fonts;
-        [f.ui, f.label, f.big, f.num, f.title]
+        [f.ui, f.label, f.big, f.num, f.title, &crate::ticks::TICKS]
     }
 
-    fn arts(&self) -> [&'static PanelArt; 5] {
+    fn arts(&self) -> [&'static PanelArt; 6] {
         let l = self.look;
-        [l.panel, l.pressed, l.key, l.key_down, l.on]
+        [l.panel, l.pressed, l.key, l.key_down, l.on, l.blank]
     }
 }
 
@@ -386,6 +386,7 @@ mod tests {
         key: &KEY,
         key_down: &ART,
         on: &ART,
+        blank: &ART,
     };
     const WITH: With<'static> = With {
         fonts: &FONTS,

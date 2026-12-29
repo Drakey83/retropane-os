@@ -186,6 +186,55 @@ impl Watch {
     }
 }
 
+/// One change of the screen judged by four refreshes' signatures, with no
+/// picture known beforehand (the OS's own changes, R610): the picture is
+/// held after it, so the last is a whole one, and each before it must be
+/// that or the one that was held before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Change {
+    /// The picture held before it (`None`: not known, something drew into
+    /// the shown picture since).
+    pub before: Option<u32>,
+    /// The refresh it was made after.
+    pub prev: u32,
+    /// The refresh it was to show from.
+    pub first: u32,
+    /// The next one, nothing changed meanwhile.
+    pub settled: u32,
+}
+
+/// What a [`Change`] was seen to be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seen {
+    /// Every refresh one whole picture.
+    Whole,
+    /// Whole from its first refresh on; the one before not judged.
+    Half,
+    /// The same picture before and after: nothing to tell apart.
+    Alike,
+    /// The refresh it was to show from is neither picture.
+    Mixed,
+    /// The refresh before it is neither.
+    MixedBefore,
+}
+
+impl Change {
+    /// What it was.
+    #[must_use]
+    pub fn seen(self) -> Seen {
+        let old = |s: u32| s == self.prev || Some(s) == self.before;
+        if self.first != self.settled && !old(self.first) {
+            return Seen::Mixed;
+        }
+        match self.before {
+            None => Seen::Half,
+            Some(b) if self.prev != b && self.prev != self.settled => Seen::MixedBefore,
+            Some(b) if b == self.settled => Seen::Alike,
+            Some(_) => Seen::Whole,
+        }
+    }
+}
+
 /// The signature of the refresh the scan is in now, once it has finished:
 /// the scan line seen to wrap (the next refresh begun), then `DSIG` read
 /// once the line has passed [`PUBLISHED_LINE`]. `None` if the line didn't
@@ -223,10 +272,183 @@ pub fn settled(
     next(regs, now, frame)
 }
 
+/// The pictures a test shows over and over (a scroll's), each one's
+/// signature read first while it stood still: a refresh whose signature is
+/// none of them showed parts of two. `rp-wmtears` judges Windows Mobile's
+/// the same way (tools/wmbench/rp-wmtears.c).
+#[derive(Clone, Copy, Debug)]
+pub struct Pictures<const N: usize> {
+    /// Each picture's signature.
+    pub sigs: [u32; N],
+    /// Refreshes judged.
+    pub refreshes: u32,
+    /// Refreshes that showed no whole picture.
+    pub torn: u32,
+    /// Refreshes that showed another picture than the one before.
+    pub changes: u32,
+    last: u32,
+}
+
+impl<const N: usize> Pictures<N> {
+    /// Nothing judged yet.
+    #[must_use]
+    pub const fn new(sigs: [u32; N]) -> Self {
+        Self {
+            sigs,
+            refreshes: 0,
+            torn: 0,
+            changes: 0,
+            last: 0,
+        }
+    }
+
+    /// Whether every signature was read and no two pictures share one: else
+    /// a torn refresh could pass for a whole one.
+    #[must_use]
+    pub fn told_apart(&self) -> bool {
+        (0..N).all(|i| self.sigs[i] != 0 && !self.sigs[..i].contains(&self.sigs[i]))
+    }
+
+    /// One refresh's signature.
+    pub fn judge(&mut self, sig: u32) {
+        self.torn += u32::from(!self.sigs.contains(&sig));
+        self.changes += u32::from(self.refreshes > 0 && sig != self.last);
+        self.refreshes += 1;
+        self.last = sig;
+    }
+}
+
+/// One pixel's colour read back from the signature. It is linear over the
+/// picture's bits (run blend-0023, 7 of 7 checks), so with everything but
+/// that pixel black (or held the same) the signatures of black and of its 24
+/// one-bit colours are a basis, and any other colour's solves to its bits.
+#[derive(Clone, Copy, Debug)]
+pub struct Basis {
+    black: u32,
+    /// Reduced rows: a signature's bits, and the colour bits that make them.
+    rows: [(u32, u32); 24],
+}
+
+impl Basis {
+    /// From the signatures of black, then of colours `1 << 0` to `1 << 23`.
+    /// `None` unless they are independent (the emulator reads 0 for all).
+    #[must_use]
+    pub fn new(sigs: &[u32; 25]) -> Option<Self> {
+        let black = sigs[0];
+        let mut rows = [(0u32, 0u32); 24];
+        for i in 0..24 {
+            let mut row = (sigs[i + 1] ^ black, 1u32 << i);
+            for &(s, c) in &rows[..i] {
+                if row.0 & top(s) != 0 {
+                    row = (row.0 ^ s, row.1 ^ c);
+                }
+            }
+            if row.0 == 0 {
+                return None;
+            }
+            for r in &mut rows[..i] {
+                if r.0 & top(row.0) != 0 {
+                    *r = (r.0 ^ row.0, r.1 ^ row.1);
+                }
+            }
+            rows[i] = row;
+        }
+        Some(Self { black, rows })
+    }
+
+    /// The colour (`0xRRGGBB`) whose signature is `sig`; `None` if no colour
+    /// of this pixel alone gives it.
+    #[must_use]
+    pub fn colour(&self, sig: u32) -> Option<u32> {
+        let mut left = sig ^ self.black;
+        let mut colour = 0;
+        for &(s, c) in &self.rows {
+            if left & top(s) != 0 {
+                left ^= s;
+                colour ^= c;
+            }
+        }
+        (left == 0).then_some(colour)
+    }
+}
+
+/// A word's highest set bit (0 for 0).
+const fn top(v: u32) -> u32 {
+    if v == 0 {
+        0
+    } else {
+        1 << (31 - v.leading_zeros())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use rp_hal_mock::MockBus;
+
+    #[test]
+    fn a_scroll_counts_torn_refreshes_and_changes() {
+        let mut p = Pictures::new([0xA, 0xB, 0xC]);
+        assert!(p.told_apart());
+        for s in [0xA, 0xA, 0xB, 0x5, 0xC, 0xC] {
+            p.judge(s);
+        }
+        assert_eq!((p.refreshes, p.torn, p.changes), (6, 1, 3));
+        assert!(!Pictures::new([0xA, 0xB, 0xA]).told_apart());
+        assert!(!Pictures::new([0xA, 0]).told_apart(), "one not read");
+    }
+
+    #[test]
+    fn a_pixels_colour_solves_from_its_signature() {
+        // A linear stand-in for the chip: the colour's bits spread by a
+        // CRC-like register, and what the rest of the picture adds.
+        let sig = |c: u32| {
+            let mut r = 0u32;
+            for i in 0..24 {
+                r = (r << 1) ^ if r >> 31 != 0 { 0x04C1_1DB7 } else { 0 };
+                r ^= (c >> i & 1) * 0x8000_0401;
+            }
+            r ^ 0x1234_5678
+        };
+        let mut basis = [sig(0); 25];
+        for i in 0..24 {
+            basis[i + 1] = sig(1 << i);
+        }
+        let b = Basis::new(&basis).expect("independent");
+        for c in [0, 0xFF_FFFF, 0x12_3456, 0xAB_CDEF, 1, 0x80_0000] {
+            assert_eq!(b.colour(sig(c)), Some(c), "{c:06x}");
+        }
+        assert_eq!(
+            b.colour(sig(0) ^ 0x0002_0000)
+                .filter(|&c| sig(c) != sig(0) ^ 0x0002_0000),
+            None
+        );
+        assert!(Basis::new(&[7; 25]).is_none(), "the emulator's");
+    }
+
+    #[test]
+    fn a_change_is_judged_by_the_pictures_held_either_side() {
+        let seen = |before, prev, first, settled| {
+            Change {
+                before,
+                prev,
+                first,
+                settled,
+            }
+            .seen()
+        };
+        assert_eq!(seen(Some(1), 1, 2, 2), Seen::Whole);
+        // landed a refresh sooner, or later: still whole
+        assert_eq!(seen(Some(1), 2, 2, 2), Seen::Whole);
+        assert_eq!(seen(Some(1), 1, 1, 2), Seen::Whole);
+        assert_eq!(seen(Some(1), 1, 9, 2), Seen::Mixed);
+        assert_eq!(seen(Some(1), 9, 2, 2), Seen::MixedBefore);
+        assert_eq!(seen(Some(1), 1, 1, 1), Seen::Alike);
+        assert_eq!(seen(None, 7, 2, 2), Seen::Half);
+        assert_eq!(seen(None, 7, 9, 2), Seen::Mixed);
+        // back to the same picture by way of a mixed refresh
+        assert_eq!(seen(Some(1), 1, 9, 1), Seen::Mixed);
+    }
 
     #[test]
     fn a_refresh_is_whole_or_torn() {

@@ -1,0 +1,18 @@
+[package]
+name = "rp-ir"
+description = "The infrared link above the port (R740): frames, finding a device, the link, and the one channel OBEX runs over; no allocation, no I/O"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# the port's FIFOs and which way its light goes
+rp-drv-pxa-uart = { path = "../../drivers/pxa-uart" }
+rp-hal-api = { path = "../../hal/api" }
+# OBEX: its codec and the push server, the same as Bluetooth's (R677)
+rp-bt = { path = "../bt" }
+
+[lints]
+workspace = true

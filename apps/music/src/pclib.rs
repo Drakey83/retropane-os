@@ -55,8 +55,10 @@ pub struct Row<'a> {
 impl<'a> Row<'a> {
     /// The row in a line (without its end).
     #[must_use]
+    #[optimize(size)]
     pub fn read(line: &'a str) -> Option<Self> {
-        let mut f = line.split('\t');
+        let mut rest = Some(line);
+        let mut f = core::iter::from_fn(|| part(&mut rest, b'\t'));
         let kind = match f.next()? {
             "S" => Kind::Song,
             "A" => Kind::Album,
@@ -89,6 +91,25 @@ impl<'a> Row<'a> {
             }
         };
         (f.next().is_none() && ours(r.uri)).then_some(r)
+    }
+}
+
+/// The next part of `rest`, up to a `cut` or its end, and `rest` what
+/// comes after (none: that was the last).
+///
+/// Iterate: the library's splitter searches for any character of Unicode
+/// through three layers (1.8 KB in Music's file); a tab and a line's end are
+/// one byte each, never part of another letter in UTF-8.
+#[optimize(size)]
+#[inline(never)]
+fn part<'a>(rest: &mut Option<&'a str>, cut: u8) -> Option<&'a str> {
+    let s = rest.take()?;
+    match s.bytes().position(|b| b == cut) {
+        Some(i) => {
+            *rest = s.get(i + 1..);
+            s.get(..i)
+        }
+        None => Some(s),
     }
 }
 
@@ -169,7 +190,11 @@ impl Page {
         let Ok(text) = core::str::from_utf8(&room[..=end]) else {
             return false;
         };
-        let mut head = text.lines().next().unwrap_or("").split('\t');
+        let mut lines = Some(text);
+        let first = part(&mut lines, b'\n').unwrap_or("");
+        let mut at = first.len() + 1;
+        let mut first = Some(first.strip_suffix('\r').unwrap_or(first));
+        let mut head = core::iter::from_fn(|| part(&mut first, b'\t'));
         let (Some("T"), Some(total), Some(from)) = (head.next(), head.next(), head.next()) else {
             return false;
         };
@@ -181,15 +206,15 @@ impl Page {
         let next = head.next().and_then(|n| n.parse().ok());
         self.next = next.filter(|&n: &u32| n > from);
         self.needle = head.next().and_then(|n| n.parse().ok());
-        let mut at = 0;
-        for (i, line) in text.split_inclusive('\n').enumerate() {
-            let to = at + line.len();
-            if i > 0 && self.n < ROWS && Row::read(line.trim_end_matches('\n')).is_some() {
+        while let Some(line) = part(&mut lines, b'\n').filter(|_| at < text.len()) {
+            let to = at + line.len() + 1;
+            if self.n < ROWS && Row::read(line).is_some() {
                 // (both fit: BYTES is under 64 KB)
                 self.at[self.n] = (at as u16, (to - 1) as u16);
                 self.n += 1;
             } else if let Some(m) = line.strip_prefix("G\t")
-                && let Some((k, name)) = m.trim_end_matches('\n').split_once('\t')
+                && let mut m = Some(m)
+                && let (Some(k), Some(name)) = (part(&mut m, b'\t'), m)
                 && let Ok(k) = k.parse()
                 && self.nm < MARKS
                 && !name.is_empty()

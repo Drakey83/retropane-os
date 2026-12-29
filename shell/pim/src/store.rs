@@ -43,6 +43,12 @@ const REC_HEAD: usize = 8;
 const GROUP_MAGIC: u32 = 0x3147_5052; // "RPG1"
 const SLOT_MAGIC: &[u8; 8] = b"RPPIMS01";
 const DELETED: u8 = 1;
+/// The name of a [`Kind::Data`] record that stands for a removed one its
+/// server still has ([`Store::remove`]).
+pub const GONE: &[u8] = b"gone";
+/// The name of a [`Kind::Data`] record that is an address book a server
+/// keeps (R247).
+pub const BOOK: &[u8] = b"book";
 
 /// What a record is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -131,7 +137,8 @@ pub mod tag {
     pub const CHANGED: u8 = 31;
 
     // Version 2 (2026-11-14; a reader of version 1 skips them).
-    /// Appointment: its calendar's record id.
+    /// Appointment: its calendar's record id. Contact: its address book's
+    /// (a [`super::Kind::Data`] named [`super::BOOK`]); absent: here alone.
     pub const CAL: u8 = 8;
     /// Appointment, task: how it repeats ([`crate::repeat::Rule`], packed).
     pub const REPEAT: u8 = 9;
@@ -228,6 +235,22 @@ pub mod tag {
     /// Contact: what its address is (vCard's TYPE: "home", "work",
     /// "postal"); absent: home.
     pub const ADDRESS_KIND: u8 = 44;
+    // A sync's (R247, `crate::davsync`; a reader of an older version skips
+    // them).
+    /// Appointment, contact: where it lies on its server: its calendar's
+    /// or address book's record id
+    /// (four bytes), its name in that calendar, and for one moved
+    /// occurrence of a repeat a line break and its RECURRENCE-ID.
+    pub const HREF: u8 = 46;
+    /// Appointment, contact: its server copy's version (WebDAV's ETag).
+    pub const ETAG: u8 = 47;
+    /// Appointment, contact: its fields' sums as the server last had them, so a
+    /// change made here is known whoever made it.
+    pub const BASE: u8 = 48;
+    /// Calendar, address book: how far its server's changes were taken (RFC 6578).
+    pub const TOKEN: u8 = 49;
+    /// Calendar, address book: 1 when its server lets this account only read it.
+    pub const READ_ONLY: u8 = 29;
     /// Task: the day it starts (days from 1970, as [`DUE`]).
     pub const START_DAY: u8 = 26;
     /// Task or appointment: private (iCalendar's `CLASS:PRIVATE` or
@@ -938,6 +961,78 @@ impl<'a> Store<'a> {
     /// tombstone even after packing.
     #[cfg_attr(target_arch = "arm", instruction_set(arm::t32))]
     pub fn remove(&mut self, id: u32) -> Result<(), Error> {
+        let r = self.get(id).ok_or(Error::NotFound)?;
+        // One a server has too: its place there is kept until the sync has
+        // taken it out, whichever app removed it here.
+        let (mut href, mut etag) = ([0u8; 260], [0u8; 120]);
+        let mut n = (0, 0);
+        if r.kind != Kind::Data {
+            let (h, e) = (r.text(tag::HREF), r.text(tag::ETAG));
+            if !h.is_empty() && h.len() <= href.len() && e.len() <= etag.len() {
+                href[..h.len()].copy_from_slice(h);
+                etag[..e.len()].copy_from_slice(e);
+                n = (h.len(), e.len());
+            }
+        }
+        self.forget(id)?;
+        if n.0 > 0 {
+            self.put(
+                Kind::Data,
+                None,
+                &[
+                    (tag::NAME, GONE),
+                    (tag::HREF, &href[..n.0]),
+                    (tag::ETAG, &etag[..n.1]),
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Removes `id`, made one with `kept`: a place on a server goes over
+    /// to `kept` when it has none, so the person isn't taken out there.
+    ///
+    /// # Errors
+    /// As [`Self::remove`].
+    #[cfg_attr(target_arch = "arm", instruction_set(arm::t32))]
+    pub fn remove_into(&mut self, id: u32, kept: u32) -> Result<(), Error> {
+        let r = self.get(id).ok_or(Error::NotFound)?;
+        let k = self.get(kept).ok_or(Error::NotFound)?;
+        let h = r.text(tag::HREF);
+        if h.is_empty() || !k.text(tag::HREF).is_empty() || k.num(tag::CAL).is_some() {
+            return self.remove(id);
+        }
+        let (mut b, mut n) = ([0u8; 260 + 120 + 20 + 4], 0);
+        let mut f = [
+            (tag::HREF, h),
+            (tag::ETAG, r.text(tag::ETAG)),
+            (tag::BASE, r.text(tag::BASE)),
+            (tag::CAL, r.text(tag::CAL)),
+        ]
+        .map(|(t, v)| (t, v.len(), v));
+        for (_, l, v) in &mut f {
+            b.get_mut(n..n + *l)
+                .ok_or(Error::TooLong)?
+                .copy_from_slice(v);
+            n += *l;
+        }
+        let f = f.map(|(t, l, _)| (t, l));
+        let mut at = 0;
+        let f = f.map(|(t, l)| {
+            at += l;
+            (t, &b[at - l..at])
+        });
+        self.change(kept, &f)?;
+        self.forget(id)
+    }
+
+    /// Removes `id`'s record here alone: its server's copy stays (or is
+    /// gone already).
+    ///
+    /// # Errors
+    /// As [`Self::remove`].
+    #[cfg_attr(target_arch = "arm", instruction_set(arm::t32))]
+    pub fn forget(&mut self, id: u32) -> Result<(), Error> {
         let kind = self.get(id).ok_or(Error::NotFound)?.kind;
         self.append(kind, DELETED, id, &[])
     }
@@ -1174,6 +1269,43 @@ impl<'a> Store<'a> {
         let ours = self.place()?;
         (at.generation == ours.generation && from <= self.used && self.place_at(from) == at)
             .then(|| &self.buf[from..self.used])
+    }
+
+    /// How many appointments, contacts, tasks and notes were changed, added
+    /// or removed since `at` (R940: what waits for the PC, and what a sync
+    /// moved), each counted once however often it changed. `None`: the log
+    /// at `at` was another ([`Self::since`]).
+    ///
+    /// Iterate: ActiveSync asked each provider to walk its records against
+    /// a table of their last state; here the log's own order says it: a
+    /// record whose newest copy lies past `at` changed since.
+    #[must_use]
+    #[cfg_attr(target_arch = "arm", instruction_set(arm::t32))]
+    pub fn moved_since(&self, at: Place) -> Option<[u16; 4]> {
+        let from = at.used as usize;
+        let more = self.since(at)?;
+        let mut n = [0u16; 4];
+        let mut count = |kind: Kind| {
+            if let Some(n) = n.get_mut(kind as usize - 1) {
+                *n = n.saturating_add(1);
+            }
+        };
+        for i in 0..self.n {
+            let off = self.entry(i).0;
+            if off >= from
+                && let Some(kind) = self.buf.get(off).and_then(|&b| Kind::of(b))
+            {
+                count(kind);
+            }
+        }
+        let mut p = 0;
+        while let Some((kind, flags, _, len)) = rec_at(more, p) {
+            if flags & DELETED != 0 {
+                count(kind);
+            }
+            p += len;
+        }
+        Some(n)
     }
 
     /// The whole log.

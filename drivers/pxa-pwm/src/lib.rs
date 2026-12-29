@@ -276,6 +276,10 @@ mod tests {
         let bl = Backlight::new(MockBus::new());
         let w = bl.into_inner().writes();
         assert_eq!(w, [(reg::CR, 0), (reg::PCR, 431), (reg::DCR, 0)]);
+        // and is lit like any other (an OS nothing ran before)
+        let mut bl = Backlight::new(MockBus::new());
+        bl.set_on(duty_for(100, COUNTS));
+        assert_eq!(bl.duty(), (432, 432));
     }
 
     #[test]

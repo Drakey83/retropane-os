@@ -14,6 +14,7 @@
 //! wait in the stream instead of the CPU waiting on the UART.
 
 use rp_bt::a2dp::Stream;
+use rp_bt::a2dp::level::Begin;
 use rp_bt::allow::psm;
 use rp_bt::avdtp::{Due, Lead, Note as Av, Opened, Sbc, Source};
 use rp_bt::avrcp::{Note as Rc, Remote};
@@ -125,10 +126,16 @@ pub struct Sink {
     /// to sound right): the stream's first moments sent as silence at the
     /// top level, the radio kept full, the pieces it frees measured: when
     /// it began (0: not yet) and the freed count then. The music waits
-    /// meanwhile ([`Sink::can_take`]); once a connection per air
-    /// ([`Sink::probed`]).
+    /// meanwhile ([`Sink::can_take`]); when it runs:
+    /// [`rp_bt::a2dp::level::Starts`].
     probe: Option<(u32, u32)>,
-    probed: [bool; 2],
+    /// Whether a sound waits for the stream (from [`Sink::resume`] to
+    /// [`Sink::pause`]: the stream is started, and kept started, and the
+    /// link kept awake, until it plays), and when each air was last
+    /// measured.
+    starts: rp_bt::a2dp::level::Starts,
+    /// The last measure (pieces freed, ms), for the run's log once.
+    pub measured: Option<(u32, u32)>,
     /// This play judged as it goes.
     judge: rp_bt::a2dp::level::Judge,
     /// The music's furthest past what the headset holds (ms), counted
@@ -158,10 +165,6 @@ pub struct Sink {
     /// A button pressed on the headset (AVRCP's pass-through: play,
     /// pause, next, previous), for the OS's player to take.
     pressed: Option<rp_bt::avrcp::Key>,
-    /// A sound waits to play (from [`Sink::resume`] to [`Sink::pause`]):
-    /// the stream is started, and kept started, and the link kept awake,
-    /// until it plays.
-    want: bool,
     /// When the last START went (ms), until the stream runs.
     start_at: Option<u32>,
     /// The clock at the last [`Sink::tick`] (ms).
@@ -203,7 +206,8 @@ impl Sink {
             kept: (0, 0),
             kept_busy: (0, 0),
             probe: None,
-            probed: [false; 2],
+            starts: rp_bt::a2dp::level::Starts::NEW,
+            measured: None,
             busy: false,
             play_busy: false,
             mixed: false,
@@ -222,7 +226,6 @@ impl Sink {
             volume: 50,
             turned: None,
             pressed: None,
-            want: false,
             start_at: None,
             clock: now,
             restarts: 0,
@@ -230,8 +233,9 @@ impl Sink {
     }
 
     /// The learned level held for the play to come (at the stream's start
-    /// and at each resume: never in the middle of a sound).
-    fn hold_level(&mut self) {
+    /// and at each resume: never in the middle of a sound); `measure`: the
+    /// half second of silence first ([`rp_bt::a2dp::level::Starts`]).
+    fn hold_level(&mut self, measure: bool) {
         if let Some(st) = self.stream.as_mut() {
             let (lo, hi) = st.range();
             self.play_busy = self.busy;
@@ -239,8 +243,9 @@ impl Sink {
             self.room = rp_bt::a2dp::level::Room::NEW;
             let kept = if self.busy { self.kept_busy } else { self.kept };
             st.hold_bitpool(rp_bt::a2dp::level::start(kept, lo, hi));
-            // R878: this air not measured this connection: silence first
-            if !self.probed[usize::from(self.busy)] {
+            // R878: this air not measured lately: silence first
+            self.probe = None;
+            if measure {
                 st.hold_bitpool(hi);
                 self.probe = Some((0, 0));
             }
@@ -306,7 +311,7 @@ impl Sink {
         }
         self.busy = busy;
         if self.judge.resting() && self.stream.is_some() {
-            self.hold_level();
+            self.begin(Begin::Air);
         } else {
             self.mixed = true;
         }
@@ -763,7 +768,7 @@ impl Sink {
                 st.set_scms_t();
             }
         }
-        self.hold_level();
+        self.begin(Begin::Opened);
         if self.stream.is_none() {
             self.end("the agreed settings can't be encoded");
         } else if let Some(c) = self.sig {
@@ -775,7 +780,7 @@ impl Sink {
     /// said nothing begun for, one that refused this side's asked once more.
     pub fn tick(&mut self, host: &mut Host, port: &mut Uart, now: u32) {
         self.clock = now;
-        if self.want && matches!(self.stage, Stage::Paused | Stage::Streaming) {
+        if self.starts.waiting() && matches!(self.stage, Stage::Paused | Stage::Streaming) {
             self.keep_started(host, port, now);
         }
         if self.stage != Stage::Agreeing {
@@ -832,7 +837,8 @@ impl Sink {
             }
         } else if ms.wrapping_sub(at) >= PROBE_MS {
             self.probe = None;
-            self.probed[usize::from(self.busy)] = true;
+            let again = self.starts.measured(self.busy, ms);
+            self.measured = Some((host.freed.wrapping_sub(was), ms.wrapping_sub(at)));
             if let Some(st) = self.stream.as_mut() {
                 let (lo, hi) = st.range();
                 let b = rp_bt::a2dp::level::probed(
@@ -841,16 +847,19 @@ impl Sink {
                     lo,
                     hi,
                 );
-                st.hold_bitpool(b);
-                // R1032 (today-0242): the probe's level is where the play
-                // is held, so a climb stops there; held at the probe's top
-                // (53), the song climbed 26 to 34 and fell to the floor
-                (self.level_at, self.low, self.held) = (b, b, b);
+                // (measured again: only ever up from what the plays since
+                // taught, which come down by themselves when they lag)
                 let kept = if self.busy {
                     &mut self.kept_busy
                 } else {
                     &mut self.kept
                 };
+                let b = if again { b.max(kept.0) } else { b };
+                st.hold_bitpool(b);
+                // R1032 (today-0242): the probe's level is where the play
+                // is held, so a climb stops there; held at the probe's top
+                // (53), the song climbed 26 to 34 and fell to the floor
+                (self.level_at, self.low, self.held) = (b, b, b);
                 kept.0 = b;
                 self.why_level = "probed at the start";
             }
@@ -891,18 +900,25 @@ impl Sink {
         }
     }
 
-    /// The stream started again after a pause (a sound to play): from
+    /// `what` begins: the learned level taken, and measured first, as
+    /// [`rp_bt::a2dp::level::Starts`] says.
+    fn begin(&mut self, what: Begin) {
+        let paused = self.stage == Stage::Paused;
+        if let Some(measure) = self.starts.begin(what, paused, self.busy, self.clock) {
+            self.hold_level(measure);
+        }
+    }
+
+    /// The stream started again after a pause (a sound to play, `music` or
+    /// a chime): from
     /// here until [`Sink::pause`] the stream is kept started and the link
     /// awake ([`Sink::tick`]), whatever the headset answered.
-    pub fn resume(&mut self, host: &mut Host, port: &mut Uart) {
+    pub fn resume(&mut self, host: &mut Host, port: &mut Uart, music: bool) {
         if !matches!(self.stage, Stage::Paused | Stage::Streaming) {
             return;
         }
-        if !self.want && self.stage == Stage::Paused {
-            // the level learned from the last plays, between sounds
-            self.hold_level();
-        }
-        self.want = true;
+        // the level learned from the last plays, between sounds
+        self.begin(if music { Begin::Music } else { Begin::Chime });
         let now = self.clock;
         self.keep_started(host, port, now);
     }
@@ -937,7 +953,7 @@ impl Sink {
     /// Whether a sound waits for the stream (for tests and the log).
     #[must_use]
     pub const fn wants(&self) -> bool {
-        self.want
+        self.starts.waiting()
     }
 
     /// The headset's refusals of START and SUSPEND (for the run's log).
@@ -955,7 +971,8 @@ impl Sink {
     /// The stream paused (nothing to play for a while: the headset's own
     /// power saving), what is left in the packer sent first.
     pub fn pause(&mut self, host: &mut Host, port: &mut Uart) {
-        (self.want, self.start_at) = (false, None);
+        self.starts.paused();
+        self.start_at = None;
         if self.stage != Stage::Streaming {
             return;
         }

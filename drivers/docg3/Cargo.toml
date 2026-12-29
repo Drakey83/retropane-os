@@ -1,0 +1,18 @@
+[package]
+name = "rp-drv-docg3"
+description = "Dell Axim X51v built-in flash (M-Systems DiskOnChip G3), reading only: no command that writes or erases exists here"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rp-hal-api = { path = "../../hal/api" }
+
+[dev-dependencies]
+# The guard under the driver on the device: the tests' chip has it too.
+rp-hal-x51v = { path = "../../hal/x51v" }
+
+[lints]
+workspace = true

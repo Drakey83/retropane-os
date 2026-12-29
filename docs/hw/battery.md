@@ -157,7 +157,173 @@ image finds them settle it). **Likelier since
 2026-12-25** (the radio session's reading of old runs, not proven): the
 processor staying awake, not the chip: its sleep was worth ~90 mA with
 Wi-Fi joined and the chip's power save ~15, both on the old scale (x 2.13
-for true). `rp-power`'s watched run names the part.
+for true). `rp-power`'s parts run names the part.
+
+### What is on, ours beside Windows Mobile's (2026-12-25)
+
+Windows Mobile's side: `rp-wmprobe`'s dumps of this X51v standing still
+(`local/rp-wmprobe-2.txt`, `probe-2026-10-11.md`). Ours: the registers under
+the loader and what the OS's code writes. The last column is a datasheet's
+or an earlier run's; "?" where nothing gives one. **None of the differences
+is proven to be the gap until the parts run below has measured it.**
+
+| Part | Windows Mobile, still | Ours | Expected |
+|---|---|---|---|
+| **2700G's local SDRAM** (`LMPWR`, `SDCLK`) | self-refresh, clock off | active, clock on | ? (no figure in Intel's sheet) |
+| **2700G's system clock** (`SYSCLKSRC`) | display PLL, 23.56 MHz | core PLL, 99.67 MHz; the OS's screens 149.50 | ? |
+| 2700G's cores (`MBXCLK`) | on, half clock | the same | 9 mA with both stopped (power-0002) |
+| CPU speed while asleep | 208 MHz | 624 MHz | 13 mA to 208, 30 more to 104 (power-0002, x 2.13) |
+| CPU core voltage (Dell's labels) | 1,163 mV | 1,574 mV | about half of the CPU's ~70 mA asleep; the lower one ran here once, unmetered (test G15, 2026-10-24) |
+| Wi-Fi (CPLD's five bits, GPIO89) | off | left powered when an earlier program left it so | ~185 mA (Windows Mobile's own, joined against off) |
+| Bluetooth | off | as Wi-Fi | 1-2 mA in use (gauge, coarse) |
+| Extra clocks (`CKEN`) | `00D91AA3` | loader `01D91EE3`: FFUART, USB host, DMA | ? |
+| Sound chip and amplifier | off | off (`1C` 000C, `14` 0008) | none |
+| CompactFlash slot | off, or going off, at the hand-over (emulator.md) | the loader powers it for the card (`power-0002` logged to it), and nothing in the OS turns it off again | ? |
+| Infrared part (GPIO81, high = off) | on (low in every saved log) | on | ?; not a difference: a way to beat it |
+| Bluetooth's own sleep between uses | sent by Dell's driver | never sent (R740's branch has it, off by default) | ? |
+| SD slot (`16` bit 0) with no card in | off | left on | ?; none with the card in |
+| Built-in flash | not known | not known; its deep power-down is never sent | ? |
+| Light's driver (`18` bit 2) at brightness 0 | not read with its light off | left on | ? |
+| Bus to the 2700G (`MSC1`) | slow tier | fast tier | none by itself |
+| CPU's SDRAM (`MDREFR`, self-timed sleep) | the same | the same | none |
+| Touch chip, SD card's clock, PWM | the same | the same | none |
+
+**Our "Wi-Fi off" figures above were not proven off.** The image before
+`power-0001` (`wifinet-0007`) left Wi-Fi powered and joined, and nothing
+turned it off between; `power-0002`'s state was not logged. The one later
+log with Wi-Fi known off (`os-0026-0001`, our power-down run, Bluetooth on)
+read 339 mA at 5% light, against Windows Mobile's 50 with its light off: so
+the radio explains part of the gap and some 250-290 mA is still unnamed.
+
+**The target since 2026-12-26: 47 mA, measured properly** ([report](../reports/runs/2026-12-26-wmrest-2.md); `rp-wmstates`,
+log `local/rp-wm-states-20261226.txt`; `rp-wmwake`, log `local/rp-wm-wake-20261226.txt`; this X51v out of the dock, Wi-Fi
+and Bluetooth off, nothing running):
+
+| State | Windows Mobile | Its clock and voltage |
+|---|---|---|
+| Still, the light off | **47 mA** (last 16 of 30 readings) | 104 MHz, voltage code `000` (1,050 mV) in 25 of 30 |
+| Still, the light at 103 of 216 | 153 mA | the same in 24 of 30; 29 of 30 in two later tries |
+| Still, the light at 137 of 216 | 196 mA | not logged |
+| Busy, the light at 103 of 216 | 495 mA | 624 MHz, `111` in 29 of 30 |
+| Waking from sleep, the clock's alarm to lit and drawn | 498 ms, the middle of 5 (497 to 537) | |
+
+- **It rests at 104 MHz, not 208.** Its speed goes down in steps while
+  nothing happens; older dumps caught it on the way. We have no mA of ours at
+  104 MHz with `000`: that is the biggest difference left that we know of
+  against our 119 (208 MHz, code `100`). What it is worth is not known
+  until it is measured.
+- Its board's USB power was off (`0x1C` bit 3).
+- Ours has no whole-OS figure in any of these states yet. `rp-power` is the
+  bare test program: 165 mA with the light off at 624 MHz.
+
+**The 50 mA before it was one reading** of a gauge that holds its figure
+for about ten seconds (another read 12), so the longer run above replaces it. How the first was taken, for the comparison:
+every line of the log went to the card at once, a write a second; and
+whether the USB cable was in was not noted (the card said to leave it in).
+`rp-wmstates` now keeps a state's lines in memory until the state is over,
+runs out of the dock altogether, and counts per state how many of its 30
+readings found each clock speed and voltage (`SPEED` lines), so the new
+figure and the old one are not the same measurement.
+
+**The parts run** (`rp-power`, plain build) names it: every part above off
+one after another, each figure on the card before the next part is touched,
+the first state again at the end. It needs nobody, only the dock's power
+cable out (on the dock's power the meter reads 0), waits for that by itself
+for 20 minutes, and takes about three from then.
+
+**First run on the X51v (`power-0001`, 2026-12-25, 703d429d5; log
+`local/runs/battery/parts-1.txt`).** Seven of twelve states; turning the
+radios off changed nothing. This is the bare test program, not the OS.
+
+| State, each keeping the ones above | mA | Less |
+|---|---|---|
+| Asleep, the light as found (80%) | 311 | |
+| Busy, the same light | 492 | |
+| The light at 0 | 191 | 120 |
+| The light's driver off (`18` bit 2) | 167 | 24 |
+| Wi-Fi off | 167 | 0 |
+| Bluetooth off | 167 | 0 |
+| The 2700G's memory asleep, its clock slow | 142 | 25 |
+
+- **Measured:** the light's driver costs 24 mA at brightness 0, and the
+  2700G's memory with its clock 25 mA. The OS turns the first off with the
+  light since 2026-12-25 (backlight.md; it does so only on the standby
+  screen with the battery empty, the one place its light goes to 0).
+- **Still over Windows Mobile:** 142 mA against its 50 with the light off,
+  so ~92 mA is unnamed. Not reached: the 2700G's cores, sound, the CF slot,
+  the extra clocks, turbo. Not in this run at all: the infrared part, the
+  CPU's speed and voltage.
+- **The ~92 mA, ranked on paper (2026-12-25):** Windows Mobile's still
+  dumps (`rp-wmprobe-2.txt`) against ours, register by register.
+  1. The processor: 624 MHz at Dell's 1,574 mV code asleep against 208 at
+     1,163. ~40 mA by Intel's idle figures (from memory of the datasheet:
+     the run decides).
+  2. The CompactFlash slot with the card in: off there, on here.
+  3. Clocks on here, off there (`CKEN` `01D95F63` against `00D91AA3`):
+     FFUART (6), I2S (8), USB host (10), I2C (14), camera (24).
+     Bits 6, 10 and 24 off together ran on this X51v without harm (test
+     G12, 2700g.md, 2026-10-23). **Bit 24's name is not settled:** our code
+     calls it the DMA's (`rt::CKEN_DMA`), this list the camera's. Windows
+     Mobile keeps it off and moves data by DMA, which speaks against ours.
+     No code relies on this note until a test has shown DMA with it off.
+  4. The 2700G's cores: 9 mA (`power-0002`).
+  5. The USB client, in use here with the cable in: Windows Mobile's 50 mA
+     reading does not say whether its cable was in.
+
+  **Ruled out:** every output pin of the PXA270 stands the same but the
+  three voltage pins (GPIO9 and 10 are clock outputs, on in both); `MDREFR`,
+  `MDCNFG`, `OSCC` and the panel's `LCD_CONFIG` and `ODFBPWR` are the same.
+- **Lower than the 592 mA of before**, with the same light. The radios left
+  on then are the likely reason (above), not proven.
+- **Light on is not a fair pair yet:** ours cost 144 mA at 80%, and Windows
+  Mobile's level in its 157-168 mA reading was not logged.
+- **Second run (`power-normal-0001`, 2026-12-25, 6eb9f994c; log
+  `local/runs/battery/rp-power-normal-6eb9f994c-x51v.txt`):** 13 states, 7
+  BAD, all seven the 2700G's memory refusing to sleep (2700g.md). As found
+  307 mA, busy 473, the light at 0 188, its driver off 165, both radios off
+  165, the memory asleep 140. The states after that ran with the memory
+  awake, so they compare with 165: sound off 165, infrared off 166,
+  **CompactFlash slot off 165**, the five extra clocks off 163, turbo off
+  161. **So the CF slot, sound and infrared are not the gap, and the clocks
+  and turbo are 2 mA each.** The 2700G's cores were not stopped (that needs
+  the memory asleep): not measured.
+- **What is left of the ~90 mA** (140 against 50): the processor's PLL speed
+  and its core voltage (one run, allowed once by hand), the 2700G's cores (9
+  mA by `power-0002`), and the USB client. This replaces the paper ranking
+  above. The voltage run leaves the 2700G's memory awake from its state 9
+  on, so its last states compare with 165 and with each other.
+- **Where the ~90 mA must be, from the busy figures (inferred):** busy,
+  ours draws 473 and Windows Mobile 503, both at 624 MHz and full voltage; a
+  part we left on would show there too. Going idle Windows Mobile drops 335-346
+  mA and ours 166. So the gap is likeliest in what Windows Mobile turns down
+  only when idle: the processor's speed and voltage first, then the 2700G's
+  memory. Its light level in that run was not logged.
+- **One measurement for each suspect, in `rp-power`'s two builds:**
+
+  | Suspect | Windows Mobile, light off | Settled by |
+  |---|---|---|
+  | Processor's PLL at 624 MHz | 104 MHz when still (measured 2026-12-26; 208 on the way there) | state "208 MHz by the PLL" against the one before it (voltage build) |
+  | Core voltage | Dell's 1,050 mV code when still (measured 2026-12-26; 1,163 on the way there) | the last state against that one (voltage build) |
+  | Board's USB power (`0x1C` bit 3) | off with no cable, on with one (udc.md) | "the board's USB power off" against the CF slot's state (**normal build only**: the voltage run changes nothing else new) |
+  | USB client | its clock on when still; whether the client is on, not read | already off in ours: the loader stops it before every program |
+  | 2700G's cores | still clocked (`MBXCLK` 5) on the slow display PLL; nothing found that stops them for the light | "the 2700G's cores stopped", now measured even if the memory refuses. Compare it with the state of the same memory: with it awake they run ~4 times faster than Windows Mobile's |
+  | 2700G's memory refusing | asked and never checked | 20 naps with the read, 3 without |
+  | Windows Mobile's 50 mA itself | one gauge reading | `rp-wmstates`, which now logs its clocks, voltage pins, light duty and board switches in every state. A Windows Mobile run, shared with the Wi-Fi comparison's |
+- **The voltage run (`power-volts-0001`, 2026-12-25, 059902edf, the one run the
+  user allowed; log `local/runs/battery/rp-power-volts-059902edf-x51v.txt`): 15
+  states, 0 BAD.** Dell's voltage code for 208 MHz (100) saves **37 mA** (156 to
+  119), the 208 MHz PLL point 5 (161 to 156); the pins read 111 again after 6,056
+  ms, before the clock went up. The 2700G's memory 25 (165 to 140) and its cores
+  2, both at the higher voltage. The memory was awake from state 9 on, so **no
+  state has both: 92 to 94 mA together is a sum, not a measurement**, and ~42 mA
+  to Windows Mobile's 50 is unexplained. Where it can be, what the OS would need
+  and how ours goes below Dell's:
+  [../design/slow-at-rest.md](../design/slow-at-rest.md).
+- **"Stopped: the dock's power is back" in that log is false.** The
+  2700G's memory refused to sleep, so nothing was measured, and the test
+  took "no figure" for "dock's power". The 314 mA read right after is on
+  battery. The test now names the refusal, tries five times, and otherwise
+  measures the state with the memory awake and says so.
 
 **The pack is worn:** from about 90% to 15% it gave ~140 mAh in 13
 minutes (today-0094) and ~120 in 8 (today-0024), where a new standard
@@ -202,11 +368,30 @@ X51v) can never slow the charger or rest the device by mistake. The limits are D
 charge rate's pin (GPIO36) is lowered if it was high and put back as found under 44 C, only in a
 build with `RP_TODAY_CHARGE_CUT` (off by default since 2026-12-25, the pin then never written: not
 yet run on the X51v; the heat is judged and logged all the same) (RetroPane never raises it: Dell
-does for battery type 3 only, and the pack's type is unconfirmed); over 63 C on two readings in a
-row the device rests (the standby face, the light down, "Battery hot: resting"; Dell forces a
-suspend, which RetroPane doesn't have yet) until under 60 C. Every reading's two temperatures go to
-the card log, the data to prove the divider. Still to build: "cold" (no charge below 0 C: Dell's
-flag has no reader in its driver, so its use is unknown), and the suspend itself (ADR-0031).
+does for battery type 3 only, and the pack is type 0 by seven readings of its ID, above, so the pin
+should have nothing to change there; never tried); over 63 C on two readings in a row the device
+rests (the standby face, the light down, "Battery hot: resting"; Dell forces a suspend, which
+RetroPane doesn't have yet) until under 60 C. Every reading's two temperatures go to the card log,
+the data to prove the divider. Still to build: "cold" (no charge below 0 C: Dell's flag has no
+reader in its driver, so its use is unknown), and the suspend itself (ADR-0031).
+
+## Kit 21's heat (X51v, today-0291, 2026-12-26, from its log)
+
+- On the dock, 40.1 C at 3 s to 47.9 at 1,512 s: one smooth warming fits all
+  26 readings to 0.2 C (time constant ~700 s, end ~49 C). As fast before the
+  films (4.9 C in 10 minutes) as during them (5.1).
+- Off the dock the pack's sensor read 1.2 C less by the first reading, back
+  on it 2.1 more; the touch chip rose 0.8 to 0.9 both times. Charging heat, or
+  the reading moving with the charge current: not told apart.
+- Off the dock, a station playing over Wi-Fi to the headset: 1,038 and
+  1,095 mA at 100% light, 833 to 851 at 5% (single readings). So the light is
+  ~200-250 mA of it; processor, radios and drawing aren't split.
+- **The charger did not rest when hot, up to 48.3 C (inferred):** the voltage
+  held at 4,162-4,164 mV past 45 C, and docked at 46-48 C the pack went from
+  3,989 mV at rest to 4,179. Its state pins weren't logged. Above that: open.
+- Since kit 22 a `power: charger pins` line stands beside each reading: the
+  three pins' levels (only read), the light, the core's clock, the loop's
+  rest, Wi-Fi awake or dozing at that moment, and what plays.
 
 ## The backup battery and its charge timer
 
@@ -232,6 +417,19 @@ and forces the device to sleep above 63 °C. Whether the hardware also
 stops charging when hot or cold by itself is still to find (the
 charger chip is unidentified).
 
+## Empty, and "fully power off" (Dell's `OemNotify.dll`)
+
+- **Empty:** a notice counts down ten seconds, then the device sleeps, so
+  memory lives on what is left | D (code)
+- **Low, with Wi-Fi on:** a notice of its own that Wi-Fi drains the battery
+  | D (code)
+- **"Fully power off"** asks first, then the kernel is given a word (`sOpF`)
+  that makes the next sleep the deep one: memory lost, a cold start next
+  | D (code)
+- **Asleep on the charger** the OAL keeps looking (`nk` `0x8c257dc0`): it
+  wakes for a moment by the clock's alarm, checks the pack's heat and the
+  charger's pins, sets the lights, and sleeps on | D (code)
+
 ## The low-battery light (the OAL's LED call)
 
 Below 20% (type 3: 10%) the driver sets the notification light's
@@ -254,6 +452,10 @@ its writer (`0x8c254524`) drive the light through the CPLD | D (code):
    low) row 4 = `0x0100` and `0x0400`; codes 1, 8, 9 row 3 = `0x0400`;
    others row 0 = none;
 4. CPLD `0x10` bit `0x8000` set again when a pattern shows.
+
+The codes 2 and 3 (charging, charged) and the fault codes have row 0: nothing.
+So Dell's kernel asks for a charge light and this board shows none from
+software; the light seen while charging is the charger's own (likely).
 
 So the board's light has a small pattern engine in the CPLD (bits
 8-11, latched by bit 15). Only two Dell modules ask for it (the tag
@@ -284,8 +486,11 @@ speed when asked). Read from the code and its tables (`0x23e4154`-
 - **Down:** after four samples in a row above 70% idle (208, 312), 65%
   (416), 55% (520), 30% (624); never below 104.
 - **Floors:** with `0xAC001440`'s bits `0x861` set (bit `0x20`
-  Bluetooth up, `0x40` Wi-Fi up, and two more still to name) the speed
-  never drops below 208 MHz; bit `0x100` floors it at 104.
+  Bluetooth up, `0x40` Wi-Fi up, `0x800` a serial port's second use
+  (`serial32` `0x219bff0`), `0x01` still to name) the speed never drops below
+  208 MHz. With none of them it goes down to 104 MHz, bit `0x100` (the
+  display driver's) or not; with `0x80` (the LED driver at work) it stays
+  at the speed it started from. The light is no part of it (read 2026-12-25).
 - **Manual modes** ("Power" control panel, AximSDK): sub-commands 1-5
   and 9 of KernelIoControl `0x0101010D` (clocks.md) set a target or turn
   the automatic mode off (`0xAC001418`); a pending request in

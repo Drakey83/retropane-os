@@ -15,7 +15,7 @@ pub mod http;
 pub mod json;
 pub mod library;
 pub mod player;
-mod seal;
+pub(crate) mod seal;
 pub mod service;
 
 #[cfg(test)]

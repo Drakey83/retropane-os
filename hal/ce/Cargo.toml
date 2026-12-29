@@ -11,6 +11,8 @@ publish.workspace = true
 rp-hal-api = { path = "../api" }
 rp-hal-mem = { path = "../mem" }
 rp-hal-user = { path = "../user" }
+rp-hal-pxa27x = { path = "../pxa27x", features = ["user"] }
+rp-hal-x51v = { path = "../x51v", features = ["user"] }
 rp-heap = { path = "../heap" }
 
 [lints]

@@ -4,61 +4,35 @@
 //! 62% down), a glass pane over the top third, a 1.2 px rim.
 //!
 //! Iterate: the mock paints one 32-bit picture (278 KB) and the first build
-//! stood five flat tints in for it. Here the same formula is split into the
-//! three colors it mixes, each a 4-bit coverage layer (`Cmd::Cover`, 35 KB
-//! each, 104 KB for the three) the 2D engine blends exactly (2700g.md B1),
-//! and each layer's fade is ordered-dithered over a 4 x 4 Bayer matrix, so
-//! the lamp's faint glow (22% at its brightest: only 3 of the 16 steps)
-//! falls smoothly rather than in four bands: 256 levels out of 16 at the
-//! panel's pixel pitch.
+//! stood five flat tints in for it. Then the three colors it mixes were
+//! three coverage layers, each blended over the whole dial: 209,000 pixels
+//! a frame, 13 ms of the 2D engine at the X51v's ~16 a microsecond, for
+//! 70,000 on the screen, and the dial turned at 12 to 15 fps (today-0275).
+//! The dial is the same all the way across but for its corners and rim, so
+//! here the colors are mixed once, at 8 bits, into three pieces 58 px wide:
+//! its two ends and the one between, laid six times. One blend a pixel, in
+//! the layers' own room (35 KB a piece).
 
 /// The dial, in pixels.
 pub const DIAL_W: u16 = 464;
 pub const DIAL_H: u16 = 150;
-/// A layer's row, in words (eight pixels a word).
-pub const DIAL_WORDS: u16 = DIAL_W / 8;
+/// A piece's width: the dial is eight of them.
+pub const PIECE: u16 = DIAL_W / 8;
 
-/// Ten stations' ticks as one picture (R1068): how far it takes the dial,
-/// the first a tall one ([`TALL`], every tenth station), nine [`SHORT`].
-pub const TEN: u16 = 10 * crate::tuner::TICK;
-/// Its words a row (eight pixels each: the last four pixels empty, under
-/// the next ten's first tick), and its rows.
-pub const TEN_WORDS: u16 = TEN.div_ceil(8);
-pub const TEN_H: u16 = TALL.1;
 /// A tall tick's place down the dial and its height, and a short one's.
 pub const TALL: (u16, u16) = (66, 51);
 pub const SHORT: (u16, u16) = (78, 27);
 /// The scale's amber: the mock's (`0xF2FF_BD52`) as it falls on the glass
-/// under it, solid, so a tick drawn alone and one of a picture of ten are
-/// the one color on the 2D engine.
+/// under it, solid, so the 2D engine blends its
+/// letters exactly.
 pub const SCALE_INK: u32 = rp_app::kit::keep(0xFFF4_B54F);
 
-/// [`TEN_WORDS`] by [`TEN_H`]: the ten ticks, each two pixels wide, as
-/// coverage at 4 bits (the layers' kind, [`paint`]).
-///
-/// Iterate: a skin's dial is one long bitmap of its scale (a radio's 500
-/// stations: 3,000 pixels, 600 KB) or, ours until R1068, a rectangle a tick
-/// (72 commands of a frame's 256). Ten ticks repeat for ever, laid along
-/// the dial eight times, 60 commands fewer. As 32-bit pixels at first (17
-/// KB, kit 14: testing showed a second row of ticks blink at the dial's
-/// left, R1096); as coverage they are under 2 KB, drawn by the one blend
-/// measured exact on the X51v at every level, as the dial's glass is.
-pub fn paint_ten(px: &mut [u32]) {
-    let (from, to) = (SHORT.0 - TALL.0, SHORT.0 - TALL.0 + SHORT.1);
-    for (at, word) in px.iter_mut().enumerate() {
-        let (wx, y) = (at as u16 % TEN_WORDS, at as u16 / TEN_WORDS);
-        *word = 0;
-        for i in 0..8u16 {
-            let x = wx * 8 + i;
-            let there = x < TEN
-                && x % crate::tuner::TICK < 2
-                && ((x < 2 && y < TALL.1) || (from..to).contains(&y));
-            if there {
-                *word |= 15 << nibble(i);
-            }
-        }
-    }
-}
+// the scale's marks are where the dial's mock has them
+const _: () = {
+    use rp_app::ticks::{SHORT_AT, SHORT_H, STEP, TALL_H};
+    assert!(STEP == crate::tuner::TICK && TALL.1 == TALL_H);
+    assert!(SHORT.0 == TALL.0 + SHORT_AT && SHORT.1 == SHORT_H);
+};
 
 /// Where pixel `i` of a word's eight lies: the first in the high half of
 /// the first byte.
@@ -70,7 +44,7 @@ const fn nibble(i: u16) -> u32 {
 /// its rim.
 /// (The glass the mock's at mid height, its red 20 at the top to 13 at the
 /// foot; the rim's blue-gray, the pane's white at the same green.)
-pub const DIAL_INKS: [u32; 3] = [0xFF12_0D0F, 0xFFF2_8C1F, 0xFFB3_BDCC];
+const DIAL_INKS: [u32; 3] = [0xFF12_0D0F, 0xFFF2_8C1F, 0xFFB3_BDCC];
 
 /// The ordered dither's thresholds (Bayer's 4 x 4), sixteenths.
 const BAYER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
@@ -89,12 +63,10 @@ const fn isqrt(v: u32) -> u32 {
     x
 }
 
-/// How far pixel (`x`, `y`) lies inside the dial's rounded box,
-/// in sixteenths of a pixel (negative: outside).
-fn inside(x: u16, y: u16) -> i32 {
-    let (w, h, r) = (i32::from(DIAL_W) * 16, i32::from(DIAL_H) * 16, 12 * 16);
-    // (at the pixel's corner, as the mock measures)
-    let (px, py) = (i32::from(x) * 16, i32::from(y) * 16);
+/// How far (`px`, `py`, in sixteenths of a pixel) lies inside a rounded box (its width, height and
+/// corners' radius), in sixteenths of a pixel (negative: outside).
+pub fn inside((w, h, r): (u16, u16, u16), (px, py): (i32, i32)) -> i32 {
+    let (w, h, r) = (i32::from(w) * 16, i32::from(h) * 16, i32::from(r) * 16);
     let qx = (r - px).max(px - (w - r));
     let qy = (r - py).max(py - (h - r));
     if qx > 0 && qy > 0 {
@@ -104,10 +76,12 @@ fn inside(x: u16, y: u16) -> i32 {
     }
 }
 
-/// Layer `k`'s coverage at (`x`, `y`), 0-255: the mock's formula.
+/// Color `k`'s coverage at (`x`, `y`), 0-255: the mock's formula.
 #[must_use]
-pub fn coverage(k: usize, x: u16, y: u16) -> u32 {
-    let d = inside(x, y);
+fn coverage(k: usize, x: u16, y: u16) -> u32 {
+    // (at the pixel's corner, as the mock measures)
+    let at = (i32::from(x) * 16, i32::from(y) * 16);
+    let d = inside((DIAL_W, DIAL_H, 12), at);
     if d < 0 {
         return 0;
     }
@@ -136,22 +110,64 @@ pub fn coverage(k: usize, x: u16, y: u16) -> u32 {
     }
 }
 
-/// Layer `k` written into `px` (its picture: [`DIAL_WORDS`] words a row,
-/// [`DIAL_H`] rows), dithered to 4 bits.
-pub fn paint(k: usize, px: &mut [u32]) {
-    for y in 0..DIAL_H {
-        for wx in 0..DIAL_WORDS {
+/// The dial at (`x`, `y`): its colors laid one over the other.
+fn color(x: u16, y: u16) -> u32 {
+    let (mut a, mut c) = (0, [0u32; 3]);
+    for (k, ink) in DIAL_INKS.into_iter().enumerate() {
+        let on = coverage(k, x, y);
+        // (shares of 255 x 255)
+        let under = a * (255 - on);
+        let all = on * 255 + under;
+        if all == 0 {
+            continue;
+        }
+        for (c, shift) in c.iter_mut().zip([16, 8, 0]) {
+            *c = ((ink >> shift & 0xFF) * on * 255 + *c * under + all / 2) / all;
+        }
+        a = (all + 127) / 255;
+    }
+    a << 24 | c[0] << 16 | c[1] << 8 | c[2]
+}
+
+/// A 4-bit picture `words` a row by `h` of what `coverage` says (0-255) of
+/// each pixel, ordered-dithered; in the words `even` of a row, asked once a
+/// word, at its middle (a value takes divides, which the X51v hasn't).
+#[inline(never)]
+pub fn dithered(
+    px: &mut [u32],
+    words: u16,
+    h: u16,
+    even: core::ops::Range<u16>,
+    coverage: &dyn Fn(u16, u16) -> u32,
+) {
+    for y in 0..h {
+        for wx in 0..words {
             let mut word = 0u32;
+            let one = even.contains(&wx).then(|| coverage(wx * 8 + 4, y));
             for i in 0..8u16 {
                 let x = wx * 8 + i;
-                let a = coverage(k, x, y);
+                let a = one.unwrap_or_else(|| coverage(x, y));
                 let th = u32::from(BAYER[usize::from(y & 3)][usize::from(x & 3)]) * 16 + 8;
                 let level = ((a * 15 + th) / 255).min(15);
                 word |= level << nibble(i);
             }
-            if let Some(w) = px.get_mut(usize::from(y) * usize::from(DIAL_WORDS) + usize::from(wx))
-            {
+            if let Some(w) = px.get_mut(usize::from(y) * usize::from(words) + usize::from(wx)) {
                 *w = word;
+            }
+        }
+    }
+}
+
+/// Piece `k` of the dial written into `px` ([`PIECE`] by [`DIAL_H`]): its
+/// left end, what lies between (the same in every column), its right end.
+pub fn paint(k: usize, px: &mut [u32]) {
+    let from = [0, DIAL_W / 2, DIAL_W - PIECE][k.min(2)];
+    for (y, row) in (0..).zip(px.chunks_exact_mut(usize::from(PIECE))) {
+        if k == 1 {
+            row.fill(color(from, y));
+        } else {
+            for (x, p) in (from..).zip(row) {
+                *p = color(x, y);
             }
         }
     }
@@ -181,39 +197,33 @@ mod tests {
         assert_eq!(coverage(2, DIAL_W / 2, DIAL_H / 2), 0);
     }
 
+    /// The pieces laid side by side are the dial, every pixel.
     #[test]
-    fn the_dither_keeps_the_lamps_glow_smooth() {
-        // the mean of a row's levels follows the formula to within half a
-        // step, where rounding alone would hold 4 bands
-        let mut px = std::vec![0u32; usize::from(DIAL_WORDS) * usize::from(DIAL_H)];
-        paint(1, &mut px);
-        let mean = |y: u16| {
-            let row = &px[usize::from(y) * usize::from(DIAL_WORDS)..][..usize::from(DIAL_WORDS)];
-            let sum: u32 = row
-                .iter()
-                .map(|w| (0..8).map(|i| (w >> (4 * i)) & 0xF).sum::<u32>())
-                .sum();
-            f64::from(sum) / f64::from(DIAL_W)
-        };
-        let mut levels = std::collections::BTreeSet::new();
-        for y in 50..140 {
-            let want = f64::from(coverage(1, DIAL_W / 2, y)) * 15.0 / 255.0;
-            assert!(
-                (mean(y) - want).abs() < 0.5,
-                "row {y}: {} for {want}",
-                mean(y)
-            );
-            levels.insert((mean(y) * 8.0) as u32);
+    fn the_pieces_make_the_whole_dial() {
+        let size = usize::from(PIECE) * usize::from(DIAL_H);
+        let pieces = [0, 1, 2].map(|k| {
+            let mut px = std::vec![0u32; size];
+            paint(k, &mut px);
+            px
+        });
+        for x in 0..DIAL_W {
+            let k = match x / PIECE {
+                0 => 0,
+                7 => 2,
+                _ => 1,
+            };
+            for y in 0..DIAL_H {
+                let at = usize::from(y) * usize::from(PIECE) + usize::from(x % PIECE);
+                assert_eq!(pieces[k][at], color(x, y), "{x}, {y}");
+            }
         }
-        assert!(levels.len() > 12, "smooth: {} distinct", levels.len());
     }
 
     #[test]
-    fn the_layers_compose_to_the_mocks_colors() {
+    fn the_colors_are_the_mocks() {
         // the mock's own formula over black (xtask's `radio::dial`, its
         // ticks and needle aside: the page draws those), row by row at the
-        // middle, against the three dithered layers blended in order as the
-        // 2D engine blends a coverage picture through its color
+        // middle, against the piece blended as the 2D engine blends it
         let over = |c: [f32; 4], o: [f32; 4]| {
             let a = o[3] + c[3] * (1.0 - o[3]);
             let ch = |i: usize| {
@@ -227,9 +237,6 @@ mod tests {
         };
         let mock = |y: u16| {
             let t = f32::from(y) / f32::from(DIAL_H);
-            if y < 2 {
-                return [0.70 * 0.8, 0.74 * 0.8, 0.80 * 0.8];
-            }
             let mut c = [0.05 + 0.03 * (1.0 - t), 0.05, 0.06, 0.96];
             let glow = (1.0 - ((t - 0.62).abs() / 0.30)).max(0.0);
             c = over(c, [0.95, 0.55, 0.12, 0.22 * glow]);
@@ -238,47 +245,19 @@ mod tests {
             }
             [c[0] * c[3], c[1] * c[3], c[2] * c[3]]
         };
-        let mut layers = std::vec::Vec::new();
-        for k in 0..3 {
-            let mut px = std::vec![0u32; usize::from(DIAL_WORDS) * usize::from(DIAL_H)];
-            paint(k, &mut px);
-            layers.push(px);
-        }
-        // each block of 4 rows (the dither's period, which the eye mixes)
         let mut worst = 0.0f32;
-        for y0 in (4..DIAL_H - 2).step_by(4) {
-            let mut sum = [0.0f32; 3];
-            let mut want = [0.0f32; 3];
-            let xs = 40..DIAL_W - 40;
-            for y in y0..(y0 + 4).min(DIAL_H - 2) {
-                for x in xs.clone() {
-                    let mut d = [0.0f32; 3];
-                    for (k, ink) in DIAL_INKS.iter().enumerate() {
-                        let w = layers[k]
-                            [usize::from(y) * usize::from(DIAL_WORDS) + usize::from(x / 8)];
-                        let i = u32::from(x % 8);
-                        let shift = 8 * (i / 2) + if i % 2 == 0 { 4 } else { 0 };
-                        let a = ((w >> shift) & 0xF) as f32 / 15.0;
-                        for (j, s) in [16u32, 8, 0].into_iter().enumerate() {
-                            let c = ((ink >> s) & 0xFF) as f32 / 255.0;
-                            d[j] = d[j] * (1.0 - a) + c * a;
-                        }
-                    }
-                    for j in 0..3 {
-                        sum[j] += d[j];
-                        want[j] += mock(y)[j];
-                    }
-                }
-            }
-            let n = (xs.len() * 4) as f32;
-            for j in 0..3 {
-                let e = (sum[j] / n - want[j] / n).abs() * 255.0;
-                worst = worst.max(e);
+        for y in 4..DIAL_H - 2 {
+            let c = color(DIAL_W / 2, y);
+            for (want, s) in mock(y).into_iter().zip([16u32, 8, 0]) {
+                let got = (c >> s & 0xFF) as f32 * (c >> 24) as f32 / 255.0;
+                worst = worst.max((got - want * 255.0).abs());
             }
         }
-        assert!(
-            worst < 6.0,
-            "a 4-row block's mean off the mock's by {worst:.1} of 255"
-        );
+        // (its red the one at mid height all the way down: 4 of 255 apart
+        // at either end, as the layers had it)
+        assert!(worst < 6.0, "a row off the mock's by {worst:.1} of 255");
+        // the rim, the mock's light blue-gray at 0.8
+        assert_eq!(color(DIAL_W / 2, 0), 0xCCB3_BDCC);
+        assert_eq!(color(0, 0) >> 24, 0);
     }
 }

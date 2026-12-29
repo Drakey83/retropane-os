@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 rp-hal-api = { path = "../../hal/api" }
+rp-cradle = { path = "../../lib/cradle" }
 
 [dev-dependencies]
 rp-hal-mock = { path = "../../hal/mock" }

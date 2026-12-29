@@ -892,6 +892,7 @@ impl<D: BlockDevice> ExVolume<D> {
         self.set_dirty(true)?;
         let (first, contiguous) = match run {
             Some(c) => {
+                let c = self.place_run(c, need, scratch)?;
                 self.mark(c, need, true)?;
                 (c, true)
             }

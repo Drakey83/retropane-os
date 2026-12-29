@@ -449,3 +449,108 @@ fn a_temporary_address_is_renewed_and_its_predecessor_kept_deprecated() {
             .all(|a| a.state == State::Deprecated)
     );
 }
+
+/// `b` with its source address made `src` (an ICMPv6 message).
+fn from_router(b: &[u8], src: &Ip6) -> Vec<u8> {
+    let p = ip6::parse(b).unwrap();
+    let mut out = [0u8; 256];
+    let n = ip6::icmp(&mut out, (src, &p.dst), 255, p.payload).unwrap();
+    out[..n].to_vec()
+}
+
+/// Another router saying it is none (a lifetime of 0) says nothing of ours.
+#[test]
+fn another_routers_goodbye_leaves_ours() {
+    let mut s = station(0);
+    let mut out = [0u8; 256];
+    let ours = ra_with(86_400, 3_600, 1800);
+    let _ = s.on_packet(&ip6::parse(&ours).unwrap(), [2, 0, 0, 0, 0, 1], 0, &mut out);
+    let router = s.router().unwrap();
+    let other = a16("fe800000000000000000000000000bad");
+    let b = from_router(&ra_with(86_400, 3_600, 0), &other);
+    let _ = s.on_packet(&ip6::parse(&b).unwrap(), [2, 0, 0, 0, 0, 2], 5, &mut out);
+    assert_eq!(s.router(), Some(router));
+}
+
+/// An access point sends a station's own multicast back to it: our own
+/// detection heard again is not another station's.
+#[test]
+fn our_own_detection_heard_back_is_no_conflict() {
+    let mut s = station(0);
+    let before: Vec<Ip6> = s.addresses().map(|a| a.ip).collect();
+    let mut out = [0u8; 256];
+    for b in drain(&mut s, 0) {
+        let p = ip6::parse(&b).unwrap();
+        assert_eq!(s.on_packet(&p, mac(), 1, &mut out), None);
+    }
+    let after: Vec<Ip6> = s.addresses().map(|a| a.ip).collect();
+    assert_eq!(before, after);
+}
+
+/// A prefix whose life ran out gives its place back: the same one taken
+/// again when a router advertises it, and others after it.
+#[test]
+fn a_prefix_run_out_can_come_back_and_gives_its_place_to_others() {
+    let mut s = station(0);
+    let rmac = [2, 0, 0, 0, 0, 1];
+    let mut out = [0u8; 256];
+    let global = |s: &Slaac| s.addresses().filter(|a| a.ip[0] == 0x20).count();
+    let mut now = 0;
+    for round in 0..6u8 {
+        let mut b = ra_with(7_300, 7_300, 1800);
+        // another prefix each second round: its last bytes changed
+        let p = ip6::parse(&b).unwrap();
+        let mut body = p.payload.to_vec();
+        body[32 + 16 + 7] ^= round / 2;
+        let n = ip6::icmp(&mut out, (&p.src, &p.dst), 255, &body).unwrap();
+        b = out[..n].to_vec();
+        let _ = s.on_packet(&ip6::parse(&b).unwrap(), rmac, now, &mut out);
+        let _ = drain(&mut s, now);
+        assert_eq!(global(&s), 2, "round {round}: a stable and a temporary one");
+        now += 7_400_000;
+        let _ = drain(&mut s, now);
+        assert_eq!(global(&s), 0, "round {round}: run out");
+    }
+}
+
+/// Mutated advertisements and solicitations, at any time: no panic, `poll`
+/// always ends, and never more addresses than there are places.
+#[test]
+fn hostile_neighbor_discovery_never_panics() {
+    let mut seed = 0x9E37_79B9u32;
+    let mut rnd = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    };
+    let mut s = station(0);
+    let mut now = 0;
+    let mut out = [0u8; 256];
+    for _ in 0..20_000 {
+        now += u64::from(rnd() % 100_000);
+        let own = s.addresses().next().map_or(a16(vectors::T), |a| a.ip);
+        let n = match rnd() % 3 {
+            0 => {
+                let b = ra_with(rnd(), rnd(), rnd() as u16);
+                out[..b.len()].copy_from_slice(&b);
+                b.len()
+            }
+            1 => ns(&mut out, &UNSPECIFIED, &own, &[2, 0, 0, 0, 0, 9]).unwrap(),
+            _ => na(&mut out, (&own, &ALL_NODES), &own, &[2; 6], false, true).unwrap(),
+        };
+        // changed inside, then its checksum made right again
+        let p = ip6::parse(&out[..n]).unwrap();
+        let (src, dst, mut body) = (p.src, p.dst, p.payload.to_vec());
+        for _ in 0..rnd() % 4 {
+            let k = rnd() as usize % body.len();
+            body[k] = rnd() as u8;
+        }
+        body.truncate(4 + rnd() as usize % body.len());
+        let n = ip6::icmp(&mut out, (&src, &dst), 255, &body).unwrap();
+        let b = out[..n].to_vec();
+        let _ = s.on_packet(&ip6::parse(&b).unwrap(), [2, 0, 0, 0, 0, 1], now, &mut out);
+        let _ = drain(&mut s, now);
+        assert!(s.addresses().count() <= ADDRS);
+    }
+}

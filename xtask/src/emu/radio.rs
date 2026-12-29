@@ -43,7 +43,7 @@ const COVERS: [&[u8]; 2] = [
 /// Bytes of sound between a station's titles.
 const METAINT: usize = 16_000;
 /// The stations on the dial, and the song each says it plays.
-const STATIONS: [(&str, &str, &str); 6] = [
+pub(super) const STATIONS: [(&str, &str, &str); 6] = [
     ("one", "Harbor Lights FM", "Neon Arcade - Lucid Dreams"),
     ("two", "Low Tide Lo-fi", "Northwind - Blue Hour"),
     ("three", "Ferry Lane Jazz", "The Gulls - Quarter Past Rain"),
@@ -56,7 +56,7 @@ const STATIONS: [(&str, &str, &str); 6] = [
 const MORE: usize = 240;
 
 /// The key this program's LegacySync and the X51v share (a test's).
-const KEY: &str = "0123456789abcdef0123456789abcdef";
+pub(super) const KEY: &str = "0123456789abcdef0123456789abcdef";
 /// Spotify's songs: name, artist, album, length (ms).
 const SONGS: [(&str, &str, &str, u32); 3] = [
     ("Glass Harbor", "The Low Lamps", "Night Ferry", 201_000),
@@ -77,7 +77,7 @@ fn songs() -> String {
 
 /// Spotify, stood in for: three songs, and what the X51v told it.
 #[derive(Default)]
-struct Desk(Mutex<Playing>);
+pub(super) struct Desk(Mutex<Playing>);
 
 #[derive(Default)]
 struct Playing {
@@ -196,7 +196,7 @@ impl serve::Source for Tone {
 
 /// LegacySync's server on this PC alone, for as long as the program runs:
 /// its port.
-fn legacysync(desk: &'static Desk) -> Result<u16, String> {
+pub(super) fn legacysync(desk: &'static Desk) -> Result<u16, String> {
     let l = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(|e| e.to_string())?;
     rp_legacysync::stream::keep_nothing();
     let port = l.local_addr().map_err(|e| e.to_string())?.port();
@@ -210,26 +210,62 @@ fn legacysync(desk: &'static Desk) -> Result<u16, String> {
     Ok(port)
 }
 
-/// A pipe to LegacySync: `body` sent, and what has come (`room` at most);
-/// `None`: it closed.
-fn carried(c: &mut TcpStream, body: &[u8], room: usize) -> Option<Vec<u8>> {
-    c.set_nonblocking(false).ok()?;
-    c.write_all(body).ok()?;
-    c.set_nonblocking(true).ok()?;
-    let mut b = vec![0u8; room];
-    match c.read(&mut b) {
-        Ok(0) if room > 0 => None,
-        Ok(n) => {
-            b.truncate(n);
-            Some(b)
+/// The next forecast is kept back (`--late`) until the walk lets it go, 3 s
+/// after the X51v gave it up, both by the X51v's own clock (2026-12-26: 23 s
+/// of the PC's were 3.6 s of its, and the answer was in time).
+static SLOW: AtomicBool = AtomicBool::new(false);
+
+/// What the X51v made of a forecast answered too late, by the run log: it
+/// gave the question up, passed the answer over, and its next question had
+/// its own.
+fn late_passed(log: &str) -> Result<(), String> {
+    let mut lines = log.lines();
+    for want in [
+        "net: asked \"RPNET OPENMETEO",
+        "net: no answer in 20000 ms",
+        "net: the PC caught up at",
+        "net: asked \"RPNET ",
+    ] {
+        if !lines.any(|l| l.starts_with(want)) {
+            return Err(format!("radio: after a late answer, no {want:?}"));
         }
-        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Some(Vec::new()),
-        Err(_) => None,
     }
+    // (every LegacySync link asked for is answered whole)
+    let key = serve::for_x51v(serve::HOME, KEY)?.len();
+    let mut asked = 0;
+    let mut l = log.lines().skip_while(|l| !l.starts_with("net: no answer"));
+    while l.any(|l| l.starts_with("net: asked \"RPNET HUB\"")) {
+        asked += 1;
+        let got = l.find(|l| l.starts_with("net: ")).unwrap_or("nothing");
+        if !got.starts_with(&format!("net: {key} bytes answered")) {
+            return Err(format!(
+                "radio: LegacySync's link after a late answer: {got}"
+            ));
+        }
+    }
+    if asked == 0 {
+        return Err("radio: LegacySync's link never asked for".into());
+    }
+    Ok(())
 }
 
 /// The asks that had no room for an answer's bytes.
 static NO_ROOM: AtomicU64 = AtomicU64::new(0);
+
+/// The one real server a check may reach through this relay, lrclib.net, and
+/// then the PC's real time too (its certificate is held to it). Everything
+/// else is refused as ever.
+pub(super) static LYRICS_OUT: AtomicBool = AtomicBool::new(false);
+
+/// The time a ping is told.
+fn told_utc() -> i64 {
+    if !LYRICS_OUT.load(Ordering::SeqCst) {
+        return PC_UTC;
+    }
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(PC_UTC, |d| d.as_secs() as i64)
+}
 
 /// A connection's bytes for one `DATA`, by the PC relay's own rule
 /// (`usb.rs`: what has come, `room` at most; over only when the far end
@@ -278,7 +314,7 @@ impl Lane {
                 .bytes(),
             );
             self.live = Some((k, Instant::now(), 0));
-        } else if self.host.ends_with("radio-browser.info") {
+        } else if rp_player::radiodir::MIRRORS.contains(&self.host.as_str()) {
             self.out
                 .extend(b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n");
             self.out.extend(directory(&path).bytes());
@@ -318,13 +354,22 @@ impl Lane {
     }
 }
 
+/// A LegacySync in this program, for the X51v to call over the dock.
+#[derive(Clone, Copy)]
+pub(super) struct Pc {
+    /// Its key, as the X51v's address has it.
+    pub key: &'static str,
+    /// Where it listens on this PC.
+    pub port: u16,
+}
+
 /// The relay: every line of the image's answered until `stop`; what its
-/// connections asked for goes to `seen`. `hub`: LegacySync's port.
-fn relay(
+/// connections asked for goes to `seen`.
+pub(super) fn relay(
     port: u16,
-    hub: u16,
     stop: &AtomicBool,
     seen: &std::sync::Mutex<Vec<String>>,
+    pc: Option<Pc>,
 ) -> Result<(), String> {
     let mut s = usb_connect(port)?;
     s.set_read_timeout(Some(Duration::from_millis(20)))
@@ -332,6 +377,9 @@ fn relay(
     let _ = s.set_nodelay(true);
     let mut lanes: [Option<Lane>; 2] = [None, None];
     let (mut line, mut buf) = (Vec::new(), VecDeque::<u8>::new());
+    // (the PC's seconds, not the emulator's: LegacySync's own patience is
+    // in these, and a busy PC can hold the emulator still past it)
+    let mut last = Instant::now();
     let more = |buf: &mut VecDeque<u8>, s: &mut std::net::TcpStream| -> Result<bool, String> {
         let mut b = [0u8; 4096];
         match s.read(&mut b) {
@@ -365,6 +413,13 @@ fn relay(
         }
         let text = String::from_utf8_lossy(&line).trim_end().to_string();
         line.clear();
+        let quiet = core::mem::replace(&mut last, Instant::now()).elapsed();
+        if quiet > Duration::from_secs(5) {
+            eprintln!(
+                "    relay: the emulator said nothing for {} ms",
+                quiet.as_millis()
+            );
+        }
         let Some(at) = text.find("RPNET ") else {
             continue;
         };
@@ -373,26 +428,61 @@ fn relay(
         let refuse = |why: u16| format!("RPNET {why} 0\n").into_bytes();
         let ok = |b: &[u8]| [format!("RPNET 200 {}\n", b.len()).as_bytes(), b].concat();
         let answer = match (w[1], w.get(2).copied().unwrap_or("")) {
-            ("PING", _) => format!("RPNET 200 0 {PC_UTC} 0\n").into_bytes(),
-            ("HUB", _) => ok(serve::for_x51v(serve::HOME, KEY)?.as_bytes()),
+            ("PING", _) => format!("RPNET 200 0 {} 0\n", told_utc()).into_bytes(),
+            // a slow forecast: the relay at it past the 20 s the X51v waits,
+            // as the PC's own would be (one question at a time)
+            ("OPENMETEO", _) if SLOW.load(Ordering::SeqCst) => {
+                while SLOW.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                eprintln!("    radio: the forecast given up on is answered");
+                ok(&[b'x'; 300])
+            }
+            ("HUB", _) => match pc {
+                Some(p) => ok(serve::for_x51v(serve::HOME, p.key)?.as_bytes()),
+                None => refuse(404),
+            },
             ("PIPE" | "PIPE2", verb) => {
                 let n = match verb {
                     "CALL" | "DATA" => num(3),
                     "DIAL" => num(4),
                     _ => 0,
                 };
-                while buf.len() < n {
+                let mut stuck = Stuck::new();
+                while buf.len() < n && !stuck.over(|| format!("{text}: {} of its bytes", buf.len()))
+                {
                     if !more(&mut buf, &mut s)? {
                         return Ok(());
                     }
                 }
+                if buf.len() < n {
+                    // (as the relay: the question let go, the next line read)
+                    buf.clear();
+                    continue;
+                }
                 let body: Vec<u8> = buf.drain(..n).collect();
-                let lane = &mut lanes[usize::from(w[1] == "PIPE2")];
+                let ln = usize::from(w[1] == "PIPE2");
+                let lane = &mut lanes[ln];
                 match verb {
                     "DIAL" => {
                         let host = String::from_utf8_lossy(&body).into_owned();
                         let ours = ["station.test", "api.deezer.com", "covers.test"];
-                        if ours.contains(&host.as_str())
+                        if LYRICS_OUT.load(Ordering::SeqCst)
+                            && (host.as_str(), num(3)) == ("lrclib.net", 443)
+                        {
+                            let c = TcpStream::connect((host.as_str(), 443));
+                            let mut v = seen.lock().map_err(|e| e.to_string())?;
+                            v.push(format!("{host}, the real one: {}", c.is_ok()));
+                            *lane = c.ok().map(|c| Lane {
+                                host,
+                                asked: Vec::new(),
+                                out: VecDeque::new(),
+                                live: None,
+                                pipe: Some(c),
+                                full: false,
+                            });
+                            if lane.is_some() { ok(b"") } else { refuse(502) }
+                        } else if ours.contains(&host.as_str())
                             || rp_player::radiodir::MIRRORS.contains(&host.as_str())
                         {
                             *lane = Some(Lane {
@@ -412,6 +502,9 @@ fn relay(
                     }
                     "OPEN" => {
                         let c = TcpStream::connect(("127.0.0.1", num(3) as u16));
+                        if let Ok(c) = &c {
+                            let _ = c.set_nodelay(true).and(c.set_nonblocking(true));
+                        }
                         let mut v = seen.lock().map_err(|e| e.to_string())?;
                         v.push(format!("LegacySync: {}", c.is_ok()));
                         *lane = c.ok().map(|c| Lane {
@@ -426,13 +519,13 @@ fn relay(
                     }
                     "DATA" if lane.as_ref().is_some_and(|l| l.pipe.is_some()) => {
                         let c = lane.as_mut().and_then(|l| l.pipe.as_mut());
-                        match c.and_then(|c| carried(c, &body, num(4))) {
-                            Some(b) => {
+                        match c.map(|c| carried(c, &body, num(4))) {
+                            Some(Ok(b)) => {
                                 TOOK.fetch_add(b.len() as u64, Ordering::SeqCst);
                                 ok(&b)
                             }
-                            None => {
-                                eprintln!("    radio: LegacySync's server closed the link");
+                            e => {
+                                eprintln!("    relay: LegacySync's connection ended: {e:?}");
                                 *lane = None;
                                 refuse(410)
                             }
@@ -474,10 +567,12 @@ fn relay(
                         *lane = None;
                         ok(b"")
                     }
-                    "CALL" => match near::answer(KEY.as_bytes(), &body, hub) {
-                        Some(a) => ok(&a),
-                        None => refuse(504),
-                    },
+                    "CALL" => {
+                        match pc.and_then(|p| near::answer(p.key.as_bytes(), &body, p.port)) {
+                            Some(a) => ok(&a),
+                            None => refuse(504),
+                        }
+                    }
                     _ => refuse(502),
                 }
             }
@@ -487,6 +582,65 @@ fn relay(
             return Ok(());
         }
     }
+}
+
+/// A wait of the relay's that must not be for good: said after 5 s of the
+/// PC's, over after a minute (the PC's relay gives up in 5 s; here a busy
+/// PC can hold the emulator still for 20).
+struct Stuck {
+    from: Instant,
+    said: bool,
+}
+
+impl Stuck {
+    fn new() -> Self {
+        Self {
+            from: Instant::now(),
+            said: false,
+        }
+    }
+
+    /// Whether it has gone on too long; `what`: what is waited for.
+    fn over(&mut self, what: impl Fn() -> String) -> bool {
+        let s = self.from.elapsed().as_secs();
+        let over = s >= 60;
+        if over || (s >= 5 && !core::mem::replace(&mut self.said, true)) {
+            eprintln!("    relay: {s} s in one wait: {}", what());
+        }
+        over
+    }
+}
+
+/// `body` to LegacySync whole, and what it has sent, `room` bytes at most.
+fn carried(c: &mut TcpStream, mut body: &[u8], room: usize) -> std::io::Result<Vec<u8>> {
+    let waits = |e: &std::io::Error| e.kind() == std::io::ErrorKind::WouldBlock;
+    let mut stuck = Stuck::new();
+    while !body.is_empty() {
+        if stuck.over(|| format!("LegacySync takes nothing, {} B left", body.len())) {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        match c.write(body) {
+            Ok(n) => body = &body[n..],
+            Err(e) if waits(&e) => std::thread::sleep(Duration::from_millis(1)),
+            Err(e) => return Err(e),
+        }
+    }
+    let mut b = vec![0u8; room];
+    let n = match c.read(&mut b) {
+        Ok(0) if room > 0 => return Err(std::io::ErrorKind::ConnectionReset.into()),
+        Ok(n) => n,
+        Err(e) if waits(&e) => 0,
+        Err(e) => return Err(e),
+    };
+    b.truncate(n);
+    Ok(b)
+}
+
+/// Whether this run's X51v is told no card is in: its radio asks the
+/// directory and keeps the lists in RAM (`RP_TODAY_RADIO_NO_CARD=1 cargo
+/// xtask emu-radio`, the image built with it too).
+fn no_card() -> bool {
+    std::env::var_os("RP_TODAY_RADIO_NO_CARD").is_some()
 }
 
 /// The station directory's answer to `path`: [`STATIONS`], then [`MORE`]
@@ -645,6 +799,30 @@ fn lists_saved(sd: &Path, before: &[(&'static str, Vec<u8>)], log: &str) -> Resu
     Ok(())
 }
 
+/// What the no-card run must show: every list read from the directory, and
+/// nothing asked twice.
+fn kept_in_ram(seen: &[String], log: &str) -> Result<(), String> {
+    let asked: Vec<&String> = seen.iter().filter(|s| s.contains("/json/")).collect();
+    for (k, a) in asked.iter().enumerate() {
+        if asked[..k].contains(a) {
+            return Err(format!("radio: asked twice with no card: {a}"));
+        }
+    }
+    use rp_player::radiodir::List;
+    for l in [List::Popular, List::Genres, List::Places] {
+        let whole = log.lines().any(|t| {
+            t.contains(l.path())
+                && t.contains("read from the directory")
+                && !t.contains("first page")
+        });
+        if !whole {
+            return Err(format!("radio: {} never read with no card", l.path()));
+        }
+    }
+    eprintln!("    radio: no card: {} asks, none twice", asked.len());
+    Ok(())
+}
+
 /// The station lists as the X51v keeps them on its card, each naming
 /// [`STATIONS`], of a day far ahead (never asked for anew).
 fn lists() -> Result<Vec<(&'static str, Vec<u8>)>, String> {
@@ -689,7 +867,7 @@ fn lists() -> Result<Vec<(&'static str, Vec<u8>)>, String> {
 }
 
 /// Where the Music app draws `t`, on its Now Playing or its Radio page.
-fn place(t: Target, radio: bool) -> Result<rp_app::Rect, String> {
+pub(super) fn place(t: Target, radio: bool) -> Result<rp_app::Rect, String> {
     let mut m = MusicApp::new(rp_app::system::System::DEFAULT);
     if matches!(t, Target::Cloud(_) | Target::CloudList(_)) {
         // (Spotify's songs; its lists stand on the Lists page)
@@ -709,6 +887,14 @@ fn place(t: Target, radio: bool) -> Result<rp_app::Rect, String> {
             b"0|Blue Hour 1|Northwind|Blue Hour|1|60\n",
             b"P 0 4 60 0 0 0 153\nQ 0 0\n",
         );
+        // (its key is there only for a song that has them)
+        if matches!(t, Target::Lyrics) {
+            m.show_music_lyrics(
+                b"Blue Hour 1\nNorthwind\nBlue Hour\n0 - -\n",
+                b"[00:01.00]one\n[00:02.00]two\n",
+                false,
+            );
+        }
     }
     spot_in(m, t).map_err(|e| format!("radio: {e}"))
 }
@@ -893,7 +1079,8 @@ fn scrubbed(hands: &Hands, qmp: &mut crate::screen::Qmp, g: rp_app::Rect) -> Res
 /// Playing with its song's cover, Pause, Play; then a song of Spotify's over
 /// the station, Now Playing, Pause. Each step's screen is kept
 /// (`target/emulator/apps-radio-*.ppm`), the run log and the sound too.
-pub fn radio(root: &Path, lists_own: bool) -> Result<(), String> {
+pub fn radio(root: &Path, lists_own: bool, late: bool) -> Result<(), String> {
+    SLOW.store(late, Ordering::SeqCst);
     if !has_usb_model(root) {
         return Err("radio: this emulator has no USB controller model".into());
     }
@@ -906,7 +1093,7 @@ pub fn radio(root: &Path, lists_own: bool) -> Result<(), String> {
         ("Music/A1.mp3", song_long("Blue Hour", 1, COVERS[0], 40)),
         ("Music/B1.mp3", song_long("Harbor", 1, COVERS[1], 40)),
     ];
-    if !lists_own {
+    if !lists_own && !no_card() {
         files.extend(lists()?);
     }
     card(root, &sd, &files)?;
@@ -933,11 +1120,39 @@ pub fn radio(root: &Path, lists_own: bool) -> Result<(), String> {
     let extra: Vec<&str> = args.iter().map(String::as_str).collect();
     let (stop, seen) = (AtomicBool::new(false), std::sync::Mutex::new(Vec::new()));
     let desk: &'static Desk = Box::leak(Box::default());
-    let hub = legacysync(desk)?;
+    // (the no-card run has no LegacySync either)
+    let pc = if no_card() {
+        None
+    } else {
+        Some(Pc {
+            key: KEY,
+            port: legacysync(desk)?,
+        })
+    };
     let log = std::cell::RefCell::new(String::new());
     let walk = || -> Result<(), String> {
         let shot = |name: &str| hands.dump(&format!("radio-{name}")).map(|_| ());
         at_rest(&hands, "radio-0-today")?;
+        if late {
+            let read = || -> Result<String, String> {
+                hands.hold(1000)?;
+                ram_log(root, hands.wsl)
+            };
+            for _ in 0..40 {
+                if read()?.contains("net: no answer in 20000 ms") {
+                    break;
+                }
+            }
+            hands.hold(3000)?;
+            SLOW.store(false, Ordering::SeqCst);
+            for _ in 0..40 {
+                *log.borrow_mut() = read()?;
+                if late_passed(&log.borrow()).is_ok() {
+                    break;
+                }
+            }
+            return Ok(());
+        }
         let mut qmp = crate::screen::Qmp::connect(monitor_port() + 1)?;
         // Music's page, its record tapped: the app
         super::happy::music_opened(&hands, &mut qmp)?;
@@ -946,7 +1161,7 @@ pub fn radio(root: &Path, lists_own: bool) -> Result<(), String> {
         hands.hold(6000)?;
         shot("2-card-song")?;
         hands.play(&mut qmp, &tap(place(Target::Tuner, false)?))?;
-        hands.hold(4000)?;
+        hands.hold(if no_card() { 40_000 } else { 4000 })?;
         shot("3-dial")?;
         if lists_own {
             // R1162: the three lists asked of the directory and saved while
@@ -982,6 +1197,9 @@ pub fn radio(root: &Path, lists_own: bool) -> Result<(), String> {
         hands.play(&mut qmp, &tap(place(Target::Tuner, false)?))?;
         hands.hold(4000)?;
         shot("8-dial-again")?;
+        if no_card() {
+            return Ok(());
+        }
         scrubbed(&hands, &mut qmp, g)?;
         // Spotify over the station: Lists, its songs, the first one
         // (the Radio page has no foot tabs: by its bar to Now Playing)
@@ -1010,8 +1228,9 @@ pub fn radio(root: &Path, lists_own: bool) -> Result<(), String> {
     };
     let run = || -> Result<(), String> {
         std::thread::scope(|t| {
-            let r = t.spawn(|| relay(18, hub, &stop, &seen));
+            let r = t.spawn(|| relay(18, &stop, &seen, pc));
             let done = walk();
+            SLOW.store(false, Ordering::SeqCst);
             let text = ram_log(root, hands.wsl);
             stop.store(true, Ordering::Relaxed);
             let relayed = r.join().map_err(|_| "radio: the relay fell".to_string())?;
@@ -1049,6 +1268,14 @@ pub fn radio(root: &Path, lists_own: bool) -> Result<(), String> {
     if crashed(&log) {
         return Err(format!("radio: the image crashed:{log}"));
     }
+    if late {
+        late_passed(&log)?;
+        eprintln!(
+            "    radio --late OK: a forecast answered too late passed over, the next question's answer its own ({})",
+            kept.display()
+        );
+        return Ok(());
+    }
     if lists_own {
         lists_saved(&sd, &files, &log)?;
         eprintln!(
@@ -1060,6 +1287,10 @@ pub fn radio(root: &Path, lists_own: bool) -> Result<(), String> {
     }
     if !seen.iter().any(|s| s == "station.test/three") {
         return Err(format!("radio: the station tapped never played: {seen:?}"));
+    }
+    if no_card() {
+        kept_in_ram(&seen, &log)?;
+        return Ok(());
     }
     for l in log.lines().filter(|l| l.contains("(R1049)")) {
         eprintln!("    radio: {l}");
@@ -1094,10 +1325,10 @@ pub fn radio(root: &Path, lists_own: bool) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    /// The X51v's buffer full, it asks for no bytes: the far end isn't over
-    /// while some are left, with the real lists' whole answers (the most a
-    /// part asks for, too) and a reader slower than the dock; and the PC's
-    /// relay still goes by the same rule.
+    /// An ask with no room isn't the far end's end while some is left, and
+    /// the PC's relay still goes by the same rule. The real lists' answers
+    /// (the most a part asks for, too) come whole to a reader slower than
+    /// the dock, and the X51v never asks with its buffer full.
     #[test]
     fn an_ask_with_no_room_is_not_the_end() {
         let mut one = VecDeque::from(vec![7u8; 3]);
@@ -1148,11 +1379,7 @@ mod tests {
             }
             assert_eq!(got.len(), whole.len(), "limit {most}");
             assert_eq!(got, whole.as_bytes());
-            assert!(full > 0 || whole.len() < 8192, "limit {most}: never full");
-            std::eprintln!(
-                "limit {most}: {} bytes, {full} asks with no room",
-                got.len()
-            );
+            assert_eq!(full, 0, "limit {most}: asked with no room");
         }
     }
 

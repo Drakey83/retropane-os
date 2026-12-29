@@ -5,6 +5,24 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
+/// A flick's fade to Today, for its line in the run log (R1197): times in
+/// ticks.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Flight {
+    /// The refreshes it has changed.
+    pub steps: u32,
+    /// When the last was, and the longest time between two.
+    pub last: u32,
+    pub worst: u32,
+    /// Steps that came later than one refresh after the last.
+    pub late: u32,
+    /// The bars drawn on in it: how often, the most of the CPU's time one
+    /// took, and the steps the engine still had the one before.
+    pub bars: u32,
+    pub bars_worst: u32,
+    pub bars_held: u32,
+}
+
 /// The loop's state: one field per local `fn main` made for it.
 #[allow(clippy::struct_excessive_bools)]
 pub(super) struct Loop<'a> {
@@ -15,8 +33,8 @@ pub(super) struct Loop<'a> {
     pub(super) map_file: &'a mut [u8],
     pub(super) map_scratch: &'a mut [u8],
     pub(super) org_buf: &'a mut [u8],
-    pub(super) prog_file: &'a mut [u8],
-    pub(super) pack_ahead: Option<(usize, rp_today::program::PackRead)>,
+    /// The program a press is reading in (`None` while it is lent).
+    pub(super) coming: Option<&'a mut rp_today::program::Coming>,
     pub(super) game_file: &'a mut [u8],
     pub(super) prog_scratch: &'a mut [u8],
     pub(super) recording: &'a mut Recording,
@@ -30,7 +48,9 @@ pub(super) struct Loop<'a> {
     pub(super) coloured: Option<(crate::image::weather::MapOf, rp_weather::maplayers::Look)>,
     pub(super) banded: Option<usize>,
     pub(super) band_pool: rp_today::rain::BandPool<rp_graphics::Handle>,
-    pub(super) bands_tried: bool,
+    /// The rounds of room the radar has taken since it opened
+    /// (`rp_today::rain::ROUNDS`).
+    pub(super) band_rounds: u8,
     /// Composed frames that gave way to the loop's frame since the radar
     /// opened (R1009: heavy rain composes as the loop comes round).
     pub(super) gave_way: u32,
@@ -120,6 +140,8 @@ pub(super) struct Loop<'a> {
     pub(super) relay_got: Option<usize>,
     pub(super) relay_failed: bool,
     pub(super) chosen: Option<(u8, rp_today::PackIndex)>,
+    /// The chosen pack's packed picture, in the default pack's spare end.
+    pub(super) tail: rp_today::Tail,
     pub(super) snap_tried: bool,
     pub(super) snap_key: Option<rp_today::snap::Key>,
     pub(super) snap_len: usize,
@@ -133,6 +155,9 @@ pub(super) struct Loop<'a> {
     pub(super) sound_step: (u8, u32),
     pub(super) radio_light: u8,
     pub(super) org: Option<rp_today::organiser::Files>,
+    /// While [`Self::org`] is none: when the card is asked again (none on
+    /// the parity walk, whose records are nobody's).
+    pub(super) org_unkept: Option<rp_today::organiser::Unkept>,
     pub(super) org_load: (usize, u32),
     pub(super) org_saved: (u32, u32),
     pub(super) org_stall_logged: bool,
@@ -174,6 +199,8 @@ pub(super) struct Loop<'a> {
     pub(super) repaints: u32,
     /// The lyrics' slow roll, graded (R1064).
     pub(super) roll: rp_today::roll::Roll,
+    /// What pages move by themselves, graded (R1111).
+    pub(super) own: rp_today::own::Own,
     pub(super) slow_alike: u32,
     pub(super) slow_alike_worst: u32,
     pub(super) slow_last: Option<(rp_shell::Screen, u32, u32)>,
@@ -191,10 +218,23 @@ pub(super) struct Loop<'a> {
     pub(super) meant: (u16, u16, u16, u16, u16),
     pub(super) retire: Option<rp_graphics::Handle>,
     pub(super) back_from_kept: Option<(bool, usize)>,
+    /// A flick's fade to Today running (R1197).
+    pub(super) flight: Option<Flight>,
     pub(super) away_quiet_since: u64,
     pub(super) ahead_for: Option<(u64, bool)>,
     pub(super) no_room: [Option<(u32, (u32, u32))>; 3],
     pub(super) pages_check: bool,
+    /// The station's dials still being painted: no page is made ahead
+    /// without them.
+    pub(super) dials_due: bool,
+    /// The OS's own sound as it starts still to begin, once (R860).
+    pub(super) own_due: bool,
+    /// The startup screen is up, Today not yet shown (R860).
+    pub(super) splash: bool,
+    /// The room its globe is made in, the kernel's while none shows.
+    pub(super) globe: super::splash::Room,
+    /// The way out has begun: when, and the frames shown by then (R860).
+    pub(super) stopping: Option<(u64, u32)>,
     pub(super) input_ms: u64,
     pub(super) switches: switches::Switches,
     pub(super) audio_found: Option<(u16, u16)>,
@@ -225,10 +265,25 @@ pub(super) struct Loop<'a> {
     pub(super) clock_ms: i64,
     pub(super) minute_shown: i64,
     pub(super) pc_time: Option<(i64, i32)>,
-    pub(super) clock_owed: Option<[u8; 32]>,
+    pub(super) clock_owed: Option<[u8; rp_today::clock::KEPT_LEN]>,
+    /// This unit's crystal (R1310), and the counter with the local time (ms)
+    /// it stood at when the clock was last known right.
+    pub(super) clock_rate: rp_today::clock::Rate,
+    pub(super) clock_mark: Option<(u32, i64)>,
     pub(super) clock_anchored: bool,
     pub(super) latency: &'a mut Latency,
     pub(super) settle: &'a mut Latency,
+    pub(super) pen_edge: &'a mut Latency,
+    pub(super) key_edge: &'a mut Latency,
+    /// The last press's edge, in timer ticks (the standby screen's wake is
+    /// timed from it).
+    pub(super) key_at: Option<u32>,
+    /// Whether standby was on at the loop's last turn.
+    pub(super) standby_was: bool,
+    /// The screen's two gamma tables undimmed (once the backlight is first set),
+    /// and the picture's part of the brightness it holds, in 256ths.
+    pub(super) gamma: Option<[[u32; rp_drv_mbx_display::scanout::GAMMA_ENTRIES]; 2]>,
+    pub(super) picture_on: u32,
     pub(super) queueing: &'a mut Latency,
     pub(super) to_flip: &'a mut Latency,
     pub(super) period: &'a mut Latency,
@@ -244,12 +299,21 @@ pub(super) struct Loop<'a> {
     pub(super) burst_pen: bool,
     pub(super) burst_cost: [u32; super::cost::N],
     pub(super) burst_kind: u8,
+    /// The finger's own frames, whatever else the page draws by itself.
+    pub(super) drag: rp_today::logpace::Drag,
+    /// The pen's moves by the last frame ([`Self::burst_moves`]).
+    pub(super) drag_moves: u32,
+    /// Movements that met their target with a frame under 30 fps, the
+    /// worst such frame (us) and its movement's start (ms).
+    pub(super) dips: (u32, u32, u32),
     pub(super) burst_down: u32,
     pub(super) burst_moves: u32,
     pub(super) burst_held: [u32; 4],
     /// K9: the engine-held passes by the job holding them (`job_kind`)
     pub(super) burst_jobs: [u16; 9],
     pub(super) backdrop_shown: Option<rp_weather::maplayers::Look>,
+    /// Under Radar's page: its map, not the water that waits for it.
+    pub(super) map_up: bool,
     pub(super) burst_bg_px: u64,
     pub(super) burst_rows: u32,
     pub(super) burst_reused: u32,
@@ -310,6 +374,9 @@ pub(super) struct Loop<'a> {
     /// A forecast answer to keep on the card at a still pass (R892): its
     /// file's length at the front of the answer's buffer, when it came.
     pub(super) forecast_owed: Option<(usize, u64)>,
+    /// Its place on the card while it is written a step a pass, the time
+    /// spent so far and the longest step (us).
+    pub(super) forecast_run: (rp_today::fcard::Run, u32, u32),
     /// The renderer's `depth_ticks` at the last frame (R877).
     pub(super) depth_seen: u32,
 }

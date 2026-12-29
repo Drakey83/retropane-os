@@ -93,6 +93,51 @@ where it is cheap (the PC) and the X51v gets only small, compressed
 results; nothing listens on the internet except one port that is useless
 without the X51v's key.
 
+## The film channel (agreed 2026-12-25, not built)
+
+For films the 2700G can't decode: the PC decodes them and sends MPEG-4 Part 2
+and sound (the decision 14). Agreed between the link's session and the video
+session; nothing is built until the link's speed is measured (R1165). Films on
+the X51v's own card (way B first, 2026-12-25): the film goes up and its
+picture comes back at the same time; converting it beforehand is considered
+only if that is too slow. The channel is any app's, not only Videos' (a Plex
+app may want it later).
+
+- **A film going up** needs bytes the other way: today the X51v sends the PC
+  lines of text only, at most 384 B. A second framing up, in pieces like the
+  PC's, with the PC giving the credit: which film, from which byte, up to
+  which. A new range replaces the old one, since an MP4's tables may be at
+  its end.
+- **Only the film the user opened:** the X51v opens the file itself and
+  gives it a number for that viewing. The PC asks by that number, never by a
+  path, and gets nothing once the film is closed.
+- **The send buffer must grow first.** The connection holds 512 B not yet
+  acknowledged (`rp_player::dock`, `Tcp<512, RX>`), so at most 512 B go up a
+  round trip: 0.4 Mbit/s at 10 ms (computed). A speed measured with it would
+  be the buffer's, not the link's. A larger one is lent while a film goes up.
+
+- **The X51v sets the pace, by credit.** It says how far the PC may send, and
+  raises that as its buffers empty. Asking piece by piece would cost a round
+  trip each; plain sending would need pieces thrown away. A pause is the
+  credit not raised.
+- **The ask:** the film, a stream number, the time to start from in ms, and
+  how many bytes of sound and of pictures may come, each counted from that
+  stream's start. A seek is a new stream number; older pieces are dropped.
+  A time and not a byte, because after a seek neither end knows the byte.
+- **The PC's first answer:** the time of the key picture it really starts at,
+  the film's length, the picture's size and rate, the sound's kind and rate,
+  the MPEG-4 set-up header.
+- **Two kinds of piece, sound and pictures, each with its own credit.** Sound
+  goes first, so a slow link costs pictures and never sound. Pieces stay
+  1,024 B at most, so Music, covers and sync still go between them.
+- **Inside a piece:** the player's own packets (time, length, key picture or
+  not), which may span pieces. The link doesn't look inside.
+- **The buffers are the player's,** two of them, lent from the RAM pool only
+  while a streamed film plays. Their size and the film's bit rate are set
+  from R1165's figures, not before.
+- **Who builds what:** the kinds, the credit and both ends of the link here;
+  the converter, the buffers and the player in the video session.
+
 ## Security (docs/security.md)
 
 - LegacySync's link refuses every connection that doesn't prove the
@@ -113,7 +158,7 @@ without the X51v's key.
 | H1 | The hub's link as one session with channels (today's `RPNET` lines become one channel of it), over USB first | ADR-0028 L5's partnership (the device's random number source, its line in ADR-0028) |
 | H2 | The same session over Wi-Fi at home: built for Spotify's link 2026-12-16 (LegacySync found by a call only the dock's key can answer, sealed both ways; spotify.md "The home network"), the rest of the hub to follow on it | H1 |
 | H3 | Spotify through the hub: Soloist started by LegacySync, its sound captured per process and streamed (AAC, SBC fallback) through the Tailscale tunnel to the X51v's receive path, browsing through the Web API | H1, R786 step 3 (the receive path) |
-| H4 | Away from home: Tailscale Funnel to LegacySync's port, TLS on the X51v | R642 (TLS), H2 |
+| H4 | Away from home: Tailscale Funnel to LegacySync's port, TLS on the X51v and our seal inside it: built and host-tested 2026-12-25, not run on an X51v; then the X51v as a Tailscale device itself, the pick ([tailscale.md](tailscale.md)) | R1164's run |
 | H5 | The browser's helper, Assist then Bridge | the browser's Tier 1 (Phase 8's NetSurf port) |
 
 LegacySync's own window (the hub's switches, the partnership, the logs)

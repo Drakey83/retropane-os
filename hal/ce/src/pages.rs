@@ -1,6 +1,7 @@
 //! The program's own pages (`SYS_PROGRAM`), filled by the loader, then
 //! started.
 
+use crate::edge::call;
 use rp_hal_user::{
     PROGRAM_BOTH, PROGRAM_CODE, PROGRAM_CONST, PROGRAM_PAGES, PROGRAM_VA, cache, is_err, program,
 };
@@ -79,7 +80,6 @@ pub fn fresh(va: u32, len: u32) -> bool {
 /// Windows starts one: the module's handle (its base), no previous one, an
 /// empty command line, shown as normal. What it returns.
 pub fn start(pages: Pages, entry: u32) -> u32 {
-    type Entry = extern "C" fn(u32, u32, *const u16, u32) -> u32;
     static NO_LINE: [u16; 1] = [0];
     const SW_SHOWNORMAL: u32 = 1;
     crate::calls::pages_are(pages.len);
@@ -87,6 +87,13 @@ pub fn start(pages: Pages, entry: u32) -> u32 {
     // SAFETY: code inside the program's own pages, by the platform's
     // calling convention. What it does is bounded by this process, not by
     // Rust: the kernel ends it on a bad access (ADR-0043 rule 6).
-    let entry = unsafe { core::mem::transmute::<usize, Entry>(at) };
-    entry(PROGRAM_VA, 0, NO_LINE.as_ptr(), SW_SHOWNORMAL)
+    unsafe {
+        call(
+            at,
+            PROGRAM_VA,
+            0,
+            NO_LINE.as_ptr() as usize as u32,
+            SW_SHOWNORMAL,
+        )
+    }
 }

@@ -1,0 +1,47 @@
+title = "Serial port, dock and attachments"
+dell = ["serial32.dll", "peripheral.dll"]
+code = ["drivers/cf-serial/", "drivers/pxa-uart/src/dock.rs"]
+
+[[measure]]
+id = "speed"
+what = "A file through the serial cradle with no byte wrong"
+unit = "KB/s"
+better = "higher"
+test = "1 MB each way through the serial cradle at the fastest speed with no error, on each system"
+note = "Decided 2026-12-28: written the way Dell did it, for the people who have built docks; no run here, so it stays unproven here until one of them reports. No serial cradle or plug here"
+
+[[job]]
+id = "17.1"
+what = "Tell which attachment is on (serial cradle, keyboard)"
+read = "read"
+source = "docs/hw/serial.md (GPIO86, GPIO87)"
+state = "emulator"
+code = ["drivers/switches"]
+note = "`drivers/switches`: both lines must agree for the whole wait; told to the log"
+
+[[job]]
+id = "17.2"
+what = "The serial port"
+read = "read"
+source = "`serial32.dll`"
+state = "part"
+code = ["drivers/pxa-uart", "drivers/pxa-uart/src/dock.rs"]
+note = "`drivers/pxa-uart`: the boot log; `src/dock.rs` the cradle's port, tested, not in the OS yet"
+
+[[job]]
+id = "17.3"
+what = "Start syncing when the serial cradle connects"
+read = "read"
+source = "docs/hw/serial.md"
+state = "part"
+code = ["lib/cradle", "drivers/pxa-uart/src/dock.rs"]
+note = "`lib/cradle`: the link, both ends run against each other in tests; not in the OS or LegacySync yet; no serial cradle here"
+
+[[job]]
+id = "17.4"
+what = "Power the snap-on keyboard or serial attachment, 50 ms after it settles"
+read = "read"
+source = "docs/hw/serial.md; `peripheral.dll` `0x023d86e4`"
+state = "emulator"
+code = ["drivers/cpld", "drivers/switches"]
+note = "off in the OS until `rp-boardbit` shows it on the X51v: only a build with `RP_TODAY_DOCK_PORT` writes it. `drivers/cpld` `set_dock_port`, `drivers/switches` `wants_port`: called by the OS as an attachment settles; in the emulator (`emu-today-switches`, 2026-12-26) a cradle and a keyboard are told apart and each gets its port; not on an X51v; no such keyboard here, and its keys' codes are unread"

@@ -62,6 +62,84 @@ impl Near {
     }
 }
 
+/// The same sealed connection carried inside another tunnel: LegacySync's
+/// by its address away from home, over TLS. TLS proves the address's name;
+/// the seal proves the two ends to each other, and what is between them
+/// (whoever ends the TLS) never has the key or the words.
+pub struct Inside<'a> {
+    /// Ours.
+    pub near: &'a mut Near,
+    /// What carries it.
+    pub over: &'a mut dyn Tunnel,
+    /// Ours' fresh number (never a part of `over`'s seed).
+    pub nonce: [u8; NONCE],
+}
+
+impl Inside<'_> {
+    /// What came through the other one given to ours, until a frame of it
+    /// is open and waits to be read.
+    fn pull(&mut self) -> Result<(), Broken> {
+        loop {
+            let room = self.near.room();
+            if room.is_empty() {
+                return Ok(());
+            }
+            match self.over.read(room)? {
+                0 => return Ok(()),
+                n => self.near.received(n)?,
+            }
+        }
+    }
+}
+
+impl Tunnel for Inside<'_> {
+    fn able(&self) -> bool {
+        self.over.able()
+    }
+
+    fn start(&mut self, host: &str, seed: [u8; 32]) -> bool {
+        let mut own = [0; 32];
+        own[..NONCE].copy_from_slice(&self.nonce);
+        self.near.start(host, own) && self.over.start(host, seed)
+    }
+
+    fn stop(&mut self) {
+        self.near.stop();
+        self.over.stop();
+    }
+
+    fn to_send(&mut self) -> &[u8] {
+        let n = self.near.to_send().len();
+        // (its end is told by the next read)
+        if n > 0 && matches!(self.over.write(self.near.to_send()), Ok(true)) {
+            self.near.sent(n);
+        }
+        self.over.to_send()
+    }
+
+    fn sent(&mut self, n: usize) {
+        self.over.sent(n);
+    }
+
+    fn room(&mut self) -> &mut [u8] {
+        self.over.room()
+    }
+
+    fn received(&mut self, n: usize) -> Result<(), Broken> {
+        self.over.received(n)
+    }
+
+    fn write(&mut self, data: &[u8]) -> Result<bool, Broken> {
+        self.pull()?;
+        self.near.write(data)
+    }
+
+    fn read(&mut self, out: &mut [u8]) -> Result<usize, Broken> {
+        self.pull()?;
+        self.near.read(out)
+    }
+}
+
 impl Default for Near {
     fn default() -> Self {
         Self::new()

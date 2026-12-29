@@ -86,9 +86,31 @@ the 2D engine's 256 KiB picture cache). Pressure's day is lifted to sea
 level by the difference now (Tempest's history is at the station's height).
 Not built: "the forecast said" and a week (R164).
 
+## The dials on Now (built 2026-12-25)
+
+Tempest shows its gauges on its own scrolling page only, and N1's cards
+were readings as words over a bar. Now shows the instruments themselves,
+under the big panel, on the dials the Station screen already paints at
+start: no new picture and no RAM, and a changed reading moves a marker,
+not a dial. Nothing scrolls. Each one opens its own chart, by stylus or
+D-pad. With no station, or a reading an hour old, the forecast's four
+cards are back. `shell/core/src/now_gauges.rs`. **The pick was A
+(2026-12-25; B first, then):** wind, pressure and UV, each dial its own
+card, over rain, lightning, humidity and the next sunset or sunrise. (Not
+picked: B, the three dials on one wide glass over three readings; C, wind
+and pressure large.)
+
+N2's strip is gone from the page: it repeated the gusts and the pressure the
+dials now show, and its lightning and rain are always in view.
+
+The three, drawn from the page itself: `mockups/r157-gauges.png`. Elsewhere:
+Today's hero has the station's temperature (S3); Classic's own instruments
+widget is the user's "4A" pick, built with Classic's pages; Hourly keeps to
+the forecast, since a station says nothing of the hours ahead.
+
 ## Votes
 
-- **S1:** gauges on Now: A, B or C.
+- **S1:** gauges on Now: A, B or C of the 2026-12-25 three, above. **A (2026-12-25; the user picked B first).**
 - **S2:** a tile's chart: A or B.
 - **S3:** where else: Today's hero showing the station's temperature when one is connected (yes or no). **Voted yes (2026-11-01)**: Today's card and the Now panel are one card (`Shell::weather_card`), the station's live
   temperature on both, so Reveal's first refresh changes nothing.

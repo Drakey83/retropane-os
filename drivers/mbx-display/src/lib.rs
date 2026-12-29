@@ -23,6 +23,8 @@ pub mod game_route;
 pub mod handback;
 pub mod heat;
 pub mod layers;
+pub mod memsleep;
+pub mod monitor;
 pub mod palette;
 pub mod pattern;
 pub mod rebuild;
@@ -48,6 +50,10 @@ pub mod reg {
     /// words `0x00RRGGBB` from here (`GFXGAM0`-`16`), used while `GSCTRL`
     /// bit 26 is set.
     pub const GFXGAM0: usize = 0x2250;
+    /// The video plane's own, the same shape (`VIDGAM0`-`16`), used while
+    /// `VSCTRL` bit 26 is set: neither table touches the other plane or the
+    /// cursor (docs/hw/2700g.md, steps 17 and 20 on the X51v).
+    pub const VIDGAM0: usize = 0x2200;
     /// The look-up table's port: `index << 24 | 0x00RRGGBB`
     /// ([`super::palette`]).
     pub const GPLUT: usize = 0x2150;

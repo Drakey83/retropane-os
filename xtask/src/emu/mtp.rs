@@ -836,3 +836,184 @@ fn mac(root: &Path) -> Result<(), String> {
     );
     Ok(())
 }
+
+/// `cargo xtask emu-os-cards`: the running OS over the emulated cable, a
+/// relay on the PC's end that knows it with its cards (`RPNET CARDS`), and
+/// the PC then opening both cards while the OS runs (finding 25): its own
+/// files not listed, a file in and read back, one deleted, the relay heard
+/// again beside them, and back to the loader with the cards' lines in the
+/// log.
+pub fn boot_os_cards(root: &Path) -> Result<(), String> {
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    if !device_has(root, "pxa27x-udc", "mtp") {
+        eprintln!("    OS cards: skipped (this emulator's USB host has no MTP model)");
+        return Ok(());
+    }
+    let loader = raw_image(root, "rp-loader")?;
+    let today = raw_image(root, "rp-today")?;
+    let (sd, _) = sd_card(root, "sd-oscards.img")?;
+    let cf = cf_card(root, "cf-oscards.img")?;
+    let mut args: Vec<String> = usb_args(17).into();
+    args.extend(mtp_args(18));
+    args.push("-drive".into());
+    args.push(drive_arg(root, "ide", &cf)?);
+    args.extend(wm_cpld_table_args());
+    let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (asked, pings, over) = (
+        AtomicBool::new(false),
+        AtomicU32::new(0),
+        AtomicBool::new(false),
+    );
+    // The relay: every ping answered, the cards known, the rest refused;
+    // once `over`, back to the loader, its log returned.
+    let relay = |mut s: TcpStream| -> Result<String, String> {
+        let deadline = Instant::now() + Duration::from_secs(200);
+        let (mut line, mut buf) = (Vec::new(), [0u8; 512]);
+        while !over.load(Ordering::Relaxed) {
+            if Instant::now() > deadline {
+                return Err("OS cards: the check took over 200 s".into());
+            }
+            let n = match s.read(&mut buf) {
+                Ok(0) => return Err("OS cards: the emulated cable closed".into()),
+                Ok(n) => n,
+                Err(_) => continue,
+            };
+            for &b in &buf[..n] {
+                if b != b'\n' {
+                    line.push(b);
+                    continue;
+                }
+                let text = String::from_utf8_lossy(&line).trim_end().to_owned();
+                line.clear();
+                let answer = match text.as_str() {
+                    "RPNET PING" => {
+                        pings.fetch_add(1, Ordering::Relaxed);
+                        "RPNET 200 0 1900000000 0\n"
+                    }
+                    "RPNET CARDS" => {
+                        asked.store(true, Ordering::Relaxed);
+                        "RPNET 200 0\n"
+                    }
+                    t if t.starts_with("RPNET ") => "RPNET 404 0\n",
+                    _ => continue,
+                };
+                s.write_all(answer.as_bytes()).map_err(|e| e.to_string())?;
+            }
+        }
+        s.write_all(b"RPCMD HOME\n").map_err(|e| e.to_string())?;
+        usb_read_until(&mut s, "RPL END", 90)
+    };
+    let pc = || -> Result<(), String> {
+        let until = |what: &str, secs: u64, ok: &dyn Fn() -> bool| -> Result<(), String> {
+            let end = Instant::now() + Duration::from_secs(secs);
+            while !ok() {
+                if Instant::now() > end {
+                    return Err(format!("OS cards: {what}"));
+                }
+                poll_pause(Duration::from_millis(200));
+            }
+            Ok(())
+        };
+        until("the OS never asked about its cards", 120, &|| {
+            asked.load(Ordering::Relaxed)
+        })?;
+        let mut m = Initiator::connect(18)?;
+        // (the device goes and comes back as the one with the cards)
+        let end = Instant::now() + Duration::from_secs(40);
+        while m.op(op::GET_DEVICE_INFO, &[], None).is_err() {
+            if Instant::now() > end {
+                return Err("OS cards: no answer from the cards in 40 s".into());
+            }
+            m = Initiator::connect(18)?;
+        }
+        m.ok(op::OPEN_SESSION, &[1], None)?;
+        let list = listing(&mut m, SD)?;
+        let names: Vec<&str> = list.iter().map(|(_, i)| i.name.as_str()).collect();
+        if !names.contains(&"README.txt")
+            || names.iter().any(|n| {
+                ["retropane.bin", "haret.exe", "RPSYS", "RPPIM", "rplog"]
+                    .iter()
+                    .any(|o| n.eq_ignore_ascii_case(o))
+            })
+        {
+            return Err(format!("OS cards: the SD card lists {names:?}"));
+        }
+        let (h, _) = find(&list, "README.txt")?;
+        if m.ok(op::GET_OBJECT, &[*h], None)?.data != b"hello from the card" {
+            return Err("OS cards: README.txt reads wrong".into());
+        }
+        find(&listing(&mut m, CF)?, "on-cf.txt")?;
+        let t = Instant::now();
+        for (store, seed) in [(SD, 7), (CF, 8)] {
+            let body = pattern(300_000, seed);
+            let a = m.ok(
+                op::SEND_OBJECT_INFO,
+                &[store, u32::MAX],
+                Some(&new_object("new.bin", 300_000)),
+            )?;
+            m.ok(op::SEND_OBJECT, &[], Some(&body))?;
+            if m.ok(op::GET_OBJECT, &[a.params[2]], None)?.data != body {
+                return Err("OS cards: new.bin reads back wrong".into());
+            }
+            m.ok(op::DELETE_OBJECT, &[a.params[2], 0], None)?;
+        }
+        eprintln!(
+            "    300 KB in and out of each card, and deleted, in {} ms",
+            t.elapsed().as_millis()
+        );
+        // (the relay goes on beside the cards)
+        let before = pings.load(Ordering::Relaxed);
+        until("no ping beside the cards", 20, &|| {
+            pings.load(Ordering::Relaxed) > before + 1
+        })
+    };
+    let check = || -> Result<(), String> {
+        let mut s = usb_connect(17)?;
+        usb_read_until(&mut s, LOADER_MARKER, 20)?;
+        let payload = std::fs::read(&today).map_err(|e| format!("{}: {e}", today.display()))?;
+        s.write_all(&rp_loadproto::frame(&payload))
+            .map_err(|e| e.to_string())?;
+        let (done, log) = std::thread::scope(|t| {
+            let r = t.spawn(|| relay(s));
+            let done = pc();
+            over.store(true, Ordering::Relaxed);
+            (
+                done,
+                r.join()
+                    .unwrap_or_else(|_| Err("the relay's thread".into())),
+            )
+        });
+        let log = log.map_err(|e| format!("{e} ({done:?})"))?;
+        for l in log.lines().filter(|l| {
+            ["pc cards:", "tone 7", "start screen:", "stop screen:"]
+                .iter()
+                .any(|w| l.contains(w))
+        }) {
+            eprintln!("    {}", l.trim());
+        }
+        done?;
+        for want in ["pc cards: offered", "the apps told", "pc cards: taken back"] {
+            if !log.contains(want) {
+                return Err(format!("OS cards: no \"{want}\" in the run log:\n{log}"));
+            }
+        }
+        eprintln!("    both cards on the PC while the OS runs: OK");
+        Ok(())
+    };
+    boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: Some(&sd),
+            steps: &[],
+            extra: &extra,
+            input: None,
+            during: Some(&check),
+            then: None,
+            timeout: Duration::from_secs(300),
+        },
+    )
+    .map(|_| ())
+}

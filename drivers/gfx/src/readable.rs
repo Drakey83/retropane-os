@@ -73,7 +73,6 @@ pub const ANY_WALL: [Argb; 2] = [0xFF00_0000, 0xFFFF_FFFF];
 /// ring with a thin stroke to grey (R1010 and kit 20), so a check of dark
 /// words that must read says `false`.
 #[must_use]
-#[allow(clippy::too_many_lines)]
 pub fn words(
     g: &Frame,
     pics: Option<&rp_draw::pics::Pics<'static>>,
@@ -83,16 +82,91 @@ pub fn words(
     is_word: &dyn Fn(&Font, Argb) -> bool,
     ring: bool,
 ) -> Vec<Word> {
-    let mut out = Vec::new();
+    let (bare, glows) = wordless(g, backdrop.is_some(), ring);
+    let (w, h) = (u32::from(W), u32::from(H));
+    let mut px = vec![0; (w * h) as usize];
+    let mut plane = vec![0u8; (w * h * 4) as usize];
+    let mut r = CpuRenderer::new(
+        Layer::new(&mut px, w, h, w as usize).unwrap(),
+        &mut plane,
+        w as usize * 4,
+        PlaneFormat::Argb8888,
+    );
+    if let Some(p) = pics {
+        r.set_pics(p);
+    }
+    r.set_floor_picture(backdrop);
+    r.draw(&bare);
+    let mut plane: Vec<Argb> = r
+        .plane()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| u32::from_le_bytes(*p))
+        .collect();
+    glow(&mut plane, &glows);
+    let behind = |x: u16, y: u16| {
+        let p = plane[usize::from(y) * usize::from(W) + usize::from(x)];
+        walls(x, y).map(|wall| (over_rgb(p, wall), wall))
+    };
+    held(g, own, is_word, &behind)
+}
+
+/// The words of a frame that lies on the wallpaper, held as [`words`]
+/// holds them, on the pixels the 2D engine itself makes of it: `draw`
+/// gives the screen (480 x 640) for the frame without its words over a
+/// wallpaper of one color. Glass there shows the wallpaper's lit blur and
+/// a key on a sheet the sheet, neither of which the CPU renderer has
+/// (R1173: it read the shade's DARK as 3.9:1 over black, where the
+/// engine's own picture gives 6.3).
+#[must_use]
+pub fn words_over(
+    g: &Frame,
+    draw: &mut dyn FnMut(&Frame, Argb) -> Vec<Argb>,
+    own: Option<rp_draw::pics::Pic>,
+    is_word: &dyn Fn(&Font, Argb) -> bool,
+    ring: bool,
+) -> Vec<Word> {
+    let (bare, glows) = wordless(g, false, ring);
+    let seen = ANY_WALL.map(|wall| {
+        let mut px = draw(&bare, wall);
+        glow(&mut px, &glows);
+        (px, wall)
+    });
+    let behind = |x: u16, y: u16| {
+        let i = usize::from(y) * usize::from(W) + usize::from(x);
+        [0, 1].map(|k: usize| (seen[k].0[i], seen[k].1))
+    };
+    held(g, own, is_word, &behind)
+}
+
+/// A word's glow, a pixel at a time: where, its color, its clip.
+type Glow = (Rect, Argb, Rect);
+
+/// The glows blended on a picture of the screen.
+fn glow(px: &mut [Argb], glows: &[Glow]) {
+    for &(gr, gc, clip) in glows {
+        let t = gr.intersect(&clip).intersect(&Rect::new(0, 0, W, H));
+        for yy in t.y..t.y + t.h {
+            for xx in t.x..t.x + t.w {
+                let p = &mut px[usize::from(yy) * usize::from(W) + usize::from(xx)];
+                *p = crate::layer::over(gc, *p);
+            }
+        }
+    }
+}
+
+/// `g` without its words, all of it to draw, and the words' glows.
+fn wordless(g: &Frame, on_picture: bool, ring: bool) -> (Frame, Vec<Glow>) {
     // The same frame without its words: what lies behind each (a
     // glowing word's glow blended on after, as the renderers blend
     // it with the word: as commands, nine a word, they overran the
     // frame's room).
     let mut bare = Frame::new();
     bare.set_floor(g.floor());
-    bare.set_floor_picture(backdrop.is_some());
+    bare.set_floor_picture(on_picture);
     bare.set_streak_look(g.streak_look());
-    let mut glows: Vec<(Rect, Argb, Rect)> = Vec::new();
+    let mut glows: Vec<Glow> = Vec::new();
     // the clips kept (R697: without them a band cut at the top
     // bar's edge was drawn whole over the bar's words)
     let mut bare_clip = rp_draw::NO_CLIP;
@@ -112,8 +186,25 @@ pub fn words(
                 // the glow: each glyph's glow mask (R722), pixel
                 // by pixel, as the renderers draw it
                 let t = g.text_of(text);
+                // (a dark word straight on the wallpaper has its glow alone
+                // to stand on, as every light one has: it counts there)
+                let b = c.bounds(g).intersect(&clip);
+                let (mx, my) = (b.x + b.w / 2, b.y + b.h / 2);
+                let has = |r: Rect| mx >= r.x && mx < r.right() && my >= r.y && my < r.bottom();
+                let on_wall = || {
+                    !g.cmds_clipped().take(i).any(|(d, dc)| match *d {
+                        Cmd::Panel { r, .. } => has(r.intersect(&dc)),
+                        Cmd::Fill { r, color } | Cmd::Tint { r, color } => {
+                            color >> 24 >= 0x80 && has(r.intersect(&dc))
+                        }
+                        Cmd::HGradient { r, left, right } => {
+                            (left >> 24).min(right >> 24) >= 0x80 && has(r.intersect(&dc))
+                        }
+                        _ => false,
+                    })
+                };
                 if let Some(gc) = rp_draw::glow_ring(font, color, t)
-                    && (ring || rp_draw::glows_dark(color))
+                    && (ring || rp_draw::glows_dark(color) || (!on_picture && on_wall()))
                 {
                     // (what a sheet laid over the word since hides with it)
                     let over: Vec<Rect> = g
@@ -163,32 +254,18 @@ pub fn words(
     }
     assert!(!bare.overflowed());
     bare.damage(Rect::new(0, 0, W, H));
-    let (w, h) = (u32::from(W), u32::from(H));
-    let mut px = vec![0; (w * h) as usize];
-    let mut plane = vec![0u8; (w * h * 4) as usize];
-    let mut r = CpuRenderer::new(
-        Layer::new(&mut px, w, h, w as usize).unwrap(),
-        &mut plane,
-        w as usize * 4,
-        PlaneFormat::Argb8888,
-    );
-    if let Some(p) = pics {
-        r.set_pics(p);
-    }
-    r.set_floor_picture(backdrop);
-    r.draw(&bare);
-    let mut plane = r.plane().to_vec();
-    for (gr, gc, clip) in glows {
-        let t = gr.intersect(&clip).intersect(&Rect::new(0, 0, W, H));
-        for yy in t.y..t.y + t.h {
-            for xx in t.x..t.x + t.w {
-                let i = (usize::from(yy) * usize::from(W) + usize::from(xx)) * 4;
-                let p = u32::from_le_bytes([plane[i], plane[i + 1], plane[i + 2], plane[i + 3]]);
-                plane[i..i + 4].copy_from_slice(&crate::layer::over(gc, p).to_le_bytes());
-            }
-        }
-    }
-    let plane = &plane[..];
+    (bare, glows)
+}
+
+/// Each word of `g` held to the pixels that touch its strokes: `behind`
+/// gives a pixel's two extremes, each with the wallpaper it is over.
+fn held(
+    g: &Frame,
+    own: Option<rp_draw::pics::Pic>,
+    is_word: &dyn Fn(&Font, Argb) -> bool,
+    behind: &dyn Fn(u16, u16) -> [(Argb, Argb); 2],
+) -> Vec<Word> {
+    let mut out = Vec::new();
     let all: Vec<(Cmd, Rect)> = g.cmds_clipped().map(|(c, cl)| (*c, cl)).collect();
     for (i, &(ref c, clip)) in all.iter().enumerate() {
         let Cmd::Text {
@@ -294,11 +371,18 @@ pub fn words(
                 {
                     continue;
                 }
-                let i = (yy as usize * W as usize + xx as usize) * 4;
-                let p = u32::from_le_bytes([plane[i], plane[i + 1], plane[i + 2], plane[i + 3]]);
-                for wall in walls(xx as u16, yy as u16) {
-                    let under = over_rgb(p, wall);
-                    ks.push((contrast(over_rgb(color, under), under), under, wall));
+                let two = behind(xx as u16, yy as u16);
+                let over = two.map(|(u, _)| luminance(over_rgb(color, u)) > luminance(u));
+                for (under, wall) in two {
+                    // (lighter than what one wallpaper puts behind it and
+                    // darker than the other's: somewhere between the two, in
+                    // any busy picture, lies the word's own shade)
+                    let k = if over[0] == over[1] {
+                        contrast(over_rgb(color, under), under)
+                    } else {
+                        1.0
+                    };
+                    ks.push((k, under, wall));
                 }
             }
         }

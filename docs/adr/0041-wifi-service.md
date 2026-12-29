@@ -129,6 +129,75 @@ answer, measured) or a wire between the two chips, which can't make the air
 carry both; ours has the access point keep what would be lost, and lost
 none of it on the X51v (night-radios-rp-radios-5).
 
+- **R15. Joined and still, the radio dozes and no beacon reaches the
+  host but the one that is due.** (R1151, Claude's call.) Only what is
+  moving now holds the radio awake: a recording's bites, not a recording
+  picked (which held it for as long as Wi-Fi was on). The receive filter
+  drops every beacon once joined; after 1.4 s with nothing heard from
+  the access point it lets its own network's through until one comes.
+  What keeps it awake past 10 s, and each joined minute's dozing, frames
+  and time served, are logged.
+
+Rule 0: Windows Mobile shuts beacons out once associated and leaves a lost
+network to its firmware's message; Linux takes every beacon, a wake each.
+Ours reads about one in 1.4 s, so the bars stay live and a lost network is
+known in four seconds with nothing sent. Host-tested; the filter's bits are
+by acx-mac80211's names and all lie within what Windows Mobile drops or we
+already had. Not proven on the X51v: rp-radios' idle run (test card 4).
+
+- **R16. The channel of the last join is listened to first, and is enough
+  when the network is strong there.** (R1343, 2026-12-28, Claude's call.) Of
+  the 3.4 s from Wi-Fi on to an address on the X51v (today-0303, 2026-12-26),
+  about 1.7 s is the listen to all 11 channels, though `last.bin` has named
+  the channel since R11 and nothing read it. A pass we begin ourselves now
+  starts on it; the network last joined, heard there at -70 dBm or better, is
+  joined at the end of that one listen. Weaker, or not heard, and the other
+  ten are listened to as before and the strongest is joined. A pass the app
+  asks for (its list of networks) is always whole, from channel 1, and a
+  network just picked in the app is waited for on every channel. To be
+  measured on the X51v: the drivers' test's three joins, before and after.
+
+Rule 0: Windows Mobile's zero configuration scans everything, then goes down
+its list; phones probe the last channels by name first (a finding), which
+tells everyone near the names they know. Ours listens only, so nothing is
+told, and keeps the strongest-first rule (a house with two
+access points) wherever the one it knows isn't already good.
+
+- **R17. The goodbye is off the air before the power goes, and a headset's
+  call takes turns with a join.** (R1343, 2026-12-28, Claude's call.) R16's
+  first run on the X51v (6864bcdb8) joined in 4.5 s, 14.8 s and not in 60 s.
+  R16 wasn't the cause. (a) `Session::leave`'s frame was queued and the chip
+  powered down in the same pass; the access point, still holding the old
+  association, put every next join off by 1,024 ms (status 30). Leaving now
+  waits until the chip reports the frame sent, 60 ms at most, and logs
+  whether it was acknowledged. The next run (55ba09e8f) waited the 60 ms
+  three times of three and no frame was reported sent: the chip had dozed
+  the whole minute before, and leaving was the one exchange that did not
+  wake it first. It does now, and logs whether it dozed and what still
+  waited. When the time is up it also looks at the send ring once past the
+  interrupt gate (which may stay shut for 255 looks), so the log tells a
+  frame that never left from one that left unseen. Not yet run on the X51v. (b) A call to a headset that is off stepped
+  aside 6 s in all (ADR-0033, R815); two joins spent it, and its pages then
+  left every join unanswered. It now steps aside up to 6 s, has the air for
+  one page and its gap (6.4 s), and steps aside again. Dell's driver and
+  Linux only tell each chip of the other, which stops no page.
+- **R18. A transfer coming in keeps the radio awake, whatever the setting.**
+  (2026-12-28, Claude's call.) With Power save On the radio dozed all through
+  a download (893 to 1,043 kbit/s on the X51v). 4 KB of payload within 100 ms
+  is a transfer: awake until 300 ms after the last of it, in Auto and On
+  alike; Off is awake anyway, and a headset's music keeps R866's and R937's
+  rule. Windows Mobile counts frames (three a round), so small talk wakes it;
+  ours counts bytes. Not run on the X51v: whether it brings the receive rate
+  above Windows Mobile's, which is not taken yet, is the drivers' test's to say.
+- **R19. R16, R17's goodbye and R18 are off in the OS until the X51v has
+  passed them** (2026-12-28), each by its own switch in
+  `shell/today/src/oswifi.rs`: `RP_TODAY_WIFI_LAST_FIRST`,
+  `RP_TODAY_WIFI_GOODBYE`, `RP_TODAY_WIFI_STAY_AWAKE`. Off, the OS does what
+  kit 22 did. The drivers' test (`RP_TODAY_DRIVERS`) has all three on, and
+  its run on the X51v decides each: the joins right three times of three, the
+  goodbye heard, and what staying awake brings and costs. R17's other half,
+  a headset's call taking turns with a join, is on in every build.
+
 ## Rule 0
 
 Windows Mobile's stack answers ARP in TCP/IP, above the NDIS miniport,

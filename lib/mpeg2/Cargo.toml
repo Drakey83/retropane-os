@@ -1,0 +1,16 @@
+[package]
+name = "rp-mpeg2"
+description = "MPEG-1 and MPEG-2 video (4:2:0, whole frames): the parser that turns a stream into macroblocks for a chip that does the transform and the prediction (ADR-0042 amendment A)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The macroblock both parsers hand on, the bit reader and the scans.
+rp-mpeg4 = { path = "../mpeg4" }
+rp-hal-mem = { path = "../../hal/mem" }
+
+[lints]
+workspace = true

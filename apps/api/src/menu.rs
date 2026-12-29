@@ -94,6 +94,9 @@ pub struct Menu {
     /// The screen shows no three-dot key: its right softkey opens the menu
     /// (Music's Now Playing, where the tonearm stands in the key's place).
     keyless: bool,
+    /// The actions alone, no Settings and About after them: the menu of one
+    /// thing on a page that has no settings of its own (a game, R682).
+    alone: bool,
 }
 
 impl Menu {
@@ -106,7 +109,30 @@ impl Menu {
             actions: 0,
             down: false,
             keyless: false,
+            alone: false,
         }
+    }
+
+    /// Closed, its rows the screen's actions alone.
+    #[must_use]
+    pub const fn alone() -> Self {
+        let mut m = Self::new();
+        m.alone = true;
+        m
+    }
+
+    /// Settings and About, where they are.
+    const fn tail(&self) -> u8 {
+        if self.alone { 0 } else { 2 }
+    }
+
+    /// The sheet as this menu has it.
+    const fn own_sheet(&self) -> Rect {
+        let mut r = Self::sheet(self.actions);
+        if self.alone {
+            r.h -= 2 * MENU_ROW + MENU_GAP;
+        }
+        r
     }
 
     /// Whether the three-dot key is on this screen (at every draw).
@@ -196,7 +222,7 @@ impl Menu {
             return;
         }
         self.key(f, cx);
-        let sheet = Self::sheet(n);
+        let sheet = self.own_sheet();
         kit::panel(f, cx, sheet);
         let mut note = [0u8; 40];
         let mut nn = 0;
@@ -216,7 +242,11 @@ impl Menu {
             Action::new(b"Settings", &note[..nn]),
             Action::new(b"About", b"Version, credits"),
         ];
-        for (k, a) in actions[..usize::from(n)].iter().chain(&tail).enumerate() {
+        for (k, a) in actions[..usize::from(n)]
+            .iter()
+            .chain(&tail[..usize::from(self.tail())])
+            .enumerate()
+        {
             let k = k as u8;
             let r = Self::row(n, k);
             if k == self.chosen {
@@ -254,7 +284,7 @@ impl Menu {
     }
 
     fn row_at(&self, x: u16, y: u16) -> Option<u8> {
-        (0..self.actions + 2).find(|&k| Self::row(self.actions, k).contains_point(x, y))
+        (0..self.actions + self.tail()).find(|&k| Self::row(self.actions, k).contains_point(x, y))
     }
 
     /// The menu's share of an event: the key's tap opens it; while it is
@@ -279,11 +309,16 @@ impl Menu {
                         Answer::Nothing
                     }
                 }
+                // (a new touch elsewhere: the last one's lift was lost)
+                Event::PenDown { .. } => {
+                    self.down = false;
+                    Answer::Not
+                }
                 Event::PenMove { .. } if self.down => Answer::Nothing,
                 _ => Answer::Not,
             };
         }
-        let last = self.actions + 1;
+        let last = (self.actions + self.tail()).saturating_sub(1);
         match e {
             Event::PenDown { x, y } => {
                 self.down = true;
@@ -311,7 +346,7 @@ impl Menu {
                         Answer::Picked(self.pick(k))
                     }
                     // The key again, or anywhere off the sheet: closed.
-                    None if !Self::sheet(self.actions).contains_point(x, y) => {
+                    None if !self.own_sheet().contains_point(x, y) => {
                         self.close();
                         Answer::Redraw
                     }
@@ -767,6 +802,33 @@ impl AlertRects {
             .iter()
             .position(|r| r.contains_point(x, y))
             .map(|k| AlertTap::Tone(k as u8))
+    }
+
+    /// Every key on the picker, as drawn, for the D-pad.
+    pub fn targets(&self) -> impl Iterator<Item = Rect> + '_ {
+        let n = usize::from(self.when_n);
+        (0..n)
+            .map(move |k| kit::chip(self.when, n, k))
+            .chain((0..2).map(|k| kit::chip(self.rings, 2, k)))
+            .chain(self.tones)
+    }
+
+    /// An event on the picker, by the stylus or the D-pad alike (R689: the
+    /// D-pad reached nothing here): what was pressed, or whether to draw
+    /// the ring's move.
+    pub fn event(&self, e: Event, focus: &mut kit::Focus) -> Result<AlertTap, crate::Reply> {
+        let at = match e {
+            Event::PenDown { .. } => {
+                focus.clear();
+                None
+            }
+            Event::PenUp { x, y } => Some((x, y)),
+            Event::Key(Key::Enter) => focus.point(),
+            Event::Key(k) if focus.step(k, self.targets()) => return Err(crate::Reply::Redraw),
+            _ => None,
+        };
+        at.and_then(|(x, y)| self.at(x, y))
+            .ok_or(crate::Reply::Nothing)
     }
 }
 

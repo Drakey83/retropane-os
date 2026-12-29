@@ -57,6 +57,22 @@ impl Last {
     }
 }
 
+/// The network joined last, heard at this or better (dBm) on the channel it
+/// had, is joined without the other ten listened to (ADR-0041 R16): 802.11b's
+/// full 11 Mbit/s needs about -76 here, and the rest is margin for a hand.
+pub const GOOD_DBM: i16 = -70;
+
+/// The channel after `ch` in a pass of channels 1 to `n`, begun on `first`
+/// where one is given: that one, then the others from 1 up.
+#[must_use]
+pub fn next_channel(first: Option<u8>, ch: u8, n: u8) -> Option<u8> {
+    let mut k = if first == Some(ch) { 1 } else { ch + 1 };
+    if first == Some(k) {
+        k += 1;
+    }
+    (k <= n).then_some(k)
+}
+
 fn records(file: &[u8]) -> impl DoubleEndedIterator<Item = Last> {
     file.as_chunks::<RECORD>()
         .0
@@ -124,6 +140,22 @@ mod tests {
             addr: [192, 168, 1, tag as u8],
             sta: [2, 0, 0, 0, 0, tag as u8],
             channel: 6,
+        }
+    }
+
+    #[test]
+    fn a_pass_hears_every_channel_once_its_first_one_first() {
+        for first in (1..=11).map(Some).chain([None]) {
+            let mut at = first.or(Some(1));
+            let mut heard = Vec::new();
+            while let Some(ch) = at {
+                heard.push(ch);
+                assert!(heard.len() <= 11, "{first:?}: {heard:?}");
+                at = next_channel(first, ch, 11);
+            }
+            assert_eq!(heard[0], first.unwrap_or(1));
+            heard.sort_unstable();
+            assert!(heard.iter().copied().eq(1..=11), "{first:?}: {heard:?}");
         }
     }
 

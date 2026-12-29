@@ -175,9 +175,11 @@ fn a_full_radio_drops_never_waits_and_the_headset_s_signal_stops_it() {
         let _ = hs.write(&pcm, ms);
         hs.pump(ms);
     }
-    // held until the hold is full, then the oldest dropped (R699)
-    assert_eq!(usize::from(hs.held_most), HELD);
-    assert!(hs.dropped > 0);
+    // held as far as the headset's own store, then no more encoded: one cut,
+    // the air's, and nothing dropped (till 2026-12-25 the hold of 32 filled
+    // and the oldest went one at a time)
+    assert!((6..HELD).contains(&usize::from(hs.held_most)));
+    assert_eq!((hs.dropped, hs.cuts.n), (0, [1, 0, 0]));
     let sent = radio_count(&hs);
     // the headset suspends: the music stops at once, nothing more sent
     hs.line
@@ -665,4 +667,155 @@ fn a_radio_that_stops_completing_is_told_from_a_pump_that_stops_looking() {
         out.contains("R980 the radio's completions: 0 a second at the least"),
         "{out}"
     );
+}
+
+/// How a game played to the end: the mixer's late wakes and dry stretches,
+/// the packets sent and dropped, frames encoded, and the headset's report.
+struct Played {
+    late: u32,
+    dry: u32,
+    sent: u32,
+    dropped: u32,
+    held_most: u8,
+    frames: u64,
+    /// The most frames encoded in one pump.
+    most: u64,
+    log: std::string::String,
+}
+
+/// A game writing on its own frames' clock at the ends of `frames` (ms), the
+/// radio freeing up to `link(ms)` pieces at each.
+fn game(frames: impl Iterator<Item = u32>, link: impl Fn(u32) -> u16) -> Played {
+    let mut mem = std::vec![0u8; memory_for(44_100, 2).unwrap() + 64];
+    let at = mem.as_ptr().align_offset(32);
+    let sound = Sound::new(&mut mem[at..], SoftRing::new(), false).unwrap();
+    let mut h = handed();
+    (h.credits, h.reserve, h.bitpool) = (6, 0, 17);
+    let mut stream = Stream::new(&h.sbc, h.mtu, h.ssrc).unwrap();
+    let mut radio = Radio::default();
+    let mut hs = Headset::new(
+        sound,
+        &mut radio,
+        h,
+        &mut stream,
+        std::vec![0u8; HELD * SLOT].leak(),
+        |_| true,
+    )
+    .unwrap();
+    hs.open(44_100, 2, 0).unwrap();
+    let pcm = tone(44_100);
+    let (mut put, mut freed, mut most) = (0, 0, 0);
+    for ms in frames {
+        let was = hs.frames;
+        // as Half-Life paints: 100 ms past what the OS says has played
+        let ahead = hs.played(ms).unwrap() as usize + 4_410;
+        while put / 2 < ahead {
+            let from = put % pcm.len();
+            let to = pcm.len().min(from + 2 * (ahead - put / 2));
+            let n = hs.write(&pcm[from..to], ms).unwrap() as usize;
+            put += 2 * n;
+            if n == 0 {
+                break;
+            }
+        }
+        hs.pump(ms);
+        most = most.max(hs.frames - was);
+        let n = u16::try_from(radio_count(&hs) - freed)
+            .unwrap()
+            .min(link(ms));
+        if n > 0 {
+            let [lo, hi] = n.to_le_bytes();
+            hs.line
+                .inbox
+                .push_back(std::vec![0x04, 0x13, 5, 1, 0x10, 0, lo, hi]);
+            freed += usize::from(n);
+        }
+    }
+    let stats = hs.sound.stats();
+    let mut log = std::string::String::new();
+    hs.report(&mut log);
+    Played {
+        late: stats.late,
+        dry: stats.starved,
+        sent: hs.media().sent,
+        dropped: hs.dropped,
+        held_most: hs.held_most,
+        frames: hs.frames,
+        most,
+        log,
+    }
+}
+
+/// today-0248 (26 late, 14 dry in the first minute): the game at 33 ms a
+/// frame, one of 130 ms each second. The headset holds 200 ms, so every one
+/// of them joins on: no silence mixed in, nothing cut, the whole time sent.
+#[test]
+fn a_slow_frame_inside_the_headset_s_store_is_never_heard() {
+    let mut t = 0;
+    let frames = (1..600).map(move |k| {
+        t += if k % 28 == 0 { 130 } else { 33 };
+        t
+    });
+    let p = game(frames, |_| 6);
+    assert_eq!((p.late, p.dry), (0, 0), "{}", p.log);
+    assert_eq!(p.dropped, 0);
+    assert!(p.log.contains("cuts: 0 "), "{}", p.log);
+    // 599 frames are 21.8 s; all but the last 200 ms at most is out
+    let ms = p.frames * 10 / 441;
+    assert!(ms > 21_600, "{ms} ms");
+}
+
+/// today-0165 (a level's load: 2,973 ms with nobody pumping, the hold of 32
+/// filled, 277 packets dropped one by one) and worse, two loads of 9 s: one
+/// cut each, nothing dropped, no second of delay left behind.
+#[test]
+fn a_level_s_load_is_one_cut_and_leaves_no_backlog() {
+    for (load, n) in [(2_973, 1), (9_000, 2)] {
+        let mut t = 0;
+        let frames = (1..400).map(move |k| {
+            t += if k == 100 || (n == 2 && k == 250) {
+                load
+            } else {
+                33
+            };
+            t
+        });
+        // the A50's own rhythm: two pieces a report
+        let p = game(frames, |_| 2);
+        assert_eq!(p.dropped, 0, "{}", p.log);
+        assert!(p.held_most <= 9, "{} held", p.held_most);
+        let want = std::format!("cuts: {n} (the air 0, longest 0 ms; no sound ready 0");
+        assert!(p.log.contains(&want), "{}", p.log);
+    }
+}
+
+/// The radio takes nothing for 1.5 s (worse than today-0201's), then
+/// carries on: one cut, the air's; no packet dropped, and the sound goes on
+/// where it stopped.
+#[test]
+fn a_radio_stuck_for_long_is_one_cut_too() {
+    let p = game((1..300).map(|k| k * 33), |ms| {
+        if (3_000..4_500).contains(&ms) { 0 } else { 6 }
+    });
+    assert_eq!(p.dropped, 0, "{}", p.log);
+    assert!(p.log.contains("cuts: 1 (the air 1"), "{}", p.log);
+    assert!(p.sent > 200, "{}", p.sent);
+}
+
+/// The frame after a slow one doesn't encode the whole wait: pumped each
+/// millisecond as a game's calls do, a 130 ms wait is caught up over later
+/// passes, and still in time for the headset.
+#[test]
+fn a_wait_is_caught_up_over_several_passes() {
+    let mut t = 0;
+    let frames = (1..3_000).map(move |k| {
+        t += if k % 500 == 0 { 130 } else { 1 };
+        t
+    });
+    let p = game(frames, |_| 6);
+    assert_eq!((p.late, p.dry, p.dropped), (0, 0, 0), "{}", p.log);
+    assert!(p.log.contains("cuts: 0 "), "{}", p.log);
+    // the wait past half the store (30 ms), 10 ms of the rest, and what was
+    // still owed before it (a few ms), in frames; all at once is 5,733
+    assert!(p.most <= 50 * 441 / 10, "{} frames at once", p.most);
 }

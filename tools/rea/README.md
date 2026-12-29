@@ -33,6 +33,10 @@ notification, CF socket, peripheral, SD, serial, touch, Wi-Fi, Bluetooth,
 USB, audio, HTC's display service, `AximSDK`). Questions are answered by
 searching those files, never by decompiling again.
 
+A program whose first sections are named `UPX0` and `UPX1` is packed, and Ghidra finds no function in it
+(`PowerExe.exe` and `Backlight.exe`). `unupx.py` lets it unpack itself in the ARM simulator and writes a file
+`decompile-all` can read.
+
 `python tools/rea/xref.py` (rerun after any new `decompile-all`) writes
 `local/re/xref.md` and `xref.json`: per module and function, the board
 CPLD registers it touches through Windows Mobile's shared shadow (with each
@@ -44,6 +48,20 @@ literal in the 3D (`0x600`-`0x6FC`) and TA (`0x800`-`0x87C`) blocks with
 its line. Check: it reproduces the REA pass of 2026-10-28 by hand
 (`ddi_2700g` maps the clocks and memory controller only; the panel's
 `0x12` bits 1, 2, 4, 8 stepped by `0x2110568`).
+
+## With names: `named.sh` (2026-12-25)
+
+REA's decompile leaves Windows CE's calls as bare numbers, since a driver
+imports `coredll` by ordinal. `named.sh` gives them back:
+
+    wsl -e bash <repo>/tools/rea/named.sh <out dir> <dll folders, colon apart> <module path>...
+
+`ce_imports.py` reads each module's import table and looks every ordinal up in
+the exporting DLL's own table (from the folders given); `CeDecompile.java`
+names and types those calls in Ghidra, names the shared CPLD helpers, lists
+each function's callers and writes one `.c` a module. All of it stays under
+`local/`. A module takes 20-60 s; it fails if any module did. The programs
+packed with UPX (`PowerExe.exe`, `SystemInfo.exe`) come out empty.
 
 ## Comparing two versions: `fdiff.py` (BinDiff's job, no download)
 

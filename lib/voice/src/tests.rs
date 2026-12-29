@@ -218,3 +218,66 @@ fn the_meter_reads_the_peak_in_db_and_starts_again() {
     rec.push(&[20], &mut |_| {});
     assert_eq!(rec.level(), 0);
 }
+
+/// Each old coding's samples against ffmpeg's own decoders': the same, by
+/// their count and FNV sum.
+#[test]
+fn the_old_codings_give_ffmpeg_s_samples() {
+    use crate::old::{Coding, Reader, law};
+    for (wav, count, want) in [
+        (&include_bytes!("../testdata/mu.wav")[..], 4000, 0x8bd43815),
+        (&include_bytes!("../testdata/a.wav")[..], 8000, 0xe0328705),
+        (&include_bytes!("../testdata/ms1.wav")[..], 6000, 0xc8258026),
+        (
+            &include_bytes!("../testdata/ms2.wav")[..],
+            23000,
+            0x6d5827a9,
+        ),
+        (&include_bytes!("../testdata/gsm.wav")[..], 4160, 0x8e58b8c5),
+    ] {
+        let (mut at, mut out) = (12, Vec::new());
+        let (mut tag, mut ways, mut align) = (0, 0, 0);
+        while at + 8 <= wav.len() {
+            let n = u32::from_le_bytes(wav[at + 4..at + 8].try_into().unwrap()) as usize;
+            let b = &wav[at + 8..(at + 8 + n).min(wav.len())];
+            let half = |k: usize| u16::from_le_bytes([b[k], b[k + 1]]);
+            match &wav[at..at + 4] {
+                b"fmt " => (tag, ways, align) = (half(0), half(2) as usize, half(12) as usize),
+                b"data" if matches!(tag, 6 | 7) => {
+                    out.extend(b.iter().map(|&b| law(tag == 7, b)));
+                }
+                b"data" => {
+                    let coding = Coding::of(tag).unwrap();
+                    let mut r = Reader::new();
+                    let (mut l, mut q) = ([0; 1152], [0; 1152]);
+                    for block in b.chunks_exact(align) {
+                        r.start();
+                        let mut had = 0;
+                        loop {
+                            let mut sides = [&mut l[..], &mut q[..]];
+                            let n = r.piece(coding, block, &mut sides[..ways]);
+                            if n == 0 {
+                                break;
+                            }
+                            had += n;
+                            for k in 0..n {
+                                out.extend([l[k], q[k]].iter().take(ways));
+                            }
+                        }
+                        assert_eq!(had, coding.samples(align, ways));
+                    }
+                }
+                _ => {}
+            }
+            at += 8 + n + (n & 1);
+        }
+        let sum = out
+            .iter()
+            .flat_map(|s| s.to_le_bytes())
+            .fold(0x811C_9DC5u32, |h, b| {
+                (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+            });
+        // (ffmpeg pads a last block cut short, or drops it)
+        assert_eq!((out.len(), sum), (count, want), "coding {tag}");
+    }
+}

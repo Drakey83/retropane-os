@@ -80,7 +80,10 @@ impl Shared {
         // SAFETY: an aligned word write (see the Sync impl).
         unsafe { self.0.get().write_volatile(v) }
     }
-    /// Swaps in `v`, returning what was there, in one bus cycle.
+    /// Swaps in `v`, returning what was there, in one bus cycle. (`SWP` is
+    /// ARM's alone: a program built in Thumb, `rp-ce`, calls it, one in ARM
+    /// has it in place.)
+    #[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
     fn swap(&self, v: u32) -> u32 {
         let old: u32;
         // SAFETY: `SWP` on an aligned word this static owns.

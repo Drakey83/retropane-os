@@ -407,7 +407,7 @@ impl Lock {
                 Rect::new(208, 92, 64, 64),
                 134,
                 cx.fonts.title,
-                kit::TEXT,
+                kit::person_ink(cx),
                 ini.get(),
             );
             kit::centred(f, SHEET, 186, cx.fonts.title, kit::TEXT, name);
@@ -608,6 +608,14 @@ impl crate::Shell {
         self.dirty(Rect::new(0, 0, crate::W, crate::H));
     }
 
+    /// The lock up as after its idle time, for the PC's drawings (a PIN of
+    /// its own: a lock without one never comes up).
+    #[cfg(not(target_os = "none"))]
+    pub fn preview_lock(&mut self) {
+        self.lock_keep(Some(Record::new(b"2580", [7; 16])));
+        self.lock_up(Mode::Unlock);
+    }
+
     /// Settings' asks ([`rp_app::system::Place::Lock`]).
     pub(crate) fn lock_place(&mut self, n: u8) -> crate::Action {
         use rp_app::system::{LOCK_NOW, LOCK_OFF, LOCK_SET};
@@ -629,6 +637,10 @@ impl crate::Shell {
     /// else reaches the screens under it.
     pub(crate) fn lock_input(&mut self, e: crate::Input) -> crate::Action {
         use crate::{Input, Key};
+        // an alarm's card over it is answered first (R1182)
+        if let Some(a) = self.alarm_lock_input(e) {
+            return a;
+        }
         let Some(mut l) = self.lock else {
             return crate::Action::Nothing;
         };
@@ -733,7 +745,7 @@ impl crate::Shell {
     }
 
     /// The lock gone, `notice` said (none if empty).
-    fn lock_done(&mut self, notice: &'static str) {
+    pub(crate) fn lock_done(&mut self, notice: &'static str) {
         self.lock_gone();
         self.dirty(Rect::new(0, 0, crate::W, crate::H));
         if !notice.is_empty() {
@@ -787,7 +799,7 @@ impl crate::Shell {
         };
         store.free_owned(LOCK_PICS);
         let p = self.owning_as(LOCK_PICS, || Pics {
-            disc: kit::gloss_disc(store, 64, kit::colour_of(b"blue")),
+            disc: kit::gloss_disc(store, 64, kit::person_disc(cx, kit::colour_of(b"blue"))),
             empty: kit::disc(store, 16, kit::track(cx), None),
             full: kit::disc(store, 16, kit::FOCUS, None),
         });
@@ -999,6 +1011,197 @@ mod shell_tests {
             0,
             "a right PIN clears the count"
         );
+    }
+
+    /// Locked at 6:59 with "Wake up" ringing at 7:00, and "Pills" a minute
+    /// after it when `two`.
+    fn ringing_locked(two: bool) -> Shell {
+        use rp_pim::date::{self, Date};
+        use rp_pim::store::{Kind, tag};
+        let mut s = with_store();
+        s.set_year(2024);
+        s.set_time(at(6, 59));
+        let day = date::start_of(date::days_from(Date {
+            year: 2024,
+            month: 1,
+            day: 1,
+        }));
+        for (title, m) in [(&b"Wake up"[..], 0u32), (b"Pills", 1)]
+            .into_iter()
+            .take(1 + usize::from(two))
+        {
+            let start = (day + 7 * 60 + m).to_le_bytes();
+            let fields: [(u8, &[u8]); 5] = [
+                (tag::TITLE, title),
+                (tag::START, &start),
+                (tag::REMIND, &0u32.to_le_bytes()),
+                (tag::RING, &[1]),
+                (tag::NOTE, b"the secret note"),
+            ];
+            s.pim()
+                .unwrap()
+                .put(Kind::Appointment, None, &fields)
+                .unwrap();
+        }
+        s.lock_keep(Some(Record::new(b"2580", [7; 16])));
+        s.tick(1_000);
+        s.lock_up(Mode::Unlock);
+        s.set_time(at(7, 0));
+        s.tick(1_100);
+        assert!(s.alarm_on_lock() && s.take_chime().is_some());
+        s
+    }
+
+    fn at(hour: u8, minute: u8) -> crate::Time {
+        crate::Time {
+            hour,
+            minute,
+            weekday: 0,
+            day: 1,
+            month: 1,
+        }
+    }
+
+    fn words(s: &mut Shell) -> std::vec::Vec<std::vec::Vec<u8>> {
+        let f = crate::tests::drawn(s);
+        f.cmds()
+            .filter_map(|c| match *c {
+                rp_draw::Cmd::Text { text, .. } => Some(f.text_of(text).to_vec()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// R1182, the pick A: the alarm's card over the lock, over an app too,
+    /// its name and time and never its notes; STOP by stylus; the PIN
+    /// still asked for after it.
+    #[test]
+    fn an_alarm_is_seen_and_stopped_over_the_lock_and_the_pin_stays() {
+        for app in [false, true] {
+            let mut s = ringing_locked(false);
+            if app {
+                s.screen = crate::Screen::Program;
+            }
+            let w = words(&mut s);
+            for want in [&b"Wake up"[..], b"STOP", b"5 MIN", b"10 MIN", b"15 MIN"] {
+                assert_eq!(w.iter().filter(|t| *t == want).count(), 1, "{w:?}");
+            }
+            assert!(!w.iter().any(|t| t.starts_with(b"the secret")));
+            // the pad under it takes nothing: not a digit, not DEL
+            pin(&mut s, b"0000");
+            assert_eq!(s.lock.unwrap().n, 0);
+            assert!(s.lock_shown() && s.alarm_on_lock());
+            let (_, keys) = s.banner_layout();
+            let (x, y) = (keys[0].x + 20, keys[0].y + 20);
+            s.input(Input::PenDown { x, y });
+            s.input(Input::PenUp { x, y });
+            assert!(!s.reminder_shown() && s.lock_shown(), "stopped, locked");
+            assert!(!words(&mut s).iter().any(|t| t == b"Wake up"));
+            pin(&mut s, b"2580");
+            assert!(!s.lock_shown());
+        }
+    }
+
+    /// With the clock up over Today or an app and a PIN set: the alarm's own
+    /// card and keys over the pad, not the clock; answered, the PIN stays.
+    #[test]
+    fn an_alarm_due_under_the_clock_shows_its_card_over_the_lock() {
+        for app in [false, true] {
+            let mut s = ringing_locked(false);
+            // that one stopped; the next is due under the clock
+            let (_, keys) = s.banner_layout();
+            let (x, y) = (keys[1].x + 20, keys[1].y + 20);
+            s.input(Input::PenDown { x, y });
+            s.input(Input::PenUp { x, y });
+            assert!(!s.alarm_on_lock() && s.lock_shown(), "snoozed");
+            if app {
+                s.screen = crate::Screen::Program;
+            }
+            s.enter_standby();
+            assert!(
+                !words(&mut s)
+                    .iter()
+                    .any(|t| t == b"Wake up" || t == b"STOP")
+            );
+            s.set_time(at(7, 5));
+            s.tick(2_000);
+            assert!(!s.on_standby() && s.alarm_on_lock(), "app {app}");
+            let w = words(&mut s);
+            for want in [&b"Wake up"[..], b"STOP", b"5 MIN", b"10 MIN", b"15 MIN"] {
+                assert_eq!(w.iter().filter(|t| *t == want).count(), 1, "{w:?}");
+            }
+            pin(&mut s, b"2580");
+            assert!(s.lock_shown(), "the card is answered first");
+            let (_, keys) = s.banner_layout();
+            let (x, y) = (keys[0].x + 20, keys[0].y + 20);
+            s.input(Input::PenDown { x, y });
+            s.input(Input::PenUp { x, y });
+            assert!(!s.reminder_shown() && s.lock_shown(), "stopped, locked");
+        }
+    }
+
+    /// Without looking: an arrow or a program button snoozes five minutes;
+    /// the middle stops it only when held a whole second.
+    #[test]
+    fn an_alarm_over_the_lock_is_answered_without_looking() {
+        for key in [Key::Up, Key::Left, Key::Home, Key::Calendar, Key::Record] {
+            let mut s = ringing_locked(false);
+            s.input(Input::Key(key));
+            assert!(!s.reminder_shown() && s.lock_shown(), "{key:?}");
+            for m in 1..5 {
+                s.set_time(at(7, m));
+                assert!(!s.alarm_on_lock(), "{key:?} at 7:0{m}");
+            }
+            s.set_time(at(7, 5));
+            s.tick(2_000);
+            assert!(s.alarm_on_lock(), "{key:?}: back in five minutes");
+        }
+        let mut s = ringing_locked(false);
+        // a short press, and a hold let go early: it rings on
+        s.input(Input::Key(Key::Enter));
+        assert!(!s.enter_up());
+        s.input(Input::Key(Key::Enter));
+        s.input(Input::Held(Key::Enter));
+        s.tick(1_100 + STOP_TEST_MS - 10);
+        assert!(s.alarm_on_lock() && s.enter_up());
+        s.tick(3_000);
+        assert!(s.alarm_on_lock(), "let go: it rings on");
+        // held: stopped, and not to come back
+        s.input(Input::Held(Key::Enter));
+        assert_eq!(s.tick(3_000 + STOP_TEST_MS), crate::Action::Redraw);
+        assert!(!s.reminder_shown() && s.lock_shown());
+        for m in 1..20 {
+            s.set_time(at(7, m));
+            assert!(!s.alarm_on_lock());
+        }
+    }
+
+    /// The middle's hold is told 450 ms in: the rest of the second.
+    const STOP_TEST_MS: u32 = 550;
+
+    /// A hold or a pen left on the card as it rings out answers nothing of
+    /// what comes after it, and a second alarm needs its own hold.
+    #[test]
+    fn an_alarm_rung_out_under_a_finger_leaves_the_pad_working() {
+        let mut s = ringing_locked(false);
+        let (_, keys) = s.banner_layout();
+        let (x, y) = (keys[0].x + 20, keys[0].y + 20);
+        s.input(Input::Held(Key::Enter));
+        s.input(Input::PenDown { x, y });
+        s.tick(1_100 + 5 * 60_000);
+        s.input(Input::PenUp { x, y });
+        assert!(!s.alarm_on_lock() && s.reminder_shown(), "missed, waiting");
+        assert!(!words(&mut s).iter().any(|t| t == b"Wake up"), "not here");
+        pin(&mut s, b"2580");
+        assert!(!s.lock_shown());
+        assert!(words(&mut s).iter().any(|t| t == b"Wake up"), "said now");
+        let mut s = ringing_locked(true);
+        s.set_time(at(7, 1));
+        s.input(Input::Held(Key::Enter));
+        s.tick(1_100 + STOP_TEST_MS);
+        assert!(s.alarm_on_lock(), "the second rings");
+        s.tick(9_000);
+        assert!(s.alarm_on_lock(), "and is not stopped by the first's hold");
     }
 
     #[test]

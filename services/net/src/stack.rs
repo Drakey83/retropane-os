@@ -16,7 +16,7 @@
 use crate::arp::{self, Arp};
 use crate::dhcp::Lease;
 use crate::tcp::{self, Tcp};
-use crate::{Ip, Mac, dns, ethertype, ip};
+use crate::{Ip, Mac, dns, ethertype, ip, mdns};
 
 /// ARP asked again for the same hop after this (ms).
 pub const ARP_RETRY_MS: u64 = 1_000;
@@ -71,11 +71,18 @@ pub struct Stats {
     pub asked: u32,
 }
 
+/// A `.local` name asked for again on the network after this long.
+pub const NEAR_RETRY_MS: u64 = 400;
+/// The group's link address (RFC 1112 6.4).
+const MDNS_MAC: Mac = [0x01, 0x00, 0x5E, 0, 0, 0xFB];
+
 /// A DNS lookup under way.
 struct Query {
     q: [u8; 300],
     len: usize,
     port: u16,
+    /// Asked of the network itself (a `.local` name), before any server.
+    near: bool,
     server: usize,
     tries: u8,
     /// When it was last sent (`None`: not yet).
@@ -147,6 +154,30 @@ impl<const N: usize, const TX: usize, const RX: usize> Stack<N, TX, RX> {
         }
     }
 
+    /// [`Self::new`]'s made straight in `m`: a stack in lent memory, its
+    /// sockets' buffers never on ours.
+    pub fn make(m: &mut core::mem::MaybeUninit<Self>, mac: Mac) -> &mut Self {
+        rp_hal_mem::in_place!(m, Stack {
+            mac: mac,
+            lease: None,
+            arp: arp::Cache::new(),
+            asked: None,
+            socks: @each None,
+            query: None,
+            resolved: None,
+            call: None,
+            echo: None,
+            echo_buf: @each 0,
+            id: 0,
+            stats: Stats {
+                taken: 0,
+                dropped: 0,
+                echoed: 0,
+                asked: 0,
+            },
+        })
+    }
+
     /// Our link address set (the chip's, known once it is up); every
     /// socket closed, as with a new address.
     pub fn set_mac(&mut self, mac: Mac) {
@@ -195,22 +226,29 @@ impl<const N: usize, const TX: usize, const RX: usize> Stack<N, TX, RX> {
     /// DNS-0x20 `case` (all three random); one lookup at a time, a new one
     /// replacing the old. Its answer comes from [`Stack::resolved`].
     ///
+    /// A `.local` name is asked of the home network itself first (mDNS,
+    /// RFC 6762), then of the servers, as some offices name theirs so. We
+    /// ask and never tell: our own name isn't announced (the pick,
+    /// 2026-12-25).
+    ///
     /// # Errors
     ///
     /// No server to ask, or the name is malformed.
     pub fn resolve(&mut self, name: &str, (id, case, port): (u16, u64, u16)) -> Result<(), Error> {
         let l = self.lease.ok_or(Error::NoServer)?;
-        let server = l
-            .dns
-            .iter()
-            .position(Option::is_some)
-            .ok_or(Error::NoServer)?;
+        let near = mdns::is_near(name);
+        let server = match l.dns.iter().position(Option::is_some) {
+            Some(k) => k,
+            None if near => l.dns.len(),
+            None => return Err(Error::NoServer),
+        };
         let mut q = [0u8; 300];
         let len = dns::query(name, id, case, &mut q).map_err(Error::Dns)?;
         self.query = Some(Query {
             q,
             len,
             port,
+            near,
             server,
             tries: 0,
             at: None,
@@ -317,7 +355,22 @@ impl<const N: usize, const TX: usize, const RX: usize> Stack<N, TX, RX> {
                     self.stats.dropped += 1;
                     return;
                 };
-                if sport != 53 || dport != q.port || Some(p.src) != l.dns[q.server] {
+                if q.near && (sport, dport) == (mdns::PORT, q.port) && on_link(l, p.src) {
+                    let us = |ip| on_link(l, ip) && ip != l.addr;
+                    match mdns::answered(&q.q[..q.len], msg, &us) {
+                        Some(ip) => {
+                            self.resolved = Some(Ok(ip));
+                            self.query = None;
+                        }
+                        None => self.stats.dropped += 1,
+                    }
+                    return;
+                }
+                if q.server >= l.dns.len() {
+                    self.stats.dropped += 1;
+                    return;
+                }
+                if q.near || sport != 53 || dport != q.port || Some(p.src) != l.dns[q.server] {
                     self.stats.dropped += 1;
                     return;
                 }
@@ -359,8 +412,7 @@ impl<const N: usize, const TX: usize, const RX: usize> Stack<N, TX, RX> {
         if dst == [255; 4] || dst == subnet_broadcast(&l) {
             return Ok([0xFF; 6]);
         }
-        let on_link = (0..4).all(|i| dst[i] & l.mask[i] == l.addr[i] & l.mask[i]);
-        let hop = if on_link {
+        let hop = if on_link(&l, dst) {
             dst
         } else {
             l.router.unwrap_or(dst)
@@ -443,6 +495,27 @@ impl<const N: usize, const TX: usize, const RX: usize> Stack<N, TX, RX> {
 
     fn dns_poll(&mut self, l: &Lease, now: u64, out: &mut [u8]) -> Option<(Mac, u16, usize)> {
         let q = self.query.as_mut()?;
+        if q.near {
+            if q.at
+                .is_some_and(|at| now.saturating_sub(at) < NEAR_RETRY_MS)
+            {
+                return None;
+            }
+            if q.tries < DNS_TRIES {
+                (q.tries, q.at) = (q.tries + 1, Some(now));
+                self.id = self.id.wrapping_add(1);
+                let ends = ((l.addr, q.port), (mdns::GROUP4, mdns::PORT));
+                let n = ip::udp(out, ends.0, ends.1, self.id, &q.q[..q.len])?;
+                return Some((MDNS_MAC, ethertype::IPV4, n));
+            }
+            // nobody here has the name: the servers next, if any
+            (q.near, q.tries, q.at) = (false, 0, None);
+            if q.server >= l.dns.len() {
+                self.query = None;
+                self.resolved = Some(Err(Error::Dns(dns::Error::Server(3))));
+                return None;
+            }
+        }
         if q.at.is_some_and(|at| now.saturating_sub(at) < DNS_RETRY_MS) {
             return None;
         }
@@ -481,7 +554,8 @@ impl<const N: usize, const TX: usize, const RX: usize> Stack<N, TX, RX> {
         let mut t = self.socks.iter().flatten().filter_map(Tcp::timer).min();
         let mut at = |v: u64| t = Some(t.map_or(v, |x| x.min(v)));
         if let Some(q) = &self.query {
-            at(q.at.map_or(0, |a| a + DNS_RETRY_MS));
+            let again = if q.near { NEAR_RETRY_MS } else { DNS_RETRY_MS };
+            at(q.at.map_or(0, |a| a + again));
         }
         if let Some(c) = &self.call
             && c.tries < CALL_TRIES
@@ -496,6 +570,11 @@ impl<const N: usize, const TX: usize, const RX: usize> Stack<N, TX, RX> {
         }
         t
     }
+}
+
+/// Whether `ip` is on our own network, not through the router.
+fn on_link(l: &Lease, ip: Ip) -> bool {
+    (0..4).all(|i| ip[i] & l.mask[i] == l.addr[i] & l.mask[i])
 }
 
 /// The subnet's broadcast address.

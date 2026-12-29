@@ -42,7 +42,7 @@ Sources: [Android Authority on iOS 18](https://www.androidauthority.com/ios-18-c
   it. It shows only what the radio service already sends: no scan and no
   polling until a list is opened.
 
-## The three layouts (`RP_PREVIEW_ONLY=r843-quick cargo xtask ui-preview`)
+## The three layouts
 
 | | What it is | Best at |
 |---|---|---|
@@ -51,5 +51,31 @@ Sources: [Android Authority on iOS 18](https://www.androidauthority.com/ios-18-c
 | **F, Map** | The X51v in the middle, a lit line to each thing it is connected to; a tap connects or drops one | The showpiece, and the only one with the dock |
 
 Drawn over the Calendar app in both looks. **The pick, 2026-12-25: F, the
-Map**. The first three layouts (`shell/core/src/radio_sheet.rs`) go when it
-is built.
+Map**. The other layouts are gone from the code (they are in git at
+648ec84b3).
+
+## F as built (`RP_PREVIEW_ONLY=r843-map cargo xtask ui-preview`)
+
+`shell/core/src/radio_map.rs`. A tap on the bar's Bluetooth mark opens it over
+any app; a tap outside, or Back, closes it.
+
+- **Its pieces** (the wells, the rings, the lines, the marks, the X51v) are
+  masks and one small picture made on the PC by the mock-up's own shapes
+  (`tools/shell-assets/radio_map.py`), packed in the image and unpacked once:
+  no line or ring is worked out on the device.
+- **A tap** on a device connects it or lets it go; on Wi-Fi, turns it on,
+  joins the network kept or leaves it; SETTINGS opens Wireless.
+- **With nothing paired**, the headset's place says so and opens Bluetooth's
+  page.
+
+What the picture showed that the OS has no reading of yet, said as what it
+does know (never a guess):
+
+| The picture | As built | Why |
+|---|---|---|
+| "Headset, 70%" | "Headset, strong" (its signal, which the ring shows too) | The headset's battery isn't read: the hands-free link isn't up beside the music |
+| "DESKTOP-PC" under the dock | "Connected" | The LegacySync on the PC does not send its name yet (R1225) |
+
+Open, for the user: the bar draws no Bluetooth mark while Bluetooth is off,
+so there is nothing to tap then (the X51v's Wireless button still turns it
+on), and the bar has no Wi-Fi mark.

@@ -39,6 +39,10 @@ pub(crate) const BAND: Rect = Rect::new(0, 358, W, 34);
 pub(crate) enum Cap {
     /// Types this byte.
     Char(u8),
+    /// Types this letter of another alphabet.
+    Letter(char),
+    /// The next alphabet (R1282).
+    Alphabet,
     /// The next letter upper case (Large's symbols: the other page).
     Shift,
     /// Deletes the last character.
@@ -62,6 +66,14 @@ pub(crate) const CAPS: u8 = 64;
 
 const DIGITS: &[u8] = b"1234567890";
 const LETTERS: [&[u8]; 3] = [b"qwertyuiop", b"asdfghjkl", b"zxcvbnm"];
+/// Greek's and Cyrillic's letters where their own keyboards have them
+/// (`rp_app::system::ALPHABETS`), and the names on the key that changes
+/// them, the plain letters' first.
+const OTHERS: [[&str; 3]; 2] = [
+    [";ςερτυθιοπ", "ασδφγηξκλ", "ζχψωβνμ"],
+    ["йцукенгшщзхъ", "фывапролджэ", "ячсмитьбю"],
+];
+const ALPHABETS: [&str; 3] = ["EN", "ΕΛ", "РУ"];
 const SYMBOLS: [&[u8]; 3] = [b"-/:;()$&@\"", b".,?!'#%+=", b"_*~<>[]"];
 /// Large has no row of digits: its symbols are two pages, the digits on
 /// both.
@@ -169,6 +181,31 @@ const HOLDS: &[(u8, &str)] = &[
     (b'%', "‰"),
     (b'+', "±"),
     (b'*', "°ªº"),
+    (b';', "·"),
+];
+
+/// ... and a held letter of another alphabet: the same letter's others,
+/// and those of the languages beside it.
+const OTHER_HOLDS: &[(char, &str)] = &[
+    ('α', "ά"),
+    ('ε', "έ"),
+    ('η', "ή"),
+    ('ι', "ίϊΐ"),
+    ('ο', "ό"),
+    ('υ', "ύϋΰ"),
+    ('ω', "ώ"),
+    ('е', "ёєѐ"),
+    ('и', "іїѝ"),
+    ('й', "ј"),
+    ('у', "ў"),
+    ('к', "ќ"),
+    ('г', "ґѓ"),
+    ('з', "ѕ"),
+    ('ц', "џ"),
+    ('д', "ђ"),
+    ('л', "љ"),
+    ('н', "њ"),
+    ('ч', "ћ"),
 ];
 
 /// The most a held key offers (Large's O: its digit first).
@@ -189,6 +226,11 @@ pub(crate) struct Keyboard {
     pub size: KeySize,
     /// The suggestions there are (bit `n`: the program's `n`th).
     pub words: u8,
+    /// The other alphabets it may change to (bit `n`: `OTHERS`' `n`th);
+    /// none, and it is as it was before there were any.
+    pub alphabets: u8,
+    /// The one it is in: 0 the plain letters, else `OTHERS`' one before.
+    pub letters: u8,
 }
 
 /// A held key's choices, up over it.
@@ -313,6 +355,18 @@ impl Keyboard {
         }
     }
 
+    /// Row `r`'s letters of the other alphabet it is in, if any.
+    fn other_row(&self, r: usize) -> Option<&'static str> {
+        let rows = OTHERS.get(usize::from(self.letters).checked_sub(1)?)?;
+        let r = r.checked_sub(usize::from(self.size != KeySize::Large))?;
+        rows.get(r).copied().filter(|_| !self.symbols)
+    }
+
+    /// The key that changes the alphabet, if there is one.
+    pub(crate) fn alphabet_key(&self) -> Option<u8> {
+        (0..CAPS).find(|&i| matches!(self.cap(i), Some((Cap::Alphabet, _))))
+    }
+
     /// Key `i`: what it does and where it is.
     pub(crate) fn cap(&self, i: u8) -> Option<(Cap, Rect)> {
         let (top, h, g) = grid(self.size);
@@ -348,7 +402,8 @@ impl Keyboard {
                 }
             }
             let keys = self.row(usize::from(r));
-            let n = keys.len() as u16;
+            let other = self.other_row(usize::from(r));
+            let n = other.map_or(keys.len(), |o| o.chars().count()) as u16;
             if k < n {
                 let (x0, w) = match (low, n) {
                     (true, _) => (70, 340),
@@ -356,7 +411,18 @@ impl Keyboard {
                     _ => (6, 468),
                 };
                 let (x, w) = spread(x0, w, g, n, k);
-                let mut c = keys[usize::from(k)];
+                if let Some(c) = other.and_then(|o| o.chars().nth(usize::from(k)))
+                    && !c.is_ascii()
+                {
+                    // (a word ends in ς, none begins with it: no capital)
+                    let c = if self.shift && c != 'ς' {
+                        words::upper(c)
+                    } else {
+                        c
+                    };
+                    return Some((Cap::Letter(c), Rect::new(x, y, w, h)));
+                }
+                let mut c = other.map_or(keys, str::as_bytes)[usize::from(k)];
                 if self.shift && !self.symbols {
                     c = c.to_ascii_uppercase();
                 }
@@ -376,7 +442,12 @@ impl Keyboard {
         let mut foot = [
             (Cap::Symbols, 62),
             (paste, paste_w),
-            (Cap::Char(b'@'), 38),
+            // (with the symbols up it is @ again)
+            if self.alphabets != 0 && !self.symbols {
+                (Cap::Alphabet, 38)
+            } else {
+                (Cap::Char(b'@'), 38)
+            },
             (Cap::Char(b' '), 0),
             (Cap::Com, com),
             (Cap::Char(b'.'), 38),
@@ -441,7 +512,6 @@ impl Keyboard {
 
     /// The key that types `c` (the tests type through it; upper case is
     /// Shift then the letter).
-    #[cfg(test)]
     pub(crate) fn cap_of(&self, c: u8) -> Option<u8> {
         (0..CAPS).find(|&i| matches!(self.cap(i), Some((Cap::Char(b), _)) if b == c))
     }
@@ -456,14 +526,24 @@ impl Keyboard {
     /// Key `i` held (the stylus at `from`, or by the D-pad): what it
     /// offers, the first lit; `None` for a key that offers nothing.
     pub(crate) fn hold(&self, i: u8, from: Option<(u16, u16)>) -> Option<Hold> {
-        let (Cap::Char(c), r) = self.cap(i)? else {
-            return None;
+        let (cap, r) = self.cap(i)?;
+        let (more, big) = match cap {
+            Cap::Char(c) => (
+                HOLDS
+                    .iter()
+                    .find(|(k, _)| *k == c.to_ascii_lowercase())
+                    .map_or("", |h| h.1),
+                c.is_ascii_uppercase(),
+            ),
+            Cap::Letter(c) => (
+                OTHER_HOLDS
+                    .iter()
+                    .find(|(k, _)| *k == c || words::upper(*k) == c)
+                    .map_or("", |h| h.1),
+                self.shift,
+            ),
+            _ => return None,
         };
-        let more = HOLDS
-            .iter()
-            .find(|(k, _)| *k == c.to_ascii_lowercase())
-            .map_or("", |h| h.1);
-        let big = c.is_ascii_uppercase();
         let mut say = ['\0'; HOLD_MAX];
         let mut n = 0u8;
         for s in self
@@ -548,8 +628,15 @@ impl Keyboard {
                 self.symbols = !self.symbols;
                 self.shift = false;
             }
+            Cap::Alphabet => {
+                let n = OTHERS.len() as u8 + 1;
+                self.letters = (1..=n)
+                    .map(|k| (self.letters + k) % n)
+                    .find(|&l| l == 0 || self.alphabets >> (l - 1) & 1 != 0)
+                    .unwrap_or(0);
+            }
             // (the symbols' page stays)
-            Cap::Char(_) if !self.symbols => self.shift = false,
+            Cap::Char(_) | Cap::Letter(_) if !self.symbols => self.shift = false,
             _ => {}
         }
         cap
@@ -561,6 +648,9 @@ impl Keyboard {
         // Dense: keys read over any wallpaper (the sunset's first preview,
         // 2026-10-31, lost them in the colour).
         ground(f, PANEL);
+        if let Some(m) = face.moving {
+            return self.draw_moving(f, face, m);
+        }
         for i in 0..CAPS {
             if let Some((cap, r)) = self.cap(i)
                 && r.y >= PANEL.y
@@ -570,11 +660,120 @@ impl Keyboard {
         }
     }
 
+    fn laid(&self) -> Laid {
+        core::array::from_fn(|i| self.cap(i as u8))
+    }
+
+    fn row_of(&self, r: Rect) -> Row {
+        let (top, h, g) = grid(self.size);
+        let low = if self.size == KeySize::Large { 3 } else { 4 };
+        if r.y < top {
+            Row::Strip
+        } else if self.pad || r.y == top + (h + g) * low {
+            Row::Fixed
+        } else {
+            Row::Letters
+        }
+    }
+
+    /// Where the key `cap` of row `row` is in `laid`, this keyboard's.
+    fn same(&self, laid: &Laid, cap: Cap, row: Row) -> Option<Rect> {
+        laid.iter()
+            .flatten()
+            .find(|(c, r)| *c == cap && self.row_of(*r) == row)
+            .map(|k| k.1)
+    }
+
+    /// Key `i` of `laid` in the size `other` has it in, or folded away
+    /// there: beside the one before it, or into the panel's top edge.
+    fn there(&self, laid: &Laid, i: usize, other: &Self, theirs: &Laid) -> (Rect, bool) {
+        let Some((cap, r)) = laid[i] else {
+            return (Rect::new(0, 0, 0, 0), false);
+        };
+        let row = self.row_of(r);
+        if let Some(to) = other.same(theirs, cap, row) {
+            return (to, true);
+        }
+        let before = laid[..i]
+            .iter()
+            .flatten()
+            .rfind(|k| row == Row::Fixed && k.1.y == r.y)
+            .and_then(|k| other.same(theirs, k.0, row));
+        let to = match before {
+            Some(b) => Rect::new(b.right(), b.y, 0, b.h),
+            None => Rect::new(r.x, PANEL.y + 3, r.w, 0),
+        };
+        (to, false)
+    }
+
+    /// The keys between two sizes: a key both have goes from its place in
+    /// one to its place in the other, the rest fold away or open. The words
+    /// are drawn over them ([`Self::draw_over`]).
+    fn draw_moving(&self, f: &mut Frame, face: &Face, m: Moving) {
+        self.each_moving(m, &mut |i, cap, r| self.key(f, face, i, cap, r));
+    }
+
+    fn each_moving(&self, m: Moving, out: &mut dyn FnMut(u8, Cap, Rect)) {
+        let (old, new) = (m.from.laid(), self.laid());
+        let word = |c| matches!(c, Cap::Suggest(_));
+        for (i, k) in old.iter().enumerate() {
+            if let Some((cap, r)) = *k
+                && !word(cap)
+                && let (to, false) = m.from.there(&old, i, self, &new)
+            {
+                out(CAPS, cap, m.between(r, to));
+            }
+        }
+        for (i, k) in new.iter().enumerate() {
+            if let Some((cap, r)) = *k
+                && !word(cap)
+            {
+                let (from, _) = self.there(&new, i, m.from, &old);
+                out(i as u8, cap, m.between(from, r));
+            }
+        }
+    }
+
+    /// Every key of [`Self::draw_moving`]'s.
+    #[cfg(test)]
+    pub(crate) fn moved(&self, m: Moving) -> std::vec::Vec<(Cap, Rect)> {
+        let mut all = std::vec::Vec::new();
+        self.each_moving(m, &mut |_, cap, r| all.push((cap, r)));
+        all
+    }
+
+    /// The words on their way between the panel's strip and the row over it.
+    fn words_moving(&self, f: &mut Frame, face: &Face, m: Moving) {
+        let flat = |kb: &Self| {
+            if kb.strip() {
+                Rect::new(0, PANEL.y, W, 0)
+            } else {
+                BAND
+            }
+        };
+        let band = m.between(flat(m.from), flat(self));
+        if band.h > 0 {
+            ground(f, band);
+        }
+        let old = m.from.laid();
+        for i in 0..CAPS {
+            if let Some((cap @ Cap::Suggest(_), r)) = self.cap(i) {
+                let from = old.iter().flatten().find(|k| k.0 == cap);
+                let from = from.map_or(r, |k| k.1);
+                self.key(f, face, i, cap, m.between(from, r));
+            }
+        }
+    }
+
     /// What lies over the panel, and over the page above it: the words
     /// (Medium and Large), the pressed letter shown large, a held key's
     /// choices. Drawn after the page.
     pub(crate) fn draw_over(&self, f: &mut Frame, face: &Face) {
-        if !self.strip() && self.words != 0 {
+        if let Some(m) = face.moving
+            && self.words != 0
+        {
+            self.words_moving(f, face, m);
+        } else if !self.strip() && self.words != 0 {
             // the keyboard one row taller while there are words
             ground(f, BAND);
             for i in 0..CAPS {
@@ -589,25 +788,28 @@ impl Keyboard {
             // the keyboard
             art(f, h.r, face.look.key);
             for k in 0..h.n {
-                let r = h.key(k);
-                let on = h.at == Some(k);
-                art(f, r, if on { face.look.on } else { face.look.key });
                 let mut b = [0; 4];
                 let t = h.say[usize::from(k)].encode_utf8(&mut b).as_bytes();
-                if on {
-                    lit(f, r, face.ui, t);
-                } else {
-                    centre_in(f, r, face.ui, TEXT, t);
-                }
+                choice(f, h.key(k), face.look, face.ui, h.at == Some(k), t);
             }
         } else if let Some(i) = face.pressed
-            && let Some((Cap::Char(c), _)) = self.cap(i)
-            && c != b' '
+            && let Some((cap, _)) = self.cap(i)
+            && let Some(c) = match cap {
+                Cap::Char(c) if c != b' ' => Some(char::from(c)),
+                Cap::Letter(c) => Some(c),
+                _ => None,
+            }
             && let Some(r) = self.pop_rect(i)
         {
             // The pressed letter large above the stylus (it hides the key).
             art(f, r, face.look.key);
-            centre_in(f, Rect::new(r.x, r.y, r.w, 40), face.ui, TEXT, &[c]);
+            centre_in(
+                f,
+                Rect::new(r.x, r.y, r.w, 40),
+                face.ui,
+                TEXT,
+                c.encode_utf8(&mut [0; 4]).as_bytes(),
+            );
         }
     }
 
@@ -619,6 +821,11 @@ impl Keyboard {
             && r.right() + 3 <= h.r.right()
             && r.y + r.h + 3 <= h.r.y + h.r.h
         {
+            return;
+        }
+        // (on its way in or out: its glass once its corners fit, its word
+        // once it does)
+        if r.w < 16 || r.h < 16 {
             return;
         }
         let down = face.pressed == Some(i) || face.hold.is_some_and(|h| h.cap == i);
@@ -635,14 +842,16 @@ impl Keyboard {
                 _ => look.key,
             },
         );
-        let ch;
+        let mut ch = [0; 4];
         let large = self.size == KeySize::Large && self.symbols;
         let (font, text): (&'static Font, &[u8]) = match cap {
             Cap::Char(b' ') => (face.label, b"space"),
             Cap::Char(c) => {
-                ch = [c];
-                (face.ui, &ch)
+                ch[0] = c;
+                (face.ui, &ch[..1])
             }
+            Cap::Letter(c) => (face.ui, c.encode_utf8(&mut ch).as_bytes()),
+            Cap::Alphabet => (face.ui, ALPHABETS[usize::from(self.letters)].as_bytes()),
             Cap::Shift if large && self.shift => (face.label, b"?123"),
             Cap::Shift if large => (face.label, b"{}+="),
             Cap::Shift => (face.label, b"SHIFT"),
@@ -658,6 +867,9 @@ impl Keyboard {
                 face.words.get(usize::from(n)).map_or(&[][..], |w| w.get()),
             ),
         };
+        if face.moving.is_some() && (r.h < 24 || font.width(text) + 4 > r.w) {
+            return;
+        }
         if matches!(cap, Cap::Suggest(_)) {
             // (a word half under the choices is no word: it waits for them)
             let under = face.hold.map_or(0, |h| h.r.intersect(&r).h);
@@ -673,8 +885,9 @@ impl Keyboard {
                 r.right() - 11,
                 r.y + 14,
                 face.label,
-                // (0xA0 read 3.2:1 on the dark key)
-                kit::alpha(TEXT, 0xE0),
+                // (whole, as its letter: at 0xE0 it read 4.2:1 on the dark
+                // key's glass over a white wallpaper)
+                TEXT,
                 &[d],
             );
         } else {
@@ -700,6 +913,46 @@ impl Keyboard {
     }
 }
 
+/// The keys between two sizes.
+#[derive(Clone, Copy)]
+pub(crate) struct Moving<'a> {
+    /// The keyboard as it was.
+    pub from: &'a Keyboard,
+    /// How far they are, of 1024.
+    pub done: i32,
+}
+
+/// Every key of `kb`: its index, what it does, where it is.
+type Laid = [Option<(Cap, Rect)>; CAPS as usize];
+
+impl Moving<'_> {
+    fn between(&self, a: Rect, b: Rect) -> Rect {
+        let at = |a: u16, b: u16| {
+            (i32::from(a) + (i32::from(b) - i32::from(a)) * self.done / 1024) as u16
+        };
+        // (its edges, not its width: two keys side by side never overlap)
+        let (x, y) = (at(a.x, b.x), at(a.y, b.y));
+        Rect::new(
+            x,
+            y,
+            at(a.right(), b.right()).saturating_sub(x),
+            at(a.y + a.h, b.y + b.h).saturating_sub(y),
+        )
+    }
+}
+
+/// A keyboard's rows as they move from size to size.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Row {
+    /// Small's strip.
+    Strip,
+    /// The letters', the signs' and the digits'.
+    Letters,
+    /// The bottom row and the number pad's: a key of its own opens beside
+    /// the one before it.
+    Fixed,
+}
+
 /// How the keyboard is drawn this time.
 pub(crate) struct Face<'a> {
     /// The keys' letters.
@@ -714,6 +967,8 @@ pub(crate) struct Face<'a> {
     pub focus: Option<u8>,
     /// The held key's choices, up.
     pub hold: Option<&'a Hold>,
+    /// The keys on their way from another size.
+    pub moving: Option<Moving<'a>>,
     /// The big key's word (`DONE`, or `NEXT` where another field follows).
     pub done: &'static [u8],
     /// The suggestions.
@@ -733,13 +988,30 @@ fn ground(f: &mut Frame, r: Rect) {
     });
 }
 
-fn art(f: &mut Frame, r: Rect, art: &'static PanelArt) {
+pub(crate) fn art(f: &mut Frame, r: Rect, art: &'static PanelArt) {
     f.push(Cmd::Panel {
         r,
         art,
         cut: 0,
         left: 0,
     });
+}
+
+/// One of a hold's choices, the one lit `on`.
+pub(crate) fn choice(
+    f: &mut Frame,
+    r: Rect,
+    look: &Look,
+    font: &'static Font,
+    on: bool,
+    text: &[u8],
+) {
+    art(f, r, if on { look.on } else { look.key });
+    if on {
+        lit(f, r, font, text);
+    } else {
+        centre_in(f, r, font, TEXT, text);
+    }
 }
 
 /// A word on a lit key: white in both looks, over its shadow (R1147; pure
@@ -791,14 +1063,23 @@ mod tests {
     fn all() -> impl Iterator<Item = Keyboard> {
         KeySize::ALL.into_iter().flat_map(|size| {
             (0..16u8).flat_map(move |b| {
-                [0, 0b001, 0b010, 0b101, 0b111].map(|words| Keyboard {
-                    shift: b & 1 != 0,
-                    symbols: b & 2 != 0,
-                    pad: b & 4 != 0,
-                    email: b & 8 != 0,
-                    size,
-                    words,
-                })
+                [0, 0b001, 0b010, 0b101, 0b111]
+                    .into_iter()
+                    .flat_map(move |words| {
+                        // none, then each alphabet a field may be in (an
+                        // e-mail's and a number's never is)
+                        let n = if b & 12 == 0 { 4 } else { 1 };
+                        (0..n).map(move |a| Keyboard {
+                            shift: b & 1 != 0,
+                            symbols: b & 2 != 0,
+                            pad: b & 4 != 0,
+                            email: b & 8 != 0,
+                            size,
+                            words,
+                            alphabets: u8::from(a > 0) * 3,
+                            letters: u8::max(a, 1) - 1,
+                        })
+                    })
             })
         })
     }
@@ -816,7 +1097,7 @@ mod tests {
             for (i, (c, a)) in caps.iter().enumerate() {
                 assert!(kb.covers(a.x, a.y) && kb.covers(a.right() - 1, a.y + a.h - 1));
                 assert!(
-                    a.right() <= W && a.w >= 36 && a.h >= 30,
+                    a.right() <= W && a.w >= if kb.letters == 2 { 34 } else { 36 } && a.h >= 30,
                     "{kb:?} {c:?} {a:?}"
                 );
                 // 10 px clear of the softkey bar (the mark, 2026-10-31).
@@ -907,8 +1188,10 @@ mod tests {
         let mut out = std::collections::BTreeSet::new();
         for kb in all().filter(|k| k.size == size && k.words == 0 && !k.pad) {
             for i in 0..CAPS {
-                if let Some((Cap::Char(c), _)) = kb.cap(i) {
-                    out.insert(char::from(c));
+                match kb.cap(i) {
+                    Some((Cap::Char(c), _)) => _ = out.insert(char::from(c)),
+                    Some((Cap::Letter(c), _)) => _ = out.insert(c),
+                    _ => {}
                 }
                 if let Some(h) = kb.hold(i, None) {
                     out.extend(&h.say[..usize::from(h.n)]);
@@ -935,6 +1218,37 @@ mod tests {
         }
     }
 
+    /// R1019: a Cyrillic or Greek letter that looks as a plain one is that
+    /// one's picture, kept once; one of its own has ink of its own.
+    #[test]
+    fn greek_and_cyrillic_draw_and_share_the_plain_letters() {
+        use crate::real_fonts::{LABEL, TITLE, UI};
+        let ink = |f: &rp_draw::Font, t: &str| {
+            let (_, l) = f.letters(t.as_bytes()).next().expect(t);
+            let mut rows = std::vec![std::vec![0u8; l.w.into()]; l.h.into()];
+            for (y, r) in rows.iter_mut().enumerate() {
+                assert!(l.row_into(y, r), "{t} row {y}");
+            }
+            assert!(rows.iter().flatten().any(|&c| c > 0), "{t} is blank");
+            (l.left, l.top, rows)
+        };
+        for f in [&UI, &LABEL, &TITLE] {
+            for (one, plain) in [("А", "A"), ("Р", "P"), ("о", "o"), ("Ο", "O"), ("Ζ", "Z")] {
+                assert_eq!(ink(f, one), ink(f, plain), "{one}");
+            }
+            for &c in crate::real_fonts::MORE
+                .iter()
+                .filter(|c| matches!(c, 0x370..=0x4FF))
+            {
+                ink(
+                    f,
+                    char::from_u32(c.into()).unwrap().encode_utf8(&mut [0; 4]),
+                );
+            }
+            assert_eq!(f.letters("Кино Μάνος".as_bytes()).count(), 10);
+        }
+    }
+
     #[test]
     fn every_letter_the_fonts_draw_can_be_typed_in_every_size() {
         for size in KeySize::ALL {
@@ -943,6 +1257,7 @@ mod tests {
                 assert!(typed.contains(&c), "{size:?}: {c}");
             }
             let codes: &[u16] = &crate::real_fonts::MORE;
+            // (Greek and Cyrillic too, each switched on: R1282)
             for &c in codes {
                 let c = char::from_u32(c.into()).unwrap();
                 assert!(typed.contains(&c), "{size:?}: {c} (U+{:04X})", c as u32);
@@ -952,6 +1267,46 @@ mod tests {
                     codes.contains(&(c as u16)),
                     "{size:?}: {c} not in the fonts"
                 );
+            }
+        }
+    }
+
+    /// R1282: with no alphabet switched on the keyboard is as it was, key
+    /// for key; with one, only `@`'s key is another, and it goes between
+    /// English and that one alone; `@` is on the symbols.
+    #[test]
+    fn an_alphabet_takes_only_the_at_key_and_goes_between_those_switched_on() {
+        for off in all().filter(|k| k.alphabets == 0 && !k.pad && !k.email) {
+            assert!(off.alphabet_key().is_none());
+            let on = Keyboard {
+                alphabets: 2,
+                ..off
+            };
+            let at = |k: &Keyboard| (0..CAPS).filter_map(|i| k.cap(i)).collect::<Vec<_>>();
+            for (a, b) in at(&off).into_iter().zip(at(&on)) {
+                assert_eq!(a.1, b.1);
+                let turned = (a.0, b.0) == (Cap::Char(b'@'), Cap::Alphabet);
+                assert!(a.0 == b.0 || turned && !off.symbols, "{off:?} {a:?} {b:?}");
+            }
+            let signs = Keyboard {
+                symbols: true,
+                ..on
+            };
+            assert!(signs.cap_of(b'@').is_some());
+        }
+        for (has, want) in [
+            (1, &[1, 0, 1][..]),
+            (2, &[2, 0]),
+            (3, &[1, 2, 0]),
+            (0, &[0]),
+        ] {
+            let mut kb = Keyboard {
+                alphabets: has,
+                ..Keyboard::default()
+            };
+            for &w in want {
+                kb.press(Cap::Alphabet);
+                assert_eq!(kb.letters, w, "{has:b}");
             }
         }
     }

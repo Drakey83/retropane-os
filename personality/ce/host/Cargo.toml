@@ -11,13 +11,45 @@ publish.workspace = true
 name = "rp_ce_load"
 path = "src/load.rs"
 
+[features]
+# A pretended program, for other crates' tests.
+pretend = []
+
 [dependencies]
 rp-ce-api = { path = "../api" }
+# Old games' 3D calls, as the 2700G's words.
+rp-ce-gles = { path = "../gles" }
+rp-hal-ce = { path = "../../../hal/ce" }
 rp-kernel-pe = { path = "../../../kernel/pe" }
+# The list of files an old program is given (its reader alone).
+rp-kernel-gamemode = { path = "../../../kernel/gamemode" }
+# The 2700G's 3D, as our own ports drive it.
+rp-hal-api = { path = "../../../hal/api" }
+rp-hal-mem = { path = "../../../hal/mem" }
+rp-drv-blit2d = { path = "../../../drivers/blit2d" }
+rp-drv-mbx-display = { path = "../../../drivers/mbx-display" }
+rp-drv-mbx3d = { path = "../../../drivers/mbx3d" }
+rp-mbx3d-render = { path = "../../../drivers/mbx3d-render" }
+rp-hal-cabi = { path = "../../../hal/cabi" }
+
+[dev-dependencies]
+rp-hal-mock = { path = "../../../hal/mock" }
 
 [target.'cfg(target_os = "none")'.dependencies]
-rp-hal-ce = { path = "../../../hal/ce" }
-rp-hal-user = { path = "../../../hal/user", features = ["runtime"] }
+rp-hal-user = { path = "../../../hal/user" }
+# The device as a game has it: its glass, stylus and buttons.
+rp-hal-pxa27x = { path = "../../../hal/pxa27x", features = ["user"] }
+rp-hal-x51v = { path = "../../../hal/x51v", features = ["user"] }
+rp-drv-pxa-gpio = { path = "../../../drivers/pxa-gpio" }
+rp-drv-pxa-keypad = { path = "../../../drivers/pxa-keypad" }
+rp-drv-pxa-ssp = { path = "../../../drivers/pxa-ssp" }
+rp-drv-tsc2046 = { path = "../../../drivers/tsc2046" }
+rp-touch-cal = { path = "../../../drivers/touch-cal" }
+# Its sound: the codec and the OS's own mixer (ADR-0032).
+rp-audio = { path = "../../../services/audio" }
+rp-audio-x51v = { path = "../../../services/audio-x51v" }
+rp-drv-cpld = { path = "../../../drivers/cpld" }
+rp-drv-wm8750 = { path = "../../../drivers/wm8750" }
 
 [lints]
 workspace = true

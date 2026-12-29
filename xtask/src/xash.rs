@@ -339,14 +339,47 @@ fn prepare(root: &Path, dir: &str, commit: &str, patch: &str) -> Result<(), Stri
     }
     let patch = root.join("ports").join("xash").join("patches").join(patch);
     let patch = patch.to_string_lossy().into_owned();
+    // The patch as it was last applied, kept beside the tree: a patch
+    // changed since is swapped in (the old one reversed, the new one
+    // applied) rather than refused or, worse, left unapplied while the
+    // old one builds (K13, 2026-12-24: R432's fix in the patch, the PC
+    // build compiled the tree as it was, and the test said nothing).
+    let applied = root
+        .join("target")
+        .join("ports-src")
+        .join(format!("{dir}.applied.patch"));
+    let keep = || -> Result<(), String> {
+        std::fs::copy(&patch, &applied)
+            .map(|_| ())
+            .map_err(|e| format!("{}: {e}", applied.display()))
+    };
     if git(&["apply", "--reverse", "--check", &patch])?.0 {
-        return Ok(());
+        return keep();
+    }
+    let old = applied.to_string_lossy().into_owned();
+    if applied.exists() && git(&["apply", "--reverse", "--check", &old])?.0 {
+        if !git(&["apply", "--reverse", &old])?.0 {
+            return Err(format!("{old}: did not come off {}", at.display()));
+        }
+        eprintln!("    xash: {dir}: its patch changed; the old one taken off, the new one applied");
     }
     if !git(&["apply", "--check", &patch])?.0 || !git(&["apply", &patch])?.0 {
         return Err(format!(
             "{patch} does not apply to {} (changed by hand?)",
             at.display()
         ));
+    }
+    keep()
+}
+
+/// Every port source at its pinned commit with its patch as it is now
+/// (the PC build's, too: it compiles the same trees).
+///
+/// # Errors
+/// As [`prepare`].
+pub(crate) fn prepare_all(root: &Path) -> Result<(), String> {
+    for (dir, commit, patch) in SOURCES {
+        prepare(root, dir, commit, patch)?;
     }
     Ok(())
 }
@@ -747,6 +780,23 @@ fn hot_list(root: &Path, module: &str) -> Result<Vec<String>, String> {
 /// `1`: Half-Life's emitter sends its corners as 16.16 fixed point (R607;
 /// the form run port-runner-0002 showed the 2700G draws).
 pub const TA17_ENV: &str = "RETROPANE_XASH_TA17";
+
+/// `1`: the game built for the OS with the test player in it
+/// ([`shipped`]), for a test run inside the OS.
+pub const BOT_ENV: &str = "RETROPANE_XASH_BOT";
+
+/// `part` as the game ships in the OS: the engine without the test player
+/// (`platform/bot_rp.c`, K13), which only the test kits' and the PC's
+/// builds play.
+///
+/// Iterate: engines ship their test bots behind a switch, their code and
+/// room read into memory for every player; ours isn't in the program.
+fn shipped(part: &mut Part) {
+    if part.name == "engine" {
+        part.sources.retain(|f| !f.ends_with("bot_rp.c"));
+        part.flags.push("-DRP_NO_BOT=1".into());
+    }
+}
 
 /// An experiment's optimisation flag for the game's parts in place of
 /// `-O2` (R324: the heavy frames are I-cache bound).
@@ -1209,7 +1259,11 @@ pub fn modules_as(
         eprintln!("    an experiment: the engine built with XASH_LOW_MEMORY={low_memory}");
     }
     let mut files = 0;
-    for part in parts(root, low_memory) {
+    let bot = pool != module::Pool::OS || std::env::var(BOT_ENV).is_ok_and(|v| v.trim() == "1");
+    for mut part in parts(root, low_memory) {
+        if !bot {
+            shipped(&mut part);
+        }
         files += compile(root, &tc, &libc, &out, &part)?.1;
     }
     let object = |part: &str| out.join(format!("{part}.o"));
@@ -1463,6 +1517,25 @@ GAMEDIR=valve # Gamedir path
         )
         .unwrap();
         root
+    }
+
+    /// The game in the OS carries no test player; the test builds do.
+    #[test]
+    fn the_shipped_game_leaves_the_test_player_out() {
+        let root = lists_root("shipped");
+        let ours = root.join("ports/xash/platform");
+        std::fs::create_dir_all(&ours).unwrap();
+        for f in ["bot_rp.c", "in_rp.c"] {
+            std::fs::write(ours.join(f), "").unwrap();
+        }
+        let engine = || parts(&root, 0).into_iter().find(|p| p.name == "engine");
+        let (test, mut ship) = (engine().unwrap(), engine().unwrap());
+        shipped(&mut ship);
+        let _ = std::fs::remove_dir_all(&root);
+        let has = |p: &Part, f: &str| p.sources.iter().any(|s| s.ends_with(f));
+        assert!(has(&test, "bot_rp.c") && !has(&ship, "bot_rp.c"));
+        assert!(has(&test, "in_rp.c") && has(&ship, "in_rp.c"));
+        assert!(ship.flags.iter().any(|f| f == "-DRP_NO_BOT=1"));
     }
 
     #[test]

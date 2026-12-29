@@ -37,6 +37,8 @@ use rp_app::{Argb, Cmd, Ctx, Frame, Pic, Program, Rect};
 /// The sample thumbnails: 12 of 256 x 256 RGB.
 const SIDE: usize = 256;
 const N: usize = 12;
+/// Pictures in the built grid.
+const MANY: usize = 20;
 
 /// The sample pictures' names and where each is (true: the card).
 const NAMES: [(&[u8], bool); N] = [
@@ -399,29 +401,32 @@ fn raw565(all: &[u8], k: usize) -> Vec<u8> {
         .collect()
 }
 
-/// The chooser as built (design A, R397), with the sample pictures as its
-/// thumbnails: three on the card, nine on the PC and more, the third tried.
+/// The chooser as built (R397, R478), with the sample pictures as its
+/// thumbnails: three on the card, the rest on the PC, the third tried.
 pub struct RealGrid {
     c: rp_app_contacts::Contacts,
     fed: bool,
 }
 
 impl RealGrid {
-    /// Person 0's chooser.
+    /// Person 0's chooser, the grid `scroll` px down.
     #[must_use]
-    pub fn new() -> Self {
+    pub fn new(scroll: i32) -> Self {
         let mut c = rp_app_contacts::Contacts::new();
         c.show(rp_app_contacts::View::Photo(0));
-        let cards: Vec<&[u8]> = NAMES.iter().filter(|n| n.1).map(|n| n.0).collect();
-        c.preview_cards(&cards);
-        let mut list = Vec::new();
-        for (j, (name, _)) in NAMES.iter().filter(|n| !n.1).enumerate() {
-            list.extend_from_slice(format!("{j}|").as_bytes());
-            list.extend_from_slice(name);
-            list.push(b'\n');
+        // (the sample pictures twice over: five rows)
+        let mut list = [Vec::new(), Vec::new()];
+        for k in 0..MANY {
+            let (name, card) = NAMES[k % N];
+            let of = &mut list[usize::from(k >= N || !card)];
+            let j = of.iter().filter(|&&b| b == b'\n').count();
+            of.extend_from_slice(format!("{j}|").as_bytes());
+            of.extend_from_slice(name);
+            of.push(b'\n');
         }
-        list.extend_from_slice(b"9|One more\n");
-        c.set_pictures_from(&list, 0);
+        c.preview_cards(&list[0]);
+        c.set_pictures(&list[1]);
+        c.preview_scroll(scroll);
         Self { c, fed: false }
     }
 }
@@ -440,8 +445,8 @@ impl Program for RealGrid {
         if !self.fed {
             self.fed = true;
             let all = thumbs();
-            for k in 0..N {
-                self.c.preview_thumb(cx, k, &raw565(&all, k), k == 2);
+            for k in 0..MANY {
+                self.c.preview_thumb(cx, k, &raw565(&all, k % N), k == 2);
             }
         }
         self.c.draw(f, cx);

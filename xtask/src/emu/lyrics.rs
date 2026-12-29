@@ -9,6 +9,7 @@ use super::radio::spot_in;
 use super::*;
 use rp_app_music::{MusicApp, Tab, Target};
 use rp_shell::{Input, Key, Shell};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Each song's length: `lib/mp3`'s 3 s tone, 40 times.
 const SECS: u32 = 120;
@@ -167,10 +168,34 @@ pub fn lyrics(root: &Path) -> Result<(), String> {
         })?;
         hands.hold(20_000)?;
         shot("9-next-song")?;
+        // Music closed, Contacts opened new (which gives Music's memory
+        // back), then Tasks: the OS must hold nothing of the app that
+        // rolled (R1238: "Tasks" compared with "Music" in memory that had
+        // gone, a data abort on the X51v).
+        hands.play(&mut qmp, &tap(rp_shell::CAPTION_X))?;
+        hands.hold(3000)?;
+        hands.play(&mut qmp, &[Input::Key(Key::Contacts)])?;
+        until(&hands, 20, "Contacts opened new", &|l| {
+            l.contains("program: Contacts started")
+        })?;
+        hands.hold(3000)?;
+        hands.play(&mut qmp, &tap(rp_shell::START))?;
+        hands.play(&mut qmp, &tap(Shell::menu_entry(Shell::menu_row("Tasks"))))?;
+        until(&hands, 20, "Tasks after Music's memory went", &|l| {
+            l.contains("program: Tasks started")
+        })?;
+        hands.hold(5000)?;
+        shot("10-tasks")?;
         // Back to loader, Start's last row: the log says the last steps
         hands.play(&mut qmp, &tap(rp_shell::START))?;
         hands.hold(2000)?;
-        hands.play(&mut qmp, &[Input::Key(Key::Down); 24])?;
+        // (down to the list's end, where Down changes nothing: how long it
+        // is depends on what the kit has)
+        for _ in 0..40 {
+            if hands.play(&mut qmp, &[Input::Key(Key::Down)]).is_err() {
+                break;
+            }
+        }
         hands.play(&mut qmp, &[Input::Key(Key::Enter)])?;
         *log.borrow_mut() = until(&hands, 60, "the run's closing lines", &|l| {
             l.lines()
@@ -212,7 +237,7 @@ pub fn lyrics(root: &Path) -> Result<(), String> {
     }) {
         eprintln!("    lyrics: {}", l.trim());
     }
-    eprint!("{}", crate::motion::verdict(&log).0);
+    eprint!("{}", crate::motion::verdict_emulated(&log).0);
     if crashed(&log) {
         return Err(format!("lyrics: the image crashed:{log}"));
     }
@@ -223,6 +248,99 @@ pub fn lyrics(root: &Path) -> Result<(), String> {
         "    lyrics OK: even through a pause, Calendar over them and back, a seek and a new song whose cover was being kept (screens target/emulator/apps-lyrics-*.ppm, {})",
         kept.display()
     );
+    Ok(())
+}
+
+/// `cargo xtask emu-lyrics --online`: a song with no words on the card, its
+/// lyrics looked for at the real service over the dock, shown, and kept on
+/// the card. The one check that leaves the PC: by hand, never in ci. The
+/// words themselves are not printed.
+///
+/// Iterate: a saved answer replayed (`lyricload`'s own tests) is the textbook
+/// way and stays; it can't show that the service still answers so, nor that
+/// its certificate is taken. This one runs the whole way once, with every
+/// other host refused.
+pub fn lyrics_online(root: &Path) -> Result<(), String> {
+    if !has_usb_model(root) {
+        return Err("lyrics: this emulator has no USB controller model".into());
+    }
+    crate::osbuild::build(root)?;
+    let dir = emu_dir(root)?;
+    let loader = dir.join("rp-loader.bin");
+    crate::sdkit::raw_binary(&crate::arm_release(root).join("rp-loader"), &loader)?;
+    let sd = scratch(root, "lyrics-online-card.img")?;
+    let art = include_bytes!("../../../shell/pim/src/jpeg_fixtures/base420.jpg");
+    // (244 s by the service; 81 of the 3 s tone)
+    let song = super::happy::song_by("Glistening", "Midlake", "Tone", art, 81);
+    card(root, &sd, &[("Music/A1.mp3", song)])?;
+    let hands = Hands {
+        root,
+        wsl: matches!(emulator(root)?, Emulator::Wsl),
+    };
+    let args: Vec<String> = usb_args(18).into();
+    let mut extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    extra.extend(["-icount", "shift=0"]);
+    let (stop, seen) = (AtomicBool::new(false), std::sync::Mutex::new(Vec::new()));
+    super::radio::LYRICS_OUT.store(true, Ordering::SeqCst);
+    let log = std::cell::RefCell::new(String::new());
+    let walk = || -> Result<(), String> {
+        at_rest(&hands, "lyrics-online-0-today")?;
+        let mut qmp = crate::screen::Qmp::connect(monitor_port() + 1)?;
+        music_opened(&hands, &mut qmp)?;
+        hands.play(&mut qmp, &tap(place(Target::Player(1), false)?))?;
+        until(&hands, 90, "the service's answer", &|l| {
+            l.contains("lyrics: found online") || l.contains("lyrics: nobody has them")
+        })?;
+        hands.hold(3000)?;
+        hands.dump("lyrics-online-1-found")?;
+        hands.play(&mut qmp, &tap(place(Target::Lyrics, false)?))?;
+        until(&hands, 60, "the found words", &|l| !sung(l).is_empty())?;
+        hands.hold(4000)?;
+        hands.dump("lyrics-online-2-rolling").map(|_| ())
+    };
+    let run = || -> Result<(), String> {
+        std::thread::scope(|t| {
+            let r = t.spawn(|| super::radio::relay(18, &stop, &seen, None));
+            let done = walk();
+            if let Ok(l) = ram_log(root, hands.wsl) {
+                *log.borrow_mut() = l;
+            }
+            stop.store(true, Ordering::Relaxed);
+            done.and(r.join().map_err(|_| "lyrics: the relay fell".to_string())?)
+        })
+    };
+    let ran = boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: "OS: starting from the card",
+            screenshot: None,
+            sd_image: Some(&sd),
+            steps: &[],
+            extra: &extra,
+            input: None,
+            during: Some(&run),
+            then: None,
+            timeout: Duration::from_secs(1800),
+        },
+    );
+    let log = log.into_inner();
+    let kept = dir.join("lyrics-online-runlog.txt");
+    std::fs::write(&kept, &log).map_err(|e| format!("{}: {e}", kept.display()))?;
+    for s in seen.into_inner().map_err(|e| e.to_string())? {
+        eprintln!("    lyrics: asked for {s}");
+    }
+    for l in log.lines().filter(|l| l.contains("lyrics: ")) {
+        eprintln!("    {}", l.trim());
+    }
+    if crashed(&log) {
+        return Err(format!("lyrics: the image crashed:{log}"));
+    }
+    ran.map_err(|e| format!("{e}\n(the log: {})", kept.display()))?;
+    if !log.contains("kept on the card") || log.contains("NOT kept on the card") {
+        return Err(format!("lyrics: not kept on the card ({})", kept.display()));
+    }
+    eprintln!("    lyrics --online OK ({})", kept.display());
     Ok(())
 }
 

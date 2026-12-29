@@ -1,0 +1,173 @@
+# Clocks, idle and sleep: Dell's figures and ours. Format: docs/drivers/README.md
+title = "Clocks, idle and sleep"
+dell = ["the OAL", "PowerStateManager.dll", "nk.exe", "pm.dll", "PowerExe.exe", "idledetect.exe"]
+code = [
+    "kernel/power/",
+    "hal/pxa27x/src/clocks.rs",
+    "hal/pxa27x/src/standby.rs",
+]
+
+[[measure]]
+id = "sleep-late"
+what = "How late a 10 ms sleep wakes, the worst of 20"
+unit = "us"
+better = "lower"
+noise = 10
+test = "20 sleeps of 10 ms (rp-wmbench sleep_lateness_max; rp-threads)"
+not_same_test = "ours is 5 sleeps of a kernel thread with nothing else running, theirs 20 by an ordinary program on the whole system"
+note = "15 us at worst of 20 inside the whole OS on 2026-12-28 (docs/reports/runs/2026-12-28-drivers-os-1.md), the OS's own thread, still with no system call. ours 10.8 us at most on 2026-12-26 (docs/reports/runs/2026-12-26-rp-threads.md), to be run as an ordinary program on the whole OS"
+
+[[measure.dell]]
+value = 1921
+date = "2026-10-23"
+run = "docs/reports/runs/2026-10-23-wm-baseline-stock.md"
+log = "local/rp-wm-baseline-stock.txt"
+quote = "BENCH sleep_lateness_max 1921 us"
+
+[[measure]]
+id = "wake"
+what = "From the power button to the screen usable"
+unit = "ms"
+better = "lower"
+noise = 5
+test = "Dell's: five sleeps ended by the clock's alarm, from the alarm to the light back and the screen drawn on (rp-wmwake). Ours: the power button's edge to the light back, five presses (the run log's standby lines)"
+not_same_test = "Dell's is from a real sleep and the alarm; ours can only be timed from the standby clock, the processor awake, until our sleep has run"
+note = "ours comes back from its standby screen, the processor slowed and not asleep; its sleep (hal/pxa27x/src/standby.rs) has never run on the X51v."
+
+[[measure.dell]]
+value = 498.242
+date = "2026-12-26"
+run = "docs/reports/runs/2026-12-26-wmwake.md"
+log = "local/rp-wm-wake-20261226.txt"
+quote = "BENCH wake 498242 us, the middle of 5 (497448 to 537250), from the clock's alarm to lit and drawn on"
+
+[[job]]
+id = "1.1"
+what = "Seven CPU speeds, each with its core voltage"
+read = "read"
+source = "docs/hw/clocks.md"
+state = "proven"
+code = ["hal/pxa27x/src/clocks.rs"]
+note = "`hal/pxa27x/src/clocks.rs`: 624 and 208 MHz; the other five not measured by us (V3)"
+
+[[job]]
+id = "1.2"
+what = "Rest the core when nothing runs"
+read = "read"
+source = "docs/hw/clocks.md"
+state = "proven"
+code = ["hal/pxa27x/src/rt.rs"]
+note = "`hal/pxa27x/src/rt.rs`: tickless idle; turbo dropped around it built, not measured (R858)"
+
+[[job]]
+id = "1.3"
+what = "The user's power modes (automatic, turbo, normal, power saver)"
+read = "read"
+source = "`AximSDK.dll` `0x023401b8`"
+state = "part"
+code = ["kernel/power"]
+note = "`kernel/power`: levels, no page for them"
+
+[[job]]
+id = "1.4"
+what = "Choose the speed by load, battery and what is busy"
+read = "read"
+source = "docs/hw/battery.md"
+state = "part"
+code = ["kernel/power"]
+note = "`kernel/power`: race to idle by design (ADR-0031 D2)"
+
+[[job]]
+id = "1.5"
+what = "Suspend: screen off, memory kept, everything else off"
+read = "read"
+source = "`nk.exe` `0x8c252254`, `0x8c2496a0`"
+state = "missing"
+code = ["shell/core/src/standby.rs"]
+note = "only the standby face (`shell/core/src/standby.rs`); the biggest battery job left"
+reminder = "R740"
+
+[[job]]
+id = "1.6"
+what = "The power button turns the device off and on"
+read = "read"
+source = "docs/hw/keypad.md; `nk.exe` `0x8c246150`"
+state = "part"
+code = ["drivers/switches", "shell/today/src/image/switches.rs"]
+note = "`drivers/switches`, `shell/today/src/image/switches.rs`: the screen off and on (a song or alarm goes on; a pocket's touch doesn't wake it); not yet the device: 1.5"
+
+[[job]]
+id = "1.7"
+what = "Hold off suspend while a card or radio is settling"
+read = "read"
+source = "`keybddr.dll`; docs/hw/cpld.md"
+state = "missing"
+code = []
+note = "belongs with 1.5"
+reminder = "R740"
+
+[[job]]
+id = "1.8"
+what = "Suspend by itself after minutes unused (3 on battery, never on the dock)"
+read = "read"
+source = "docs/hw/clocks.md"
+state = "part"
+code = ["shell/core/src/standby.rs"]
+note = "`shell/core/src/standby.rs`: the face comes, the device doesn't sleep"
+
+[[job]]
+id = "1.9"
+what = "Wake on the button, the dock, the cable, a key, a card, the clock"
+read = "read"
+source = "`nk.exe` `0x8c2496a0`; docs/hw/clocks.md"
+state = "missing"
+code = ["hal/pxa27x/src/standby.rs"]
+note = "with 1.5; `hal/pxa27x/src/standby.rs` holds the registers"
+reminder = "R740"
+
+[[job]]
+id = "1.10"
+what = "Come back from sleep: pins, clocks, memory, drivers put back"
+read = "read"
+source = "docs/hw/clocks.md \"Coming back from sleep\""
+state = "missing"
+code = []
+note = "the kernel does its own; the bootloader's jump to be shown by a run"
+reminder = "R740"
+
+[[job]]
+id = "1.11"
+what = "\"Fully power off\" (deep sleep, a cold start next)"
+read = "read"
+source = "`OemNotify.dll`, `nk.exe`"
+state = "missing"
+code = []
+note = "needs 1.5"
+reminder = "R740"
+
+[[job]]
+id = "1.12"
+what = "Soft reset"
+read = "read"
+source = "docs/hw/README.md"
+state = "proven"
+code = []
+note = "`cargo xtask reboot-wm`, 2026-10-17"
+
+[[job]]
+id = "1.13"
+what = "Power states for each device, held up by programs that need them"
+read = "read"
+source = "docs/hw/clocks.md"
+state = "part"
+code = ["kernel/power"]
+note = "`kernel/power`: levels, no table for each device"
+
+[[job]]
+id = "1.14"
+what = "\"Unattended\" running: screen off, music on"
+read = "read"
+source = "`PowerStateManager.dll`"
+state = "proven"
+code = []
+note = "music plays on under the standby face"

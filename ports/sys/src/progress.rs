@@ -1,10 +1,13 @@
 //! What a program says about its own progress, for a test runner to show
-//! on the screen: two kinds of line among all it prints.
+//! on the screen: three kinds of line among all it prints.
 //!
 //! - `rp-step: 3/5 text`: the program is on step 3 of 5, `text` says
 //!   what that is.
 //! - `rp-note: text`: the newest measurement (a frame rate) for the
 //!   screen's note line.
+//! - `rp-left:`: the player leaves the game, and the frame now on the
+//!   screen is the play it is left at, no menu over it: the runner makes
+//!   the game's picture of it ([`crate::left`]).
 //!
 //! In `text` a `|` is a line break on the screen. The lines are ordinary
 //! output: they are in the run's log as they were printed.
@@ -16,13 +19,15 @@
 //! quiet command line no longer prints and the next engine words
 //! differently. Here the port's own platform layer, which sees the
 //! engine's state, says its step in a line of its own; the runner knows
-//! nothing of any game, only these two prefixes, and every port after
+//! nothing of any game, only these prefixes, and every port after
 //! this one gets a labelled screen for two `printf`s.
 
 /// What a step line starts with (after anything else on its line).
 pub const STEP: &[u8] = b"rp-step: ";
 /// What a note line starts with.
 pub const NOTE: &[u8] = b"rp-note: ";
+/// What a leaving line starts with.
+pub const LEFT: &[u8] = b"rp-left:";
 /// A line break on the screen, inside a line's text.
 pub const BREAK: u8 = b'|';
 
@@ -40,6 +45,8 @@ pub enum Said<'a> {
     },
     /// The newest measurement.
     Note(&'a [u8]),
+    /// The play is left at the frame on the screen.
+    Left,
 }
 
 /// Where `find` starts in `line`.
@@ -93,6 +100,9 @@ pub fn said(line: &[u8]) -> Option<Said<'_>> {
             text: text(line, skip),
         });
     }
+    if position(line, LEFT).is_some() {
+        return Some(Said::Left);
+    }
     position(line, NOTE).map(|at| Said::Note(text(line, at + NOTE.len())))
 }
 
@@ -142,6 +152,12 @@ pub fn clock(seconds: u32) -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_leaving_line_says_the_play_is_left() {
+        assert_eq!(said(b"rp-left: the game is left here"), Some(Said::Left));
+        assert_eq!(said(b"rp-note: 5 left"), Some(Said::Note(b"5 left")));
+    }
 
     #[test]
     fn a_step_line_says_its_step() {

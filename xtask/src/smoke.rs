@@ -169,9 +169,12 @@ pub fn grade(log: &str) -> Vec<Check> {
             // four runs graded "nothing crashed" over it)
             || l.starts_with("app fault:")
             || l.starts_with("app wall:")
-            // a driver thread touching a host outside its grants (O5 P6b,
-            // let through on the X51v so the device runs on)
+            // a driver thread touching a host outside its grants (O5 P6b:
+            // counted; strict: refused), and any driver's unit a fault or a
+            // failed check ended with the OS running on (R847): each is a
+            // driver's bug the user may not have seen
             || l.starts_with("hosts: OUTSIDE")
+            || (l.starts_with("hosts: ") || l.starts_with("unit: ")) && l.contains(" ended by a ")
     });
     out.push(check(
         "nothing crashed",
@@ -405,6 +408,21 @@ mod tests {
     #[test]
     fn a_clean_run_passes_every_check() {
         assert!(grade(GOOD).iter().all(|c| c.pass));
+    }
+
+    #[test]
+    fn a_driver_s_ended_unit_fails_the_run() {
+        for l in [
+            "hosts: OUTSIDE its grants: thread 5 (granted 0x01) touched the display and input host at pc 0xa80d31bc, address 0x94000000 (1 so far)",
+            "hosts: the storage worker's piece ended by a fault (DataAbort at pc 0xa80d31bc), its device handed back, the OS running on (1 so far)",
+            "unit: Wi-Fi's turn ended by a DataAbort at pc 0xa8032ee0 (1 so far), the OS running on; again in 0 ms",
+        ] {
+            let failed: Vec<_> = grade(&format!("{GOOD}{l}\n"))
+                .into_iter()
+                .filter(|c| !c.pass)
+                .collect();
+            assert_eq!(failed.len(), 1, "{l}");
+        }
     }
 
     #[test]

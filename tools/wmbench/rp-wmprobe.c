@@ -1281,8 +1281,10 @@ static void module_vram(void)
 
 static unsigned short tex565[256 * 256];
 static unsigned long tex8888[256 * 256];
-static GLfixed many_xy[2000 * 3 * 2];
-static unsigned char many_rgba[2000 * 3 * 4];
+/* 2,000 triangles, and room for a strip over them (module_triangles). */
+#define STRIP 6
+static GLfixed many_xy[(2000 * 3 + STRIP) * 2];
+static unsigned char many_rgba[(2000 * 3 + STRIP) * 4];
 static const GLfixed quad_uv[8] = {0, 0, 65536, 0, 0, 65536, 65536, 65536};
 
 enum scene { CLEAR, FLAT, GOURAUD, TEX_NEAREST, TEX_BILINEAR, TEX_8888, TRANSLUCENT, TWO_LAYERS, MANY };
@@ -1432,6 +1434,173 @@ static void module_gl(void)
         out("gl: eglSwapBuffers %lu us", us_since(t0));
     }
     out("gl: GL error 0x%x", glGetError());
+    gl_stop();
+    free(pic);
+}
+
+/* ---- triangles: rp-wmtriangles.exe, built with TRIANGLES_ONLY: nothing
+ * of the rest is in that program, whatever its file is called ------------ */
+
+/* R1151 (docs/drivers/3d.toml `triangles`). The 2,000 triangles above cover
+ * the screen 152 times, near a second of drawing on our own driver, twice
+ * what Dell's figure says. The driver's code waits half a second at most for
+ * a free scene, then draws nothing and says nothing (libGLES_CL 0x022611ac),
+ * so the figure may count frames never drawn. A benchmark can't see that: it
+ * times the calls. So each frame here carries its own number, a green strip
+ * drawn last in the same call, and after 1 to 8 frames back to back and a
+ * rest the picture is read: the number says which frame was drawn last. And
+ * 2,000 triangles of a game's size, which never come near the limit: the
+ * same as rp-tabench's `small`. */
+
+#define REST_MS 3000
+
+static void triangles_probes(void)
+{
+    int i;
+    srand(7);
+    for (i = 0; i < 2000 * 3; i++) {
+        many_xy[i * 2] = (GLfixed)((rand() % 480) << 16);
+        many_xy[i * 2 + 1] = (GLfixed)((rand() % 640) << 16);
+        many_rgba[i * 4] = (unsigned char)rand();
+        many_rgba[i * 4 + 1] = (unsigned char)rand();
+        many_rgba[i * 4 + 2] = (unsigned char)rand();
+        many_rgba[i * 4 + 3] = 255;
+    }
+}
+
+static void triangles_small(void)
+{
+    int t, c, i = 0;
+    srand(13);
+    for (t = 0; t < 2000; t++) {
+        int x = rand() % (480 - 16), y;
+        y = rand() % (640 - 16);
+        for (c = 0; c < 3; c++, i++) {
+            many_xy[i * 2] = (GLfixed)((x * 16 + rand() % 256) << 12);
+            many_xy[i * 2 + 1] = (GLfixed)((y * 16 + rand() % 256) << 12);
+            many_rgba[i * 4] = (unsigned char)rand();
+            many_rgba[i * 4 + 1] = (unsigned char)rand();
+            many_rgba[i * 4 + 2] = (unsigned char)rand();
+            many_rgba[i * 4 + 3] = 255;
+        }
+    }
+}
+
+/* Frame `n`'s strip: 16 pixels wide, the screen's height. */
+static void strip(int n)
+{
+    static const short at[STRIP][2] = {{0, 0}, {16, 0}, {0, 640}, {16, 0}, {16, 640}, {0, 640}};
+    int i;
+    for (i = 0; i < STRIP; i++) {
+        int v = 2000 * 3 + i;
+        many_xy[v * 2] = (GLfixed)at[i][0] << 16;
+        many_xy[v * 2 + 1] = (GLfixed)at[i][1] << 16;
+        many_rgba[v * 4] = 0;
+        many_rgba[v * 4 + 1] = (unsigned char)(28 * n);
+        many_rgba[v * 4 + 2] = 0;
+        many_rgba[v * 4 + 3] = 255;
+    }
+}
+
+/* Swap to swap, as module_gl; and the calls that took over 400 ms. */
+static void triangles_time(const char *what)
+{
+    unsigned long draw[RENDERS], swap[RENDERS], total, most_d = 0, most_s = 0;
+    int f, slow = 0;
+    unsigned long long t0, t;
+    scene_draw(MANY);
+    eglSwapBuffers(dpy, surf);
+    t0 = ticks();
+    for (f = 0; f < RENDERS; f++) {
+        t = ticks();
+        scene_draw(MANY);
+        draw[f] = us_since(t);
+        t = ticks();
+        eglSwapBuffers(dpy, surf);
+        swap[f] = us_since(t);
+    }
+    total = us_since(t0);
+    for (f = 0; f < RENDERS; f++) {
+        most_d = draw[f] > most_d ? draw[f] : most_d;
+        most_s = swap[f] > most_s ? swap[f] : most_s;
+        slow += draw[f] > 400000 || swap[f] > 400000;
+    }
+    out("tri: %s: %lu us a frame (%d frames drawn and swapped in %lu us); the longest draw %lu us, "
+        "the longest swap %lu us, %d frames with a call over 400 ms",
+        what, total / RENDERS, RENDERS, total, most_d, most_s, slow);
+    if (slow)
+        for (f = 0; f < RENDERS; f++)
+            out("tri: %s: frame %d: draw %lu us, swap %lu us", what, f + 1, draw[f], swap[f]);
+    Sleep(REST_MS);
+}
+
+__attribute__((unused)) static void module_triangles(void)
+{
+    unsigned long *pic = (unsigned long *)malloc((size_t)w * h * 4);
+    int n, f, lost = 0;
+    MSG msg;
+    if (!pic || !load_gles() || !gl_start()) {
+        out("tri: 3D not started");
+        free(pic);
+        return;
+    }
+    scene_setup(MANY);
+    triangles_small();
+    triangles_time("2000 triangles of 16 pixels");
+    triangles_probes();
+    triangles_time("2000 triangles anywhere");
+    for (n = 1; n <= 8; n++) {
+        unsigned long long t0;
+        unsigned long last;
+        int pass, x, y;
+        for (f = 1; f <= n; f++) {
+            strip(f);
+            t0 = ticks();
+            glClearColorx(0, 0, 0, 65536);
+            glClear(0x4000);
+            glDrawArrays(4, 0, 2000 * 3 + STRIP);
+            last = us_since(t0);
+            if (f < n)
+                eglSwapBuffers(dpy, surf);
+        }
+        glFinish();
+        Sleep(REST_MS);
+        /* The whole screen, twice, and every pixel of the strip counted by
+         * the frame it names, 0 for none. The first run (2026-12-26) read
+         * one pixel and got nothing for frame 1, while the whole screen read
+         * right after held its strip: so one pixel's read, or the first read
+         * after a rest, can't be trusted here. */
+        for (pass = 0; pass < 2; pass++) {
+            int held[10], k, most = 0;
+            memset(held, 0, sizeof held);
+            glReadPixels(0, 0, w, h, 0x1908, 0x1401, pic);
+            for (y = 0; y < h; y++)
+                for (x = 0; x < 16; x++) {
+                    const unsigned char *c = (const unsigned char *)&pic[y * w + x];
+                    /* 6 bits of green on the screen: within 8 of its own. */
+                    k = (c[1] + 14) / 28;
+                    held[k <= 8 && c[0] <= 8 && c[2] <= 8 ? k : 9]++;
+                }
+            for (k = 1; k <= 8; k++)
+                if (held[k] > held[most] || !most)
+                    most = k;
+            if (!held[most])
+                most = 0;
+            f = most;
+            out("tri: %d frames back to back, read %d: the strip is frame %d's (%d of %d pixels; %d dark, %d other)", n,
+                pass + 1, f, most ? held[most] : 0, 16 * h, held[0], held[9]);
+        }
+        lost += f != n;
+        out("tri: %d frames back to back: the last draw took %lu us", n, last);
+        if (n == 1)
+            save(L"rp-wmtriangles-1.bin", pic);
+        eglSwapBuffers(dpy, surf);
+        Sleep(REST_MS);
+        while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
+            DispatchMessageW(&msg);
+        SystemIdleTimerReset();
+    }
+    out("tri: %d of 8 last frames not in the picture; GL error 0x%x", lost, glGetError());
     gl_stop();
     free(pic);
 }
@@ -1630,6 +1799,12 @@ static void divide1(void)
     free(ref);
 }
 
+#ifdef TRIANGLES_ONLY
+#define LOG_NAME L"%s\\rp-wmtriangles.txt"
+#else
+#define LOG_NAME L"%s\\rp-wmprobe.txt"
+#endif
+
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmd, int show)
 {
     WCHAR path[MAX_PATH];
@@ -1643,7 +1818,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmd, int show)
     slash = wcsrchr(dir, L'\\');
     if (slash)
         *slash = 0;
-    _snwprintf(path, MAX_PATH, L"%s\\rp-wmprobe.txt", dir);
+    _snwprintf(path, MAX_PATH, LOG_NAME, dir);
     logf_ = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_ALWAYS, 0, NULL);
     if (logf_ == INVALID_HANDLE_VALUE)
         return 1;
@@ -1651,8 +1826,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmd, int show)
     out("rp-wmprobe v9 (Windows Mobile probe and baseline suite; the chip's registers, state and memory after Dell's draws; his frame again our way, after our set-up steps and with the rest of local memory replaced), tick %lu",
         (unsigned long)GetTickCount());
 
+    /* The triangles read no 2700G register: not even mapped. */
+#ifndef TRIANGLES_ONLY
     sys = map_phys(SYS_PHYS, 0x2000);
     mbx = map_phys(MBX_PHYS, 0x1000);
+#endif
 
     w = 480;
     h = 640;
@@ -1693,6 +1871,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmd, int show)
             return 1;
         }
     }
+#ifdef TRIANGLES_ONLY
+    status(L"3D triangles through Dell's driver, about 2 minutes. It closes itself.");
+    module_triangles();
+#else
     out("== probes and baselines");
     status(L"1 of 9: Windows Mobile itself");
     module_env();
@@ -1713,6 +1895,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmd, int show)
     status(L"9 of 9: divide 1 under Dell's driver");
     out("== module 1");
     divide1();
+#endif
     out("== end");
     CloseHandle(logf_);
     return 0;

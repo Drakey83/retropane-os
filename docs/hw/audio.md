@@ -13,7 +13,7 @@
 | Control | PXA27x standard I2C, GPIO117 (SCL) / GPIO118 (SDA) | confirmed (code) |
 | Codec address | 0x1A or 0x1B (the WM8750's CSB pin; not recorded): the driver tries both | unknown |
 | Audio data | PXA27x I2S, GPIO28-31 and GPIO113 (system clock) | confirmed (code) |
-| Speaker amplifier | **CPLD `0x14` bit 1** (on only for the speaker, 70 ms to settle); GPIO82 is the codec's I2C gate, not the amplifier | **confirmed** (device: Windows Mobile measured 2026-10-18, `rp-tone` run 9 played on the speaker) |
+| Speaker amplifier | **CPLD `0x14` bit 1** (on only for the speaker, Dell waits 70 ms; 5 ms was as quiet, 2026-12-26, `docs/reports/runs/2026-12-26-rp-tone-listen.md`); GPIO82 is the codec's I2C gate, not the amplifier | **confirmed** (device: Windows Mobile measured 2026-10-18, `rp-tone` run 9 played on the speaker) |
 | Headphone detect | **GPIO83, high = plugged in, valid only while the codec is powered and set up** (likely the codec's own jack-detect output) | **confirmed** (device, 2026-10-18: under Windows Mobile and `rp-tone` run 9) |
 | Microphones | The built-in on the codec's `LINPUT1`, a headset's on `LINPUT2`; Dell records from the headset's when GPIO83 says plugged in **and GPIO96 reads 0** (so GPIO96 low = a microphone on the plug; a plain headphone plug left it at 1 in our runs) | code (Dell `wavedev.dll` A08 `FUN_02464ff8`, `FUN_024656d4`, read 2026-12-17); device run pending (R830) |
 
@@ -713,6 +713,19 @@ at the same pitch (tests 1), clicks as the pen lands (2), clean steady
 music (3-5, headphones), crackle in 6A against 6B and 7B against 7A
 (speaker).
 
+**Dell's sound settings (`wavedev.dll` `0x02466804`, read 2026-12-25).** Nine
+bytes, kept in the registry and set at once by the control codes below, in
+this order: `RecLevel`, `AgcEnable`, `ToneEnable`, `Bass`, `Treble`, `3D`,
+`SuperBass`, `HpVol`, `ReceiverVol`.
+
+| Setting | What the chip gets |
+|---|---|
+| Recording level, 0-6 (automatic off) | input gain `0x1C, 0x21, 0x26, 0x2D, 0x33, 0x39, 0x3F`: +3.75 dB to +30 dB |
+| Automatic level | register 17 = `0x17F`, 18 = `0x080`, 19 = `0x032`, 20 = 0 |
+| Bass, treble, 0-8 | `0xF` (off), then `0xE` down to 0: 9 steps |
+| 3D, 0-8 | depth 0 to 15 (register 16) |
+| Volume, 16 steps | headphones `0, 0xC3` to `0xFF`; the speaker about 7 dB lower; with the headset amplifier another 9 or 12 steps down |
+
 **Dell's private equalizer controls (2026-10-18, from X50Mix, read only):**
 `WAV1:` control codes `0x1D2000` (set) and `0x1D2004` (get), a 9-byte
 block each, handled by `wavedev.dll` `0x02463E54`; the hardware is the
@@ -732,3 +745,30 @@ user unknown); the jack is GPIO96, low = in. The speaker amplifier's line
 is open again (GPIO82 was AxDroid's guess; CPLD 0x14 bit 3 remains a
 candidate). The emulator's codec answers without GPIO82: add the gate to
 the fork's model (docs/hw/emulator.md).
+
+## The headset's button (D, code, 2026-12-25; not yet run by us)
+
+GPIO96 is two things: with a headset in, low at rest means a microphone on the
+plug (above), and its edges (SYSINTR 39) are the button on the cord.
+`wavedev.dll` believes a change after 50 ms and sends the key `0xCA` down and
+up, with two named events, only while the jack (GPIO83) is in. The jack itself
+is given 500 ms to settle. **For us:** both levels are valid only while the
+codec has power, so the button can be heard only while something plays or the
+codec is kept awake. Our codec sleeps 5 s after the last sound, which left a
+song paused from the cord with no way back from the cord; since 2026-12-26 a
+press keeps it awake for ten minutes, until the plug is pulled or the device
+is turned off (`rp_drv_switches::Heard`; not yet run on the X51v).
+
+## Dell's mixer, read with REA (`wavedev.dll` A08, 2026-12-27)
+
+Facts only; from the six mixing loops (0x02462860 to 0x0246301C) and the tone filter 0x024622A4.
+
+- **Every stream goes through the same loop, its own rate or not:** the sample is worked out between two
+  neighbors on a straight line with 8 bits of fraction, then multiplied by a 16-bit volume.
+- **It is added straight into the 16-bit buffer the engine plays,** cut at full scale. Nothing is kept wider,
+  so two loud streams together clip.
+- **Nothing is done for the speaker:** no filter for the notes it can't play, no limiter, no dither.
+- One filter of 30 steps for treble and bass runs a sample at a time, only when the user has set it.
+- **So Dell's 1.3% of 624 MHz is 184 cycles a frame** at 44,100 frames a second. That is the figure
+  to beat with ours, which also filters, limits and dithers: about 223 worked out since the one
+  channel speaker path (78 the add, about 80 the chain, 65 handing it over).

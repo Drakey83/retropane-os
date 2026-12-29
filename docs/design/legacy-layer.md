@@ -6,8 +6,8 @@ Findings and sources: [research/legacy-layer.md](../research/legacy-layer.md). W
 in ADR-0043). **Nothing here has run on an X51v.** Built: the interface
 (`personality/ce/api`), the loader (`personality/ce/host`), 75 of `coredll`'s
 functions (`hal/ce`) and the kernel's pages for a program; our own test program runs
-on them in the emulator (`cargo xtask emu-game --ce`), and nothing in the shell
-starts an old program yet.
+on them in the emulator (`cargo xtask emu-game --ce`), and nothing in the shell starts
+an old program yet.
 
 ## In plain words
 
@@ -101,6 +101,27 @@ replaced them:
   reserved address meant.
 - `handles::Table`: never 0, -1, 65 or 66; closing twice is caught.
 
+### The edge between the program's code and ours
+
+- **Ours is Thumb, a program is ARM** (2026-12-25). The whole library stays
+  inside its 64 KiB in Game Mode: 62,500 bytes with 148 functions of
+  `coredll`, where 144 as ARM code were 77,400. Programs for the processors
+  before 2002 can't call Thumb, or return to it: their compiler moves an
+  address into the program counter, which doesn't switch. So every address a
+  program is given is ARM (`hal/ce/src/edge.rs`: 8 bytes each, one load more
+  a call), and it is only ever called from ARM code. What Thumb costs the
+  small string functions in speed is to be measured on the X51v (R1210).
+- **An old program's stack is aligned to 4 bytes**, so neither `rp-ce` nor
+  `hal/ce` may use the paired loads that need 8.
+- **`printf` and its thirteen relatives are one function** and a number saying
+  how they differ, over one engine (`format.rs`) that is exact at every
+  precision, without floating point. An eight-byte argument follows the one
+  before with no gap, as Windows CE passes it.
+- **`VirtualAlloc`** gives regions out of the program's heap, whose pages cost
+  memory only once touched. What is reserved and not yet given doesn't fault,
+  as Windows CE's would. **`VirtualCopy`**, a device's registers, is always
+  refused with "access denied".
+
 ### The fault desk
 
 A fault in an old program that paging can't settle goes to `rp-ce`'s
@@ -113,9 +134,11 @@ this order:
    `__finally` or `catch` that wants it;
 4. nobody's: end the program, log where, tell the user in plain words.
 
-A second fault while handling the first ends the program: no loops. Until it
-is built the kernel ends the program at any such fault, so an exit already
-ends it; it is only reported as a crash.
+A second fault while handling the first ends the program: no loops. Steps 1, 2
+and 4 are built (`hal/ce/src/faults.rs`, `SYS_PROGRAM`'s fault calls); step 3
+has its stack walker (`personality/ce/host/src/unwind.rs`), not wired yet; how
+handlers are called is in [ce-exceptions.md](../hw/ce-exceptions.md), to be
+reviewed before it is built.
 
 ### Windows, drawing and the picture
 
@@ -130,19 +153,127 @@ ends it; it is only reported as a crash.
   it: a quarter of the pixels to draw and to send, and a smooth picture where
   Windows Mobile doubled pixels.
 - **GAPI** gives the same picture's address, pitch and format; `GXEndDraw`
-  hands it over. **GLES** goes to our own renderer (ADR-0026).
+  hands it over. **GLES** becomes the 2700G's frame words, as our ports send
+  them (`personality/ce/gles`; ADR-0026).
 - `CreateDIBSection` memory is the program's own, as it expects.
 - Between programs: numbers and copied text and data only, never a pointer.
   A `SendMessage` to a program that doesn't answer is given up when the shell
   marks it as not responding, instead of hanging both.
+
+#### The first window (L2), piece by piece
+
+| Piece | Where | State |
+|---|---|---|
+| **Messages:** a thread's posted ones, input, quit and timers; paint and timer messages made only when nothing else waits | `personality/ce/host/src/queue.rs` | Built, PC tests; nothing calls it yet |
+| **Windows:** which there are, what is over what, what must be painted (one box a window), which one a touch is for | `personality/ce/host/src/windows.rs` | Built, PC tests; nothing calls it yet |
+| **Calling the program:** a window's function is called from ARM code with four words (`edge.rs`'s `call`), and never with a lock of ours held: it may call back in | `hal/ce` | `call` is built; its first test is `qsort`'s, in the emulator |
+| **The functions:** `RegisterClassW`, `CreateWindowExW`, `ShowWindow`, `UpdateWindow`, `GetMessageW`, `PeekMessageW`, `DispatchMessageW`, `DefWindowProcW`, `BeginPaint` and their like, by the games' ranking | `hal/ce`, asking `rp-ce` as files do | Next |
+| **Sent between threads:** the sender sleeps until the window's thread, inside `GetMessage`, has answered | `hal/ce`'s threads | To do |
+| **The picture, fills, blits, text** | `rp-ce` | To do |
+| **`MessageBoxW`** | `personality/ce/host/src/sys/ask.rs` | Built, PC tests only. Its look was picked 2026-12-28: the whole screen, the program's picture blurred and darkened behind. Drawn beside the program's picture in the 2700G's memory, so nothing is painted again after it |
+| **The first dialog** | `rp-ce` | Next: `DialogBoxIndirectParamW`, `EndDialog` and the item texts are what most of the programs scanned lack |
+
+- **What to check against Windows Mobile itself**, since Microsoft's pages
+  for Windows CE don't say (those for desktop Windows were followed): that
+  `WM_QUIT` comes whatever the filter; that a window is told it goes before
+  those inside it; what `InvalidateRect` does to windows inside without
+  `WS_CLIPCHILDREN`; the shortest timer (10 ms). One small test program, run
+  under Windows Mobile on the X51v, settles all four (R1211).
+- **Size.** The two built pieces are 5.6 KB as Thumb, and `rp-ce` had 3.0 KB left
+  of its first 64 KiB. The whole stage needs an estimated 35 to 45 KB more, so the
+  limit was 128 KiB from 2026-12-25. **Since 2026-12-28 it is 512 KiB (the
+  decision):** 3D, sound, the message box and a program's recording are in it,
+  401,404 B of the file. It is memory held only while an old program runs, and
+  given back in full when it closes: the build stops at the limit
+  (`size::OLD_PROGRAMS`), and the emulator's run of an old program fails if the
+  second start finds less memory free than the first.
 
 ### Memory, threads, files, registry, sound
 
 - **Memory:** the program at `0x10000`; its DLLs and `rp-ce`'s data in its
   slot; `rp-ce`'s code in the shared area; heap and thread stacks paged in on
   first touch. `WM_HIBERNATE` comes from ADR-0011's tiers.
-- **Threads:** real kernel threads. A critical section nobody else holds is a
-  few instructions with no kernel call.
+- **Threads:** real kernel threads, up to 8 in Game Mode (the pick,
+  2026-12-25; our own games keep 2). The kernel starts one, ends one, and
+  lets one sleep until another wakes it; events, mutexes, semaphores and
+  critical sections are words beside the program, changed under a short lock,
+  so only a wait that has to wait is a kernel call. A thread more costs its 4
+  KiB kernel stack, out of the program's own memory, and the pages of its own
+  stack that it touches (512 KiB at most, against Windows CE's 64 KiB unless
+  asked); the last page of each stack is nobody's, so one that runs over
+  faults. A mutex or section lends its owner the urgency of who waits for it
+  (ADR-0010 rule 7). `GetCurrentThreadId`, a read of a reserved address built
+  into programs, is answered by the fault it makes (ADR-0010 rule 8's page
+  isn't mapped: ADR-0043 rule 6). Not here yet: `TerminateThread`,
+  `SuspendThread`, and "abandoned" for a mutex whose owner ended (the next
+  waiter just gets it).
+- **Files in Game Mode** (the pick, the same day): the shell is frozen, so
+  before the freeze it finds the program's files and hands the kernel a
+  list of names and the card's blocks each one is in. The program asks by
+  name; the kernel reads what is on the list and nothing else. Reading
+  first; saving goes through a space set aside (the pick, below).
+  - *The list* (`rp_kernel_gamemode::files`, made by
+    `shell/today/src/oldfiles.rs`): the program, its folder's whole path, then
+    all in that folder, 8 levels deep, a record of 8 words each. What doesn't
+    fit is counted in the log, never dropped in silence. A program in the
+    card's own root gets itself alone, one among RetroPane's files isn't run.
+  - *A read:* `ReadFile` and C's streams are one file underneath
+    (`hal/ce/src/files.rs`). A large, even read goes from the card into the
+    program's memory, 32 KiB a call, through one buffer of the kernel's; a
+    small or crooked one through 4 KiB of the program's own heap. What a
+    file's last block holds past its end is some other file's old data, and
+    is never handed over.
+  - *While the kernel reads, nothing else of the program runs* (at most
+    32 KiB). Its sound will need to be ahead by that much; to be measured on
+    the X51v.
+  - *Not here yet:* file times (0), names matched past A to Z without regard to case, files
+    that lie outside its folder, `CreateFileForMapping`.
+  - *Saving: A, the pick* (2026-12-25, "Set-aside space"; built the same day,
+    host tests only so far: not run in the emulator or on an X51v). What is
+    at stake: a save lost or half-written when the battery goes or the game
+    crashes.
+
+    | Way | A crash or a dead battery while saving | Cost |
+    |---|---|---|
+    | **A. A space set aside (picked)** | The old save stays whole; the new one is put in place after the game, or at the next start if the device went off | Some MiB of the card, kept from game to game; a copy of what was saved when the game ends |
+    | B. Over the old file at once | Can leave a save that is half old, half new | None, but a file can't grow: the kernel has no file system |
+    | C. Kept in memory until the game ends | All saves since the start are lost | Memory the game needs |
+
+    In A the kernel may write in the set-aside space and nowhere else, so a
+    hostile program can spoil only its own folder's files. The shell puts
+    each file in place by copy-then-swap (ADR-0013 rule 2), and only one the
+    program finished writing. The program reads its new save back at once.
+  - *How A is built.* The space is `RPSYS/OLDSAVE.SPC`, 8 MiB, one run of
+    blocks, made of zeros once a card. Its first 4 KiB are the shell's own
+    (whose saves wait); the kernel lets the program read and write the rest.
+    There, two tables take turns: each says which 4 KiB pages make up each
+    file. A changed page always goes to a page no table names, and closing or
+    flushing a file writes the other table, so the last whole table is always
+    true (`rp_kernel_gamemode::space`, `personality/ce/host/src/saves.rs`).
+    The shell reads the tables as hostile (`shell/today/src/oldsaves.rs`);
+    each of its steps can be done twice and come out the same, so a battery
+    gone at any write is put right by doing it all again.
+  - *What the program sees.* A file closed or flushed counts; one still open
+    when it ends normally is closed for it, one open when it crashes stays as
+    it was. A second opener of a file being written is refused (Windows'
+    sharing violation), whatever sharing it asked for. With no space (a card
+    with no 8 MiB in one piece, or saves that couldn't be put in place yet) it
+    is told "access denied", and the log says why.
+  - *Which program:* named by `RPSYS/OLDPROG.TXT` until there is a screen to
+    choose one on (the to pick; R1212). Read only when the game started is
+    `rp-ce` itself, which says so in its file's header (`cargo xtask` writes
+    it there): Half-Life started with that file on the card walks no folder
+    and makes no space (`cargo xtask emu-game --ce-other`).
+  - *Whether saves wait* is asked at the start and after a game on the card
+    already opened for its cut-short writes: a look-up, and one block more
+    where the space exists. Nothing is opened or written for it.
+- **Out of the OS until it can be started** (2026-12-26). The shell's and
+  the kernel's part measured 33,088 B loaded and nothing zeroed against kit
+  21 (514c3ab10 against cc086d1cf). Nobody can start an old program from the
+  screen yet, so only the checks' own build has it (`RP_TODAY_OLD_PROGRAMS`,
+  `rp_kernel_os::OLD_PROGRAMS`). Full `cargo xtask ci` builds both, and
+  `emu-game`'s probe finds every one of its calls refused in the OS's own.
+  The screen to choose a program on (R1212) turns it on.
 - **Files:** a program has its own folder, a `\Windows` and registry of its
   own laid over ours read-only, and the user's documents and cards as on
   Windows Mobile. It never sees RetroPane's own files. Removing a program
@@ -216,6 +347,25 @@ Kept exactly, since programs depend on it: `0x10000`, the numbers, the
 message order, the fixed handles 65 and 66, the exit jump, the thread page at
 `0xFFFFC800`, the exception tables, the DLL search order, the 240 x 320 rule
 and its `HI_RES_AWARE` exception, setup DLLs' four functions.
+
+## The one door, and what goes round it
+
+Built 2026-12-28 (`hal/ce/src/ways.rs`, `personality/ce/host/src/sys/`).
+
+- **One door.** Every library function in safe code is reached by an eight-byte
+  jump that says its number; its arguments are laid out one after another as
+  Windows CE passes them. All that is behind it is safe Rust, given a `Machine`
+  (the program's memory, the device), so the PC tests it with a pretended
+  program.
+- **Arithmetic goes round it.** An old compiler calls the system for every
+  `a * b`. The program's import points straight at our hand-written ARM
+  routines, with nothing in between.
+- **Windows are the program's own memory.** Making one, asking for a message
+  or painting crosses into no other process and not into the kernel.
+- **Drawn off screen, shown once.** What changed is put on the glass as the
+  program comes to rest.
+- **The aim is Windows Mobile's speed or better, part by part;** it is claimed
+  only from the X51v (R1348).
 
 ## Stages
 

@@ -1108,7 +1108,11 @@ fn the_home_menu_imports_a_file_as_a_new_note() {
     let mut n = opened(19_723);
     n.show(View::Home);
     draw(&mut n, &cx);
-    assert_eq!(n.n_more_actions(), 3, "New note, Import a file, Folders");
+    assert_eq!(
+        n.n_more_actions(),
+        4,
+        "New note, Import a file, Folders, Select several"
+    );
     let before = pim.borrow().as_ref().unwrap().all(Kind::Note).count();
     n.picked(menu::Pick::Action(1), &cx);
     let after = pim.borrow().as_ref().unwrap().all(Kind::Note).count();

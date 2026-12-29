@@ -217,6 +217,52 @@ fn the_running_x51v_and_the_pc_are_the_same() {
     assert_eq!((d.sent, s.changes()), before);
 }
 
+/// R940: what LegacySync's app on the X51v says: what waits while the PC is
+/// away, what a sync took and brought, and nothing before it is known.
+#[test]
+fn what_waits_and_what_moved_is_known() {
+    let mut d = Desk::new("tally");
+    let mut m = vec![0; MEMORY];
+    let mut s = Store::new(&mut m);
+    s.load_start(None);
+    let waits = |d: &Desk, s: &Store<'_>| d.x.tally.had.and_then(|h| s.moved_since(h));
+    let name = [(tag::FIRST, &b"Ann"[..]), (tag::MOBILE, b"555 0100")];
+    let ann = s.put(Rec::Contact, None, &name).unwrap();
+    assert_eq!(waits(&d, &s), None, "never met: no number");
+    let sure = |d: &mut Desk, s: &mut Store<'_>| {
+        d.settle(s);
+        for _ in 0..80 {
+            d.pass(s, false);
+        }
+        assert!(d.x.sure());
+    };
+    d.folder(Sort::Notes).write("Trip.md", b"Trip\n").unwrap();
+    sure(&mut d, &mut s);
+    assert_eq!(waits(&d, &s), Some([0; 4]));
+    assert_eq!(d.x.tally.came, [0, 0, 0, 1]);
+    // away, two changes of one contact and a new task: two records wait
+    d.wire.link = 0;
+    s.change(ann, &[(tag::MOBILE, b"555 0199")]).unwrap();
+    d.now += 120_000;
+    d.pass(&mut s, false);
+    assert!(!d.x.sure(), "nobody there to have it");
+    s.change(ann, &[(tag::MOBILE, b"555 0142")]).unwrap();
+    s.put(Rec::Task, None, &[(tag::TITLE, b"Call")]).unwrap();
+    assert_eq!(waits(&d, &s), Some([0, 1, 1, 0]));
+    // back: gone over, and that is what the last sync did
+    d.pc.gone();
+    d.wire.link = 9;
+    sure(&mut d, &mut s);
+    assert_eq!(waits(&d, &s), Some([0; 4]));
+    assert_eq!((d.x.tally.came, d.x.tally.went), ([0; 4], [0, 1, 1, 0]));
+    // asked for by hand: told again, nothing sent twice, and sure again
+    d.x.again();
+    assert!(!d.x.sure());
+    let before = s.changes();
+    sure(&mut d, &mut s);
+    assert_eq!((s.changes(), d.x.tally.went), (before, [0, 1, 1, 0]));
+}
+
 /// Changes on both sides at any moment, the line lost at any moment, the
 /// X51v's log packed: it ends the same on both, and nothing is lost or
 /// doubled.
@@ -348,9 +394,12 @@ fn over_the_service_s_own_connection() {
                     hub.live().tell(m);
                 }
             }
+            // (the service has heard the X51v's last word too: its thread is
+            // late on a busy PC, and the next step asks for its organizer)
             if s.all(Rec::Note).count() == notes
                 && d.folder(Sort::Calendar).list().unwrap().len() == 1
                 && x.settled()
+                && hub.live().live().ready().is_some()
             {
                 return;
             }

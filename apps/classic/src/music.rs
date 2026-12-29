@@ -20,8 +20,8 @@ use rp_app::turn;
 use rp_app::{Cmd, Frame, Rect};
 use rp_app::{Ctx, NetAsk, Pic, Text};
 
-/// The line's height.
-pub const LINE_H: u16 = 76;
+/// The strip's own height, centred in its cells.
+const LINE_H: u16 = 76;
 
 /// The orb pictures it reads: Back, Next, Play, Pause (the Music page's,
 /// `MUSO?`), each `(stem, side)`.
@@ -320,11 +320,34 @@ impl Now {
         self.bars = [0; 8];
     }
 
-    /// The line drawn at content `r` (its top `y` on the screen): its tap
-    /// targets, `(rect, k)` with 0 Back, 1 Play or Pause, 2 Next and 3 the
-    /// line itself.
-    pub fn draw(&mut self, f: &mut Frame, cx: &Ctx, r: Rect, y: i32) -> [(Rect, u8); 4] {
+    /// The record's picture as it is turned now, in the store.
+    fn record_pic(&mut self, cx: &Ctx, held: bool) -> Option<Pic> {
+        let pics = cx.pics?;
+        let side = turn::SIDE as u16;
+        // turning at 33 1/3 while it plays
+        let a = if held {
+            self.label.map_or(0, |(_, t)| t)
+        } else {
+            ((u64::from(cx.ms) * 256 / 1800) & 255) as u8
+        };
+        if self.label.is_none_or(|(_, t)| t != a) {
+            if let Some((old, _)) = self.label.take() {
+                pics.free(old);
+            }
+            self.label = pics.alloc_exact(side, side).map(|pic| {
+                pics.write(pic, |out| turn::label(a, turn::SIDE, record, out));
+                (pic, a)
+            });
+        }
+        self.label.map(|l| l.0)
+    }
+
+    /// Drawn in `r`, a strip across the page or (narrower) a square: its
+    /// tap targets, `(rect, k)` with 0 Back, 1 Play or Pause, 2 Next and 3
+    /// the widget itself.
+    pub fn draw(&mut self, f: &mut Frame, cx: &Ctx, r: Rect) -> [(Rect, u8); 4] {
         let mut hits = [(Rect::new(0, 0, 0, 0), 3u8); 4];
+        let strip = r.w > 300;
         let idle = self.play.is_none();
         let p = self.play.unwrap_or(Play {
             n: 0,
@@ -332,38 +355,21 @@ impl Now {
             secs: 0,
             meters: [0; 8],
         });
-        let Some(line) = kit::panel_at(f, cx, r.x, y, r.w, r.h) else {
-            return hits;
-        };
-        hits[3] = (line, 3);
-        let at = |d: u16| u16::try_from(y + i32::from(d)).ok();
-        // the record, turning at 33 1/3 while it plays
-        let side = turn::SIDE as u16;
-        if let (Some(pics), Some(ly)) = (cx.pics, at(6)) {
-            let a = if p.held {
-                self.label.map_or(0, |(_, t)| t)
-            } else {
-                ((u64::from(cx.ms) * 256 / 1800) & 255) as u8
-            };
-            if self.label.is_none_or(|(_, t)| t != a) {
-                if let Some((old, _)) = self.label.take() {
-                    pics.free(old);
-                }
-                self.label = pics.alloc_exact(side, side).map(|pic| {
-                    pics.write(pic, |out| turn::label(a, turn::SIDE, record, out));
-                    (pic, a)
-                });
-            }
-            if let Some((pic, _)) = self.label {
-                f.push(Cmd::Pic {
-                    x: r.x + 6,
-                    y: ly as i16,
-                    pic,
-                });
-            }
+        kit::panel(f, cx, r);
+        hits[3] = (r, 3);
+        let top = if strip { (r.h - LINE_H) / 2 } else { 8 };
+        // (a square with no song has its words in the middle, no record
+        // beside them to cut them short)
+        let alone = idle && !strip;
+        if !alone && let Some(pic) = self.record_pic(cx, p.held) {
+            f.push(Cmd::Pic {
+                x: r.x + 8,
+                y: (r.y + top + 6) as i16,
+                pic,
+            });
         }
         // the song's words
-        let tx = r.x + 80;
+        let tx = r.x + 82;
         let title: &[u8] = if idle {
             if self.known {
                 b"Nothing playing"
@@ -375,38 +381,57 @@ impl Now {
         } else {
             self.title.get()
         };
-        if let Some(ty) = at(32) {
-            kit::text(f, tx, ty, cx.fonts.ui, TEXT, cut(title, 15));
-        }
-        let mut line2 = [0u8; 40];
         let mut clock = [0u8; 8];
-        let n = join(
-            &mut line2,
-            &[
-                if p.held { &b"PAUSED  "[..] } else { b"" },
-                cut(self.by.get(), 12),
-                if self.by.is_empty() { b"" } else { b"  " },
-                time(p.secs, &mut clock),
-            ],
-        );
-        if let Some(ty) = at(56).filter(|_| !idle) {
-            kit::text(f, tx, ty, cx.fonts.label, DIM, &line2[..n]);
+        let mut line2 = [0u8; 40];
+        let name = if strip { 15 } else { 11 };
+        if alone {
+            kit::centred(f, r, r.y + 52, cx.fonts.ui, TEXT, title);
+        } else {
+            kit::text(f, tx, r.y + top + 32, cx.fonts.ui, TEXT, cut(title, name));
         }
-        // the meters, small beside the name
-        let mx = tx + 132;
+        let time = time(p.secs, &mut clock);
+        let by = cut(self.by.get(), 12);
+        let words: &[&[u8]] = match (strip, p.held) {
+            (true, true) => &[
+                b"PAUSED  ",
+                by,
+                if by.is_empty() { b"" } else { b"  " },
+                time,
+            ],
+            (true, false) => &[by, if by.is_empty() { b"" } else { b"  " }, time],
+            (false, _) => &[by],
+        };
+        let n = join(&mut line2, words);
+        if !idle {
+            kit::text(f, tx, r.y + top + 56, cx.fonts.label, DIM, &line2[..n]);
+        }
+        // the meters: small beside the name, or between the words and the
+        // keys, wider
+        let (mx, my, step, w) = if strip {
+            (tx + 132, r.y + top + 36, 6, 4)
+        } else {
+            (r.x + 14, r.y + 104, (r.w - 28) / 8, (r.w - 28) / 8 - 4)
+        };
         for (k, &b) in self.bars.iter().enumerate().filter(|_| !idle) {
             let h = (u32::from(b) * 22 / 240).max(2) as u16;
             let t = u32::from(h) * 255 / 22;
             let color = 0xFF00_0000 | (13 + 140 * t / 255) << 16 | (60 + 160 * t / 255) << 8 | 0xF0;
-            if let Some(by) = at(36 - h) {
-                f.push(Cmd::Fill {
-                    r: Rect::new(mx + k as u16 * 6, by, 4, h),
-                    color,
-                });
-            }
+            f.push(Cmd::Fill {
+                r: Rect::new(mx + k as u16 * step, my - h, w, h),
+                color,
+            });
         }
         // the orb keys: Back and Next at 40, Play or Pause at 64
-        let right = r.right() - 10;
+        let right = if strip {
+            r.right() - 10
+        } else {
+            r.x + (r.w + 160) / 2
+        };
+        let mid = if strip {
+            r.y + r.h / 2
+        } else {
+            r.bottom() - 40
+        };
         let play = if p.held { 2 } else { 3 };
         for (k, orb, side, x) in [
             (0u8, 0usize, 40u16, right - 40 - 8 - 64 - 8 - 40),
@@ -416,9 +441,7 @@ impl Now {
             if idle && k != 1 {
                 continue;
             }
-            let Some(oy) = at((LINE_H - side) / 2) else {
-                continue;
-            };
+            let oy = mid - side / 2;
             let key = Rect::new(x, oy, side, side);
             hits[usize::from(k)] = (key, k);
             match self.orbs[orb] {
@@ -431,18 +454,39 @@ impl Now {
                     // drawn plainly while its picture isn't in (never
                     // nothing: the rule)
                     kit::key(f, cx, key, KeyState::Rest);
-                    let sign: &[u8] = match k {
-                        0 => b"|<",
-                        1 if p.held => b">",
-                        1 => b"||",
-                        _ => b">|",
-                    };
-                    kit::centred(f, key, oy + side / 2 + 6, cx.fonts.label, TEXT, sign);
+                    sign(f, key, k, k == 1 && !p.held);
                 }
             }
         }
         hits
     }
+}
+
+/// Key `k`'s mark (0 Back, 1 Play or, `playing`, Pause, 2 Next) on its
+/// plain key: the shapes the orbs have.
+fn sign(f: &mut Frame, key: Rect, k: u8, playing: bool) {
+    let (cx, cy) = (key.x + key.w / 2, key.y + key.h / 2);
+    let half = key.h / 6;
+    if playing {
+        f.tint(Rect::new(cx - half, cy - half, half - 2, 2 * half), TEXT);
+        f.tint(Rect::new(cx + 2, cy - half, half - 2, 2 * half), TEXT);
+        return;
+    }
+    // the arrow, two pixels a step, its point to the right but on Back
+    for n in 0..half {
+        let x = if k == 0 {
+            cx + half - 2 * n
+        } else {
+            cx - half + 2 * n
+        };
+        f.tint(Rect::new(x, cy - (half - n), 2, 2 * (half - n)), TEXT);
+    }
+    let bar = match k {
+        0 => cx - half - 2,
+        2 => cx + half + 1,
+        _ => return,
+    };
+    f.tint(Rect::new(bar, cy - half, 2, 2 * half), TEXT);
 }
 
 /// The widget's record (`turn::SIDE` a side): the label in the sleeve's

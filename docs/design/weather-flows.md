@@ -246,6 +246,16 @@ report (a log line, no keys in it).
   place, Units, Icon pack, About, with VClouds' credit).
 - **A day's row opens that day** (its hours, sunrise and sunset); **ok**
   at the title bar's right goes back (I7).
+- **The day page as built** (R476, the pick A,
+  `mockups/r476-day-page-sheet.png`): a strip of five of the ten days, the
+  day (its high and low, its rain in words, its sunrise and sunset), its
+  hours as one graph (temperature as a line, the chance of rain as bars) and
+  its wind. Left and right turn a day, as a swipe or a chip does; Back, or
+  the 10 Day tab, goes to 10 Day. Today's day tiles open it too. Its hours
+  are read by the X51v itself from Open-Meteo whoever the forecast is from,
+  over Wi-Fi or the dock's relay dialing for it (no new relay), at most once
+  in three hours, and kept on the card (`RPDH.BIN`, 1.1 KB), so a day opens
+  with no network. With none held it says.
 
 ### Modern (SPB's shape, our take)
 

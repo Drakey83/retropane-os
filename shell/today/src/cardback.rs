@@ -6,7 +6,15 @@
 //! a file open across a card lifted by a pocket is lost, though the same
 //! card is back a second later. Ours goes on where it was, once this has
 //! looked at the card itself: the same volume, and every file the system
-//! writes by its place still at that place. Any other card is not touched.
+//! writes by its place still at that place.
+//!
+//! Any other card is a visitor ([`place`]). Windows Mobile keeps its own
+//! files off the cards, so another card is only another card; ours starts
+//! from one, so what it writes by place could land in a visitor's files. The
+//! usual cure is to find and refresh everything that remembers a place, and
+//! one forgotten spoils a card. Here a visitor's sectors have numbers of
+//! their own: a place remembered from any other card isn't on this one, so
+//! it fails by itself, and what the system owes its card waits for it.
 
 use rp_fat::AnyVolume;
 use rp_hal_api::BlockDevice;
@@ -20,6 +28,38 @@ pub struct Was {
     pub start: u32,
     /// Its sectors.
     pub blocks: u32,
+}
+
+/// The bits of a sector's number that say which card it is on.
+const VISIT: u32 = 30;
+/// The most sectors a visitor may have for its numbers to fit (512 GB).
+pub const MOST: u32 = 1 << VISIT;
+
+/// The visit after `visit`: 1 to 3, never the system's own card's 0.
+#[must_use]
+pub const fn next_visit(visit: u32) -> u32 {
+    visit % 3 + 1
+}
+
+/// Sector `lba` of the visitor of `visit`, as the system knows it.
+#[must_use]
+pub const fn place(visit: u32, lba: u32) -> u32 {
+    visit << VISIT | lba
+}
+
+/// The sector of the card in the slot now (of `visit`, 0 the system's own)
+/// that the system knows as `lba`; `None`: it is another card's.
+#[must_use]
+pub const fn sector(visit: u32, lba: u32) -> Option<u32> {
+    if visit == 0 {
+        // (any number: its card may be larger than a visitor may, and past
+        // its end the driver refuses)
+        Some(lba)
+    } else if lba >> VISIT == visit {
+        Some(lba & (MOST - 1))
+    } else {
+        None
+    }
 }
 
 /// The card `card` (of `blocks` sectors, its volume at `start`), if it has a
@@ -132,6 +172,52 @@ mod tests {
         v.put("Music/new.mp3", &[1; 9000], &mut [0; 4096]).unwrap();
         assert_eq!(check(&mut c, was, a, log), Ok(()));
         assert_eq!(check(&mut c, was, a, 0), Ok(()), "no log on it");
+    }
+
+    /// The card in the slot as the system reaches it.
+    struct In(Ram, u32);
+
+    impl BlockDevice for In {
+        fn read_blocks(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), BlockError> {
+            let lba = sector(self.1, lba).ok_or(BlockError::Device)?;
+            self.0.read_blocks(lba, buf)
+        }
+        fn write_blocks(&mut self, lba: u32, buf: &[u8]) -> Result<(), BlockError> {
+            let lba = sector(self.1, lba).ok_or(BlockError::Device)?;
+            self.0.write_blocks(lba, buf)
+        }
+    }
+
+    #[test]
+    fn a_visitor_is_read_and_written_and_no_other_cards_place_is_on_it() {
+        let (own, a, log) = card();
+        let mut last = 0;
+        for _ in 0..5 {
+            let visit = next_visit(last);
+            assert!(visit != last && (1..=3).contains(&visit));
+            let before = own.clone();
+            let mut c = In(own.clone(), visit);
+            for lba in [0, a, log, place(last, a), place(last, START)] {
+                assert!(c.write_blocks(lba, &[7; 512]).is_err());
+                assert!(c.read_blocks(lba, &mut [0; 512]).is_err());
+            }
+            assert!(c.0.0 == before.0, "nothing written");
+            let at = place(visit, START);
+            let mut v = AnyVolume::mount(&mut c, at).unwrap();
+            v.put("My Documents/a.txt", &[3; 70_000], &mut [0; 4096])
+                .unwrap();
+            let r = v.extent("My Documents/a.txt").unwrap();
+            assert_eq!(r.lba >> VISIT, visit, "its places are its own");
+            // and the same file is there when that card is the system's
+            let mut home = c.0;
+            let mut v = AnyVolume::mount(&mut home, START).unwrap();
+            assert_eq!(
+                v.extent("My Documents/a.txt").unwrap().lba,
+                r.lba & (MOST - 1)
+            );
+            last = visit;
+        }
+        assert_eq!(sector(0, u32::MAX), Some(u32::MAX), "a large card's own");
     }
 
     #[test]

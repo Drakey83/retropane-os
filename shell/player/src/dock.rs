@@ -138,7 +138,9 @@ impl Pipe {
                 line.put(b"RPNET PIPE OPEN ", &[usize::from(port)]);
                 &[]
             }
-            State::Up(false) if self.out_n > 0 || poll => {
+            // (its room full, a stream isn't asked for bytes: nothing could
+            // come, and once there is room the poll is long due)
+            State::Up(false) if self.out_n > 0 || (poll && self.room_in() > 0) => {
                 self.state = State::Up(true);
                 let room = line.b.len().saturating_sub(32);
                 let n = self.out_n.min(room);
@@ -167,6 +169,12 @@ impl Pipe {
 
     /// The relay's answer to the pipe's question: `ok` (its 200) and its
     /// bytes.
+    ///
+    /// R1167: whose answer it is: the dock carries one question at a time
+    /// and the answers have no name, so an answer is the last question's.
+    /// A state that has asked its own question (`true`) is that question; one
+    /// that hasn't yet was begun while an older question was in flight, and
+    /// its answer changes nothing.
     #[inline(never)]
     #[cfg_attr(target_os = "none", optimize(size))]
     pub fn answered(&mut self, ok: bool, body: &[u8]) {
@@ -192,7 +200,9 @@ impl Pipe {
                 State::Up(false)
             }
             State::Shut(true) => State::Idle,
-            State::Idle => State::Idle,
+            s @ (State::Idle | State::Call(false) | State::Open(_, false) | State::Shut(false)) => {
+                s
+            }
             _ => State::Closed,
         };
     }
@@ -286,14 +296,14 @@ impl Line<'_> {
 }
 
 /// A connection: the stack's socket or the dock's stream.
-pub enum Conn<'a, const RX: usize> {
+pub enum Conn<'a, const RX: usize, const TX: usize = 512> {
     /// Over the air.
-    Air(&'a mut rp_net::tcp::Tcp<512, RX>),
+    Air(&'a mut rp_net::tcp::Tcp<TX, RX>),
     /// Over the dock.
     Dock(&'a mut Pipe),
 }
 
-impl<const RX: usize> Conn<'_, RX> {
+impl<const RX: usize, const TX: usize> Conn<'_, RX, TX> {
     /// Bytes received into `out`: how many.
     pub fn read(&mut self, out: &mut [u8]) -> usize {
         match self {
@@ -371,16 +381,17 @@ impl<const RX: usize> Conn<'_, RX> {
 }
 
 /// The station's network: its own stack, or the dock's pipe for this
-/// connection.
-pub struct Net<const RX: usize> {
-    stack: Stack<1, 512, RX>,
+/// connection. Over the air it holds `TX` bytes to send, not yet answered
+/// for: a request's worth, unless something is sent at speed (R1165).
+pub struct Net<const RX: usize, const TX: usize = 512> {
+    stack: Stack<1, TX, RX>,
     /// The dock's pipe.
     pub pipe: Pipe,
     /// This connection goes over the dock.
     pub dock: bool,
 }
 
-impl<const RX: usize> Net<RX> {
+impl<const RX: usize, const TX: usize> Net<RX, TX> {
     /// The stack at `mac`, the dock unused.
     #[must_use]
     pub const fn new(mac: rp_net::Mac) -> Self {
@@ -398,6 +409,15 @@ impl<const RX: usize> Net<RX> {
         let mut n = Self::new(mac);
         n.pipe = Pipe::second();
         n
+    }
+
+    /// [`Self::new`]'s, or with `second` [`Self::second`]'s, made in `m`.
+    pub fn make(m: &mut core::mem::MaybeUninit<Self>, mac: rp_net::Mac, second: bool) -> &mut Self {
+        rp_hal_mem::in_place!(m, Net {
+            stack: @with |s| Stack::make(s, mac),
+            pipe: if second { Pipe::second() } else { Pipe::new() },
+            dock: false,
+        })
     }
 
     /// The link's address.
@@ -495,7 +515,7 @@ impl<const RX: usize> Net<RX> {
     }
 
     /// The connection `s`.
-    pub fn tcp(&mut self, s: Sock) -> Option<Conn<'_, RX>> {
+    pub fn tcp(&mut self, s: Sock) -> Option<Conn<'_, RX, TX>> {
         if s == Sock::from_raw(DOCK_SOCK) {
             return Some(Conn::Dock(&mut self.pipe));
         }
@@ -556,6 +576,67 @@ pub fn take_turns(
     got
 }
 
+/// H1: a stream's bytes asked for this often with none to send (ms),
+/// while bytes come (R1033, today-0247: polled every 8 ms with nothing
+/// coming, 9,000 asks held the dock's one link from pause, covers and
+/// pages, and the loop from the dial: 15 fps under the finger).
+const POLL_MS: u64 = 8;
+/// The gap doubles with each empty answer up to this (ms): a page or a
+/// cover after its ask still comes within a few polls.
+const POLL_MAX_MS: u64 = 128;
+
+/// When a stream with nothing to send is asked for its bytes next.
+#[derive(Clone, Copy, Debug)]
+pub struct Pace {
+    at: u64,
+    gap: u64,
+}
+
+impl Pace {
+    /// Due at once.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            at: 0,
+            gap: POLL_MS,
+        }
+    }
+
+    /// Whether the bytes are asked for now.
+    #[must_use]
+    pub const fn due(&self, now: u64) -> bool {
+        now.wrapping_sub(self.at) >= self.gap
+    }
+
+    /// Asked at `now`; `sent`: bytes of ours went (their answer polled for
+    /// at once).
+    pub const fn asked(&mut self, now: u64, sent: bool) {
+        if sent {
+            self.gap = POLL_MS;
+        }
+        self.at = now;
+    }
+
+    /// `n` bytes answered; `behind` (R1098): more waits, asked for again at
+    /// once.
+    pub fn answered(&mut self, n: usize, behind: bool) {
+        self.gap = if behind {
+            0
+        } else if n > 0 {
+            POLL_MS
+        } else {
+            // (never from 0, which doubled stays 0)
+            (self.gap * 2).clamp(POLL_MS, POLL_MAX_MS)
+        };
+    }
+}
+
+impl Default for Pace {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     /// R1051: a station with a question every turn still lets the side's
@@ -590,13 +671,49 @@ mod tests {
 
     use super::*;
 
+    /// Behind, a stream is asked again at once; an empty answer after that
+    /// still makes the next ask wait, longer each time to its most.
+    #[test]
+    fn an_empty_answer_always_makes_the_next_ask_wait() {
+        let mut p = Pace::new();
+        p.asked(1_000, false);
+        p.answered(ROOM, true);
+        assert!(p.due(1_000), "behind: at once");
+        for wait in [8, 16, 32, 64, 128, 128] {
+            p.answered(0, false);
+            assert!(!p.due(999 + wait) && p.due(1_000 + wait), "{wait} ms");
+        }
+        p.answered(1, false);
+        assert!(!p.due(1_007) && p.due(1_008), "bytes came");
+    }
+
+    /// Its room full, a stream isn't asked for bytes, but ours still go.
+    #[test]
+    fn a_full_pipe_only_sends() {
+        let (mut net, s) = asking();
+        net.pipe.answered(true, &[5; ROOM]);
+        assert_eq!(ask(&mut net.pipe, true), None, "no room");
+        assert_eq!(net.tcp(s).unwrap().write(b"hi"), 2);
+        assert_eq!(
+            ask(&mut net.pipe, true).unwrap(),
+            b"RPNET PIPE DATA 2 0\nhi"
+        );
+        net.pipe.answered(true, b"");
+        let mut b = [0u8; 100];
+        assert_eq!(net.tcp(s).unwrap().read(&mut b), 100);
+        assert_eq!(
+            ask(&mut net.pipe, true).unwrap(),
+            b"RPNET PIPE DATA 0 100\n"
+        );
+    }
+
     fn ask(p: &mut Pipe, poll: bool) -> Option<std::vec::Vec<u8>> {
         let mut out = [0u8; 600];
         p.ask(&mut out, poll).map(|n| out[..n].to_vec())
     }
 
     /// R1098: an answer that filled its room says more waits; a shorter one
-    /// says the stream is caught up, and a full buffer is not behind.
+    /// says the stream is caught up. A full buffer keeps nobody waiting.
     #[test]
     fn a_full_answer_says_more_waits() {
         let mut net = Net::<1024>::new([0; 6]);
@@ -609,9 +726,14 @@ mod tests {
         ask(&mut net.pipe, true).unwrap();
         net.pipe.answered(true, &[7; ROOM]);
         assert!(net.pipe.behind());
-        ask(&mut net.pipe, true).unwrap();
-        net.pipe.answered(true, &[]);
-        assert!(!net.pipe.behind(), "no room given: full, not behind");
+        // full, it asks for nothing (a paused station's), and the side's
+        // questions have every turn
+        let (mut since, mut out) = (0, [0u8; 600]);
+        for _ in 0..8 {
+            let p = &mut net.pipe;
+            let got = take_turns(&mut since, true, &mut out, |o| p.ask(o, true), |_| Some(9));
+            assert_eq!(got, Some((9, true)));
+        }
         let mut b = [0u8; ROOM];
         assert_eq!(net.tcp(s).unwrap().read(&mut b), ROOM);
         ask(&mut net.pipe, true).unwrap();
@@ -702,6 +824,91 @@ mod tests {
         assert!(net.tcp(s).unwrap().gone(), "the PC closed it");
         net.release(s);
         assert!(!net.dock);
+    }
+
+    /// A stream open over the dock, its question for bytes in flight.
+    fn asking() -> (Net<1024>, Sock) {
+        let mut net = Net::<1024>::new([0; 6]);
+        net.dock = true;
+        let s = net.connect(([127, 0, 0, 1], 9), 1, 2).unwrap();
+        ask(&mut net.pipe, false).unwrap();
+        net.pipe.answered(true, b"");
+        ask(&mut net.pipe, true).unwrap();
+        (net, s)
+    }
+
+    /// R1167: closed while a question is in flight, its answer (or its
+    /// refusal) is no answer to the close: the relay is told all the same.
+    #[test]
+    fn a_close_with_a_question_in_flight_is_still_told() {
+        for ok in [true, false] {
+            let (mut net, s) = asking();
+            net.tcp(s).unwrap().close();
+            net.release(s);
+            net.pipe.answered(ok, b"late");
+            assert_eq!(ask(&mut net.pipe, false).unwrap(), b"RPNET PIPE SHUT 0\n");
+            net.pipe.answered(true, b"");
+            assert_eq!(net.pipe.state, State::Idle);
+            assert_eq!(ask(&mut net.pipe, true), None, "told once");
+        }
+    }
+
+    /// R1167: a connection begun while the last one's question is in flight
+    /// isn't ended by that question's answer, takes none of its bytes, and
+    /// has its own answer.
+    #[test]
+    fn an_open_with_a_question_in_flight_has_its_own_answer() {
+        for ok in [true, false] {
+            let (mut net, s) = asking();
+            net.tcp(s).unwrap().close();
+            net.release(s);
+            net.dock = true;
+            assert!(net.dial(b"example.com"));
+            let s = net.connect(([0; 4], 80), 1, 2).unwrap();
+            assert_eq!(net.tcp(s).unwrap().write(b"GET"), 3);
+            net.pipe.answered(ok, b"late");
+            assert!(!net.tcp(s).unwrap().gone(), "the new one stands");
+            assert_eq!(
+                ask(&mut net.pipe, false).unwrap(),
+                b"RPNET PIPE DIAL 80 11\nexample.com"
+            );
+            net.pipe.answered(true, b"");
+            assert!(net.pipe.streaming(), "its own answer opens it");
+            assert_eq!(
+                ask(&mut net.pipe, false).unwrap(),
+                b"RPNET PIPE DATA 3 4096\nGET"
+            );
+            net.pipe.answered(true, b"own");
+            let mut b = [0u8; 8];
+            assert_eq!(net.tcp(s).unwrap().read(&mut b), 3);
+            assert_eq!(&b[..3], b"own", "and none of the last one's bytes");
+        }
+        // its own refusal still ends it
+        let (mut net, _) = asking();
+        let s = net.connect(([0; 4], 80), 1, 2).unwrap();
+        net.pipe.answered(true, b"late");
+        ask(&mut net.pipe, false).unwrap();
+        net.pipe.answered(false, b"");
+        assert!(net.tcp(s).unwrap().gone(), "refused");
+    }
+
+    /// R1167: so with a call to LegacySync: the last question's answer isn't
+    /// the call's, and the call's own is.
+    #[test]
+    fn a_call_with_a_question_in_flight_has_its_own_answer() {
+        for ok in [true, false] {
+            let (mut net, _) = asking();
+            net.call(b"hello", 1, 2);
+            net.pipe.answered(ok, b"late");
+            assert!(net.heard().is_none(), "not the call's");
+            assert_eq!(
+                ask(&mut net.pipe, false).unwrap(),
+                b"RPNET PIPE CALL 5\nhello"
+            );
+            net.pipe.answered(true, b"answer");
+            let (_, m, n) = net.heard().unwrap();
+            assert_eq!(&m[..n], b"answer");
+        }
     }
 
     /// The X51v's close tells the relay once; a lost dock closes the stream.

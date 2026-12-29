@@ -93,6 +93,13 @@ impl Align {
         self.n >= HOLD
     }
 
+    /// The five targets with the reading each got (all taken once the check
+    /// dot is up).
+    #[must_use]
+    pub const fn points(&self) -> &[Point; 5] {
+        &self.points
+    }
+
     /// Why the last attempt started again, if it did.
     #[must_use]
     pub const fn note(&self) -> Option<&'static str> {

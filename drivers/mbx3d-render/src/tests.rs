@@ -1483,7 +1483,7 @@ fn texels_of_32_bits_and_pvrtc_as_measured() {
 
 #[test]
 fn render_done_raises_the_interrupt_only_when_switched_on() {
-    // Run 24, T10: 0x130 bits 15 and 2 and MINTENABLE 0x800F: one edge on
+    // Run 24, T10: 0x130 bits 15 and 2 and MINTENABLE 0x8004: one edge on
     // GPIO85 at render done; bit 2 alone: none.
     let mut g = rig(480, 640);
     g.frame();
@@ -1493,7 +1493,7 @@ fn render_done_raises_the_interrupt_only_when_switched_on() {
     g.frame();
     assert_eq!(g.gpu.irqs, 1);
     assert_eq!(g.gpu.read32(MBX + reg::ENABLE) & 0x8004, 0x8004);
-    assert_eq!(g.gpu.read32(crate::MINTENABLE), crate::MINTENABLE_DELL);
+    assert_eq!(g.gpu.read32(crate::MINTENABLE), crate::MINTENABLE_MBX);
     g.r.set_interrupt(false);
     g.set(0, Some(square(8, 0, 8, Paint::Flat(BLUE))));
     g.frame();

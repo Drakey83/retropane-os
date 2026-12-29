@@ -78,6 +78,17 @@ pub struct ExFile {
     pub day: u16,
 }
 
+impl ExFile {
+    pub(crate) fn found(&self) -> crate::Found {
+        crate::Found {
+            first: self.first_cluster,
+            size: self.size,
+            contiguous: self.contiguous,
+            written: self.valid >= self.size,
+        }
+    }
+}
+
 /// What [`ExVolume::walk_slots`] calls per entry: sector, the sector's
 /// place in the directory, slot, entry; `true` stops the walk.
 type SlotVisit<'a> = dyn FnMut(u32, u32, usize, &[u8; ENTRY]) -> bool + 'a;
@@ -1006,6 +1017,7 @@ impl<D: BlockDevice> ExVolume<D> {
             return Err(Error::NoRoom);
         }
         let first = self.scan(2, need, scratch)?.0.ok_or(Error::Fragmented)?;
+        let first = self.place_run(first, need, scratch)?;
         Ok(crate::Staged {
             lba: self.cluster_lba(first),
             sectors: u32::try_from(bytes.div_ceil(SECTOR)).map_err(|_| Error::NoRoom)?,
@@ -1070,6 +1082,15 @@ impl<D: BlockDevice> ExVolume<D> {
         })
     }
 
+    /// Whether all of the file at `path` was ever written: past its "valid
+    /// length" its sectors hold someone's old data, which a reader by
+    /// [`Self::runs`] would take for the file's.
+    #[optimize(size)]
+    pub fn all_written(&mut self, path: &str) -> Result<bool, Error> {
+        let file = self.find(path)?;
+        Ok(file.valid >= file.size)
+    }
+
     /// Every run of a file's sectors, in the file's order, as
     /// [`crate::Volume::runs`] gives them.
     #[optimize(size)]
@@ -1078,12 +1099,22 @@ impl<D: BlockDevice> ExVolume<D> {
         if file.is_dir {
             return Err(Error::NotFound);
         }
+        self.runs_from(&file.found(), f)
+    }
+
+    /// [`Self::runs`] of a file whose entry was read already.
+    #[optimize(size)]
+    pub(crate) fn runs_from(
+        &mut self,
+        file: &crate::Found,
+        f: &mut dyn FnMut(u32, u32) -> bool,
+    ) -> Result<u64, Error> {
         let each = self.cluster_bytes() as u64;
         let mut left = u32::try_from(file.size.div_ceil(each)).map_err(|_| Error::Corrupt)?;
         if left > self.clusters {
             return Err(Error::Corrupt);
         }
-        let mut c = file.first_cluster;
+        let mut c = file.first;
         while left > 0 {
             if !self.valid_cluster(c) {
                 return Err(Error::Corrupt);
@@ -1473,6 +1504,22 @@ impl<D: BlockDevice> ExVolume<D> {
         Ok((None, free))
     }
 
+    /// Where the file of `n` clusters whose first fit is `first` goes: as
+    /// FAT's, on an erase block where one is near (ADR-0036 decision 6).
+    /// The bitmap a sector at a time: one holds 4,096 clusters.
+    #[optimize(size)]
+    pub(crate) fn place_run(
+        &mut self,
+        first: u32,
+        n: u32,
+        scratch: &mut [u8],
+    ) -> Result<u32, Error> {
+        let volume = (self.heap_start, 1 << self.cluster_shift, 2 + self.clusters);
+        crate::placed(volume, first, n, &mut |lo, hi| {
+            self.scan_in(lo, hi, n, 0, &mut scratch[..SECTOR])
+        })
+    }
+
     /// The first run of `n` free clusters in clusters `[lo, hi)`, counting
     /// `run` free clusters just before `lo` as its start (a search resumed:
     /// [`crate::RunSearch`]): `Ok(first)`, or `Err(run)`, the free clusters
@@ -1561,15 +1608,19 @@ impl<D: BlockDevice> ExVolume<D> {
             .saturating_add(sectors.max(1).saturating_mul(bits_per))
             .min(hi);
         match self.scan_in(search.at, stop, need, search.run, scratch)? {
-            Ok(first) => Ok(Some(crate::Staged {
-                lba: self.cluster_lba(first),
-                sectors: u32::try_from(search.bytes.div_ceil(SECTOR)).map_err(|_| Error::NoRoom)?,
-                first_cluster: first,
-                clusters: need,
-                len: search.bytes,
-                cluster_bytes: u32::try_from(cb).map_err(|_| Error::Corrupt)?,
-                left: crate::left(),
-            })),
+            Ok(first) => {
+                let first = self.place_run(first, need, scratch)?;
+                Ok(Some(crate::Staged {
+                    lba: self.cluster_lba(first),
+                    sectors: u32::try_from(search.bytes.div_ceil(SECTOR))
+                        .map_err(|_| Error::NoRoom)?,
+                    first_cluster: first,
+                    clusters: need,
+                    len: search.bytes,
+                    cluster_bytes: u32::try_from(cb).map_err(|_| Error::Corrupt)?,
+                    left: crate::left(),
+                }))
+            }
             Err(run) if stop < hi => {
                 (search.at, search.run) = (stop, run);
                 Ok(None)
@@ -1724,6 +1775,7 @@ impl<D: BlockDevice> ExVolume<D> {
         }
         let (run, free) = self.scan(2, n, scratch)?;
         if let Some(first) = run {
+            let first = self.place_run(first, n, scratch)?;
             let lba = self.cluster_lba(first);
             data.write(&mut self.dev, lba, scratch)?;
             self.mark(first, n, true)?;

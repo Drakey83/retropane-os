@@ -1,0 +1,34 @@
+# USB devices plugged in: Dell's figures and ours. Format: docs/drivers/README.md
+title = "USB devices plugged in"
+dell = ["none: Windows Mobile ships no USB host driver on the X51v", "hidparse.dll", "kbdhid.dll"]
+code = [
+    "drivers/pxa-uhc/",
+    "services/usbhost/",
+]
+
+[[measure]]
+id = "connect"
+what = "From a keyboard seen on the port to ready for its first key"
+unit = "ms"
+better = "lower"
+noise = 5
+test = "a keyboard on the host cable; Windows Mobile has no driver, so any proven run beats it"
+
+[[job]]
+id = "16.1"
+what = "Keyboards, mice, controllers"
+read = "read"
+source = "docs/hw/uhc.md"
+state = "emulator"
+code = ["services/usbhost"]
+note = "`services/usbhost` (ADR-0033); the ROM has no USB host driver at all"
+
+[[job]]
+id = "16.2"
+what = "Power on the port"
+read = "read"
+source = "docs/hw/uhc.md"
+state = "missing"
+code = []
+note = "whether the board can give 5 V is unknown. Decided 2026-12-28: written for docks people have built, no run here. Dell's ROM has no USB host driver to follow (docs/hw/uhc.md), so ours never offers power: the dock or hub has its own"
+reminder = "R740"

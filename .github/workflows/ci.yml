@@ -19,6 +19,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo xtask eol
       - run: cargo xtask reminders
+      - run: cargo xtask drivers
       - run: cargo xtask fmt
       - run: cargo xtask clippy
       - run: cargo xtask lint

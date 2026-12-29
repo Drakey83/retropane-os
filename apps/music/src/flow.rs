@@ -39,7 +39,7 @@ const ASIDE: i32 = 105;
 const STEP: i32 = 40;
 const EACH: i32 = 3;
 /// One album of the row's place, and how far a finger drags one.
-const ONE: i32 = 256;
+pub const ONE: i32 = 256;
 const DRAG: i32 = 96;
 /// The finger's last places kept, and the speed (places a second) that is a
 /// flick: two albums a second.
@@ -79,9 +79,11 @@ pub struct Flow {
     /// The settling's time constant (ms): a flick's goes on at the finger's
     /// own speed.
     ease: i32,
+    /// Motion None: there in one step.
+    pub still: bool,
     /// Its album chosen: the playing song's as it opened, or turned to by
     /// hand.
-    seen: bool,
+    pub seen: bool,
     /// The last step's time (`None`: at rest).
     last: Option<u32>,
     kept: [Option<(Pose, Pic)>; KEPT],
@@ -97,6 +99,7 @@ impl Flow {
         moved: false,
         caught: false,
         ease: EASE,
+        still: false,
         seen: false,
         last: None,
         kept: [None; KEPT],
@@ -105,6 +108,11 @@ impl Flow {
     /// The album nearest the middle (its place in the order).
     pub fn facing(&self) -> usize {
         ((self.at + ONE / 2).max(0) / ONE) as usize
+    }
+
+    /// Its place, in [`ONE`]ths of an album.
+    pub const fn at(&self) -> i32 {
+        self.at
     }
 
     /// Whether a sleeve made from cover `c` is kept (tests).
@@ -128,7 +136,8 @@ impl Flow {
         self.moving() && (self.to - self.at).abs() > 2 * ONE
     }
 
-    fn go(&mut self, to: i32, n: u8, ms: u32) {
+    /// To place `to` of `n`.
+    pub fn go(&mut self, to: i32, n: u8, ms: u32) {
         self.ease = EASE;
         self.to = to.clamp(0, (i32::from(n) - 1).max(0)) * ONE;
         if self.to != self.at && self.last.is_none() {
@@ -154,7 +163,11 @@ impl Flow {
         }
         let d = self.to - self.at;
         // 1 - exp(-dt / ease), near enough: dt / (dt + ease) a step
-        let by = d * dt / (dt + self.ease);
+        let by = if self.still {
+            d
+        } else {
+            d * dt / (dt + self.ease)
+        };
         if d.abs() <= 3 {
             self.at = self.to;
             self.last = None;
@@ -325,18 +338,32 @@ impl<H: Host> View<'_, H> {
         self.m.app() == Some(Tab::Albums) && self.m.detail.is_none() && self.m.lib.na > 0
     }
 
+    /// Whether the row of artists is ([`super::tiles`]).
+    pub fn peopled(&self) -> bool {
+        self.m.app() == Some(Tab::Artists) && self.m.detail.is_none() && self.m.lib.nr > 0
+    }
+
+    /// The row up, and how many are in it.
+    pub fn row(&mut self) -> (&mut Flow, u8) {
+        if self.peopled() {
+            (&mut self.m.who, self.m.lib.nr)
+        } else {
+            (&mut self.m.flow, self.m.lib.na)
+        }
+    }
+
     /// The stage: the sleeves, the facing one's names under it.
     pub fn stage(&mut self, f: &mut Frame, cx: &Ctx) {
         let r = STAGE;
         kit::panel(f, cx, r);
-        f.push(Cmd::Fill {
-            r: Rect::new(r.x + 2, r.y + 2, r.w - 4, r.h - 4),
-            color: kit::keep(FLOOR),
-        });
-        f.push(Cmd::Tint {
-            r: Rect::new(r.x + 2, r.y + 2, r.w - 4, 8),
-            color: kit::keep(0x14FF_FFFF),
-        });
+        // (its ends laid three times are as dark as its floor)
+        let floor = kit::Slab {
+            top: 0x26_282B,
+            light: None,
+            body: FLOOR,
+            times: 3,
+        };
+        kit::slab(f, cx, r, &floor, &mut self.m.rounds);
         // it opens on the playing song's album, once both are known (the
         // library and the player answer after the tab shows), unless it
         // was turned by hand first
@@ -479,15 +506,22 @@ impl<H: Host> View<'_, H> {
             }
             _ => None,
         };
-        let Some((_, pic)) = k.and_then(|k| {
+        let pic = k.and_then(|k| {
             used[k] = true;
             self.m.flow.kept[k]
-        }) else {
-            return;
-        };
+        });
         let y = TOP as i16;
-        f.push(Cmd::Pic16 { x, y, pic });
-        if from.is_none() && turn < 12 {
+        if let Some((_, pic)) = pic {
+            f.push(Cmd::Pic16 { x, y, pic });
+        } else {
+            // (no slot for it: its colors alone, and its letter)
+            f.push(Cmd::HGradient {
+                r: Rect::new(x, TOP, w, SIDE),
+                left: made.0,
+                right: made.1,
+            });
+        }
+        if (from.is_none() || pic.is_none()) && turn < 12 {
             let name = self.m.lib.albums[usize::from(al)].name;
             let c = Library::letter(name.get());
             let r = Rect::new(x, TOP, w, SIDE);

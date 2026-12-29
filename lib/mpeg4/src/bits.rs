@@ -2,7 +2,9 @@
 //! shifts, and a word is loaded once every 32 bits. Past the end it reads
 //! zeros and [`Bits::over`] says so.
 
-pub(crate) struct Bits<'a> {
+/// The reader.
+#[derive(Clone, Copy)]
+pub struct Bits<'a> {
     data: &'a [u8],
     /// The byte the next word is loaded from.
     next: usize,
@@ -13,6 +15,8 @@ pub(crate) struct Bits<'a> {
 }
 
 impl<'a> Bits<'a> {
+    /// At `data`'s first bit.
+    #[must_use]
     pub fn new(data: &'a [u8]) -> Self {
         let mut b = Self {
             data,
@@ -91,8 +95,60 @@ impl<'a> Bits<'a> {
         self.peek(ahead + n) & ((1 << n) - 1)
     }
 
-    /// Whether the whole stream has fewer than `n` bits left.
+    /// The bits left.
     pub fn left(&self) -> usize {
         (self.data.len() * 8).saturating_sub(self.at())
+    }
+}
+
+/// The same reader for headers, met once a picture at most: its calls stay
+/// calls, where [`Bits`]' are copied in at every use (a header of 30 fields
+/// was 3 KB of code so, 2026-12-27).
+pub struct Header<'a>(Bits<'a>);
+
+impl<'a> Header<'a> {
+    /// At `data`'s first bit.
+    #[must_use]
+    pub fn new(data: &'a [u8]) -> Self {
+        Self(Bits::new(data))
+    }
+
+    /// The next `n` bits (1 to 32), not taken.
+    #[inline(never)]
+    pub fn peek(&self, n: u32) -> u32 {
+        self.0.peek(n)
+    }
+
+    /// `n` bits taken (0 to 32).
+    #[inline(never)]
+    pub fn skip(&mut self, n: u32) {
+        self.0.skip(n);
+    }
+
+    /// The next `n` bits (1 to 32), taken.
+    #[inline(never)]
+    pub fn get(&mut self, n: u32) -> u32 {
+        self.0.get(n)
+    }
+
+    /// One bit, taken.
+    #[inline(never)]
+    pub fn flag(&mut self) -> bool {
+        self.0.flag()
+    }
+
+    /// Bits taken so far.
+    pub fn at(&self) -> usize {
+        self.0.at()
+    }
+
+    /// Whether more was taken than there is.
+    pub fn over(&self) -> bool {
+        self.0.over()
+    }
+
+    /// The bits left.
+    pub fn left(&self) -> usize {
+        self.0.left()
     }
 }

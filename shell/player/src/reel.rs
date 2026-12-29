@@ -23,6 +23,7 @@ use crate::{
     filmfile::FilmFile,
     films::{About, Films, Known},
     filmwords::{Stands, Wants, Word},
+    largepic::{self, Kept, Shot},
 };
 
 /// Frames a film is given at least.
@@ -64,6 +65,13 @@ struct Still {
     show: Show,
 }
 
+/// The bytes a film's frames can have, small to large, all on whole pages.
+/// A row takes 256, 512 or 768 bytes and a film stands both ways up, so
+/// these are what pictures need whose longer side is 320, 352, 512, 640 and
+/// 720, and PAL's 720 x 576. With 320's and 720's alone, 512 x 384 asked for
+/// 40 % more than it needs, and there was room for four frames (kit 22.1).
+pub const SIZES: [usize; 6] = [0x2_D000, 0x4_2000, 0x6_0000, 0x7_8000, 0x8_7000, 0xC_B000];
+
 /// Whether a picture of `size` fits a frame of `each` bytes, upright and
 /// turned.
 fn fits((w, h): (u16, u16), each: usize) -> bool {
@@ -77,9 +85,10 @@ fn fits((w, h): (u16, u16), each: usize) -> bool {
 pub struct Reel {
     /// What the goal is.
     pub wants: Wants,
-    /// The film open for the owner, one open to be learned (since when).
+    /// The film open for the owner; one open to be learned, since when, and
+    /// the dark moments of it passed over for its small picture.
     up: Option<u8>,
-    looks: Option<(u8, u32)>,
+    looks: Option<(u8, u32, u8)>,
     still: Option<Still>,
     /// The next opening's place (us), if not where the film was left.
     at: Option<i64>,
@@ -106,6 +115,18 @@ pub struct Reel {
     hidden: bool,
     /// What the full screen needs is there ([`Self::widen`]).
     wide: bool,
+    /// The film's last picture, on its way to the card.
+    keeps: Option<Keep>,
+}
+
+/// A picture being kept large ([`crate::largepic`]).
+#[derive(Clone, Copy, Debug)]
+struct Keep {
+    shot: Shot,
+    name: Kept,
+    /// Where its file starts, and the next strip.
+    file: Option<u32>,
+    next: u16,
 }
 
 /// The parts a pass works with.
@@ -159,9 +180,9 @@ impl<P: Sees, E: Engine<P>, C: BlockDevice> Parts<'_, P, E, C> {
     }
 
     /// Film `n` can't be played: kept, unless it is the card or the chip
-    /// that failed.
+    /// that failed, or was slow.
     fn bad(&mut self, n: u8, why: Why) {
-        if matches!(why, Why::Read | Why::Unit) {
+        if matches!(why, Why::Read | Why::Unit | Why::Slow) {
             return;
         }
         self.keep(n, Known::No(why));
@@ -170,6 +191,11 @@ impl<P: Sees, E: Engine<P>, C: BlockDevice> Parts<'_, P, E, C> {
     /// ... met as it was learned: not tried again until the cards are
     /// walked again, whatever failed.
     fn no_look(&mut self, n: u8, why: Why) {
+        if self.films.again(n.into()) {
+            // (it plays: its place and dark picture stay)
+            self.films.know_not(n.into(), why);
+            return;
+        }
         self.bad(n, why);
         if self.films.known(n.into()) == Known::NotYet {
             self.films.know_not(n.into(), why);
@@ -185,18 +211,17 @@ impl<P: Sees, E: Engine<P>, C: BlockDevice> Parts<'_, P, E, C> {
         }
     }
 
-    /// The film open now learned from its picture on the panel, left at
-    /// `place` (ms). Whether it could be.
-    fn learn(&mut self, n: u8, place: u32) -> bool {
+    /// The small picture of what is on the panel, into [`Self::room`]: the
+    /// film's size, if it could be made.
+    fn small(&mut self) -> Option<(u16, u16)> {
         let (Some(show), Some((size, _))) = (self.film.shown(), self.film.size()) else {
-            return false;
+            return None;
         };
         let whole = |v: u16| u32::from(v).next_multiple_of(16);
         let (Turn::Upright, Some(f)) = (show.turn, Frame420::new(whole(size.0), whole(size.1)))
         else {
-            return false;
+            return None;
         };
-        let (length, each) = self.film.length();
         self.room.fill(0);
         let port = &*self.film.port();
         small_picture(
@@ -205,6 +230,20 @@ impl<P: Sees, E: Engine<P>, C: BlockDevice> Parts<'_, P, E, C> {
             size,
             self.room,
         );
+        Some(size)
+    }
+
+    /// The film open now learned from its picture on the panel, left at
+    /// `place` (ms). Whether it could be.
+    fn learn(&mut self, n: u8, place: u32) -> bool {
+        let Some(size) = self.small() else {
+            return false;
+        };
+        let (length, each) = self.film.length();
+        let seen = match self.films.known(n.into()) {
+            Known::Plays(a) => a.seen,
+            _ => 0,
+        };
         self.keep(
             n,
             Known::Plays(About {
@@ -212,6 +251,8 @@ impl<P: Sees, E: Engine<P>, C: BlockDevice> Parts<'_, P, E, C> {
                 each: each as u32,
                 length: (length / 1000) as u32,
                 place,
+                seen,
+                ..About::default()
             }),
         );
         true
@@ -220,10 +261,15 @@ impl<P: Sees, E: Engine<P>, C: BlockDevice> Parts<'_, P, E, C> {
     /// The film open for the owner shut, where it stands kept.
     fn shut(&mut self, n: u8) -> i64 {
         let ms = (self.film.place() / 1000) as u32;
+        // (one refused before, and tapped, too)
+        if !self.films.plays(n.into()) {
+            self.learn(n, ms);
+        }
+        let first = self.films.seen(n.into());
         match self.films.known(n.into()) {
-            Known::NotYet => _ = self.learn(n, ms),
-            // (the same place within a second: nothing worth a write)
-            Known::Plays(a) if a.place.abs_diff(ms) >= 1000 || ms == 0 => {
+            // (the last one seen still, at the same place within a second:
+            // nothing worth a write)
+            Known::Plays(a) if first || a.place.abs_diff(ms) >= 1000 || ms == 0 && a.place > 0 => {
                 if let Some((c, start)) = &mut self.cards[0] {
                     let _ = self.films.left(*c, *start, n.into(), ms);
                 } else {
@@ -260,6 +306,7 @@ impl Reel {
             seen: false,
             hidden: false,
             wide: false,
+            keeps: None,
         }
     }
 
@@ -329,9 +376,31 @@ impl Reel {
         film.shown().zip(film.size()).filter(|_| self.up.is_some())
     }
 
+    /// The owner's film: which, its place in time as on the glass (us) and
+    /// whether it runs ([`Film::glass`]).
+    pub fn glass<P: Port>(&self, film: &Film<P>, wall: i64) -> Option<(usize, i64, bool)> {
+        if let Some(s) = self.still {
+            return Some((self.wants.film()?.into(), s.show.time, false));
+        }
+        let n = self.up.filter(|_| film.is_open())?;
+        let (at, runs) = film.glass(wall);
+        Some((n.into(), at, runs))
+    }
+
     /// Whether the owner's film plays.
     pub fn plays<P: Port>(&self, film: &Film<P>) -> bool {
         self.up.is_some() && film.playing()
+    }
+
+    /// Whether the film is held up or over, its picture seen: on the ring's
+    /// card it is put away then, its place and that very picture kept
+    /// (ADR-0042 decisions 18 and 19), and its memory goes back.
+    pub fn rests<P: Port>(&self, film: &Film<P>) -> bool {
+        self.up.is_some()
+            && self.seen
+            && !self.wants.opens()
+            && !film.seeking()
+            && (film.over() || !film.playing())
     }
 
     fn turn(&self) -> Turn {
@@ -390,10 +459,13 @@ impl Reel {
             Word::Full(on) => self.wants.full = on,
             Word::Bar(on) => self.wants.bar = on,
             Word::Room(r) => self.wants.room = r,
+            Word::Foot(r) => self.wants.foot = r,
             Word::After(k) => self.wants.after = k,
-            Word::Seek(ms) if self.wants.opens() => self.at = Some(i64::from(ms) * 1000),
+            Word::Seek(ms) | Word::Drag(ms) if self.wants.opens() => {
+                self.at = Some(i64::from(ms) * 1000);
+            }
             Word::Go(on) => _ = self.wants.go_later(on),
-            Word::Seek(_) | Word::State => {}
+            Word::Seek(_) | Word::Drag(_) | Word::State | Word::Card => {}
         }
         self.wants.say(Stands::None, (0, 0), version, out)
     }
@@ -414,11 +486,14 @@ impl Reel {
             }
             Word::Bar(on) => self.wants.bar = on,
             Word::Room(r) => self.wants.room = r,
+            Word::Foot(r) => self.wants.foot = r,
             Word::After(k) => self.wants.after = k,
-            Word::Seek(ms) => {
+            Word::Seek(ms) | Word::Drag(ms) => {
                 let us = i64::from(ms) * 1000;
                 if self.wants.opens() {
                     self.at = Some(us);
+                } else if up && matches!(w, Word::Drag(_)) {
+                    film.drag(us, wall);
                 } else if up {
                     film.seek(us);
                 } else {
@@ -433,7 +508,7 @@ impl Reel {
                     self.back(None, on);
                 }
             }
-            Word::State => {}
+            Word::State | Word::Card => {}
         }
     }
 
@@ -478,7 +553,7 @@ impl Reel {
         }
         // (short of memory now: not what the card is to keep)
         let now = why == Why::Size && self.short();
-        if let Some((n, _)) = self.looks.take() {
+        if let Some((n, ..)) = self.looks.take() {
             if now {
                 parts.films.know_not(n.into(), why);
             } else {
@@ -507,10 +582,12 @@ impl Reel {
     /// Everything shut, the place kept: the app is gone, or its memory is
     /// wanted.
     pub fn leave<P: Sees, E: Engine<P>, C: BlockDevice>(&mut self, p: &mut Parts<'_, P, E, C>) {
+        let last = if self.hidden { None } else { self.shot(p.film) };
         self.look_over(p);
         if let Some(n) = self.up.take() {
             p.shut(n);
         }
+        self.keep(p.films, last);
         (self.still, self.at, self.frames) = (None, None, 0);
         self.hidden = false;
         (self.step, self.most) = (0, self.steps.len() - 1);
@@ -528,18 +605,125 @@ impl Reel {
         let Some(n) = self.up.filter(|_| self.plays(p.film)) else {
             return false;
         };
-        if p.films.known(n.into()) == Known::NotYet {
+        if !p.films.plays(n.into()) {
             // Its picture while there is one: its place is kept with it.
             let ms = (p.film.place() / 1000) as u32;
             p.learn(n, ms);
         }
+        let last = self.shot(p.film);
         if let Err(why) = p.film.hide(p.engine, p.wall) {
             self.lost(p, why);
             return false;
         }
+        self.keep(p.films, last);
         (self.still, self.at) = (None, None);
         (self.wants.full, self.wants.bar) = (false, false);
         self.hidden = true;
+        true
+    }
+
+    /// The owner's film and its picture on the panel, up or held.
+    fn shot<P: Port>(&self, film: &Film<P>) -> Option<(u8, Shot)> {
+        let n = self.up.or(self.wants.film())?;
+        let (show, (size, _)) = self.picture(film)?;
+        let whole = |v: u16| u32::from(v).next_multiple_of(16);
+        let (w, h) = show.turn.size(whole(size.0), whole(size.1));
+        let f = Frame420::new(w, h)?;
+        let shot = Shot {
+            at: show.at,
+            stride: f.stride as usize,
+            rows: f.height as usize,
+            size,
+            turn: show.turn,
+        };
+        Some((n, shot))
+    }
+
+    /// `last` is to be kept large; its frame stays lent till it is
+    /// ([`Self::kept_at`]).
+    fn keep(&mut self, films: &mut Films, last: Option<(u8, Shot)>) {
+        self.keeps = None;
+        let Some((n, shot)) = last else {
+            // (one half kept is none)
+            self.unkeep(films);
+            return;
+        };
+        if !matches!(films.known(n.into()), Known::Plays(_)) {
+            return;
+        }
+        let name = Kept {
+            key: films.key(n.into()),
+            count: films.large.count.wrapping_add(1),
+            whole: false,
+        };
+        films.large = name;
+        films.version += 1;
+        self.keeps = Some(Keep {
+            shot,
+            name,
+            file: None,
+            next: 0,
+        });
+    }
+
+    /// Where the frame lies that is being kept.
+    #[must_use]
+    pub fn kept_at(&self) -> Option<usize> {
+        self.keeps.map(|k| k.shot.at)
+    }
+
+    /// That frame was moved to `at`.
+    pub fn kept_moved(&mut self, at: usize) {
+        if let Some(k) = &mut self.keeps {
+            k.shot.at = at;
+        }
+    }
+
+    /// Its memory is wanted: a picture not whole yet is none.
+    pub fn unkeep(&mut self, films: &mut Films) {
+        self.keeps = None;
+        if films.large.key != 0 && !films.large.whole {
+            films.large.key = 0;
+            films.version += 1;
+        }
+    }
+
+    /// The next strip of it to the card. Whether there is more.
+    #[inline(never)]
+    #[optimize(size)]
+    pub fn keep_on<P: Sees, C: BlockDevice>(
+        &mut self,
+        films: &mut Films,
+        see: &P,
+        card: Option<(&mut C, u32)>,
+        room: &mut [u8],
+    ) -> bool {
+        let (Some(mut k), Some((c, start))) = (self.keeps, card) else {
+            self.unkeep(films);
+            return false;
+        };
+        let did = match k.file {
+            None => largepic::begin(c, start).map(|lba| k.file = Some(lba)),
+            Some(lba) if k.next < largepic::STRIPS => {
+                largepic::strip(&mut |at, out| see.see(at, out), &k.shot, k.next, room);
+                k.next += 1;
+                largepic::write(c, lba, k.next - 1, room)
+            }
+            Some(lba) => {
+                k.name.whole = true;
+                largepic::finish(c, lba, k.name)
+            }
+        };
+        if did.is_err() {
+            self.unkeep(films);
+            return false;
+        }
+        if k.name.whole {
+            (self.keeps, films.large) = (None, k.name);
+            films.version += 1;
+            return false;
+        }
+        self.keeps = Some(k);
         true
     }
 
@@ -764,10 +948,10 @@ impl Reel {
         }
         match p.open(n, (self.turn(), place, playing)) {
             Ok(()) => (self.up, self.stood) = (Some(n), (place, playing)),
+            // (as met later: in larger frames if that is all it wants)
             Err(why) => {
-                p.bad(n, why);
-                self.still = None;
-                self.wants.failed(why);
+                (self.up, self.stood, self.still) = (Some(n), (place, playing), None);
+                self.lost(p, why);
             }
         }
     }
@@ -775,16 +959,30 @@ impl Reel {
     /// A look at the pictures come since.
     fn shown<P: Sees, E: Engine<P>, C: BlockDevice>(&mut self, p: &mut Parts<'_, P, E, C>) {
         let there = p.film.shown().is_some() && !p.film.seeking();
-        if let Some((n, since)) = self.looks {
+        if let Some((n, since, passed)) = self.looks {
             let ms = match p.films.known(n.into()) {
                 Known::Plays(a) => a.place,
                 _ => 0,
             };
-            let late = p.now.wrapping_sub(since) > NO_PICTURE_MS || p.film.over();
-            if there && p.learn(n, ms) {
+            let late = p.now.wrapping_sub(since) > NO_PICTURE_MS;
+            if there
+                && let Some(part) = [25, 45, 65].get(usize::from(passed))
+                && p.small().is_some()
+                && crate::films::dull(&p.room[..crate::films::PICTURE_BYTES])
+            {
+                // A black moment is no picture of a film: further on.
+                self.looks = Some((n, p.now, passed + 1));
+                p.film.seek(p.film.length().0 / 100 * part);
+            } else if there && p.learn(n, ms) {
                 self.look_over(p);
-            } else if there || late {
+            } else if there || p.film.over() {
                 self.lost(p, Why::Broken);
+                p.film.close(p.engine);
+            } else if late {
+                // (a slow card, not the film's fault: looked at again after
+                // the next start, or when tapped)
+                self.looks = None;
+                p.no_look(n, Why::Slow);
                 p.film.close(p.engine);
             }
         } else if p.film.shown().is_some() {
@@ -816,7 +1014,7 @@ impl Reel {
                 size,
                 show,
             });
-            if p.films.known(n.into()) != Known::NotYet {
+            if p.films.unknown() != Some(n.into()) {
                 return true;
             }
         }
@@ -826,7 +1024,7 @@ impl Reel {
         match p.open(n, (Turn::Upright, 0, false)) {
             Ok(()) => {
                 p.film.seek(p.film.length().0 / 10);
-                self.looks = Some((n, p.now));
+                self.looks = Some((n, p.now, 0));
             }
             Err(why) => p.no_look(n, why),
         }

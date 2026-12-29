@@ -11,8 +11,55 @@
 use super::*;
 use rp_shell::switcher::{APPS as WARM, Card, Switcher};
 
-/// The quads a frame sets at most: every app's card and the glow.
-const SLOTS: usize = WARM + 1;
+/// The quads a frame sets at most: every app's card (its empty window's two
+/// pieces and its picture coming up over them) and the glow's ring.
+const SLOTS: usize = 3 * WARM + 4;
+/// How many apps have an empty window (finding 20), and how many rows of it
+/// at half size are the app's own ([`Cards::heads`]).
+const NAMED: usize = rp_app::system::APPS.len();
+const HEAD: u16 = rp_app::EMPTY_HEAD / 2;
+/// The rows of a card at half size, all of them.
+const HIGH: f32 = 282.0;
+/// An app's picture comes up over its empty window in so long (ticks).
+const COME: u32 = 200 * 3_250;
+
+/// One piece of a card: its picture, the rows of the card it covers (of
+/// 1), its place in that picture, and how solid it is.
+#[derive(Clone, Copy)]
+struct Piece {
+    pic: Handle,
+    rows: (f32, f32),
+    part: (f32, f32, f32, f32),
+    alpha: f32,
+}
+
+impl Piece {
+    /// Its quad on card `c`, of whose rows only those above `k` show.
+    fn quad(&self, c: &Card, k: f32) -> Option<rp_graphics::Quad> {
+        let (a, b) = self.rows;
+        let end = b.min(k);
+        if end <= a {
+            return None;
+        }
+        let (x, y, w, h) = c.rect;
+        let (l, t, r, foot) = self.part;
+        let cut = Card {
+            rect: (x, y + h * a, w, h * end - h * a),
+            alpha: c.alpha * self.alpha,
+            ..*c
+        };
+        let at = cut.corners(1.0, rp_mbx3d_render::SUB, rp_ring::TOP as f32);
+        let foot = t + (foot - t) * (end - a) / (b - a);
+        let tint = cut.tint();
+        Some(textured(
+            at,
+            self.pic,
+            (l, t, r, foot),
+            tint,
+            tint >> 24 != 0xFF,
+        ))
+    }
+}
 
 /// What an app's picture is halved from.
 #[derive(Clone, Copy)]
@@ -33,7 +80,7 @@ pub(super) struct Cards {
     /// nothing moves.
     /// (`true`: in the look still shown).
     left: Option<(u8, Handle, bool)>,
-    open: bool,
+    pub(super) open: bool,
     /// Refused this opening: said once, not tried every pass.
     refused: bool,
     /// Pictures in a look or a glass since changed, to be drawn again, and
@@ -41,18 +88,49 @@ pub(super) struct Cards {
     /// change or the app's next opening.
     stale: u32,
     failed: u32,
-    /// The cards as last set, and whether the front one glowed.
-    drawn: ([Option<Card>; WARM], bool),
+    /// Pictures the install's card holds (a bit an app, ADR-0044), those
+    /// newer than what it holds, and those it couldn't give back.
+    on_card: u32,
+    dirty: u32,
+    lost: u32,
+    /// Since when a film waits for pictures to be on the card (ticks).
+    hurry: Option<u32>,
+    /// The cards last set wait for the end of a render they were set beside.
+    beside: bool,
+    /// The cards as last set, and how bright the front one's glow was.
+    drawn: ([Option<Card>; WARM], f32),
     frames: u32,
     worst: u32,
+    /// Which frame of the opening that was.
+    worst_at: u32,
     sum: u32,
     last: Option<u32>,
+    /// The cards on the screen as the scene closed, for a flick to Today,
+    /// and the picture of what its card lay on, held as long as it flies.
+    closed: Option<([Option<Card>; WARM], f32)>,
+    under: Option<Handle>,
     /// What a screen recording is told, taken each pass.
     pub(super) notes: CardNotes,
     /// Pictures the recorder still reads out (a bit an app): a new one goes
     /// beside, the old kept in `retired` until read.
     pub(super) owed: u32,
     pub(super) retired: [Option<Handle>; WARM],
+    /// The apps' empty windows at half size: every app's icon and name in
+    /// one picture, [`HEAD`] rows each, and what lies under them, alike for
+    /// all, once. Whose head is there, and whose is of a look or a glass
+    /// since changed (a bit an app).
+    ///
+    /// Rule 0: iOS and Android keep a launch picture an app; eleven whole
+    /// ones here are 1.6 MB, these 372 KB, drawn by the OS's own glass in
+    /// the look now.
+    heads: Option<Handle>,
+    under_heads: Option<Handle>,
+    named: u32,
+    old_names: u32,
+    /// When a picture came with its card up, to come up over the empty
+    /// window (ticks); `still`: at once (Settings' Movement).
+    came_at: [Option<u32>; WARM],
+    still: bool,
 }
 
 /// The cards' changes since the last pass: pictures taken from the shown
@@ -110,13 +188,94 @@ impl CardNotes {
     }
 }
 
-const _: () = assert!(WARM == rp_capture::cards::APPS);
+const _: () = assert!(WARM == rp_capture::cards::APPS && WARM == rp_today::facecard::APPS);
 
 impl Cards {
     /// The 2700G's memory is new (back from a game): nothing is held.
     pub(super) fn forget(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            // (what the card holds of them outlives a game)
+            on_card: self.on_card & !self.dirty,
+            ..Self::default()
+        };
         self.notes.gone = u32::MAX;
+    }
+
+    /// The next picture newer than the card's, to be written.
+    pub(super) fn to_card(&self) -> Option<usize> {
+        (0..WARM).find(|&n| self.dirty & 1 << n != 0 && self.pics[n].is_some())
+    }
+
+    /// Whether app `n`'s picture is newer than the card's.
+    pub(super) fn newer(&self, n: usize) -> bool {
+        self.dirty & 1 << n != 0
+    }
+
+    /// App `n`'s picture is going to the card, or `kept` there now.
+    pub(super) fn on_card(&mut self, n: usize, kept: bool) {
+        let bit = 1 << n;
+        self.dirty &= !bit;
+        self.lost &= !bit;
+        self.on_card &= !bit;
+        self.on_card |= u32::from(kept) << n;
+    }
+
+    /// App `n`'s picture was going to the card and was stopped.
+    pub(super) fn cut_off(&mut self, n: usize) {
+        self.dirty |= 1 << n;
+    }
+
+    /// Whether a film waits for pictures of apps put away to be on the card
+    /// (they can't be drawn again): at most three seconds, then it does
+    /// without them. `going`: one is on its way there.
+    pub(super) fn waited_for(&mut self, going: bool) -> bool {
+        const LONGEST: u32 = 3 * 3_250_000;
+        let due = going
+            || (0..WARM).any(|n| {
+                self.dirty & 1 << n != 0 && self.pics[n].is_some() && rp_kernel_os::room_len(n) == 0
+            });
+        let now = rt::ticks();
+        let since = *self.hurry.get_or_insert(now);
+        due && now.wrapping_sub(since) < LONGEST
+    }
+
+    /// The film has its frames, or is refused.
+    pub(super) fn waited(&mut self) {
+        self.hurry = None;
+    }
+
+    /// Whether a film waits for them.
+    pub(super) fn hurried(&self) -> bool {
+        self.hurry.is_some()
+    }
+
+    /// The card is asked again for what it couldn't give (there may be room).
+    pub(super) fn ask_again(&mut self) {
+        self.lost = 0;
+    }
+
+    /// App `n`'s picture, back from the card; `None`: it couldn't come.
+    /// What isn't wanted after all (it was taken again meanwhile): to be
+    /// freed.
+    pub(super) fn came(&mut self, n: usize, h: Option<Handle>) -> Option<Handle> {
+        let Some(h) = h else {
+            self.lost |= 1 << n;
+            return None;
+        };
+        if self.pics[n].is_some() {
+            return Some(h);
+        }
+        self.pics[n] = Some(h);
+        if self.open && !self.still && self.named & 1 << n != 0 {
+            self.came_at[n] = Some(rt::ticks());
+        }
+        // (a newer one was never written: this one until it is drawn again)
+        self.stale |= self.dirty & 1 << n;
+        self.dirty &= !(1 << n);
+        self.notes.changed(n, |m| &mut m.kept);
+        // (set again, with it)
+        self.drawn = ([None; WARM], -1.0);
+        None
     }
 
     /// App `n`'s picture.
@@ -127,6 +286,7 @@ impl Cards {
     /// The look or the glass changed: every picture is of the old one.
     pub(super) fn look_changed(&mut self) {
         (self.stale, self.failed) = (u32::MAX, 0);
+        self.old_names = self.named;
         if let Some((.., now)) = &mut self.left {
             *now = false;
         }
@@ -144,9 +304,13 @@ impl Ring {
         shell: &Shell,
         clock: &mut TickClock,
     ) {
+        self.apps.still = !shell.motion_allowed();
         let now = shell.app_shown();
-        // the app left last, halved while nothing moves
+        // the app left last, halved while nothing moves (nor while a scene is
+        // up: it can't be then, and the stack shows it whole)
         if self.apps.left.is_some()
+            && !self.open
+            && !self.apps.open
             && now == self.apps.shown
             && !shell.animating()
             && !shell.needs_frame()
@@ -165,9 +329,13 @@ impl Ring {
         // (by need: a picture only while its app is open)
         let open = shell.open_apps();
         for (n, h) in self.apps.pics.iter_mut().enumerate() {
-            if !open.apps().contains(&(n as u8))
-                && let Some(h) = h.take()
-            {
+            if open.apps().contains(&(n as u8)) {
+                continue;
+            }
+            // (what the card holds of it was that opening's)
+            self.apps.on_card &= !(1 << n);
+            self.apps.dirty &= !(1 << n);
+            if let Some(h) = h.take() {
                 self.apps.notes.changed(n, |m| &mut m.gone);
                 // (one a recording still reads out is freed when read)
                 let old = &mut self.apps.retired[n];
@@ -212,8 +380,9 @@ impl Ring {
     /// One open app's picture given back for a film's frames: how many
     /// (0: none left to give). The app in front's first (it is taken anew
     /// as it is left), then the one left longest ago. Each is drawn again
-    /// behind Today, before anyone looks ([`Self::card_due`]); an app put
-    /// away couldn't draw its own, so that one stays.
+    /// behind Today, before anyone looks ([`Self::card_due`]), or comes from
+    /// the card; an app put away couldn't draw its own, so that one stays
+    /// until the card has it.
     #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
     pub(super) fn card_lend(
@@ -229,7 +398,11 @@ impl Ring {
         for &n in front.iter().chain(others.iter().rev()) {
             let k = usize::from(n);
             // (one a recording still reads out stays)
-            if k >= WARM || self.apps.owed & 1 << k != 0 || rp_kernel_os::room_len(k) == 0 {
+            if k >= WARM || self.apps.owed & 1 << k != 0 {
+                continue;
+            }
+            let kept = self.apps.on_card & !self.apps.dirty & 1 << k != 0;
+            if !kept && rp_kernel_os::room_len(k) == 0 {
                 continue;
             }
             let left = self.apps.left.take_if(|(app, ..)| *app == n).map(|l| l.1);
@@ -239,6 +412,18 @@ impl Ring {
             }
         }
         0
+    }
+
+    /// The next open app whose picture went and is on the card.
+    pub(super) fn card_back(&self, shell: &Shell) -> Option<u8> {
+        let a = &self.apps;
+        shell.open_apps().apps().iter().copied().find(|&n| {
+            let k = usize::from(n);
+            k < WARM
+                && a.pics[k].is_none()
+                && a.on_card & !a.lost & 1 << k != 0
+                && a.left.is_none_or(|(app, ..)| app != n)
+        })
     }
 
     /// The next open app with no picture, or one in the look before.
@@ -303,6 +488,7 @@ impl Ring {
                 let bit = 1 << (was & 31);
                 self.apps.stale &= !bit;
                 self.apps.failed &= !bit;
+                self.apps.dirty |= bit;
                 match from {
                     From::Screen(rp_graphics::Shot::Shown) => {
                         self.apps.notes.changed(k, |m| &mut m.shown);
@@ -340,6 +526,241 @@ impl Ring {
         let _ = gfx.free(self.c, whole);
     }
 
+    /// The next app whose empty window is to be drawn behind Today.
+    pub(super) fn empty_due(&self) -> Option<usize> {
+        let a = &self.apps;
+        (0..NAMED).find(|&n| {
+            n != usize::from(rp_app::system::PAGES)
+                && (a.named & 1 << n == 0 || a.old_names & 1 << n != 0)
+        })
+    }
+
+    /// App `n`'s empty window taken from the kept picture; whether it is.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    pub(super) fn empty_taken(
+        &mut self,
+        gfx: &mut Graphics<'static, Mmio, Vram>,
+        n: usize,
+        clock: &mut TickClock,
+    ) -> bool {
+        let t0 = rt::ticks();
+        let c = self.c;
+        let mut room = |h: &mut Option<Handle>, rows: u16| {
+            if h.is_none() {
+                *h = gfx
+                    .picture_texture(c, rp_ring::HALF_CODE, rp_ring::TALLER, rows)
+                    .ok();
+            }
+            *h
+        };
+        let heads = room(&mut self.apps.heads, HEAD * NAMED as u16);
+        let under = room(&mut self.apps.under_heads, FACE_ROWS);
+        let (Some(heads), Some(under), Some(band)) = (heads, under, self.band) else {
+            let _ = rp_logln!(RunLog, "switcher: no room for the empty windows");
+            return false;
+        };
+        let (kept, top) = (rp_graphics::Shot::Kept, rp_ring::TOP as u16);
+        let a = &self.apps;
+        // (the foot once a look: the first head's window)
+        let foot = a.named & !a.old_names == 0;
+        let mut take = |to, y: u16, rows: u16, at: u16| {
+            gfx.copy_rows_into(c, band, kept, top + y, rows)?;
+            gfx.halve_into(c, band, to, (480, rows), at, clock)
+        };
+        let mut r = take(heads, 0, 2 * HEAD, n as u16 * HEAD);
+        if foot {
+            r = r
+                .and_then(|()| take(under, 0, BAND_ROWS, 0))
+                .and_then(|()| take(under, BAND_ROWS, BAND_ROWS, BAND_ROWS / 2));
+        }
+        if r.is_ok() {
+            self.apps.named |= 1 << n;
+            self.apps.old_names &= !(1 << n);
+        }
+        let _ = rp_logln!(
+            RunLog,
+            "switcher: app {n}'s empty window {} in {} us",
+            if r.is_ok() { "taken" } else { "refused" },
+            rt::ticks().wrapping_sub(t0) / 13 * 4
+        );
+        r.is_ok()
+    }
+
+    /// The empty windows given back, the last thing of all (a film whose
+    /// frames fit nowhere else): how many pictures.
+    pub(super) fn empty_lend(&mut self, gfx: &mut Graphics<'static, Mmio, Vram>) -> u32 {
+        if self.apps.open {
+            return 0;
+        }
+        (self.apps.named, self.apps.old_names) = (0, 0);
+        let both = [self.apps.heads.take(), self.apps.under_heads.take()];
+        both.into_iter()
+            .flatten()
+            .map(|h| u32::from(gfx.free(self.c, h).is_ok()))
+            .sum()
+    }
+
+    /// What app `app`'s card is made of, the hindmost first: its picture;
+    /// until that is there its empty window, and that under it as it comes
+    /// up, `now` (ticks).
+    fn pieces(&self, app: u8, now: u32) -> [Option<Piece>; 3] {
+        let n = usize::from(app);
+        let (pic, part) = self.card_pic(app);
+        let a = &self.apps;
+        let there =
+            a.pics.get(n).is_some_and(|p| p.is_some()) || a.left.is_some_and(|(of, ..)| of == app);
+        let up = match a.came_at.get(n).copied().flatten() {
+            Some(t) if there => now.wrapping_sub(t).min(COME) as f32 / COME as f32,
+            _ if there => 1.0,
+            _ => 0.0,
+        };
+        let whole = |pic, alpha| Piece {
+            pic,
+            rows: (0.0, 1.0),
+            part: (0.0, 0.0, part.0, part.1),
+            alpha,
+        };
+        if up < 1.0
+            && a.named & 1u32.checked_shl(n as u32).unwrap_or(0) != 0
+            && let (Some(heads), Some(under)) = (a.heads, a.under_heads)
+        {
+            // (half a row short of the next app's, which the filter would mix
+            // in)
+            let of = |row: f32| row / 512.0;
+            let (from, head) = (n as f32 * f32::from(HEAD), f32::from(HEAD) - 0.5);
+            let wide = 240.0 / 256.0;
+            let at = head / HIGH;
+            let first = Piece {
+                pic: heads,
+                rows: (0.0, at),
+                part: (0.0, of(from + 0.5), wide, of(from + head)),
+                alpha: 1.0,
+            };
+            let rest = Piece {
+                pic: under,
+                rows: (at, 1.0),
+                part: (0.0, of(head), wide, of(HIGH)),
+                alpha: 1.0,
+            };
+            let over = pic.filter(|_| there && up > 0.0).map(|h| whole(h, up));
+            return [Some(first), Some(rest), over];
+        }
+        [pic.map(|h| whole(h, 1.0)), None, None]
+    }
+
+    /// App `app`'s picture as the stack shows it, and the part of it the
+    /// window fills.
+    fn card_pic(&self, app: u8) -> (Option<Handle>, (f32, f32)) {
+        let n = usize::from(app);
+        let whole = self.apps.left.filter(|l| l.0 == app).map(|l| l.1);
+        let half = self.apps.pics.get(n).copied().flatten();
+        if whole.is_some() || half.is_some() {
+            // (480 x 564 halved, in 256 x 512; the whole one in 512 x
+            // 1,024: the same part)
+            (whole.or(half), (240.0 / 256.0, 282.0 / 512.0))
+        } else {
+            (self.plain[n % rp_ring::PAGES], (1.0, 1.0))
+        }
+    }
+
+    /// A flick up from the bar (R1197), its scene just closed: Today's kept
+    /// picture put under the stack's last one, which fades as its front card
+    /// flies on up, let go at `v` rows a second (0: only the fade). `None`:
+    /// not from here (Today is then drawn first and fades in by itself);
+    /// else whether the card flies. `frame`: the loop's, empty.
+    ///
+    /// Rule 0: Today's own frame took 22-29 ms of the CPU on the X51v
+    /// before anything could move (kit 21's log); here it waits until the
+    /// card has gone, and what starts the movement is one copy and one small
+    /// render.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    pub(super) fn cards_fly(
+        &mut self,
+        gfx: &mut Graphics<'static, Mmio, Vram>,
+        pc: rp_graphics::ClientId,
+        frame: &Frame,
+        v: u32,
+        clock: &mut TickClock,
+    ) -> Option<bool> {
+        let (cards, _) = self.apps.closed.take()?;
+        if gfx.busy() || gfx.fading() || gfx.kept_number().is_none() {
+            return None;
+        }
+        // (the front card's pixels are read by nothing here, the hidden
+        // ones' are: a picture only handed in is waited for by the service)
+        let under = cards
+            .iter()
+            .flatten()
+            .find(|c| c.focus && v > 0)
+            .and_then(|c| self.cards_under(gfx, c, &cards, clock));
+        if gfx.fade_begin().is_err() {
+            if let Some((h, _)) = under {
+                let _ = gfx.free(self.c, h);
+            }
+            return None;
+        }
+        let flies = under.is_some_and(|(h, r)| {
+            self.apps.under = Some(h);
+            gfx.fade_fly(self.c, h, r, rp_ring::TOP as u16, v)
+        });
+        // Today's kept picture by the ordinary frame's path, nothing of its
+        // own over it
+        if gfx.seed_next_frame(pc).is_err() || gfx.frame(frame, clock).is_err() {
+            gfx.fade_end();
+            return None;
+        }
+        Some(flies)
+    }
+
+    /// What card `front` covers of `cards`, drawn into a picture of its own,
+    /// and where that lies on the screen. (It has no glow yet while the
+    /// stylus lifts it.)
+    fn cards_under(
+        &self,
+        gfx: &mut Graphics<'static, Mmio, Vram>,
+        front: &Card,
+        cards: &[Option<Card>; WARM],
+        clock: &mut TickClock,
+    ) -> Option<(Handle, rp_draw::Rect)> {
+        const SUB: i32 = rp_mbx3d_render::SUB;
+        let (_, top, _, rows) = RING_AREA;
+        let [(l, t), _, (r, b), _] = front.corners(1.0, SUB, f32::from(top));
+        // whole tiles of the scene it was drawn in, so its pixels are the
+        // same ones
+        let lo = |v: i32, tile: i32, end: i32| (v.div_euclid(SUB * tile) * tile).clamp(0, end);
+        let hi = |v: i32, tile: i32, end: i32| lo(v + SUB * tile - 1, tile, end);
+        let (x0, x1) = (lo(l, 8, 480), hi(r, 8, 480));
+        let (y0, y1) = (lo(t, 16, rows.into()), hi(b, 16, rows.into()));
+        let (w, h) = ((x1 - x0) as u16, (y1 - y0) as u16);
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let to = gfx
+            .picture_texture(self.c, rp_ring::CODE, rp_ring::TALLER, h)
+            .ok()?;
+        let now = rt::ticks();
+        let hidden = cards.iter().flatten().filter(|c| !c.focus);
+        let pieces = hidden.flat_map(|c| self.pieces(c.app, now).map(|p| (c, p)));
+        let mut quads = pieces.filter_map(|(c, p)| {
+            let mut q = p?.quad(c, 1.0)?;
+            for p in &mut q.corners {
+                (p.x, p.y) = (p.x - x0 * SUB, p.y - y0 * SUB);
+            }
+            Some(q)
+        });
+        let stage = rp_ring::Look::of(self.light).stage;
+        match gfx.draw_into(self.c, to, (w, h), stage, &mut quads, clock) {
+            Ok(()) => Some((to, rp_draw::Rect::new(x0 as u16, y0 as u16 + top, w, h))),
+            Err(e) => {
+                let _ = rp_logln!(RunLog, "switcher: no picture under the card ({e:?})");
+                let _ = gfx.free(self.c, to);
+                None
+            }
+        }
+    }
+
     /// The switcher's scene for this pass; whether a frame is to be drawn.
     #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
@@ -349,8 +770,15 @@ impl Ring {
         up: Option<&Switcher>,
         clock: &mut TickClock,
     ) -> bool {
+        if !gfx.fading()
+            && !gfx.busy()
+            && let Some(h) = self.apps.under.take()
+        {
+            let _ = gfx.free(self.c, h);
+        }
         let Some(up) = up else {
             self.apps.refused = false;
+            self.apps.closed = None;
             if self.apps.open {
                 // (as the ring's: closed on a later pass while the core
                 // still renders)
@@ -361,12 +789,16 @@ impl Ring {
                 let a = &mut self.apps;
                 let _ = rp_logln!(
                     RunLog,
-                    "switcher: closed, {} frames, {} us apart on average, the longest {} us",
+                    "switcher: closed, {} frames, {} us apart on average, the longest {} us (the {}th)",
                     a.frames,
                     us(a.sum) / a.frames.max(1),
-                    us(a.worst)
+                    us(a.worst),
+                    a.worst_at
                 );
-                (a.open, a.drawn, a.last) = (false, ([None; WARM], false), None);
+                a.beside = false;
+                a.closed = Some(a.drawn);
+                a.came_at = [None; WARM];
+                (a.open, a.drawn, a.last) = (false, ([None; WARM], 0.0), None);
                 (a.frames, a.sum, a.worst) = (0, 0, 0);
             }
             return false;
@@ -375,11 +807,31 @@ impl Ring {
         for (to, c) in cards.iter_mut().zip(up.cards()) {
             *to = Some(c);
         }
-        // the front card glows once it stands still
-        let glow = !up.moving();
-        let new = self.apps.drawn != (cards, glow);
-        if gfx.busy() || self.open {
-            return new && !self.open;
+        let glow = up.glow();
+        // (a picture coming up over its empty window: a frame each pass)
+        let now = rt::ticks();
+        let still = self.apps.still;
+        let mut coming = false;
+        for t in &mut self.apps.came_at {
+            // (its last frame, whole, is set once more)
+            coming |= t.is_some();
+            let _ = t.take_if(|t| still || now.wrapping_sub(*t) >= COME);
+        }
+        let new = coming || self.apps.drawn != (cards, glow);
+        if self.open {
+            return false;
+        }
+        // (as the ring's: the next frame's cards set beside the render)
+        let beside = gfx.busy();
+        if beside {
+            if self.apps.beside || !self.apps.open || !new {
+                return self.apps.beside || new;
+            }
+            if self.apps.drawn.0[0].is_none() || !gfx.scene_beside(self.c) {
+                return true;
+            }
+        } else if core::mem::take(&mut self.apps.beside) && gfx.scene_kept(self.c) {
+            return true;
         }
         if self.apps.refused {
             return false;
@@ -389,7 +841,12 @@ impl Ring {
             if !gfx.planes_clear(clock) {
                 return new;
             }
-            self.cards_halve(gfx, clock);
+            // (the app just left is shown from its whole screen, halved once
+            // the stack has gone: halving it here held the first frame 19 ms,
+            // 29 at most, on the X51v; its copy has to be there)
+            if self.apps.left.is_some() {
+                let _ = gfx.two_d().finish();
+            }
             let (x, y, w, h) = RING_AREA;
             if let Err(e) = gfx.open_scene(self.c, x, y, w, h) {
                 let _ = rp_logln!(RunLog, "switcher: the scene refused ({e:?})");
@@ -399,7 +856,10 @@ impl Ring {
             let _ = gfx.set_background(self.c, Some(rp_ring::Look::of(self.light).stage));
             gfx.scene_steady(self.c, true);
             self.apps.open = true;
-            let held = self.apps.pics.iter().flatten().count();
+            let left = self.apps.left.map(|(n, ..)| usize::from(n));
+            let held = (0..WARM)
+                .filter(|&n| self.apps.pics[n].is_some() || left == Some(n))
+                .count();
             let _ = rp_logln!(RunLog, "switcher: opened, {held} pictures held");
         }
         if !new {
@@ -413,44 +873,47 @@ impl Ring {
             let Some(c) = c else { continue };
             // the glow under the card it is round
             if c.focus
-                && glow
+                && glow > 0.0
                 && let Some(h) = self.halo
             {
-                let q = quad(c, rp_ring::HALO_SCALE, h, (1.0, 1.0), 0xFFFF_FFFF);
-                told.tell(None, &q, 0xFFFF_FFFF);
-                let _ = gfx.set(self.c, slot, Some(&q));
-                slot += 1;
+                let tint = ((glow * 255.0) as u32) << 24 | 0x00FF_FFFF;
+                // (a recording is told the one quad they make up)
+                let whole = quad(c, rp_ring::HALO_SCALE, h, (1.0, 1.0), tint);
+                told.tell(None, &whole, tint);
+                let top = rp_ring::TOP as f32;
+                for (at, part) in c.rim(rp_ring::HALO_SCALE, rp_mbx3d_render::SUB, top) {
+                    let _ = gfx.set(self.c, slot, Some(&textured(at, h, part, tint, true)));
+                    slot += 1;
+                }
             }
-            let n = usize::from(c.app);
-            // the part of the half picture the window fills (480 x 564
-            // halved, in 256 x 512)
-            let (pic, part) = match self.apps.pics.get(n).copied().flatten() {
-                Some(h) => (Some(h), (240.0 / 256.0, 282.0 / 512.0)),
-                None => (self.plain[n % rp_ring::PAGES], (1.0, 1.0)),
-            };
+            let (pic, part) = self.card_pic(c.app);
             if let Some(h) = pic {
-                let mut q = quad(c, 1.0, h, part, c.tint());
+                // (a recording is told the card whole)
+                let q = quad(c, 1.0, h, part, c.tint());
                 told.tell(Some(c.app), &q, c.tint());
-                // a fading card only where it shows
-                if q.blend.is_some() {
-                    let k = c.shows(cards[i + 1..].iter().flatten().copied());
-                    if k < 1.0 {
-                        let (x, y, w, h_px) = c.rect;
-                        let cut = Card {
-                            rect: (x, y, w, h_px * k),
-                            ..*c
-                        };
-                        q = quad(&cut, 1.0, h, (part.0, part.1 * k), c.tint());
+                // what is seen through only where it shows
+                let clear = c.tint() >> 24 != 0xFF || self.apps.came_at.iter().any(|t| t.is_some());
+                let k = if clear {
+                    c.shows(cards[i + 1..].iter().flatten().copied())
+                } else {
+                    1.0
+                };
+                for p in self.pieces(c.app, now).into_iter().flatten() {
+                    if let Some(q) = p.quad(c, k) {
+                        let _ = gfx.set(self.c, slot, Some(&q));
+                        slot += 1;
                     }
                 }
-                let _ = gfx.set(self.c, slot, Some(&q));
-                slot += 1;
             }
         }
         for s in slot..SLOTS {
             let _ = gfx.set(self.c, s, None);
         }
+        if beside {
+            gfx.scene_made(clock);
+        }
         let a = &mut self.apps;
+        a.beside = beside;
         (a.notes.frame, a.notes.n) = (told.frame, told.n);
         a.drawn = (cards, glow);
         let t = rt::ticks();
@@ -459,8 +922,10 @@ impl Ring {
             // (a pause at rest isn't a frame's time)
             if gap < 100_000 / 4 * 13 {
                 a.sum = a.sum.wrapping_add(gap);
-                a.worst = a.worst.max(gap);
                 a.frames += 1;
+                if gap > a.worst {
+                    (a.worst, a.worst_at) = (gap, a.frames);
+                }
             }
         }
         true
@@ -469,17 +934,29 @@ impl Ring {
 
 /// Card `c`'s quad, `grow` times its size, showing `part` of `tex`.
 fn quad(c: &Card, grow: f32, tex: Handle, part: (f32, f32), tint: u32) -> rp_graphics::Quad {
-    const ONE: f32 = 65_536.0;
-    let (u, v) = ((part.0 * ONE) as i32, (part.1 * ONE) as i32);
     let at = c.corners(grow, rp_mbx3d_render::SUB, rp_ring::TOP as f32);
     let clear = tint >> 24 != 0xFF || grow > 1.0;
+    textured(at, tex, (0.0, 0.0, part.0, part.1), tint, clear)
+}
+
+/// A quad at `at` showing `part` (left, top, right, bottom, of 1) of `tex`,
+/// blended if `clear`.
+fn textured(
+    at: [(i32, i32); 4],
+    tex: Handle,
+    part: (f32, f32, f32, f32),
+    tint: u32,
+    clear: bool,
+) -> rp_graphics::Quad {
+    let one = |v: f32| (v * 65_536.0) as i32;
+    let (l, t, r, b) = (one(part.0), one(part.1), one(part.2), one(part.3));
     rp_graphics::Quad {
         corners: at.map(|(x, y)| rp_mbx3d_render::Point { x, y }),
         // (flat, yet "projected": the core darkens an opaque picture only
         // so; a plain textured quad's tint is let be)
         fill: rp_graphics::Fill::Projected {
             tex,
-            uv: [(0, 0), (u, 0), (u, v), (0, v)],
+            uv: [(l, t), (r, t), (r, b), (l, b)],
             tints: [tint; 4],
             rhw: [1.0f32.to_bits(); 4],
         },

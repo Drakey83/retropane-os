@@ -15,7 +15,7 @@
 
 use std::path::Path;
 
-use rp_app_classic::{ATLAS_ICONS, ICONS, PACKS, WX_PACK, WX_SIDE};
+use rp_app_classic::{ATLAS_ICONS, BIG, ICONS, PACKS, WX_PACK, WX_SIDE};
 
 /// The atlas's sizes, stacked from the top, each icon in a 64 px column.
 const SIZES: [u16; 4] = [64, 48, 32, 24];
@@ -73,10 +73,14 @@ pub fn card_files(root: &Path) -> Result<Vec<crate::usb::CardFile>, String> {
         .iter()
         .position(|n| *n == "Weather")
         .expect("in the set");
+    let mut big = cut(weather, WX_SIDE);
+    for _ in 1..BIG {
+        big.extend(cut(games, WX_SIDE));
+    }
     files.push((
-        cut(weather, WX_SIDE),
+        big,
         String::from_utf8_lossy(&WX_PACK).into_owned(),
-        "Classic weather widget icon",
+        "Classic widgets' icons",
     ));
     Ok(files)
 }
@@ -96,9 +100,11 @@ mod tests {
             assert!(bytes.chunks(4).any(|p| p[3] > 0), "{stem}");
         }
         assert_eq!(files[0].0.len(), 28 * 48 * 48 * 4);
-        assert_eq!(files[3].0.len(), 64 * 64 * 4);
+        assert_eq!(files[3].0.len(), BIG * 64 * 64 * 4);
         // The atlas's order is the program's: the mock-ups' names.
         assert_eq!(ATLAS_ICONS, 27);
+        let legacysync = usize::from(rp_app_music::shared::I_LEGACYSYNC);
+        assert_eq!(ICONS[legacysync], "LegacySync");
         assert_eq!(ICONS.len(), 28);
     }
 }

@@ -325,6 +325,128 @@ legacy (old programs' windows are layers like any other), better/faster
 (nothing redrawn to move). **Security:** no change: one service owns the
 GPU (ADR-0030), layers stay inside its memory quotas.
 
+## Amendment: a hidden screen composed in strips (accepted 2026-12-26: the tracking session's yes the coordinator's six conditions in it)
+
+**What is so today.** `Graphics::compose_kept` draws a screen nobody is
+shown whole into the kept picture, as one job: the caller spins until it
+lands. Used for the ring's faces (a page drawn behind Today). On the X51v
+that is part of a pass of 76 to 120 ms (kit 20's log, seven faces; 27 to
+31 ms of it, the face's taking, is a pass of its own since 6d0fb75b7), so
+50 to 90 ms remain in one stop.
+
+**What others do.** Android and iOS draw hidden screens on another thread
+or process and another core. The X51v has one core and one 2D engine: a
+thread would take the time from the frame at a moment of its own choosing.
+
+**The change.** A second way in, `compose_kept_strip`, beside the first,
+which stays as it is:
+
+1. **A strip is a whole job.** Rows `y0 .. y1`, the screen's full width,
+   are drawn into the back picture, copied to the kept picture, and the
+   screen on show is copied back over what was drawn, all before the job
+   ends. The copies go over the renderer's own word of what it drew
+   (`drawn()`), never over the rows asked; a strip that drew more than its
+   rows ends the set. Between two strips the renderer owes nothing and any
+   frame may be drawn.
+2. **The kept picture is unusable from the first strip until the last has
+   landed:** its state is None throughout, never "being copied", which a
+   landing frame could turn to usable.
+3. **When a strip is refused** (an error of its own, the kept picture
+   untouched): a keep is asked for and not yet landed (`keep_screen` rides
+   the next frame drawn, which must not be a strip); or the renderer
+   doesn't know what its pictures hold, and would draw the whole screen
+   whatever rows were asked.
+4. **Strips belong together.** The service remembers the client, the
+   wallpaper they were begun over and the next row owed. `keep_screen`,
+   `compose_kept`, a new wallpaper, a stalled or dropped strip or a freed
+   client ends the set; a strip that doesn't follow the last is refused.
+5. **Every whole kept picture has a number,** new each time one is kept or
+   composed. What is taken from it later (a face, in a pass of its own) is
+   taken only while the number still holds; else the page is drawn again.
+6. **A strip leaves the area cache alone** (nothing kept from it or found
+   in it), so hidden strips don't push out what Today reuses.
+
+**The caller's rules** (`shell/today/src/image/pages.rs`):
+
+7. **A finger or a movement goes first.** A strip starts only when nothing
+   is touched, moving, opening or due within the strip's expected time, as
+   for the living sky's next step. A strip begun is finished; the next
+   waits, for as long as it takes.
+8. **One screen, or begun again.** Before each strip the page's list is
+   built and compared with the first strip's by its commands' keys, picture
+   versions included, and so are the look and the window floor's key: the
+   floor is one picture for all programs, and an app opened between two
+   strips paints its own there. Any other begins again from the top.
+9. **In one go instead** after two restarts, and when a strip is refused
+   because the pictures are unknown and Today, being still, shows no frame
+   that would settle them. Only at a moment when nothing moves or is
+   touched; until then it waits and the old face stays.
+10. **Size:** 64 rows first, then by what the last strip took, for about
+    8 ms, from 16 to 160 rows. The window floor, if it must be painted, is
+    a pass of its own before the first strip.
+11. **Today's kept screen is gone from the first strip,** so the shell
+    (`kept_reused`) and a recording are told there, not at the last. The
+    time Today has no kept screen was one pass; it is now the whole set:
+    by estimate 80 to 200 ms a page, longer when a movement holds it. Today
+    is on show all that time, and leaving it keeps it again; a return that
+    finds no kept screen is drawn whole, as now.
+
+**What it costs.** Not measured yet. The copies are the same pixels in
+all: twice the screen, in strips. Extra are the page's list built and
+compared for each strip, the wait for the engine at each strip's end, and
+commands that cross an edge drawn in both strips, each clipped to its own.
+It is counted before the commit: command words, blits, pixels and engine
+waits for each of the seven pages in both looks, strips against one go.
+Over a quarter more, and this section says why it is still worth it, or it
+isn't built. The X51v's log gives the real figure: each face's line says
+the page's whole time, its number of strips and the longest one.
+
+**What it doesn't cut.** One large picture or a new set of letters is
+loaded into the 2700G's memory in one step inside a strip. The strip after
+a frame drawn whole first brings the whole screen forward into the other
+picture (counted, and said in the face's line). Either can pass 8 ms.
+
+**Proof before the commit** (PC): each of the seven pages in both looks,
+strips of several heights against one go, the same to the pixel; a frame
+shown between any two strips with its damage inside, outside and across the
+strips' edges, both pictures then compared whole; a keep asked for right
+before the first strip; a set begun with the pictures unknown, and with one
+of them a frame behind; a page changed, a wallpaper changed, the window
+floor painted by another program and a screen kept between strips, each
+beginning again; an engine stall in a strip, the kept picture unusable and
+Today whole; a face not taken after a keep came between; nothing drawn
+while a finger is down or a movement runs.
+
+**Four lenses.** Clever: on one core the work is cut at the picture's own
+rows, not handed to a scheduler. Modern: as tiled drawing in today's
+browsers. Legacy: no change. Better and faster: the longest stop left at
+start aims to go from 50 to 90 ms to about 8, the page the same to the
+pixel. **Memory:** a few words of state, no picture. **Security:** no new
+way to reach another client's screen; the set belongs to one client.
+
+## Amendment: a monitor on the sync connector (2026-12-26)
+
+Claude's call, for R668 and the user's. What the monitor and the panel show,
+and the switch in Settings, are the to pick. Nothing has run on an X51v.
+
+**In plain words.** With Dell's cable or a dock, a monitor shows the X51v's
+screen. Dell copied the whole screen by CPU for it, ten times a second at
+most. Ours points the monitor at the picture that is already there.
+
+1. **The monitor gets the 2700G; the panel is off, or lit by the processor's
+   own LCD controller.** One set of timings in the 2700G can't serve both, and
+   the panel is never fed a monitor's timing: the driver has no way to ask for
+   it.
+2. **No copy.** The compositor's own frame is shown, 1:1 or exactly doubled,
+   the only sizes the X51v showed RGB right at.
+3. **The driver never throws the board's switch.** CPLD `0x18` bit 3 is handed
+   in by the caller, and stays unused until a watched run with approval.
+
+**Beaten:** Dell's 10 frames a second and 6 MB a second of CPU copying.
+**Declined:** one timing for both screens (the panel would run outside its
+rating). **Cost left:** a panel lit by the processor reads main memory all the
+time, about 37 MB a second at 60 pictures a second; off costs nothing.
+
 ## Open questions (for the user; none decided here)
 
 1. **Can the 2D engine read system RAM after all?** A device test points

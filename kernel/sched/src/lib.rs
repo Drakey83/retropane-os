@@ -510,7 +510,15 @@ impl Scheduler {
         // have blocked since), before sleepers wake and read their bursts.
         if self.charged != NONE {
             let th = &mut self.threads[usize::from(self.charged)];
-            let units = now.wrapping_sub(self.charged_from).div_ceil(BURST_UNIT);
+            // (a switch's time may be a little behind the timer's, which
+            // some callers give: nothing then, not a whole wrap)
+            let ran = now.wrapping_sub(self.charged_from);
+            let ran = if ran.wrapping_neg() <= DEFAULT_QUANTUM {
+                0
+            } else {
+                ran
+            };
+            let units = ran.div_ceil(BURST_UNIT);
             th.burst = th
                 .burst
                 .saturating_add(u16::try_from(units).unwrap_or(u16::MAX));

@@ -118,7 +118,7 @@ fn shown(log: &str) -> Vec<usize> {
 
 /// Halfway between the least the two bars show and the most the key shows
 /// without them (the sum of three colors).
-const HALFWAY: i32 = 90;
+const HALFWAY: i32 = 256;
 
 /// Whether the key's mark is the two bars (playing), by the screen: its
 /// left bar and the gap beside it differ, the triangle covers both. Told

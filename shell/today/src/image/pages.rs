@@ -36,33 +36,74 @@ pub(super) const RING_QUOTA: u32 = (8 + rp_shell::switcher::APPS as u32) * 512 *
     + 1024 * BAND_ROWS as u32
     // (the app just left, whole, until it is halved: R479)
     + 1024 * 2 * BAND_ROWS as u32
+    // (what a card flying off lay on, 0.3 s: R1197)
+    + 1024 * 2 * BAND_ROWS as u32
+    // (a press that may lift the ring: the screen, and its face)
+    + 1024 * 2 * BAND_ROWS as u32
+    + 512 * FACE_ROWS as u32
     + 2 * 64 * 64 * 2
     + 8 * 128
+    // (the apps' empty windows: their heads, and what is under them)
+    + 512 * (FACE_ROWS as u32 + rp_app::EMPTY_HEAD as u32 / 2 * rp_app::system::APPS.len() as u32)
     + 4096;
 /// The 3D area: whole 16-row tiles from the window's top (560 of its
 /// 564 rows; the shell draws the stage under it).
 pub(super) const RING_AREA: (u16, u16, u16, u16) = (0, rp_ring::TOP as u16, 480, 560);
 
 /// The ring's pages drawn behind Today for their faces (R504, the run
-/// os-0007: cards). Each card with no face, while Today is up and
-/// still: the pages program entered on that page and held behind Today
-/// (`Shell::hold_behind`), its card questions answered as an open
-/// program's are, then, once they stop, its page composed whole into
-/// the kept picture and the card's face halved from it; the program let
-/// go. One step a pass.
+/// os-0007: cards). Each card with no face, while Today is up and still:
+/// the pages program entered on that page and held behind Today
+/// (`Shell::hold_behind`), its card questions answered as an open program's
+/// are, then, once they stop, its page composed whole into the kept picture
+/// and the card's face halved from it. One step a pass, and one program for
+/// them all: turned to the next page that wants a face
+/// (`Shell::turn_behind`), let go after the last.
 #[derive(Default)]
 pub(super) struct Warm {
     /// The card held behind Today (1 ..= 7) and since when (ms).
     pub(super) card: Option<(usize, u64)>,
+    /// How far its face is.
+    pub(super) at: Face,
     /// Passes with the card free and nothing asked, since the last ask.
     pub(super) quiet: u8,
     /// Cards that failed in this memory epoch (a bit each): not tried
     /// again every pass.
-    pub(super) failed: u8,
+    pub(super) failed: u32,
     pub(super) epoch: u32,
     /// Since when Today has been up and still (ms).
     pub(super) still_since: u64,
+    /// Since when any page has been up and still (ms).
+    pub(super) any_since: u64,
 }
+
+/// How far the page behind is with its card's face.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Face {
+    /// Its files and pictures coming in.
+    #[default]
+    Asks,
+    /// Whole in the kept picture, its number there.
+    Drawn(u32),
+    /// Taken (or not to be had): the next page's turn.
+    Over,
+}
+
+/// The first card that wants its page drawn behind Today; past the ring's
+/// own, and once no open app waits for its picture, an app's empty window
+/// ([`rp_app::INTENT_EMPTY`]).
+fn face_due(r: &Ring, failed: u32, shell: &Shell) -> Option<usize> {
+    let open = |k: &usize| failed & 1 << *k == 0;
+    (1..rp_ring::PAGES)
+        .find(|k| (r.faces[*k].is_none() || r.stale & 1 << *k != 0) && open(k))
+        .or_else(|| {
+            let n = r.empty_due().filter(|_| r.card_due(shell).is_none())?;
+            Some(rp_ring::PAGES + n).filter(open)
+        })
+}
+const _: () = assert!(
+    rp_app::INTENT_EMPTY - rp_app::INTENT_PAGE + 1 == rp_ring::PAGES as u8
+        && rp_ring::PAGES + rp_app::system::APPS.len() <= 32
+);
 
 /// A page held this long is drawn as it is (its questions unanswered:
 /// a card slow or gone), never held for ever.
@@ -112,6 +153,26 @@ pub(super) fn paint_backdrop(
     ok
 }
 
+/// The screen kept as a press began that may lift the ring, and card
+/// `card`'s face halved from it while the stylus still decides: the ring's
+/// first frame has its picture. Taken as the ring opened it held the loop
+/// 27 to 37 ms (today-0273, -0274: the opening at 13 and 20 fps). Rule 0:
+/// iOS and Android snapshot a window once the gesture is recognized, the
+/// GPU's work in its first frames; ours starts at the touch, a command to
+/// the 2D engine, and the picture is never older than the finger.
+pub(super) struct Lift {
+    card: usize,
+    /// The window's rows in two halves, each let go once halved.
+    bands: [Option<Handle>; 2],
+    /// The face made from them, put in the card's place if the ring opens.
+    face: Handle,
+    at: u32,
+}
+
+/// A press held longer than this before it lifts the ring takes the screen
+/// again (the sky moved on under it).
+const LIFT_TICKS: u32 = 1_000 * 3_250;
+
 /// The carousel drawn by the 3D core (SPB-3d, SPB-3e): its client, the
 /// cards' faces (half pictures, kept as each page is left), the plain
 /// cards for pages never shown, the floor's glow, the scene's state.
@@ -138,24 +199,35 @@ pub(super) struct Ring {
     /// What the faces show of the radios ([`Shell::air_key`]) when
     /// they were taken.
     pub(super) air: u32,
+    /// The order the cards stood in then (each page's dots show its place).
+    pub(super) order: rp_app::system::RingOrder,
     /// The focus glow round the card in focus (`rp_ring::halo`).
     pub(super) halo: Option<Handle>,
+    /// A lifted card's shadow (`rp_ring::shadow_texel`, R1146).
+    pub(super) shadow: Option<Handle>,
     /// Faces kept on the card (R504, `rp_today::facecard`): the next
     /// card to bring back (`None`: all brought back), the face coming
     /// in (its card, its next piece, its picture), the faces brought
     /// back and not yet drawn again this start (a bit a card), the faces
-    /// taken and not yet written, the face going out (its card, its
-    /// next piece).
+    /// taken and not yet written, the face going out (its steps, and the
+    /// longest so far in ticks).
     pub(super) load_from: Option<usize>,
     pub(super) loading: Option<(usize, usize, Handle)>,
     pub(super) stale: u8,
     pub(super) dirty: u8,
-    pub(super) saving: Option<(usize, usize)>,
+    /// Faces still of the look before (a bit a card): shown until this
+    /// look's come from the card or are drawn (ADR-0044, 10).
+    pub(super) other_look: u8,
+    pub(super) saving: Option<(rp_today::facecard::Saving, u32)>,
     pub(super) open: bool,
     /// The scene refused this opening: logged once, the 2D stage
     /// shown until the carousel closes (never tried every pass).
     pub(super) refused: bool,
     pub(super) drawn: Option<rp_shell::carousel::View>,
+    /// `drawn` was set beside the render of the frame before it and waits
+    /// for its end; how many were, this opening.
+    pub(super) beside: bool,
+    pub(super) besides: u32,
     /// The ring page on screen as last seen (its face taken as it goes).
     pub(super) shown: Option<u8>,
     /// A page was left for the ring (its orb) and Today not drawn since:
@@ -188,6 +260,8 @@ pub(super) struct Ring {
     pub(super) started: (u32, u32, u32),
     /// [`rp_graphics::Starts::outran`] as the ring opened.
     pub(super) outran: u32,
+    /// The screen as the press that may lift the ring began ([`Lift`]).
+    pub(super) lift: Option<Lift>,
     /// The task switcher's pictures and scene (R479).
     pub(super) apps: super::cards::Cards,
 }
@@ -239,18 +313,23 @@ impl Ring {
             plain: [None; rp_ring::PAGES],
             glow: None,
             halo: None,
+            shadow: None,
             wash: None,
             light: false,
             glass: [0; 3],
             air: 0,
+            order: rp_app::system::RingOrder::DEFAULT,
             load_from: None,
             loading: None,
             stale: 0,
             dirty: 0,
+            other_look: 0,
             saving: None,
             open: false,
             refused: false,
             drawn: None,
+            beside: false,
+            besides: 0,
             shown: None,
             left_page: false,
             frames: 0,
@@ -263,6 +342,7 @@ impl Ring {
             retired: [None; rp_ring::PAGES],
             started: (0, 0, 0),
             outran: 0,
+            lift: None,
             apps: super::cards::Cards::default(),
         };
         r.make(gfx);
@@ -281,7 +361,8 @@ impl Ring {
         if let Some((_, _, h)) = self.loading.take() {
             let _ = gfx.free(self.c, h);
         }
-        (self.load_from, self.saving) = (Some(0), None);
+        self.load_from = Some(0);
+        self.stop_saving();
         // (one the recorder still reads out stays)
         let owed = self.rec_owed;
         let Some(k) = (0..rp_ring::PAGES).rfind(|&k| owed & 1 << k == 0 && self.faces[k].is_some())
@@ -292,6 +373,24 @@ impl Ring {
         self.faces[k]
             .take()
             .map_or(0, |h| u32::from(gfx.free(self.c, h).is_ok()))
+    }
+
+    /// What was going to the card isn't any more: an app's picture goes
+    /// again from its start (a face is drawn again).
+    fn stop_saving(&mut self) {
+        if let Some((s, _)) = self.saving.take()
+            && let Some(n) = s.card.checked_sub(rp_today::facecard::CARDS)
+        {
+            self.apps.cut_off(n);
+        }
+    }
+
+    /// Whether a film is to wait for a picture to be on the card
+    /// ([`super::cards::Cards::waited_for`]).
+    pub(super) fn film_waits(&mut self) -> bool {
+        let app = |s: &rp_today::facecard::Saving| s.card >= rp_today::facecard::CARDS;
+        let going = self.saving.as_ref().is_some_and(|(s, _)| app(s));
+        self.apps.waited_for(going)
     }
 
     /// What the ring holds of the 2700G's memory (bytes).
@@ -306,12 +405,15 @@ impl Ring {
     #[inline(never)]
     pub(super) fn make(&mut self, gfx: &mut Graphics<'static, Mmio, Vram>) {
         let c = self.c;
+        self.lift_drop(gfx);
         if let Some((_, _, h)) = self.loading.take() {
             let _ = gfx.free(c, h);
         }
         // The faces brought back from the card (in the look now), then
         // drawn again behind Today; any half written is not kept.
-        (self.load_from, self.stale, self.dirty, self.saving) = (Some(0), 0, 0, None);
+        self.stop_saving();
+        (self.load_from, self.stale, self.dirty) = (Some(0), 0, 0);
+        self.other_look = 0;
         // A face the recorder still reads out is kept until read.
         for k in 0..rp_ring::PAGES {
             if self.rec_owed & 1 << k != 0 && self.retired[k].is_none() {
@@ -325,6 +427,7 @@ impl Ring {
         for h in self.faces.iter_mut().chain(self.plain.iter_mut()).chain([
             &mut self.glow,
             &mut self.halo,
+            &mut self.shadow,
             &mut self.wash,
         ]) {
             if let Some(h) = h.take() {
@@ -356,6 +459,14 @@ impl Ring {
                 &halo,
             )
             .ok();
+        self.shadow = gfx
+            .upload_texture_from(
+                c,
+                rp_ring::SHADOW_CODE,
+                rp_mbx3d_render::format::ARGB4444,
+                &rp_ring::shadow_texel,
+            )
+            .ok();
         for (i, p) in self.plain.iter_mut().enumerate() {
             *p = gfx
                 .upload_texture(
@@ -380,7 +491,23 @@ impl Ring {
         if self.light != light && !self.open {
             self.light = light;
             self.apps.look_changed();
+            // The old look's faces stand until each has its successor: they
+            // were dropped here, and on the X51v the ring opened with 1, 1,
+            // 2 and 3 of its 8 cards, as Today never stood still for long
+            // (kit 22.1, 8). One a recording reads out goes its own way.
+            let mut held = [None; rp_ring::PAGES];
+            for (k, h) in held.iter_mut().enumerate() {
+                if self.rec_owed & 1 << k == 0 {
+                    *h = self.faces[k].take();
+                }
+            }
             self.make(gfx);
+            for (k, h) in held.into_iter().enumerate().filter(|(_, h)| h.is_some()) {
+                self.faces[k] = h;
+                self.notes.face(k, |m| &mut m.held);
+                self.other_look |= 1 << k;
+                self.stale |= 1 << k;
+            }
             let _ = rp_logln!(
                 RunLog,
                 "carousel: made for the {} look, the faces to be drawn again",
@@ -421,21 +548,40 @@ impl Ring {
 
     /// The faces kept up with the radios: a headset or a controller
     /// connected or gone, a radio switched, and the faces showing them
-    /// (the Games and Music pages' Sound rows) are taken again, as
-    /// [`Self::set_glass`] does for the glass.
+    /// ([`rp_app::RADIO_PAGES`]) are taken again, as [`Self::set_glass`]
+    /// does for the glass. Only those: kit 20 took all seven again each
+    /// time a headset came or went, three of them the same as before.
     pub(super) fn set_air(&mut self, key: u32) {
         if self.air != key {
             self.air = key;
-            let held = (0..rp_ring::PAGES)
-                .filter(|&k| self.faces[k].is_some())
+            let held = (1..rp_ring::PAGES)
+                .filter(|&k| self.faces[k].is_some() && rp_app::RADIO_PAGES & 1 << (k - 1) != 0)
                 .fold(0u8, |m, k| m | 1 << k);
             if held != 0 {
                 self.stale |= held;
                 let _ = rp_logln!(
                     RunLog,
-                    "carousel: the radios changed: the faces to be taken again"
+                    "carousel: the radios changed: the faces that show them to be taken again"
                 );
             }
+        }
+    }
+
+    /// The faces kept up with the ring's order (R1146): each page's dots
+    /// show its place, so all are taken again, as [`Self::set_glass`] does
+    /// (the old face shown until then).
+    pub(super) fn set_order(&mut self, order: rp_app::system::RingOrder) {
+        if self.order != order {
+            self.order = order;
+            // (Today, card 0, has no dots)
+            self.stale |= (1..rp_ring::PAGES)
+                .filter(|&k| self.faces[k].is_some())
+                .fold(0u8, |m, k| m | 1 << k);
+            let _ = rp_logln!(
+                RunLog,
+                "carousel: its cards in the order {:?}, the faces to be taken again",
+                order.cards()
+            );
         }
     }
 
@@ -451,6 +597,145 @@ impl Ring {
         }
     }
 
+    /// The press that may lift the ring (`want`: its card, `None` once it
+    /// is over) followed: the screen kept as it begins, then its face
+    /// halved, a half a pass (~9 ms), each only while no frame is wanted
+    /// (`quiet`), so a pressed key's own frame goes first.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    pub(super) fn lift_watch(
+        &mut self,
+        gfx: &mut Graphics<'static, Mmio, Vram>,
+        want: Option<usize>,
+        quiet: bool,
+        clock: &mut impl Clock,
+    ) {
+        let Some(card) = want else {
+            self.lift_drop(gfx);
+            return;
+        };
+        if !quiet || self.open || self.apps.open || gfx.busy() {
+            return;
+        }
+        match &mut self.lift {
+            None => {
+                // (the first refusal frees what was made: tried again next
+                // pass only while the press lasts, a few words of work)
+                let c = self.c;
+                let band = |gfx: &mut Graphics<'static, Mmio, Vram>| {
+                    gfx.picture_texture(c, rp_ring::CODE, rp_ring::TALLER, BAND_ROWS)
+                        .ok()
+                };
+                let bands = [band(gfx), band(gfx)];
+                let face = gfx
+                    .picture_texture(c, rp_ring::HALF_CODE, rp_ring::TALLER, FACE_ROWS)
+                    .ok();
+                let kept = (0..2u16).zip(bands).all(|(k, b)| {
+                    b.is_some_and(|b| {
+                        gfx.keep_rows(c, b, rp_ring::TOP as u16 + k * BAND_ROWS, BAND_ROWS)
+                            .is_ok()
+                    })
+                });
+                match face.filter(|_| kept) {
+                    Some(face) => {
+                        self.lift = Some(Lift {
+                            card,
+                            bands,
+                            face,
+                            at: rt::ticks(),
+                        });
+                    }
+                    None => {
+                        for h in bands.into_iter().chain([face]).flatten() {
+                            let _ = gfx.free(c, h);
+                        }
+                    }
+                }
+            }
+            Some(l) => {
+                if let Some(k) = l.bands.iter().position(Option::is_some) {
+                    Self::lift_halve(self.c, gfx, l, k, clock);
+                }
+            }
+        }
+    }
+
+    /// Half `k` of the kept screen into its face; whether it is made.
+    fn lift_halve(
+        c: ClientId,
+        gfx: &mut Graphics<'static, Mmio, Vram>,
+        l: &mut Lift,
+        k: usize,
+        clock: &mut impl Clock,
+    ) -> bool {
+        let Some(b) = l.bands[k] else { return true };
+        let to = k as u16 * BAND_ROWS / 2;
+        let done = gfx
+            .halve_into(c, b, l.face, (480, BAND_ROWS), to, clock)
+            .is_ok();
+        if done {
+            l.bands[k] = None;
+            let _ = gfx.free(c, b);
+        }
+        done
+    }
+
+    /// The press over with no ring, or its picture not used.
+    pub(super) fn lift_drop(&mut self, gfx: &mut Graphics<'static, Mmio, Vram>) {
+        if let Some(l) = self.lift.take() {
+            for h in l.bands.into_iter().flatten().chain([l.face]) {
+                let _ = gfx.free(self.c, h);
+            }
+        }
+    }
+
+    /// Card `card`'s face put in place from the press that lifted the ring,
+    /// what is left of it halved now; whether it was.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    #[inline(never)]
+    fn lift_face(
+        &mut self,
+        gfx: &mut Graphics<'static, Mmio, Vram>,
+        card: usize,
+        clock: &mut impl Clock,
+    ) -> bool {
+        let t0 = rt::ticks();
+        let left = self
+            .lift
+            .as_ref()
+            .map_or(0, |l| l.bands.iter().flatten().count());
+        let ready = self.lift.as_mut().is_some_and(|l| {
+            l.card == card
+                && t0.wrapping_sub(l.at) < LIFT_TICKS
+                && (0..2).all(|k| Self::lift_halve(self.c, gfx, l, k, clock))
+        });
+        if !ready {
+            self.lift_drop(gfx);
+            return false;
+        }
+        let Some(l) = self.lift.take() else {
+            return false;
+        };
+        if let Some(old) = self.faces[card].replace(l.face) {
+            // (one the recorder still reads out is freed when read)
+            if self.rec_owed & 1 << card != 0 && self.retired[card].is_none() {
+                self.retired[card] = Some(old);
+                self.rec_owed &= !(1 << card);
+            } else {
+                let _ = gfx.free(self.c, old);
+            }
+        }
+        let _ = rp_logln!(
+            RunLog,
+            "carousel: card {card}'s face from the press's start, {left} halves left to make, in {} us",
+            rt::ticks().wrapping_sub(t0) / 13 * 4
+        );
+        self.notes.face(card, |n| &mut n.shown);
+        self.dirty |= 1 << card;
+        self.stale &= !(1 << card);
+        true
+    }
+
     /// Card `card`'s face made from the screen shown now (`Shot::Shown`)
     /// or the kept one: its window's rows copied into a page picture,
     /// halved by the 3D core into the card's face, the page picture
@@ -464,6 +749,9 @@ impl Ring {
         from: rp_graphics::Shot,
         clock: &mut impl Clock,
     ) -> bool {
+        if matches!(from, rp_graphics::Shot::Shown) && self.lift_face(gfx, card, clock) {
+            return true;
+        }
         let t0 = rt::ticks();
         // The face the recorder still reads out kept (retired) and the
         // new one put in a picture of its own; drawn over if no room.
@@ -545,6 +833,7 @@ impl Ring {
             // Drawn now: written to the card when the loop is quiet.
             self.dirty |= 1 << card;
             self.stale &= !(1 << card);
+            self.other_look &= !(1 << card);
         }
         r.is_ok()
     }
@@ -553,7 +842,8 @@ impl Ring {
     /// a face coming back from the card first, else (`may_save`: Today
     /// still, the ring closed) a face taken and not yet written going
     /// out. 32 KiB a pass, a few milliseconds; called with the engines
-    /// idle. Whether anything was done.
+    /// idle. `back`: an open app whose picture is to come back, after the
+    /// faces ([`Self::card_back`]). Whether anything was done.
     #[cfg_attr(target_os = "none", optimize(size))]
     #[inline(never)]
     pub(super) fn card_work(
@@ -561,7 +851,8 @@ impl Ring {
         gfx: &mut Graphics<'static, Mmio, Vram>,
         card: &mut Card,
         kept: &mut rp_today::facecard::Kept,
-        may_save: bool,
+        (faces, apps): (bool, bool),
+        back: Option<u8>,
     ) -> bool {
         use rp_graphics::Words;
         use rp_today::facecard as fc;
@@ -569,8 +860,10 @@ impl Ring {
         if self.loading.is_none()
             && let Some(from) = self.load_from
         {
-            let next =
-                (from..rp_ring::PAGES).find(|&k| self.faces[k].is_none() && kept.has(light, k));
+            // (one of the look before gives way to this look's)
+            let next = (from..rp_ring::PAGES).find(|&k| {
+                (self.faces[k].is_none() || self.other_look & 1 << k != 0) && kept.has(light, k)
+            });
             self.load_from = None;
             if let Some(k) = next {
                 match gfx.picture_texture(c, rp_ring::HALF_CODE, rp_ring::TALLER, FACE_ROWS) {
@@ -584,6 +877,21 @@ impl Ring {
                 }
             }
         }
+        if self.loading.is_none()
+            && self.load_from.is_none()
+            && let Some(n) = back.map(usize::from)
+        {
+            match gfx.picture_texture(c, rp_ring::HALF_CODE, rp_ring::TALLER, FACE_ROWS) {
+                Ok(h) => self.loading = Some((fc::CARDS + n, 0, h)),
+                Err(e) => {
+                    self.apps.came(n, None);
+                    let _ = rp_logln!(
+                        RunLog,
+                        "switcher: app {n}'s picture from the card: no room ({e:?})"
+                    );
+                }
+            }
+        }
         if let Some((k, piece, h)) = self.loading.take() {
             let t0 = rt::ticks();
             let r = rp_today::cardread::with(|scratch| {
@@ -593,8 +901,22 @@ impl Ring {
             });
             match r {
                 Ok(()) if piece + 1 < fc::PIECES => self.loading = Some((k, piece + 1, h)),
+                Ok(()) if let Some(n) = k.checked_sub(fc::CARDS) => {
+                    if let Some(h) = self.apps.came(n, Some(h)) {
+                        let _ = gfx.free(c, h);
+                    }
+                    let _ = rp_logln!(RunLog, "switcher: app {n}'s picture from the card");
+                }
+                Err(e) if let Some(n) = k.checked_sub(fc::CARDS) => {
+                    let _ = gfx.free(c, h);
+                    self.apps.came(n, None);
+                    let _ = rp_logln!(RunLog, "switcher: app {n}'s picture from the card: {e}");
+                }
                 Ok(()) => {
-                    self.faces[k] = Some(h);
+                    if let Some(old) = self.faces[k].replace(h) {
+                        let _ = gfx.free(c, old);
+                    }
+                    self.other_look &= !(1 << k);
                     self.notes.face(k, |n| &mut n.held);
                     self.stale |= 1 << k;
                     self.drawn = None;
@@ -614,49 +936,85 @@ impl Ring {
             }
             return true;
         }
-        if !may_save || self.open || self.load_from.is_some() {
+        if self.open || self.load_from.is_some() {
+            // A face half sent: whether the card is done is asked all the
+            // same, so its host was used just now for as long as it
+            // programs (the low voltage waits for that, R659).
+            if self.saving.is_some() {
+                card.log_ready();
+            }
             return false;
         }
         if self.saving.is_none() {
-            let Some(k) = (0..rp_ring::PAGES).find(|&k| self.dirty & 1 << k != 0) else {
+            let face = (0..rp_ring::PAGES).find(|&k| self.dirty & 1 << k != 0);
+            if let Some(k) = face.filter(|_| faces) {
+                self.dirty &= !(1 << k);
+                if self.faces[k].is_none() {
+                    return true;
+                }
+                self.saving = Some((fc::Saving::new(light, k), 0));
+            } else if let Some(n) = self.apps.to_card().filter(|_| apps) {
+                self.apps.on_card(n, false);
+                self.saving = Some((fc::Saving::new(light, fc::CARDS + n), 0));
+            } else {
                 return false;
-            };
-            self.dirty &= !(1 << k);
-            if self.faces[k].is_none() {
-                return true;
             }
-            if let Err(e) = fc::mark(card, kept, light, k, false) {
-                let _ = rp_logln!(RunLog, "carousel: card {k}'s face to the card: {e}");
-                return true;
-            }
-            self.saving = Some((k, 0));
         }
-        let Some((k, piece)) = self.saving.take() else {
+        let may = |s: &fc::Saving| if s.card < fc::CARDS { faces } else { apps };
+        let Some((mut s, longest)) = self.saving.take_if(|(s, _)| may(s)) else {
             return false;
         };
+        let k = s.card;
+        let app = k.checked_sub(fc::CARDS);
         // Drawn again while going out: written again from its start.
-        let Some(h) = self.faces[k].filter(|_| self.dirty & 1 << k == 0) else {
+        let still = match app {
+            Some(n) => self.apps.picture(n).filter(|_| !self.apps.newer(n)),
+            None => self.faces[k].filter(|_| self.dirty & 1 << k == 0),
+        };
+        let Some(h) = still else {
             return true;
         };
         let t0 = rt::ticks();
         let r = rp_today::cardread::with(|scratch| {
-            fc::write_piece(card, kept, (light, k, piece), scratch, &mut |off, w| {
+            fc::save_step(card, kept, &mut s, scratch, &mut |off, w| {
                 gfx.texture_words(c, h, off, Words::Read(w)).is_ok()
             })
         });
-        match r {
-            Ok(()) if piece + 1 < fc::PIECES => self.saving = Some((k, piece + 1)),
-            Ok(()) => {
-                let r = fc::mark(card, kept, light, k, true);
+        let longest = longest.max(rt::ticks().wrapping_sub(t0));
+        match (r, app) {
+            (Ok(fc::Saved::Goes | fc::Saved::Waits), _) => self.saving = Some((s, longest)),
+            (Ok(done), Some(n)) => {
+                self.apps.on_card(n, true);
                 let _ = rp_logln!(
                     RunLog,
-                    "carousel: card {k}'s face to the card ({} look){}, its last piece in {} us",
-                    if light { "light" } else { "dark" },
-                    if r.is_ok() { "" } else { " (its mark refused)" },
-                    rt::ticks().wrapping_sub(t0) / 13 * 4
+                    "switcher: app {n}'s picture {}, its longest step {} us",
+                    if done == fc::Saved::Same {
+                        "is as the card has it"
+                    } else {
+                        "to the card"
+                    },
+                    longest / 13 * 4
                 );
             }
-            Err(e) => {
+            (Err(e), Some(n)) => {
+                let _ = rp_logln!(RunLog, "switcher: app {n}'s picture to the card: {e}");
+            }
+            (Ok(fc::Saved::Done), None) => {
+                let _ = rp_logln!(
+                    RunLog,
+                    "carousel: card {k}'s face to the card ({} look), its longest step {} us",
+                    if light { "light" } else { "dark" },
+                    longest / 13 * 4
+                );
+            }
+            (Ok(fc::Saved::Same), None) => {
+                let _ = rp_logln!(
+                    RunLog,
+                    "carousel: card {k}'s face is as the card has it: not written, its longest step {} us",
+                    longest / 13 * 4
+                );
+            }
+            (Err(e), None) => {
                 let _ = rp_logln!(RunLog, "carousel: card {k}'s face to the card: {e}");
             }
         }
@@ -697,7 +1055,7 @@ impl Ring {
                 let (b, s1, h) = self.started;
                 let _ = rp_logln!(
                     RunLog,
-                    "carousel: closed ({}), {} frames, {} us apart (mean), longest {} us; behind the scan {}, via screen 1 {}, held {}, outran plan {}; last render {:?} us, band plan {} us, whole copy {} us",
+                    "carousel: closed ({}), {} frames, {} us apart (mean), longest {} us; behind the scan {}, via screen 1 {}, held {}, outran plan {}, made beside a render {}; last render {:?} us, band plan {} us, whole copy {} us",
                     if self.light { "light" } else { "dark" },
                     self.frames,
                     us(self.gaps) / n,
@@ -706,6 +1064,7 @@ impl Ring {
                     st.screen1.wrapping_sub(s1),
                     st.held.wrapping_sub(h),
                     st.outran.wrapping_sub(self.outran),
+                    self.besides,
                     st.last_render_us,
                     super::OptPair(gfx.render_times()),
                     super::OptPair(gfx.copy_times())
@@ -727,12 +1086,27 @@ impl Ring {
                 );
                 self.renders = [0; 24];
                 (self.open, self.drawn) = (false, None);
+                (self.beside, self.besides) = (false, 0);
                 (self.frames, self.gaps, self.worst, self.last) = (0, 0, 0, None);
             }
             return false;
         };
-        if gfx.busy() {
-            return self.drawn != Some(v);
+        let beside = gfx.busy();
+        if beside {
+            // The next frame's quads set while the core draws this one
+            // (R571: set after it, 2.5 to 4.4 ms a frame with the core
+            // idle, the ring turned at 40 to 51 fps on the X51v).
+            if self.beside || !self.open || self.drawn == Some(v) {
+                return self.beside || self.drawn != Some(v);
+            }
+            if self.drawn.is_none() || !gfx.scene_beside(self.c) {
+                return true;
+            }
+        } else if core::mem::take(&mut self.beside) {
+            if gfx.scene_kept(self.c) && self.drawn.is_some() {
+                return true;
+            }
+            self.drawn = None;
         }
         if self.refused {
             return false;
@@ -792,17 +1166,19 @@ impl Ring {
             core::array::from_fn(|k| tag((rp_ring::PAGES + k) as u32));
         let glow_tag = tag(2 * rp_ring::PAGES as u32);
         let wash_tag = tag(2 * rp_ring::PAGES as u32 + 1);
+        let shadow_tag = tag(2 * rp_ring::PAGES as u32 + 2);
         let cam = v.cam();
         let top = rp_ring::TOP as i32 * rp_mbx3d_render::SUB;
-        let (c, glow, wash) = (self.c, self.glow, self.wash);
+        let (c, glow, wash, shadow) = (self.c, self.glow, self.wash, self.shadow);
         let (faces, plain) = (&self.faces, &self.plain);
         rp_ring::scene_each(
             rp_ring::Look::of(self.light),
             &cam,
             v.spin,
+            &v.places,
             &full,
             Some(&half),
-            (glow_tag, wash_tag),
+            (glow_tag, wash_tag, shadow_tag),
             &mut |slot, d| {
                 let q = d.and_then(|d| {
                     let rp_mbx3d_render::Paint::Projected {
@@ -819,6 +1195,8 @@ impl Ring {
                         glow
                     } else if k == 2 * rp_ring::PAGES + 1 {
                         wash
+                    } else if k == 2 * rp_ring::PAGES + 2 {
+                        shadow
                     } else {
                         let card = k % rp_ring::PAGES;
                         faces[card].or(plain[card])
@@ -848,7 +1226,7 @@ impl Ring {
             .then_some(())
             .and(self.halo)
             .and_then(|h| {
-                let d = rp_ring::halo(&cam, v.spin, v.focus, glow_tag)?;
+                let d = rp_ring::halo(&cam, v.spin, &v.places, v.focus, glow_tag)?;
                 let rp_mbx3d_render::Paint::Projected { uv, tints, rhw, .. } = d.paint else {
                     return None;
                 };
@@ -869,6 +1247,11 @@ impl Ring {
                 })
             });
         let _ = gfx.set(self.c, rp_ring::LOOK_SLOTS, halo.as_ref());
+        if beside {
+            gfx.scene_made(clock);
+            self.beside = true;
+            self.besides += 1;
+        }
         self.notes.frame = Some((v, self.light, halo.is_some()));
         self.drawn = Some(v);
         // A frame while it moves: the time since the last one (a pause
@@ -940,11 +1323,15 @@ pub(super) fn backdrop_bands(
     painter: &mut rp_app::aurora::Painter,
     n: usize,
 ) -> bool {
+    if let Some(four) = painter.flat() {
+        return flat_backdrop(gfx, pc, h, lit, painter, &four, n);
+    }
     // The look's streaks (R542: the light look's at a quarter).
     let b = painter.backdrop();
     let look = rp_draw::frost::Streaks::of(b.light).at_strength(b.streaks);
     let mut pair = [0u32; rp_app::aurora::W];
     let mut ok = true;
+    let (t0, w0) = (rt::ticks(), written(gfx));
     let second = (rp_app::aurora::W * rp_app::aurora::H * 2) as u32;
     painter.bands(n, &mut |y, row| {
         let half = rp_app::aurora::W / 2;
@@ -965,7 +1352,71 @@ pub(super) fn backdrop_bands(
             }
         }
     });
+    BACKDROPS.with(|b| {
+        b.0 += u64::from(rt::ticks().wrapping_sub(t0));
+        b.1 += written(gfx) - w0;
+    });
     ok
+}
+
+/// [`backdrop_bands`] for a backdrop of one color, a kind of row at a time
+/// (each as good as [`rp_app::aurora::BANDS`]` / KINDS` bands): its rows are
+/// pieces of one line made once, so there is next to nothing but the
+/// writing. (R1199: of the 18.0 s the backdrops took in the X51v's
+/// today-0303, 4.8 were writing, the rest these same few rows worked out
+/// pixel by pixel.)
+#[inline(never)]
+#[optimize(size)]
+fn flat_backdrop(
+    gfx: &mut Graphics<'static, Mmio, Vram>,
+    pc: ClientId,
+    h: Handle,
+    lit: bool,
+    painter: &mut rp_app::aurora::Painter,
+    four: &[[u16; 4]; 4],
+    n: usize,
+) -> bool {
+    use rp_app::aurora::{BANDS, H, KINDS, W};
+    use rp_draw::frost;
+    let b = painter.backdrop();
+    let look = frost::Streaks::of(b.light).at_strength(b.streaks);
+    let mut line = [0u32; frost::FLAT_LINE];
+    let mut ok = true;
+    let (t0, w0) = (rt::ticks(), written(gfx));
+    let second = (W * H * 2) as u32;
+    for _ in 0..n.div_ceil(BANDS / KINDS) {
+        let Some(kind) = painter.kind() else { break };
+        let [a, b, c, d] = four[kind & 3].map(u32::from);
+        let rows = || (0..H).filter(|y| frost::flat_row(*y).0 == kind);
+        line.as_chunks_mut().0.fill([a | b << 16, c | d << 16]);
+        for y in rows() {
+            let at = (y * W * 2) as u32;
+            ok &= gfx.write_picture(pc, h, at, &line[..W / 2]).is_ok();
+        }
+        if lit {
+            frost::light_flat(kind, four, look, &mut line);
+            for y in rows() {
+                let (at, from) = (second + (y * W * 2) as u32, frost::flat_row(y).1);
+                let row = &line[from..from + W / 2];
+                ok &= gfx.write_picture(pc, h, at, row).is_ok();
+            }
+        }
+    }
+    BACKDROPS.with(|b| {
+        b.0 += u64::from(rt::ticks().wrapping_sub(t0));
+        b.1 += written(gfx) - w0;
+    });
+    ok
+}
+
+/// The windows' backdrops so far: the time they took and how much of it was
+/// writing them to the 2700G (ticks, R1199).
+pub(super) static BACKDROPS: rt::Global<(u64, u64)> = rt::Global::new((0, 0));
+
+/// The time every timed write to the 2700G's memory has taken (ticks).
+fn written(gfx: &mut Graphics<'static, Mmio, Vram>) -> u64 {
+    let t = gfx.two_d().mem().inner().times();
+    t.dma.ticks + t.cpu.ticks
 }
 
 /// Each page's picture refusals in a row (R589's repeats logged once).
@@ -1202,7 +1653,9 @@ pub(super) fn page_step(
         shell.page_patch(tab, f, rp_draw::Rect::new(0, top, W as u16, n));
     }
     // The screen recorder (R554): the band, where it goes first.
-    if tap.r.live.is_some() {
+    if tap.r.live.is_none() {
+        super::live::band_missed();
+    } else {
         let mut d = [0u8; 9];
         d[0] = tab;
         d[1..3].copy_from_slice(&top.to_le_bytes());
@@ -1550,7 +2003,11 @@ pub(super) fn still_pass(
             None if ls.def_index.is_some() => 0,
             None => NOT_YET,
         };
-        if !ls.snap_tried && still {
+        if !ls.snap_tried
+            && still
+            // (never read over the file while it goes out)
+            && matches!(ls.snap_step, SnapStep::Idle | SnapStep::Build)
+        {
             ls.snap_tried = true;
             if !ls.card_tried {
                 ls.card_tried = true;
@@ -1572,8 +2029,23 @@ pub(super) fn still_pass(
         // X51v (the option C run, 2026-10-31: four a pass held the
         // screen ~0.17 s), so a touch waits at most one. A kept
         // picture is a copy (~1 ms): they go in together.
+        // They are made a part a pass (8 ms: beside a moving sky each kept
+        // to one refresh of its own; one whole held it up to 84 ms,
+        // today-0273), a card's pack's too: its packed bytes wait in the
+        // default pack's spare end (`rp_today::Tail`). No room there: whole.
+        let mut later = false;
+        // The default pack's bytes in its memory, all it will take of it.
+        let used = match (ls.def_index, ls.def_load.as_ref(), ls.relay_got) {
+            (Some(i), ..) => i.file_len() as usize,
+            (None, l, r) => match l.map_or(0, |l| l.got).max(r.unwrap_or(0)) {
+                0 => 0,
+                n => rp_today::PackIndex::read(&def_file[..n])
+                    .map_or(usize::MAX, |i| i.file_len() as usize),
+            },
+        };
         while made < 1 || (last_hit && made < 32) {
-            let def_file: &[u8] = def_file;
+            let def_file: &mut [u8] = &mut *def_file;
+            let tail = &mut ls.tail;
             hit.set(false);
             let k = ls.keeper.step(shell, pics, tag, |size, i, p| {
                 // kept made (R706): straight into the store
@@ -1583,26 +2055,47 @@ pub(super) fn still_pass(
                 {
                     if p.write(pic, |o| rp_today::snap::copy_into(px, o)) {
                         hit.set(true);
-                        return Some(pic);
+                        return rp_today::Made::Pic(pic);
                     }
                     p.free(pic);
                 }
-                let mut pic = None;
+                let mut pic = rp_today::Made::None;
                 if let Some((n, idx)) = ls.chosen
                     && !*card_failed
                 {
                     let buf = &mut *ls.stream_buf;
-                    let card = &mut *card;
+                    let mut read = |off: u64, out: &mut [u8]| {
+                        let stem = [b'R', b'P', b'I', b'C', b'0' + n];
+                        card.as_mut()
+                            .is_some_and(|(c, start)| read_span(c, *start, stem, off, out))
+                    };
                     let read_failed = core::cell::Cell::new(false);
-                    pic = maker.make(n, &idx, size, i, p, |b| {
-                        let got = card.as_mut().and_then(|(c, start)| {
-                            let out = buf.get_mut(..b.len as usize)?;
-                            let stem = [b'R', b'P', b'I', b'C', b'0' + n];
-                            read_span(c, *start, stem, u64::from(b.off), out).then_some(&*out)
-                        });
-                        read_failed.set(got.is_none());
-                        got
-                    });
+                    let came = match maker.needs(n, &idx, i) {
+                        Some(b) => tail.bring(n, b, def_file, used, &mut read),
+                        None => rp_today::Brought::In,
+                    };
+                    match came {
+                        rp_today::Brought::In => {
+                            let file: &[u8] = def_file;
+                            let bytes = |b| tail.bytes(b, file);
+                            pic = maker.make_part(n, &idx, size, i, p, bytes, &mut || {
+                                rt::ticks().wrapping_sub(t_pass) < 26_000
+                            });
+                        }
+                        rp_today::Brought::More => return rp_today::Made::Later,
+                        rp_today::Brought::Failed => read_failed.set(true),
+                        rp_today::Brought::NoRoom => {
+                            pic = maker
+                                .make(n, &idx, size, i, p, |b| {
+                                    let got = buf.get_mut(..b.len as usize).and_then(|out| {
+                                        read(u64::from(b.off), out).then_some(&*out)
+                                    });
+                                    read_failed.set(got.is_none());
+                                    got
+                                })
+                                .into();
+                        }
+                    }
                     // The card gone mid-run: the rest from the
                     // default file, quietly. Only a read that
                     // failed says so: a full store (the old picture
@@ -1612,21 +2105,31 @@ pub(super) fn still_pass(
                     // 2026-10-31).
                     *card_failed |= read_failed.get();
                 }
-                if pic.is_none()
+                if pic == rp_today::Made::None
                     && (ls.chosen.is_none() || *card_failed)
                     && let Some(idx) = ls.def_index
                 {
-                    pic = maker.make(0, &idx, size, i, p, |b| {
+                    let file = |b: rp_today::Big| {
                         def_file.get(b.off as usize..(b.off as usize).checked_add(b.len as usize)?)
+                    };
+                    pic = maker.make_part(0, &idx, size, i, p, file, &mut || {
+                        rt::ticks().wrapping_sub(t_pass) < 26_000
                     });
                 }
                 let (a, b) = maker.last;
-                if pic.is_some() && a + b > worst.0 + worst.1 {
+                if matches!(pic, rp_today::Made::Pic(_)) && a + b > worst.0 + worst.1 {
                     *worst = (a, b);
                 }
                 pic
             });
             if k == rp_today::Kept::Idle {
+                // (one part way made that nothing shows any more)
+                maker.give_up(pics);
+                ls.tail.coming = false;
+                break;
+            }
+            if k == rp_today::Kept::Later {
+                later = true;
                 break;
             }
             made += 1;
@@ -1641,10 +2144,11 @@ pub(super) fn still_pass(
             }
         }
         let spent = rt::ticks().wrapping_sub(t_pass) / 13 * 4;
-        if made > 0 {
-            ls.pages_check = true;
+        if made > 0 || later {
+            ls.pages_check |= made > 0;
             batch.us += spent;
             batch.passes += 1;
+            batch.held = batch.held.max(spent);
         } else if batch.passes > 0 {
             // The batch done (the store holds what the screens
             // show): one line for it, not one a pass (a line a
@@ -1652,7 +2156,7 @@ pub(super) fn still_pass(
             if batch.made > 0 || batch.missing > 0 {
                 let _ = rp_logln!(
                     RunLog,
-                    "icons: {} made, {} missing in {} passes, {} us (slowest {} us: inflate {}, shrink {}; {} inflates; {} of {} slots){}",
+                    "icons: {} made, {} missing in {} passes, {} us (slowest {} us: inflate {}, shrink {}; {} inflates; {} of {} slots); the longest pass {} us{}",
                     batch.made,
                     batch.missing,
                     batch.passes,
@@ -1663,6 +2167,7 @@ pub(super) fn still_pass(
                     maker.inflates,
                     pics.used(),
                     pics.slots(),
+                    batch.held,
                     if batch.card_failed {
                         "; the card failed, the rest from the default"
                     } else {
@@ -1682,6 +2187,208 @@ pub(super) fn still_pass(
     }
 }
 
+/// The pages' program opened behind Today at ring face `k`, for its card:
+/// whether it is held there, and why not (1 no file, 2 not laid out, 3 made
+/// for another shell). On its own for its frame: an opening is large.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn face_open(
+    shell: &mut Shell,
+    coming: Option<&mut rp_today::program::Coming>,
+    card: &mut Option<(crate::image::Card, u32)>,
+    bufs: (&mut [u8], &mut [u8]),
+    (stem, k): ([u8; 5], usize),
+) -> (bool, u8) {
+    // Read and laid out as an app's opening is (nothing
+    // is pressed: Today is still).
+    let pi = usize::from(rp_app::system::PAGES);
+    let came = match coming {
+        Some(coming) => rooms::place(
+            shell,
+            (pi, pack_read(pi, stem)),
+            coming,
+            card,
+            (&mut *bufs.0, &mut *bufs.1),
+        ),
+        None => rooms::Came::none(),
+    };
+    let loaded = came.placed;
+    let mut opening = rp_app::Opening::new(shell.today_days());
+    opening.intent = rp_app::INTENT_PAGE + (k - 1) as u8;
+    opening.system = shell.system();
+    let mut why = match &loaded {
+        None => 1u8,
+        Some(Err(_)) => 2,
+        Some(Ok(_)) => 0,
+    };
+    let held = match loaded {
+        Some(Ok(placed)) => {
+            if !walled::open(pi, placed, &mut opening) {
+                opening_fault();
+                opening.program = None;
+            }
+            if opening.layout != opening.theirs {
+                why = 3;
+            }
+            opening.program.take().is_some_and(|p| shell.hold_behind(p))
+        }
+        _ => false,
+    };
+    (held, why)
+}
+
+/// A Reveal ended, `done` commits by now: its line in the log. A frame of
+/// its own, off [`plane_pass`]'s.
+#[inline(never)]
+fn reveal_done(ls: &mut Loop<'static>, done: u32, now_ms: u64) {
+    let n = done - ls.reveal_c0;
+    let ms = now_ms - ls.reveal_t0;
+    // (the pace from the glide's first commit to its last:
+    // os-0033 on the X51v counted 1.4 s waiting on a card
+    // answer after the glide into its "~6 fps")
+    let glide: u32 = ls.reveal_gaps[..ls.reveal_n].iter().sum();
+    let _ = rp_logln!(
+        RunLog,
+        "open: {now_ms} ms, Reveal done: {n} commits in {ms} ms, the glide's {} at ~{} fps, the app on its own planes",
+        ls.reveal_n + 1,
+        ls.reveal_n as u64 * 1_000_000 / u64::from(glide.max(1))
+    );
+    reveal_line(
+        ls.reveal_t0,
+        &mut ls.reveal_gaps[..ls.reveal_n],
+        ls.reveal_cpu,
+        ls.reveal_split,
+    );
+    let n = ls.reveal_eng[6].max(1);
+    let _ = rp_logln!(
+        RunLog,
+        "open: the Reveal's {} frames on the 2D renderer, each on average: engine {} us, waited {} us, {} rectangles, {} px copied, {} blended, {} converted (R777)",
+        ls.reveal_eng[6],
+        ls.reveal_eng[0] / n,
+        ls.reveal_eng[1] / n,
+        ls.reveal_eng[2] / n,
+        ls.reveal_eng[3] / n,
+        ls.reveal_eng[4] / n,
+        ls.reveal_eng[5] / n
+    );
+}
+
+/// A Reveal begins, `done` commits by now: its counts from nothing.
+#[inline(never)]
+fn reveal_begin(ls: &mut Loop<'static>, done: u32, now_ms: u64) {
+    ls.opens += 1;
+    let opens = ls.opens;
+    ls.revealing = true;
+    ls.reveal_t0 = now_ms;
+    ls.reveal_c0 = done;
+    ls.reveal_started = false;
+    (ls.reveal_n, ls.reveal_last, ls.reveal_cpu) = (0, 0, (0, 0, 0));
+    (ls.reveal_staged, ls.reveal_split, ls.reveal_eng) = (0, (0, 0), [0; 8]);
+    ls.reveal_done = ls.reveal_c0;
+    ls.trace_n = 0;
+    ls.trace_end = None;
+    ls.trace_on = true;
+    ls.trace_tail = 30;
+    let _ = rp_logln!(
+        RunLog,
+        "open {opens}: Reveal, the page gliding on its layer, screen 0 inside the window"
+    );
+}
+
+/// One more commit of a Reveal, the `done`th: its time kept.
+#[inline(never)]
+fn reveal_tick(ls: &mut Loop<'static>, done: u32) {
+    ls.reveal_done = done;
+    let t = rt::ticks();
+    if ls.reveal_staged != 0 {
+        ls.reveal_split.0 = ls
+            .reveal_split
+            .0
+            .saturating_add(t.wrapping_sub(ls.reveal_staged) / 13 * 4);
+        ls.reveal_staged = 0;
+    }
+    if ls.reveal_last != 0 && ls.reveal_n < ls.reveal_gaps.len() {
+        ls.reveal_gaps[ls.reveal_n] = t.wrapping_sub(ls.reveal_last) / 13 * 4;
+        ls.reveal_n += 1;
+    }
+    ls.reveal_last = t;
+}
+
+/// The page being made ahead, its next band. A frame of its own: the job is
+/// taken out and put back whole.
+#[inline(never)]
+#[expect(clippy::too_many_arguments, reason = "the pass's own parts, lent on")]
+fn page_ahead(
+    gfx: &mut rp_graphics::Graphics<'static, rp_hal_pxa27x::Mmio, Vram>,
+    pc: rp_graphics::ClientId,
+    shell: &mut Shell,
+    cpu: &mut rp_gfx::render::CpuRenderer<'_>,
+    frame: &mut Frame,
+    ls: &mut Loop<'static>,
+    card: &mut Option<(crate::image::Card, u32)>,
+    pics: &'static rp_draw::pics::Pics<'static>,
+    now_ms: u64,
+    pages: &mut [Option<(rp_graphics::Handle, u32)>; 3],
+) {
+    if let Some((mut job, i, t0, light)) = ls.page_job.take() {
+        let pass0 = rt::ticks();
+        if pages[i].is_some() {
+            let _ = gfx.free_picture(pc, job.h);
+        } else {
+            match page_step(
+                &mut job,
+                gfx,
+                pc,
+                shell,
+                cpu,
+                frame,
+                &mut RecTap {
+                    r: &mut *ls.recording,
+                    card: &mut *card,
+                    pics,
+                    now: now_ms,
+                    streaks: ls.window_lit.is_some(),
+                },
+                Some(rp_today::SLICE_TICKS),
+            ) {
+                Some(true) => {
+                    pages[i] = page_end(&job, shell);
+                    ls.page_light[i] = (light == shell.light()).then_some(light);
+                    ls.pages_lent &= !(1 << i);
+                    let _ = rp_logln!(
+                        RunLog,
+                        "page {i}: made again ahead while still, a piece a pass ({} cut to the slice), {} us from its start",
+                        job.pieces,
+                        rt::ticks().wrapping_sub(t0) / 13 * 4
+                    );
+                }
+                Some(false) => ls.page_job = Some((job, i, t0, light)),
+                None => {
+                    ls.no_room[i] = Some((page_key(shell, frame, job.tab), gfx.pool_room()));
+                }
+            }
+        }
+        let us = rt::ticks().wrapping_sub(pass0) / 13 * 4;
+        ls.page_ahead_us = (
+            ls.page_ahead_us.0.saturating_add(us),
+            ls.page_ahead_us.1.max(us),
+        );
+    }
+}
+
+/// The faces kept on the card, opened, at the first quiet moment; `None`:
+/// none there. (Its reading's room is on the stack: apart, so that it isn't
+/// in [`plane_pass`]'s frame at every pass.)
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn kept_faces(c: &mut crate::image::Card, start: u32) -> Option<rp_today::facecard::Kept> {
+    rp_today::cardread::with(|s| rp_today::facecard::open(c, start, rp_drawn_by::STAMP, s))
+        .map_err(|e| {
+            let _ = rp_logln!(RunLog, "carousel: no faces on the card ({e})");
+        })
+        .ok()
+}
+
 /// The plane path: the page layer shown, handed off and taken down, its
 /// pages made and lent, once the pages it needs are ready (or the layer
 /// goes down).
@@ -1699,7 +2406,6 @@ pub(super) fn plane_pass(
     ls: &mut Loop<'static>,
     shell: &mut Shell,
     now_ms: u64,
-    opens: u32,
     pen_down: bool,
     pages: &mut [Option<(rp_graphics::Handle, u32)>; 3],
     cpu: &mut rp_gfx::render::CpuRenderer<'_>,
@@ -1721,78 +2427,21 @@ pub(super) fn plane_pass(
                 // first frame, one commit); each refresh after it
                 // one commit too (the moves, below). Counted here.
                 if shell.gliding() && !ls.revealing {
-                    ls.opens += 1;
-                    ls.revealing = true;
-                    ls.reveal_t0 = now_ms;
-                    ls.reveal_c0 = gfx.commits().done;
-                    ls.reveal_started = false;
-                    (ls.reveal_n, ls.reveal_last, ls.reveal_cpu) = (0, 0, (0, 0, 0));
-                    (ls.reveal_staged, ls.reveal_split, ls.reveal_eng) = (0, (0, 0), [0; 8]);
-                    ls.reveal_done = ls.reveal_c0;
-                    ls.trace_n = 0;
-                    ls.trace_end = None;
-                    ls.trace_on = true;
-                    ls.trace_tail = 30;
-                    let _ = rp_logln!(
-                        RunLog,
-                        "open {opens}: Reveal, the page gliding on its layer, screen 0 inside the window"
-                    );
+                    reveal_begin(ls, gfx.commits().done, now_ms);
                 } else if ls.revealing
                     && !shell.gliding()
                     // (no page on the layer any more: no commit will carry
                     // the frames a Reveal holds back, so it ends now)
                     && (!shell.needs_frame() || shell.page_layer().is_none())
                 {
-                    let n = gfx.commits().done - ls.reveal_c0;
-                    let ms = now_ms - ls.reveal_t0;
-                    // (the pace from the glide's first commit to its last:
-                    // os-0033 on the X51v counted 1.4 s waiting on a card
-                    // answer after the glide into its "~6 fps")
-                    let glide: u32 = ls.reveal_gaps[..ls.reveal_n].iter().sum();
-                    let _ = rp_logln!(
-                        RunLog,
-                        "open: {now_ms} ms, Reveal done: {n} commits in {ms} ms, the glide's {} at ~{} fps, the app on its own planes",
-                        ls.reveal_n + 1,
-                        ls.reveal_n as u64 * 1_000_000 / u64::from(glide.max(1))
-                    );
-                    reveal_line(
-                        ls.reveal_t0,
-                        &mut ls.reveal_gaps[..ls.reveal_n],
-                        ls.reveal_cpu,
-                        ls.reveal_split,
-                    );
-                    let n = ls.reveal_eng[6].max(1);
-                    let _ = rp_logln!(
-                        RunLog,
-                        "open: the Reveal's {} frames on the 2D renderer, each on average: engine {} us, waited {} us, {} rectangles, {} px copied, {} blended, {} converted (R777)",
-                        ls.reveal_eng[6],
-                        ls.reveal_eng[0] / n,
-                        ls.reveal_eng[1] / n,
-                        ls.reveal_eng[2] / n,
-                        ls.reveal_eng[3] / n,
-                        ls.reveal_eng[4] / n,
-                        ls.reveal_eng[5] / n
-                    );
+                    reveal_done(ls, gfx.commits().done, now_ms);
                     ls.revealing = false;
                 }
                 // (R777) each commit the engine finished while the
                 // window glides, timed (a pass stages many; the
                 // latest wins)
                 if ls.revealing && shell.gliding() && gfx.commits().done != ls.reveal_done {
-                    ls.reveal_done = gfx.commits().done;
-                    let t = rt::ticks();
-                    if ls.reveal_staged != 0 {
-                        ls.reveal_split.0 = ls
-                            .reveal_split
-                            .0
-                            .saturating_add(t.wrapping_sub(ls.reveal_staged) / 13 * 4);
-                        ls.reveal_staged = 0;
-                    }
-                    if ls.reveal_last != 0 && ls.reveal_n < ls.reveal_gaps.len() {
-                        ls.reveal_gaps[ls.reveal_n] = t.wrapping_sub(ls.reveal_last) / 13 * 4;
-                        ls.reveal_n += 1;
-                    }
-                    ls.reveal_last = t;
+                    reveal_tick(ls, gfx.commits().done);
                 }
                 let want = shell.page_layer();
                 let still = !(shell.animating() || pen_down);
@@ -1973,6 +2622,7 @@ pub(super) fn plane_pass(
         // ahead before one drag and Today before the next had left Music's
         // rows never drawn, its drags at 26-28 fps, today-0099.)
         if ls.pages_check
+            && !ls.dials_due
             && !ls.rows_cold
             && !hs_due
             && commit.is_none()
@@ -1992,51 +2642,7 @@ pub(super) fn plane_pass(
             // The page being made ahead: its next band (none made
             // here if the shown path made the page meanwhile).
             let stepped = ls.page_job.is_some();
-            if let Some((mut job, i, t0, light)) = ls.page_job.take() {
-                let pass0 = rt::ticks();
-                if pages[i].is_some() {
-                    let _ = gfx.free_picture(pc, job.h);
-                } else {
-                    match page_step(
-                        &mut job,
-                        gfx,
-                        pc,
-                        shell,
-                        cpu,
-                        frame,
-                        &mut RecTap {
-                            r: &mut *ls.recording,
-                            card: &mut *card,
-                            pics,
-                            now: now_ms,
-                            streaks: ls.window_lit.is_some(),
-                        },
-                        Some(rp_today::SLICE_TICKS),
-                    ) {
-                        Some(true) => {
-                            pages[i] = page_end(&job, shell);
-                            ls.page_light[i] = (light == shell.light()).then_some(light);
-                            ls.pages_lent &= !(1 << i);
-                            let _ = rp_logln!(
-                                RunLog,
-                                "page {i}: made again ahead while still, a piece a pass ({} cut to the slice), {} us from its start",
-                                job.pieces,
-                                rt::ticks().wrapping_sub(t0) / 13 * 4
-                            );
-                        }
-                        Some(false) => ls.page_job = Some((job, i, t0, light)),
-                        None => {
-                            ls.no_room[i] =
-                                Some((page_key(shell, frame, job.tab), gfx.pool_room()));
-                        }
-                    }
-                }
-                let us = rt::ticks().wrapping_sub(pass0) / 13 * 4;
-                ls.page_ahead_us = (
-                    ls.page_ahead_us.0.saturating_add(us),
-                    ls.page_ahead_us.1.max(us),
-                );
-            }
+            page_ahead(gfx, pc, shell, cpu, frame, ls, card, pics, now_ms, pages);
             let layer_on = shell.page_layer().is_some();
             let radar_open =
                 shell.weather_page().0 >= 3 && matches!(shell.screen(), rp_shell::Screen::Weather);
@@ -2231,6 +2837,20 @@ pub(super) fn plane_pass(
             if !today_still {
                 ls.warm.still_since = now_ms;
             }
+            // (an open app's picture goes to the card on any still page: from
+            // app to app Today may never be up)
+            let still = today_still
+                || (shell.carousel_view().is_none()
+                    && shell.switcher().is_none()
+                    && !shell.animating()
+                    && !pen_down
+                    && !shell.needs_frame()
+                    && commit.is_none()
+                    && !ls.revealing
+                    && !gfx.plane_lent());
+            if !still {
+                ls.warm.any_since = now_ms;
+            }
             let idle = !gfx.busy() && !gfx.commit_pending() && !gfx.aside_held();
             let quiet = now_ms.saturating_sub(ls.warm.still_since) >= 1000;
             // The faces kept on the card brought back first (at the
@@ -2244,17 +2864,19 @@ pub(super) fn plane_pass(
                     ls.card_tried = true;
                     *card = take_card();
                 }
-                if let Some((c, start)) = card.as_mut() {
+                if let Some((c, start)) = card.as_mut().filter(|_| !super::visiting()) {
                     rp_hal_x51v::cardsink::settle_sd();
-                    let fc = ls.face_card.get_or_insert_with(|| {
-                        rp_today::cardread::with(|s| rp_today::facecard::open(c, *start, s))
-                            .map_err(|e| {
-                                let _ = rp_logln!(RunLog, "carousel: no faces on the card ({e})");
-                            })
-                            .ok()
-                    });
+                    let fc = ls.face_card.get_or_insert_with(|| kept_faces(c, *start));
                     if let Some(kept) = fc.as_mut() {
-                        carded = r.card_work(gfx, c, kept, today_still && quiet);
+                        // (not under a film: its frames want that room)
+                        if gfx.plane_lent() {
+                            r.apps.ask_again();
+                        }
+                        let back = r.card_back(shell).filter(|_| !gfx.plane_lent());
+                        let apps = r.apps.hurried()
+                            || (still && now_ms.saturating_sub(ls.warm.any_since) >= 1000);
+                        let save = (today_still && quiet, apps);
+                        carded = r.card_work(gfx, c, kept, save, back);
                     }
                 }
             }
@@ -2267,10 +2889,7 @@ pub(super) fn plane_pass(
                     && !loading
                     && shell.can_hold_behind() =>
                 {
-                    if let Some(k) = (1..rp_ring::PAGES).find(|&k| {
-                        (r.faces[k].is_none() || r.stale & 1 << k != 0)
-                            && ls.warm.failed & 1 << k == 0
-                    }) {
+                    if let Some(k) = face_due(r, ls.warm.failed, shell) {
                         let t0 = rt::ticks();
                         let (_, stem) =
                             rp_today::program::PROGRAMS[usize::from(rp_app::system::PAGES)];
@@ -2278,40 +2897,16 @@ pub(super) fn plane_pass(
                             ls.card_tried = true;
                             *card = take_card();
                         }
-                        // Read and laid out as an app's opening is (over any
-                        // file read ahead).
-                        let pi = usize::from(rp_app::system::PAGES);
-                        ls.pack_ahead = None;
-                        let file = &mut *ls.prog_file;
-                        let read = card
-                            .as_mut()
-                            .and_then(|(c, start)| read_pack(c, *start, stem, file));
-                        let loaded =
-                            read.map(|len| rooms::place(shell, pi, &file[..len], ls.prog_scratch));
-                        let mut opening = rp_app::Opening::new(shell.today_days());
-                        opening.intent = rp_app::INTENT_PAGE + (k - 1) as u8;
-                        opening.system = shell.system();
-                        let mut why = match &loaded {
-                            None => 1u8,
-                            Some(Err(_)) => 2,
-                            Some(Ok(_)) => 0,
-                        };
-                        let held = match loaded {
-                            Some(Ok(placed)) => {
-                                if !walled::open(pi, placed, &mut opening) {
-                                    opening_fault();
-                                    opening.program = None;
-                                }
-                                if opening.layout != opening.theirs {
-                                    why = 3;
-                                }
-                                opening.program.take().is_some_and(|p| shell.hold_behind(p))
-                            }
-                            _ => false,
-                        };
+                        let (held, why) = face_open(
+                            shell,
+                            ls.coming.as_deref_mut(),
+                            card,
+                            (&mut *ls.game_file, &mut *ls.prog_scratch),
+                            (stem, k),
+                        );
                         if held {
                             ls.warm.card = Some((k, now_ms));
-                            ls.warm.quiet = 0;
+                            (ls.warm.at, ls.warm.quiet) = (Face::Asks, 0);
                             // Drawn once now, so what it shows asks
                             // for its files and pictures.
                             let _ = shell.behind_frame(frame);
@@ -2348,9 +2943,15 @@ pub(super) fn plane_pass(
                         );
                     }
                 }
+                // (something else came up: drawn again once Today is still)
+                Some(_) if !today_still => {
+                    if matches!(ls.warm.at, Face::Drawn(_)) {
+                        ls.warm.at = Face::Asks;
+                    }
+                }
                 Some((k, since))
                     if idle
-                        && today_still
+                        && ls.warm.at == Face::Asks
                         && ((ls.warm.quiet >= 2 && !shell.behind_asking())
                             || now_ms.saturating_sub(since) >= WARM_CAP_MS) =>
                 {
@@ -2360,18 +2961,22 @@ pub(super) fn plane_pass(
                         unseen_page(ls, gfx, pc, shell, frame, key)
                     };
                     frame.clear();
-                    let taken = composed
-                        && ls.ring3d.as_mut().is_some_and(|r| {
-                            r.take_face(gfx, k, rp_graphics::Shot::Kept, &mut ls.gclock)
-                        });
-                    shell.drop_behind();
-                    if !taken {
+                    let drawn = gfx.kept_number().filter(|_| composed);
+                    if let Some(n) = drawn {
+                        ls.warm.at = Face::Drawn(n);
+                    } else {
+                        ls.warm.at = Face::Over;
                         ls.warm.failed |= 1 << k;
                     }
-                    ls.warm.card = None;
+                    let (what, whose) = match k.checked_sub(rp_ring::PAGES) {
+                        Some(n) => ("switcher: app", (n, "empty window")),
+                        None => ("carousel: card", (k, "face")),
+                    };
                     let _ = rp_logln!(
                         RunLog,
-                        "carousel: card {k}'s face drawn behind Today {} ms after its page was held{}, in {} us",
+                        "{what} {}'s {} drawn behind Today {} ms after its page was held{}, in {} us",
+                        whose.0,
+                        whose.1,
                         now_ms.saturating_sub(since),
                         if now_ms.saturating_sub(since) >= WARM_CAP_MS {
                             " (its questions not all answered)"
@@ -2380,6 +2985,54 @@ pub(super) fn plane_pass(
                         },
                         rt::ticks().wrapping_sub(t0) / 13 * 4
                     );
+                }
+                // The face halved from it, a pass of its own: only while its
+                // page is what the kept picture holds (Today kept there
+                // meanwhile, or a new wallpaper: drawn again, not failed).
+                Some((k, _)) if idle && matches!(ls.warm.at, Face::Drawn(_)) => {
+                    if gfx.kept_number().map(Face::Drawn) != Some(ls.warm.at) {
+                        ls.warm.at = Face::Asks;
+                        let _ = rp_logln!(
+                            RunLog,
+                            "carousel: card {k}'s page gone from the kept picture before its face was taken: drawn again"
+                        );
+                    } else {
+                        let taken = match k.checked_sub(rp_ring::PAGES) {
+                            Some(n) => r.empty_taken(gfx, n, &mut ls.gclock),
+                            None => r.take_face(gfx, k, rp_graphics::Shot::Kept, &mut ls.gclock),
+                        };
+                        if !taken {
+                            ls.warm.failed |= 1 << k;
+                        }
+                        ls.warm.at = Face::Over;
+                    }
+                }
+                // The same program turned to the next page that wants one
+                // (not while faces are to come from the card first: a look
+                // switched), or let go.
+                Some(_) if idle && ls.warm.at == Face::Over => {
+                    let t0 = rt::ticks();
+                    let next = face_due(r, ls.warm.failed, shell).filter(|_| !loading);
+                    ls.warm.card = None;
+                    match next {
+                        Some(k) if shell.turn_behind(rp_app::INTENT_PAGE + (k - 1) as u8) => {
+                            ls.warm.card = Some((k, now_ms));
+                            (ls.warm.at, ls.warm.quiet) = (Face::Asks, 0);
+                            // (drawn once, so what it shows asks for its files)
+                            let _ = shell.behind_frame(frame);
+                            frame.clear();
+                            let _ = rp_logln!(
+                                RunLog,
+                                "carousel: the page behind Today turned to card {k}'s in {} us",
+                                rt::ticks().wrapping_sub(t0) / 13 * 4
+                            );
+                        }
+                        // (it would not turn: that page is opened afresh)
+                        Some(_) => {}
+                        None => {
+                            shell.drop_behind();
+                        }
+                    }
                 }
                 _ => {}
             }

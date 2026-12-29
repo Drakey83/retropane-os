@@ -189,7 +189,7 @@ pub(crate) fn today_radar_card_on(root: &Path, exfat: bool) -> Result<(), String
     let mut wants = vec![
         "radar map: the place's on the card (",
         "radar map: the place's from the card, ",
-        "(8 passes)",
+        "radar map: Place's layers coloured ",
     ];
     // R182: the clock from the card's time file (the FAT card carries one).
     if !exfat {

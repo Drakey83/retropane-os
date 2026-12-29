@@ -266,6 +266,15 @@ fn ops_answers_and_states_read_back_as_themselves() {
             from: 960,
             n: 1152,
         },
+        Op::WmaStart(WMA),
+        Op::WmaPacket(b),
+        Op::WmaFrame,
+        Op::WmaReset,
+        Op::Out {
+            codec: Codec::Wma,
+            from: 1152,
+            n: 896,
+        },
     ] {
         assert_eq!(Op::from_words(&op.to_words()), Some(op));
     }
@@ -356,4 +365,74 @@ fn a_garbage_answer_leaves_the_call_as_it_was() {
     }));
     assert_eq!(c.reply, Reply::Done);
     assert!(pcm.iter().flatten().all(|&v| v == 7));
+}
+
+/// The song of `lib/wma/data/win-44100-2-64.wma2`.
+const WMA: Wma = Wma {
+    coding: 0x161,
+    channels: 2,
+    rate: 44_100,
+    speed: 8_003,
+    block: 2_973,
+    setup: [0, 0x88, 0, 0, 0x0F, 0, 0, 0],
+};
+
+/// A Windows Media song through the program's area is its decoder's own
+/// sound, after a song of another kind as after none; a coding that isn't
+/// WMA 1 or 2 is refused.
+#[test]
+fn wma_crosses_as_its_decoder_gives_it() {
+    let song = include_bytes!("../../wma/data/win-44100-2-64.wma2");
+    let mut want = Vec::new();
+    let c = rp_wma::Config::new(0x161, 2, 44_100, 8_003, 2_973, &WMA.setup).unwrap();
+    let (mut d, mut room) = (rp_wma::Decoder::new(), vec![0; rp_wma::ROOM]);
+    let mut pcm = [[0i16; PCM]; 2];
+    d.start(&mut room, c);
+    for b in song.as_chunks::<2_973>().0 {
+        for _ in 0..d.packet(&mut room, b) {
+            assert!(d.frame(&mut room));
+            for from in [0, 1024] {
+                d.out16(&room, from, pcm.each_mut().map(|c| &mut c[..]), 1024);
+                want.push(pcm);
+            }
+        }
+    }
+    let mut ask = |op| {
+        let mut c = Call::new(op, song, &mut pcm);
+        assert!(in_place(&mut c));
+        (c.reply, pcm)
+    };
+    ask(Op::AlacFrame(Bytes::span(0..900)));
+    ask(Op::Restart);
+    let pro = Wma {
+        coding: 0x162,
+        ..WMA
+    };
+    assert_eq!(ask(Op::WmaStart(pro)).0, Reply::Size(None));
+    assert_eq!(ask(Op::WmaStart(WMA)).0, Reply::Size(Some(2048)));
+    let mut got = Vec::new();
+    for k in 0..song.len() / 2_973 {
+        let packet = Bytes::span(k * 2_973..(k + 1) * 2_973);
+        let (Reply::Size(Some(frames)), _) = ask(Op::WmaPacket(packet)) else {
+            panic!("a packet");
+        };
+        for _ in 0..frames {
+            assert_eq!(ask(Op::WmaFrame).0, Reply::Size(Some(2048)));
+            for from in [0, 1024] {
+                let codec = Codec::Wma;
+                got.push(
+                    ask(Op::Out {
+                        codec,
+                        from,
+                        n: 1024,
+                    })
+                    .1,
+                );
+            }
+        }
+    }
+    assert_eq!(got.len(), want.len());
+    for (g, w) in got.iter().zip(&want) {
+        assert!((0..2).all(|c| g[c][..1024] == w[c][..1024]));
+    }
 }

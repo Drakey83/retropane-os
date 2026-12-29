@@ -9,13 +9,14 @@ use rp_draw::Rect;
 use crate::keyboard::{CAPS, Cap, Keyboard};
 use crate::{Key, Shell, Target};
 
-/// The key `c` of `kb` (a line's end: its Done or Next).
+/// The key `c` of `kb` (a line's end: its Done or Next; 8: DEL).
 fn find(kb: &Keyboard, c: u8) -> Option<(u8, Rect)> {
     (0..CAPS).find_map(|i| {
         let (cap, r) = kb.cap(i)?;
         let it = match cap {
             Cap::Char(b) => b.eq_ignore_ascii_case(&c),
             Cap::Done => c == b'\n',
+            Cap::Delete => c == 8,
             _ => false,
         };
         it.then_some((i, r))
@@ -60,6 +61,17 @@ fn plain(size: KeySize) -> Keyboard {
 #[must_use]
 pub fn key_at(size: KeySize, c: u8) -> Option<Rect> {
     find(&plain(size), c).map(|k| k.1)
+}
+
+/// The keyboard's highest row: a page's own is all above it.
+#[must_use]
+pub fn top(size: KeySize) -> u16 {
+    let kb = plain(size);
+    (0..CAPS)
+        .filter_map(|i| kb.cap(i))
+        .map(|k| k.1.y)
+        .min()
+        .unwrap_or(0)
 }
 
 /// The key the D-pad comes to first.

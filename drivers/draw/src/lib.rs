@@ -139,9 +139,14 @@ pub struct Glyph {
     /// (R565: a cloud that moves every frame by less than a pixel). With
     /// one, the box is one column wider than the cover, and each column is
     /// the cover's two neighbours mixed by the quarter
-    /// ([`Glyph::row_into`]). 0 for a plain glyph; [`HALF`] for a letter.
+    /// ([`Glyph::row_into`]). 0 for a plain glyph; [`HALF`] for a letter;
+    /// with [`MIRROR`], the cover's rows read from their right end.
     pub sub: u8,
 }
+
+/// Added to a [`Glyph::sub`] of 0 to 3: the cover turned left to right, so
+/// one mask in RAM is two shapes (R1274: a cloud and its mirror).
+pub const MIRROR: u8 = 0x40;
 
 /// [`Glyph::sub`] of a glyph kept in 16 steps, two pixels a byte (the first
 /// in the high half), its rows run on with no padding: the fonts' letters.
@@ -158,7 +163,7 @@ impl Glyph {
     pub const fn whole(&self) -> bool {
         let (w, h) = (self.w as usize, self.h as usize);
         let need = match self.sub {
-            0 => w * h,
+            0 | MIRROR => w * h,
             HALF => (w * h).div_ceil(2),
             _ => w.saturating_sub(1) * h,
         };
@@ -191,20 +196,54 @@ impl Glyph {
             }
             return true;
         }
-        let cw = w - 1;
+        let s = u16::from(self.sub & 3);
+        let cw = w - usize::from(s > 0);
         let Some(r) = self.cover.get(y * cw..(y + 1) * cw) else {
             return false;
         };
-        let s = u16::from(self.sub.min(3));
+        let turned = self.sub & MIRROR != 0;
+        let at = |x: usize| {
+            let x = if turned { (cw - 1).wrapping_sub(x) } else { x };
+            r.get(x).map_or(0, |&c| u16::from(c))
+        };
         for (x, o) in out[..w].iter_mut().enumerate() {
-            let here = r.get(x).map_or(0, |&c| u16::from(c));
-            let left = x
-                .checked_sub(1)
-                .and_then(|k| r.get(k))
-                .map_or(0, |&c| u16::from(c));
+            let here = at(x);
+            let left = x.checked_sub(1).map_or(0, at);
             *o = ((here * (4 - s) + left * s + 2) / 4) as u8;
         }
         true
+    }
+
+    /// Pixel (`x`, `y`) of the mask, as [`Self::row_into`] has it; 0 past it.
+    #[must_use]
+    pub fn cover_at(&self, x: usize, y: usize) -> u8 {
+        let w = usize::from(self.w);
+        if x >= w || y >= usize::from(self.h) {
+            return 0;
+        }
+        if self.sub == HALF {
+            return if self.whole() {
+                self.half_at(y * w + x)
+            } else {
+                0
+            };
+        }
+        let s = u16::from(self.sub & 3);
+        let cw = w - usize::from(s > 0);
+        let turned = self.sub & MIRROR != 0;
+        let at = |x: usize| {
+            if x >= cw {
+                return 0;
+            }
+            let x = if turned { cw - 1 - x } else { x };
+            self.cover.get(y * cw + x).map_or(0, |&c| u16::from(c))
+        };
+        let left = if s > 0 {
+            x.checked_sub(1).map_or(0, at)
+        } else {
+            0
+        };
+        ((at(x) * (4 - s) + left * s + 2) / 4) as u8
     }
 
     /// Row `y` of this glyph's glow mask ([`Letter::glow_row`]).
@@ -741,6 +780,15 @@ pub fn on_drawn(frame: &Frame, c: &Cmd, r: Rect, fills: bool) -> bool {
     false
 }
 
+/// Whether a fill of `color` shows what is under it: not a clear one (it
+/// cuts on purpose), nor one from 0xFD up, solid to the eye (the apps mark
+/// the colors both looks share with 0xFD; as tints a page of swatches would
+/// cost a blend each for a look nobody can tell).
+#[must_use]
+pub const fn shows_through(color: Argb) -> bool {
+    color >> 24 < 0xFD && color != CLEAR
+}
+
 /// `false` for a command that isn't the frame's own (a panel's parts).
 #[must_use]
 pub fn on_glass(frame: &Frame, c: &Cmd, r: Rect) -> bool {
@@ -1180,6 +1228,27 @@ pub const fn step16(c: u8) -> u8 {
     (if n > 15 { 15 } else { n }) as u8 * 17
 }
 
+/// Whether a word in `color` is drawn from colorless masks: those whose
+/// alpha is one of the engine's sixteen steps, and which. Every such word
+/// of a font shares one set of letters a step, whatever its color, so a
+/// line that fades by these steps makes no letter again (R1062).
+#[must_use]
+pub const fn mask_step(color: Argb) -> Option<u8> {
+    let a = (color >> 24) as u8;
+    if a > 0 && a.is_multiple_of(17) {
+        Some(a / 17)
+    } else {
+        None
+    }
+}
+
+/// Coverage `c` of a word at step `n` of fifteen ([`mask_step`]), itself in
+/// the engine's sixteen steps ([`step16`] at 15).
+#[must_use]
+pub const fn step_at(c: u8, n: u8) -> u8 {
+    ((c as u16 * n as u16 + 127) / 255) as u8 * 17
+}
+
 /// How far a glyph's glow reaches past its box, every side.
 pub const GLOW_PAD: u8 = 3;
 
@@ -1233,12 +1302,14 @@ impl Drop for Frame {
         if AUDIT_OFF.with(core::cell::Cell::get) {
             return;
         }
-        if let Some((i, r, under)) = self.fill_over_drawn_at() {
-            let by = self
-                .by
-                .get(i)
-                .map(|l| std::format!("{l}"))
-                .unwrap_or_default();
+        if let Some((i, k, r, under)) = self.fill_over_drawn_at() {
+            let at = |i: usize| {
+                self.by
+                    .get(i)
+                    .map(|l| std::format!("{l}"))
+                    .unwrap_or_default()
+            };
+            let (by, drew) = (at(i), at(k));
             // the class is the apps' and the shell's drawing: a driver's
             // test of the renderer's own rules (synthetic scenes) is not it,
             // nor a frame whose pushes went unrecorded
@@ -1253,10 +1324,10 @@ impl Drop for Frame {
             // fixing the class at once) where a test stops at the first
             if std::thread::panicking() || std::env::var_os("RP_FILL_AUDIT_LIST").is_some() {
                 let c = self.cmds[i];
-                std::eprintln!("FILL-AUDIT {by} {r:?} over {under:?}: {c:?}");
+                std::eprintln!("FILL-AUDIT {by} {r:?} over {under:?} ({drew}): {c:?}");
             } else {
                 panic!(
-                    "FILL-AUDIT {by}: a translucent fill {r:?} over {under:?} shows the wallpaper through it: lay it over with Cmd::Tint (R755)"
+                    "FILL-AUDIT {by}: a translucent fill {r:?} over {under:?} ({drew}) shows the wallpaper through it: lay it over with Cmd::Tint (R755)"
                 );
             }
         }
@@ -1393,7 +1464,8 @@ impl Frame {
     /// one color in every look, so a word made for it stays as made while
     /// the look's pass ([`Self::map_colors_from`]) turns the others. A word
     /// on something laid over the panel since (a sheet, a menu) isn't on
-    /// it. Only the lit panels are followed, a few a screen.
+    /// it; one on a mark kept with it (a badge) is. Only the lit panels are
+    /// followed, a few a screen.
     pub fn keep_on(
         &mut self,
         start: usize,
@@ -1426,8 +1498,11 @@ impl Frame {
                 }
                 let covered = self.cmds[p + 1..i].iter().flatten().any(|k| match *k {
                     Cmd::Panel { r, .. } => has(r),
+                    // (a mark kept itself is part of the key: a word on it is
+                    // kept with it. Contacts' CARD on the chosen picture's
+                    // dark badge turned black alone, 1.2:1)
                     Cmd::Fill { r, color } | Cmd::Tint { r, color } => {
-                        color >> 24 >= 0x80 && has(r)
+                        color >> 24 >= 0x80 && color != keep(color) && has(r)
                     }
                     // (the keyboard's bed)
                     Cmd::HGradient { r, left, right } => {
@@ -1470,11 +1545,53 @@ impl Frame {
         }
     }
 
+    /// The commands that draw only inside one of `under` taken out: what
+    /// will be laid over them there covers them whole, and a frame holds
+    /// 256.
+    pub fn drop_under(&mut self, under: &[Rect]) {
+        self.changed();
+        let mut n = 0;
+        for i in 0..self.n {
+            let Some(c) = self.cmds[i] else { continue };
+            let b = c.bounds(self);
+            let covered = b.w > 0 && under.iter().any(|r| b.intersect(r) == b);
+            if !covered {
+                self.cmds[n] = Some(c);
+                #[cfg(feature = "audit")]
+                self.by.swap(n, i);
+                n += 1;
+            }
+        }
+        self.cmds[n..self.n].fill(None);
+        self.n = n;
+    }
+
+    /// Every glowing word from command `start` drawn once more over itself:
+    /// its glow twice as strong, for the few words with no glass of their
+    /// own under them (a section's name on the wallpaper, R1191). The same
+    /// glyphs and glow again, so nothing new is made or kept.
+    pub fn glow_twice(&mut self, start: usize) {
+        for i in start..self.n {
+            if let Some(Some(c @ Cmd::Text { font, .. })) = self.cmds.get(i).copied()
+                && font.glows
+            {
+                self.push(c);
+            }
+        }
+    }
+
     /// [`Self::map_colors`] for the commands from `start` on (one part of
     /// a frame: a hosted program's, drawn after the rest's pass).
     pub fn map_colors_from(&mut self, start: usize, f: impl Fn(Argb, bool) -> Argb) {
+        self.map_colors_in(start..self.n, f);
+    }
+
+    /// [`Self::map_colors`] for the commands `run` alone (words that come or
+    /// go beside ones that stay).
+    pub fn map_colors_in(&mut self, run: core::ops::Range<usize>, f: impl Fn(Argb, bool) -> Argb) {
         self.changed();
-        for c in self.cmds.iter_mut().take(self.n).skip(start).flatten() {
+        let end = run.end.min(self.n);
+        for c in self.cmds.iter_mut().take(end).skip(run.start).flatten() {
             match c {
                 Cmd::Fill { color, .. }
                 | Cmd::Tint { color, .. }
@@ -1592,10 +1709,10 @@ impl Frame {
     /// own panel is the panel's glass), nor fills under it the same color.
     #[must_use]
     pub fn fill_over_drawn(&self) -> Option<(Rect, Rect)> {
-        self.fill_over_drawn_at().map(|(_, r, u)| (r, u))
+        self.fill_over_drawn_at().map(|(_, _, r, u)| (r, u))
     }
 
-    fn fill_over_drawn_at(&self) -> Option<(usize, Rect, Rect)> {
+    fn fill_over_drawn_at(&self) -> Option<(usize, usize, Rect, Rect)> {
         let cmds: &[Option<Cmd>] = self.cmds.get(..self.n).unwrap_or(&[]);
         // What each command can touch: its rect cut by the clip it is drawn
         // under (a `Clip`'s or a moving list's window), as the renderers
@@ -1629,11 +1746,29 @@ impl Frame {
                         continue;
                     }
                     Cmd::Fill { color: c2, .. } if c2 == color => continue,
+                    // A word by its ink: its line box and its margin reach
+                    // past it, and a key's letter 3 rows inside the keyboard
+                    // counted as under the page that ends at the keyboard.
+                    Cmd::Text {
+                        x,
+                        baseline,
+                        font,
+                        text,
+                        ..
+                    } => {
+                        let Some((l, r, top, bottom)) = font.ink(self.text_of(text)) else {
+                            continue;
+                        };
+                        let (x, b) = (i32::from(x.cast_signed()), i32::from(baseline));
+                        let at = |v: i32| v.clamp(0, 0xFFFF) as u16;
+                        let (x0, y0) = (at(x + l), at(b + top));
+                        Rect::new(x0, y0, at(x + r) - x0, at(b + bottom) - y0)
+                    }
                     _ => d.bounds(self),
                 };
                 let o = under.intersect(&clips[k]).intersect(&shown);
                 if o.w > 0 && o.h > 0 {
-                    return Some((i, r, under));
+                    return Some((i, k, r, under));
                 }
             }
         }
@@ -1690,6 +1825,7 @@ impl Frame {
 
     /// Stores `text` and adds a run of it (bytes outside printable ASCII
     /// are kept; the font draws only what it has).
+    #[cfg_attr(feature = "audit", track_caller)]
     pub fn text(&mut self, x: u16, baseline: u16, font: &'static Font, color: Argb, text: &[u8]) {
         if text.is_empty() || baseline.saturating_sub(u16::from(font.ascent) + 4) >= self.foot {
             return;
@@ -1729,11 +1865,46 @@ impl Frame {
         add_damage(&mut self.dirty, &mut self.dn, r);
     }
 
+    /// Nothing drawn in the full-width rows `y0..y1` this frame: another
+    /// engine's picture stands there (an open 3D scene, opaque). What was
+    /// marked across them keeps its rows above and below.
+    pub fn undamage_rows(&mut self, y0: u16, y1: u16) {
+        let (was, n) = (self.dirty, self.dn);
+        self.dn = 0;
+        for d in &was[..n] {
+            let end = d.y + d.h;
+            let above = end.min(y0).saturating_sub(d.y);
+            let from = d.y.max(y1);
+            self.damage(Rect { h: above, ..*d });
+            self.damage(Rect {
+                y: from,
+                h: end.saturating_sub(from),
+                ..*d
+            });
+        }
+    }
+
     /// `r` tinted by `color` over what is there ([`Cmd::Tint`]): a
     /// translucent [`Cmd::Fill`] is the wallpaper and its colour instead,
     /// so over a glass key it cuts a hole (Classic's label pill, R487).
     pub fn tint(&mut self, r: Rect, color: Argb) {
         self.push(Cmd::Tint { r, color });
+    }
+
+    /// Whether a [`Cmd::Panel`] before command `at` shows anywhere in `r`
+    /// (each cut by the clip it is drawn in).
+    fn over_panel(&self, at: usize, r: Rect) -> bool {
+        let mut clip = NO_CLIP;
+        for c in self.cmds[..at].iter().flatten() {
+            match *c {
+                Cmd::Clip { r } | Cmd::Moving { r, .. } => clip = r,
+                Cmd::Panel { r: p, .. } if !p.intersect(&clip).intersect(&r).is_empty() => {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     /// The first translucent [`Cmd::Fill`] or [`Cmd::HGradient`] drawn
@@ -1743,72 +1914,38 @@ impl Frame {
     /// darken a panel).
     #[must_use]
     pub fn fill_through_panel(&self) -> Option<usize> {
-        let mut panels = [Rect::default(); 32];
-        let mut n = 0;
-        for (i, (c, clip)) in self.cmds_clipped().enumerate() {
+        self.cmds_clipped().enumerate().find_map(|(i, (c, clip))| {
             let (r, see_through) = match *c {
-                Cmd::Panel { r, .. } => {
-                    if let Some(p) = panels.get_mut(n) {
-                        *p = r.intersect(&clip);
-                        n += 1;
-                    }
-                    continue;
-                }
-                Cmd::Fill { r, color } => (r, color >> 24 != 255 && color != CLEAR),
+                Cmd::Fill { r, color } => (r, shows_through(color)),
                 Cmd::HGradient { r, left, right } => (r, left >> 24 != 255 || right >> 24 != 255),
-                _ => continue,
+                _ => return None,
             };
-            let r = r.intersect(&clip);
-            if see_through && panels[..n].iter().any(|p| !p.intersect(&r).is_empty()) {
-                return Some(i);
-            }
-        }
-        None
+            (see_through && self.over_panel(i, r.intersect(&clip))).then_some(i)
+        })
     }
 
-    /// Every translucent [`Cmd::Fill`] that [`Self::fill_through_panel`]
-    /// would flag turned into a [`Cmd::Tint`] of the same place and colour
-    /// (blended over the panel, not the wallpaper); how many. A gradient
-    /// over a panel is left as it is (a tint has one colour) and counted in
-    /// the second number. For the look sheet's after-pictures (R487): the
-    /// screens with each such fill fixed, drawn by the same renderers.
-    pub fn fills_over_panels_as_tints(&mut self) -> (usize, usize) {
-        let mut panels = [Rect::default(); 32];
-        let (mut n, mut tinted, mut gradients) = (0, 0, 0);
+    /// Every translucent [`Cmd::Fill`] over a [`Cmd::Panel`] made a
+    /// [`Cmd::Tint`] of the same place and color; how many (the pick B,
+    /// 2026-12-25, R487). The shell runs it on each frame it has drawn, so
+    /// no app has to know which of the two to ask for. Off glass a fill
+    /// stays one: there the two are the same pixels. A gradient stays as it
+    /// is, as the user saw it.
+    pub fn tint_the_glass(&mut self) -> usize {
         let mut clip = NO_CLIP;
-        for c in self.cmds.iter_mut().take(self.n).flatten() {
-            let (r, fill) = match *c {
-                Cmd::Clip { r } | Cmd::Moving { r, .. } => {
-                    clip = r;
-                    continue;
+        let mut n = 0;
+        for i in 0..self.n {
+            match self.cmds[i] {
+                Some(Cmd::Clip { r } | Cmd::Moving { r, .. }) => clip = r,
+                Some(Cmd::Fill { r, color })
+                    if shows_through(color) && self.over_panel(i, r.intersect(&clip)) =>
+                {
+                    self.cmds[i] = Some(Cmd::Tint { r, color });
+                    n += 1;
                 }
-                Cmd::Panel { r, .. } => {
-                    if let Some(p) = panels.get_mut(n) {
-                        *p = r.intersect(&clip);
-                        n += 1;
-                    }
-                    continue;
-                }
-                Cmd::Fill { r, color } if color >> 24 != 255 && color != CLEAR => (r, true),
-                Cmd::HGradient { r, left, right } if left >> 24 != 255 || right >> 24 != 255 => {
-                    (r, false)
-                }
-                _ => continue,
-            };
-            let rc = r.intersect(&clip);
-            if !panels[..n].iter().any(|p| !p.intersect(&rc).is_empty()) {
-                continue;
-            }
-            if fill {
-                if let Cmd::Fill { r, color } = *c {
-                    *c = Cmd::Tint { r, color };
-                    tinted += 1;
-                }
-            } else {
-                gradients += 1;
+                _ => {}
             }
         }
-        (tinted, gradients)
+        n
     }
 
     /// The commands, in drawing order (`Clip`s included).

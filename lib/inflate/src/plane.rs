@@ -31,7 +31,7 @@ use super::{Error, adler32};
 pub const MAGIC: [u8; 4] = *b"RPPL";
 const VERSION: u8 = 1;
 /// The most planes a stream holds.
-pub const MAX_PLANES: usize = 4;
+pub const MAX_PLANES: usize = 8;
 /// Contexts by activity (log scale: the three gradients' sum is < 1024).
 const CTX: usize = 11;
 /// A probability's bits.

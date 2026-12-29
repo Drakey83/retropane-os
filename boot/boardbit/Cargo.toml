@@ -1,0 +1,25 @@
+[package]
+name = "rp-boardbit"
+description = "One board bit known only from Dell's code, changed for two seconds and put back, with the owner watching (R740)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rp-hal-api = { path = "../../hal/api" }
+rp-drv-cpld = { path = "../../drivers/cpld" }
+
+[dev-dependencies]
+rp-hal-mock = { path = "../../hal/mock" }
+
+[target.'cfg(target_os = "none")'.dependencies]
+rp-image = { path = "../../boot/image" }
+rp-hal-pxa27x = { path = "../../hal/pxa27x" }
+rp-hal-x51v = { path = "../../hal/x51v" }
+rp-drv-mbx-display = { path = "../../drivers/mbx-display" }
+rp-drv-pxa-gpio = { path = "../../drivers/pxa-gpio" }
+
+[lints]
+workspace = true

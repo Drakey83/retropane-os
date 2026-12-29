@@ -609,7 +609,8 @@ fn the_joint_search_with_its_noise_kept_chooses_as_the_long_way() {
             }
         }
         let (lr, ms) = scales(&sb);
-        for pool in [2, 14, 20, 28, 35, 53] {
+        // (and in turn each bitpool the link's steering stops at, 15 to 28)
+        for pool in [2, 14, 20, 28, 35, 53, 15 + (n % 14) as u8] {
             for alloc in [Alloc::Snr, Alloc::Loudness] {
                 let c = cfg(16, Mode::Joint, alloc, pool);
                 let start = rnd() as u8 & 0xFE;

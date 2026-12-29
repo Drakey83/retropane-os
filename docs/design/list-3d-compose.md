@@ -64,8 +64,9 @@ measurement; this is the measurement.
   commit was wrong. slide-12, the first replay slid whole (22 slides, 178
   frames), ran Settings-like lists at 30-55 fps, where Drawn runs them at
   56-61. A slid frame's CPU is about 49 ms:
-  - the new rows 16.6 ms: drawing 7.2, writing 7.2 (the 2700G takes the
-    CPU's stores at about 12 MB/s, as its DMA);
+  - the new rows 16.6 ms: drawing 7.2, writing 7.2 (the rows went in at
+    about 12 MB/s, by the CPU's stores and by the staged DMA alike; not the
+    bus's limit, which is 32-41 MB/s, docs/hw/2700g.md, and why is not known);
   - the backdrop behind them 11.8 ms;
   - the 2D frame 16.5 ms.
 

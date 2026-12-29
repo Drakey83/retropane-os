@@ -17,12 +17,15 @@ from pathlib import Path
 
 import numpy as np
 
-TOOL = Path("target/release/examples/decode.exe")
+TOOLS = Path("target/release/examples")
+# Pictures in a file of their own: MPEG-1 and MPEG-2.
+STREAMS = (".m1v", ".m2v")
 
 
 def one(clip):
     ours, theirs = clip.with_suffix(clip.suffix + ".ours"), clip.with_suffix(clip.suffix + ".ffmpeg")
-    run = subprocess.run([TOOL, clip, ours, "even"], capture_output=True, text=True)
+    tool = TOOLS / ("stream.exe" if clip.suffix in STREAMS else "decode.exe")
+    run = subprocess.run([tool, clip, ours, "even"], capture_output=True, text=True)
     if run.returncode:
         return f"{clip.name}: FAILED {run.stderr.strip().splitlines()[-3:]}", False
     def ffmpeg(idct):
@@ -41,14 +44,17 @@ def one(clip):
     if len(a) != len(b):
         return f"{clip.name}: {len(a) / size} pictures, FFmpeg {len(b) / size}; {line}", False
     d, own = np.abs(a - b), np.abs(own - b)
-    ok = d.max() <= own.max() + 1 and d.mean() <= own.mean() * 1.5 + 0.001 and " 0 macroblocks" in line
+    # FFmpeg has one transform for WMV2, so it has no spread of its own: the
+    # most the rest of its family has.
+    spread, most = (own.mean(), own.max()) if own.any() else (0.05, 2)
+    ok = d.max() <= most + 1 and d.mean() <= spread * 1.5 + 0.001 and " 0 macroblocks" in line
     return (f"{clip.name}: {'ok' if ok else 'WRONG'}: {len(a) // size} pictures, off by {d.mean():.4f} on average and "
             f"{d.max()} at most (FFmpeg against itself {own.mean():.4f} and {own.max()}); {line}"), ok
 
 
 def main():
     folder = Path(sys.argv[1] if len(sys.argv) > 1 else "target/clips")
-    clips = sorted(p for p in folder.iterdir() if p.suffix in (".avi", ".mp4"))
+    clips = sorted(p for p in folder.iterdir() if p.suffix in (".avi", ".mp4", ".mpg", ".ts", ".wmv", *STREAMS))
     with ThreadPoolExecutor(4) as pool:
         results = list(pool.map(one, clips))
     print("\n".join(r for r, _ in results))

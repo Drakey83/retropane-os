@@ -12,6 +12,14 @@
 //! thread keeps sampling until the filter's own count of empty samples in
 //! a row, and queues each one, so the two can't disagree.
 
+/// Whether a look at the pen's line due at `look` would cut short the
+/// loop's sleep until `until` (OS-timer values, wrapping): the look is then
+/// called off, the pen's own interrupt ending the sleep instead.
+#[must_use]
+pub const fn cuts_short(look: u32, until: u32) -> bool {
+    (until.wrapping_sub(look) as i32) > 0
+}
+
 /// What the thread does with one sample.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Step {
@@ -143,5 +151,15 @@ mod tests {
                 touching: false
             }
         );
+    }
+
+    #[test]
+    fn only_a_look_inside_the_sleep_is_called_off() {
+        assert!(super::cuts_short(1_000, 50_000));
+        assert!(!super::cuts_short(50_000, 1_000));
+        assert!(!super::cuts_short(1_000, 1_000));
+        // over the counter's wrap
+        assert!(super::cuts_short(u32::MAX - 5, 10));
+        assert!(!super::cuts_short(10, u32::MAX - 5));
     }
 }

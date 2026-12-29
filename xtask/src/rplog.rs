@@ -397,6 +397,19 @@ mod tests {
         assert!(!t.contains("[rplog ?]") && !t.contains("[rplog cut]"));
     }
 
+    /// The log of an emulator run that was cut off, in words: `RP_LOG_AT`'s
+    /// `game-log.bin` as `game-log.txt` beside it.
+    #[test]
+    #[ignore = "needs RP_LOG_AT"]
+    fn a_cut_off_runs_log_is_put_in_words() {
+        let at = PathBuf::from(std::env::var("RP_LOG_AT").unwrap());
+        let b = std::fs::read(at.join("game-log.bin")).unwrap();
+        let used = u32::from_le_bytes([b[4], b[5], b[6], b[7]]) as usize;
+        let t = text_lossy(&b[16..(16 + used).min(b.len())]);
+        std::fs::write(at.join("game-log.txt"), &t).unwrap();
+        assert!(!t.contains("[rplog ?]"));
+    }
+
     #[test]
     fn a_record_cut_between_chunks_waits_for_its_end() {
         let mut s = Stream::new(words(), None);
