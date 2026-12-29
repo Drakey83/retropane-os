@@ -4395,6 +4395,7 @@ mod title_lines {
         "On Home, Bluetooth on",
         "on Home",
         "Half-Life, not played yet",
+        "Half-Life, played a while ago",
         "None on your cards yet",
         "Monday, January 1",
         "Dentist, Thursday 10:30 AM",
