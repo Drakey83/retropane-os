@@ -11,12 +11,31 @@
 //! here. It costs about ten instructions a call; Windows CE's own windows
 //! cost it a call into its kernel and a change of process.
 
+use alloc::boxed::Box;
+use core::sync::atomic::{AtomicPtr, AtomicU16, AtomicUsize, Ordering::Relaxed};
+
 use rp_hal_user::{LARGE_BASE, LARGE_SECTIONS};
 
 use crate::edge::call;
 
-/// The most functions there may be behind it.
-pub const WAYS: usize = 1024;
+/// The most of our functions one program may ask for. How many there are to
+/// ask for has no limit: one gets its way in when it is asked for. (Each had
+/// its own from the start until 2026-12-30: the 769th was "not here", and
+/// the thread that plays a program's sounds, after them all, ended the
+/// program. And 512 take 2 KB less than 768.)
+pub const WAYS: usize = 512;
+
+/// Which function each way given goes to, on the heap: made with the first.
+static GOES_TO: AtomicPtr<[AtomicU16; WAYS]> = AtomicPtr::new(core::ptr::null_mut());
+/// How many ways are given.
+static GIVEN: AtomicUsize = AtomicUsize::new(0);
+
+/// [`GOES_TO`], if it is made.
+fn goes_to() -> Option<&'static [AtomicU16; WAYS]> {
+    // SAFETY: null, or a box leaked by `way`: never freed, never moved, and
+    // changed only through its atomics.
+    unsafe { GOES_TO.load(Relaxed).as_ref() }
+}
 
 core::arch::global_asm!(
     r#"
@@ -79,16 +98,47 @@ unsafe extern "Rust" {
     safe fn rp_ce_answer(which: usize, args: u32) -> u64;
 }
 
-/// The address a program calls function `which` at.
+/// The address a program calls function `which` at: the one it had, or a new
+/// one (`None`: all [`WAYS`] are given).
 #[must_use]
-pub fn way(which: usize) -> u32 {
-    assert!(which < WAYS);
-    rp_ce_ways as *const () as usize as u32 + 8 * which as u32
+#[optimize(size)]
+pub fn way(which: usize) -> Option<u32> {
+    // (`MAX`: a way taken and not yet told where it goes)
+    let which = u16::try_from(which).ok().filter(|&w| w != u16::MAX)?;
+    let table = goes_to().unwrap_or_else(|| {
+        let new = Box::into_raw(Box::new([const { AtomicU16::new(u16::MAX) }; WAYS]));
+        match GOES_TO.compare_exchange(core::ptr::null_mut(), new, Relaxed, Relaxed) {
+            // SAFETY: made just above and never freed.
+            Ok(_) => unsafe { &*new },
+            Err(first) => {
+                // SAFETY: `new` was given to nobody; `first` as `goes_to`.
+                unsafe {
+                    drop(Box::from_raw(new));
+                    &*first
+                }
+            }
+        }
+    });
+    let given = GIVEN.load(Relaxed).min(WAYS);
+    let had = table[..given].iter().position(|t| t.load(Relaxed) == which);
+    let k = match had {
+        Some(k) => k,
+        None => GIVEN
+            .fetch_update(Relaxed, Relaxed, |n| (n < WAYS).then_some(n + 1))
+            .ok()?,
+    };
+    // (written before the address is known to anyone; two threads asking for
+    // one function at once may get two ways to it)
+    table[k].store(which, Relaxed);
+    Some(rp_ce_ways as *const () as usize as u32 + 8 * k as u32)
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn rp_ce_called(args: u32, which: usize) -> u64 {
-    rp_ce_answer(which, args)
+extern "C" fn rp_ce_called(args: u32, k: usize) -> u64 {
+    match goes_to().and_then(|t| t.get(k)) {
+        Some(which) => rp_ce_answer(which.load(Relaxed).into(), args),
+        None => 0,
+    }
 }
 
 /// The program's memory, as it sees it. An address is used as it is, as the
@@ -145,6 +195,16 @@ impl Program {
         if at != 0 && Self::theirs(at, len) {
             // SAFETY: as `read`; the loan is this call's alone (above).
             f(unsafe { core::slice::from_raw_parts_mut(at as usize as *mut u8, len) });
+        }
+    }
+
+    /// `f` with the `len` bytes at `at` to read, a 3D shape's; several such
+    /// loans may be out at once, over the same bytes too. `f` writes nothing
+    /// of the program's and calls nothing of it.
+    pub fn lend(self, at: u32, len: usize, f: &mut dyn FnMut(&[u8])) {
+        if at != 0 && Self::theirs(at, len) {
+            // SAFETY: as `read`; only read, for this call alone.
+            f(unsafe { core::slice::from_raw_parts(at as usize as *const u8, len) });
         }
     }
 

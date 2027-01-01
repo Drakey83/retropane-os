@@ -3,8 +3,10 @@
 use alloc::vec::Vec;
 
 use rp_ce_api::Dll;
+use rp_hal_ce::format::Printer;
 use rp_hal_ce::{math, numbers};
 
+use super::desk::desk;
 use super::scan::{Text, scan};
 use super::{Cx, Sys, library};
 
@@ -17,11 +19,13 @@ const fn real(v: f64) -> u64 {
 }
 
 /// A signed word as the answer.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn int(v: i32) -> u64 {
     u64::from(v.cast_unsigned())
 }
 
 /// The text at `at`, a character at a time.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn chars(cx: &Cx<'_>, mut at: u32, wide: bool) -> impl FnMut() -> Option<u16> {
     move || {
         let c = if wide {
@@ -41,21 +45,48 @@ fn chars(cx: &Cx<'_>, mut at: u32, wide: bool) -> impl FnMut() -> Option<u16> {
 }
 
 /// `sscanf` and `swscanf`: text, format, places.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn scan_text(cx: &Cx<'_>, wide: bool) -> u64 {
     let mut next = chars(cx, cx.n(0), wide);
     int(scan(cx, &mut Text::new(&mut next), cx.n(1), wide, cx.at(2)))
 }
 
-/// `fscanf`: a file, format, places. What was looked at and not taken goes
-/// back to the file.
-fn scan_file(cx: &Cx<'_>) -> u64 {
+/// `fgetws`: where to, its room, a file: a line of it, its letters made wide
+/// (a file here is bytes; a wide one starts with its mark).
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+fn wide_line(cx: &Cx<'_>) -> u64 {
+    let (to, room, file) = (cx.n(0), cx.i(1), cx.n(2));
+    let mut n = 0;
+    while n + 1 < room {
+        let c = cx.m.system(Sys::Fgetc, [file, 0, 0, 0]);
+        let Ok(c) = u8::try_from(c) else { break };
+        if c == b'\r' {
+            continue;
+        }
+        cx.m.write(to + 2 * n.cast_unsigned(), &[c, 0]);
+        n += 1;
+        if c == b'\n' {
+            break;
+        }
+    }
+    if n == 0 {
+        return 0;
+    }
+    cx.m.write(to + 2 * n.cast_unsigned(), &[0, 0]);
+    to.into()
+}
+
+/// `fscanf` and `fwscanf` (`wide`: its format is): a file, format, places.
+/// What was looked at and not taken goes back to the file.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+fn scan_file(cx: &Cx<'_>, wide: bool) -> u64 {
     let file = cx.n(0);
     let mut next = || {
         let c = cx.m.system(Sys::Fgetc, [file, 0, 0, 0]);
         u8::try_from(c).ok().map(u16::from)
     };
     let mut text = Text::new(&mut next);
-    let filled = scan(cx, &mut text, cx.n(1), false, cx.at(2));
+    let filled = scan(cx, &mut text, cx.n(1), wide, cx.at(2));
     if text.put_back() {
         cx.m.system(Sys::Fseek, [file, u32::MAX, 1, 0]);
     }
@@ -63,6 +94,7 @@ fn scan_file(cx: &Cx<'_>) -> u64 {
 }
 
 /// `strtol` and its like: text, where to say it stopped, base.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn whole(cx: &Cx<'_>, wide: bool, signed: bool) -> u64 {
     let from = cx.n(0);
     let mut next = chars(cx, from, wide);
@@ -84,6 +116,7 @@ fn whole(cx: &Cx<'_>, wide: bool, signed: bool) -> u64 {
 }
 
 /// `strtod`, `wcstod` and `atof` (`stop`: it says where it stopped).
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn point(cx: &Cx<'_>, wide: bool, stop: bool) -> u64 {
     let from = cx.n(0);
     let mut next = chars(cx, from, wide);
@@ -97,6 +130,7 @@ fn point(cx: &Cx<'_>, wide: bool, stop: bool) -> u64 {
 }
 
 /// `_itoa` and its like: a number, where to, base.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn digits(cx: &Cx<'_>, wide: bool, signed: bool) -> u64 {
     let (to, base) = (cx.n(1), cx.n(2).clamp(2, 36));
     let minus = signed && base == 10 && cx.i(0) < 0;
@@ -121,7 +155,71 @@ fn digits(cx: &Cx<'_>, wide: bool, signed: bool) -> u64 {
     u64::from(to)
 }
 
+/// `_ecvt` and `_fcvt` (`all`: the digits asked for are those past the
+/// point): a number's digits alone, where its point goes and its sign put
+/// where the program says; the text is the one place's each time.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+fn places(cx: &Cx<'_>, all: bool) -> u64 {
+    const ROOM: u32 = 400;
+    let v = cx.d(0);
+    let n = cx.i(2).clamp(0, 60) as usize;
+    let mut s = Vec::new();
+    let mut put = |c: u32| s.push(c as u8);
+    let kind = if all { b'f' } else { b'e' };
+    let after = if all { n } else { n.max(1) - 1 };
+    Printer::new(&mut || 0, &mut put, false).point(v.abs(), kind, after);
+    let (number, power) = match s.iter().position(|&c| c == b'e') {
+        Some(k) => (&s[..k], &s[k + 1..]),
+        None => (&s[..], &[][..]),
+    };
+    let point = number.iter().position(|&c| c == b'.');
+    let mut digits: Vec<u8> = number.iter().copied().filter(|&c| c != b'.').collect();
+    let mut at = point.unwrap_or(number.len()) as i32;
+    if all {
+        // (nought point something: the digits begin past its noughts)
+        let zeros = digits.iter().take_while(|&&c| c == b'0').count();
+        if zeros == digits.len() {
+            digits.truncate(n);
+            at = 0;
+        } else {
+            digits.drain(..zeros);
+            at -= zeros as i32;
+        }
+    } else if v == 0.0 {
+        at = 0;
+    } else {
+        let e = power
+            .iter()
+            .filter(|c| c.is_ascii_digit())
+            .fold(0, |e, c| 10 * e + i32::from(c - b'0'));
+        at += if power.first() == Some(&b'-') { -e } else { e };
+    }
+    if !all && n == 0 {
+        digits.clear();
+    }
+    cx.put(cx.n(3), &[at.cast_unsigned()]);
+    cx.put(cx.n(4), &[u32::from(v.is_sign_negative())]);
+    let mut to = desk(cx, |d| d.digits);
+    if to == 0 {
+        to = cx.m.system(Sys::Malloc, [ROOM, 0, 0, 0]);
+        desk(cx, |d| d.digits = to);
+    }
+    if to != 0 {
+        digits.push(0);
+        cx.m.write(to, &digits);
+    }
+    u64::from(to)
+}
+
+/// `GetCPInfo`: every one here has a byte a letter.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+fn code_page(cx: &Cx<'_>) -> u64 {
+    cx.put(cx.n(1), &[1, u32::from(b'?'), 0, 0, 0]);
+    1
+}
+
 /// `s` and its end at `to`, wide or a byte a character.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn put_text(cx: &Cx<'_>, to: u32, s: &[u16], wide: bool) {
     let step = if wide { 2 } else { 1 };
     for (k, c) in s.iter().chain(&[0]).enumerate() {
@@ -130,6 +228,7 @@ fn put_text(cx: &Cx<'_>, to: u32, s: &[u16], wide: bool) {
 }
 
 /// `_strrev`.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn reverse(cx: &Cx<'_>, wide: bool) -> u64 {
     let at = cx.n(0);
     if wide {
@@ -145,6 +244,7 @@ fn reverse(cx: &Cx<'_>, wide: bool) -> u64 {
 }
 
 /// `_strdup`.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn double(cx: &Cx<'_>, wide: bool) -> u64 {
     let from = cx.n(0);
     let len = if wide {
@@ -159,6 +259,7 @@ fn double(cx: &Cx<'_>, wide: bool) -> u64 {
     u64::from(to)
 }
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn copy(cx: &Cx<'_>, from: u32, to: u32, len: u32) {
     cx.m.system(Sys::Move, [to, from, len, 0]);
 }
@@ -173,6 +274,7 @@ const WESTERN: [u16; 32] = [
 
 /// A Western byte's letter.
 #[must_use]
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 pub fn letter(b: u8) -> u16 {
     match b {
         0x80..0xA0 => WESTERN[usize::from(b - 0x80)],
@@ -182,6 +284,7 @@ pub fn letter(b: u8) -> u16 {
 
 /// A letter's Western byte.
 #[must_use]
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 pub fn byte_of(c: u16) -> Option<u8> {
     match c {
         0..0x80 | 0xA0..0x100 => Some(c as u8),
@@ -193,6 +296,7 @@ const UTF8: u32 = 65_001;
 
 /// `MultiByteToWideChar`: letters' kind, flags, from, its length (-1: to
 /// its end, which goes too), to, its room (0: how many it takes).
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn to_wide(cx: &Cx<'_>) -> u64 {
     let (from, len, to, room) = (cx.n(2), cx.i(3), cx.n(4), cx.n(5) as usize);
     let mut s = if len < 0 {
@@ -216,6 +320,7 @@ fn to_wide(cx: &Cx<'_>) -> u64 {
 
 /// `WideCharToMultiByte`: letters' kind, flags, from, its length, to, its
 /// room, what stands for a letter there is none of, whether one was met.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn from_wide(cx: &Cx<'_>) -> u64 {
     let (from, len, to, room) = (cx.n(2), cx.i(3), cx.n(4), cx.n(5) as usize);
     let s = if len < 0 {
@@ -246,6 +351,7 @@ fn from_wide(cx: &Cx<'_>) -> u64 {
 }
 
 /// `s` into a place with room for that many, or how many it takes.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn lay<T: Copy>(cx: &Cx<'_>, to: u32, room: usize, s: &[T], b: impl Fn(T) -> Vec<u8>) -> u64 {
     if room > 0 {
         let n = s.len().min(room);
@@ -260,6 +366,7 @@ fn lay<T: Copy>(cx: &Cx<'_>, to: u32, room: usize, s: &[T], b: impl Fn(T) -> Vec
 }
 
 /// `mbstowcs` and `wcstombs`: to (null: only how many), from, most.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn many(cx: &Cx<'_>, wide: bool) -> u64 {
     let (to, from, most) = (cx.n(0), cx.n(1), cx.n(2) as usize);
     let s: Vec<u16> = if wide {
@@ -281,8 +388,17 @@ fn many(cx: &Cx<'_>, wide: bool) -> u64 {
 }
 
 /// `_isctype` and `iswctype`: which of the kinds asked for it is.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn kind(cx: &Cx<'_>) -> u64 {
-    let Ok(c) = u8::try_from(cx.n(0)) else {
+    // (a whole word: what is no character has no kind)
+    u16::try_from(cx.n(0)).map_or(0, |c| u64::from(kinds(c) & cx.n(1)))
+}
+
+/// Every kind of a character, a bit each, as `iswctype` and `GetStringTypeExW`
+/// both number them.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+pub fn kinds(c: u16) -> u32 {
+    let Ok(c) = u8::try_from(c) else {
         return 0;
     };
     // (0xD7 and 0xF7 are the signs for times and divided by)
@@ -299,12 +415,12 @@ fn kind(cx: &Cx<'_>) -> u64 {
         (0x80, c.is_ascii_hexdigit()),
         (0x100, upper || lower),
     ];
-    let mask: u32 = is.iter().filter(|k| k.1).map(|k| k.0).sum();
-    u64::from(mask & cx.n(1))
+    is.iter().filter(|k| k.1).map(|k| k.0).sum()
 }
 
 /// Where in the first text the first character is that is (`within`) or
 /// isn't one of the second's.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn span(cx: &Cx<'_>, wide: bool, within: bool) -> u32 {
     let of = |i| -> Vec<u16> {
         if wide {
@@ -320,6 +436,7 @@ fn span(cx: &Cx<'_>, wide: bool, within: bool) -> u32 {
 }
 
 /// `strpbrk`.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn first_of(cx: &Cx<'_>, wide: bool) -> u64 {
     let at = cx.n(0) + span(cx, wide, true) * if wide { 2 } else { 1 };
     let there = if wide {
@@ -331,6 +448,7 @@ fn first_of(cx: &Cx<'_>, wide: bool) -> u64 {
 }
 
 /// `HeapAlloc`: a heap (all are the one), flags, how much.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn heap_alloc(cx: &Cx<'_>) -> u64 {
     const ZERO: u32 = 8;
     let (flags, len) = (cx.n(1), cx.n(2));
@@ -345,33 +463,25 @@ fn heap_alloc(cx: &Cx<'_>) -> u64 {
 /// A heap's handle: there is one, the process's.
 const HEAP: u64 = 0xCE00_0020;
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn heap_free(cx: &Cx<'_>) -> u64 {
     cx.free(cx.n(2));
     1
 }
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn heap_again(cx: &Cx<'_>) -> u64 {
     u64::from(cx.m.system(Sys::Realloc, [cx.n(2), cx.n(3).max(1), 0, 0]))
 }
 
 /// `LocalReAlloc`: a block, how much, flags.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn local_again(cx: &Cx<'_>) -> u64 {
     u64::from(cx.m.system(Sys::Realloc, [cx.n(0), cx.n(1).max(1), 0, 0]))
 }
 
-/// The memory a program is told of: as an X51v has it. (What it may really
-/// have is what `malloc` gives it; games pick their textures by this.)
-const MEMORY: u32 = 64 << 20;
-
-/// `GlobalMemoryStatus`: length, share in use, then memory, file and
-/// addresses, each whole and free.
-fn memory(cx: &Cx<'_>) -> u64 {
-    let free = MEMORY / 2;
-    cx.put(cx.n(0), &[32, 50, MEMORY, free, 0, 0, 32 << 20, 24 << 20]);
-    0
-}
-
 /// `GetVersionExW`: Windows CE 5.1, as Windows Mobile 5 says.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn version(cx: &Cx<'_>) -> u64 {
     let at = cx.n(0);
     cx.put(at + 4, &[5, 1, 1700, 3, 0]);
@@ -380,14 +490,16 @@ fn version(cx: &Cx<'_>) -> u64 {
 
 /// `GetSystemInfo`: an ARM (5), its pages, where a program's memory is, one
 /// processor of the PXA270's kind.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn system_info(cx: &Cx<'_>) -> u64 {
-    let about = [5, 4096, 0x1_0000, 0x4200_0000, 1, 2577, 0x1_0000, 5];
+    let about = [5, 4096, 0x1_0000, 0x4200_0000, 1, 1, 2577, 0x1_0000, 5];
     cx.put(cx.n(0), &about);
     1
 }
 
 /// `InterlockedCompareExchange`: a word, what to put, if it is this; and
 /// `InterlockedExchange`: a word, what to put. What it was.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn exchange(cx: &Cx<'_>, always: bool) -> u64 {
     let at = cx.n(0);
     let was = cx.word(at);
@@ -400,6 +512,7 @@ fn exchange(cx: &Cx<'_>, always: bool) -> u64 {
 /// The end `abort` and a stack found broken come to.
 const ABORTED: u32 = 3;
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn end(cx: &Cx<'_>) -> u64 {
     cx.m.exit(ABORTED)
 }
@@ -414,6 +527,7 @@ const fn yes(_: &Cx<'_>) -> u64 {
 }
 
 /// `fgetpos`: a file, where to say.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn position(cx: &Cx<'_>) -> u64 {
     let at = cx.m.system(Sys::Ftell, [cx.n(0), 0, 0, 0]);
     cx.put(cx.n(1), &[at, 0]);
@@ -421,12 +535,14 @@ fn position(cx: &Cx<'_>) -> u64 {
 }
 
 /// `fsetpos`: a file, where the place is.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn go_to(cx: &Cx<'_>) -> u64 {
     let at = cx.word(cx.n(1));
     u64::from(cx.m.system(Sys::Fseek, [cx.n(0), at, 0, 0]))
 }
 
 /// `MulDiv`: to the nearest.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn mul_div(cx: &Cx<'_>) -> u64 {
     let (a, b, c) = (i64::from(cx.i(0)), i64::from(cx.i(1)), i64::from(cx.i(2)));
     if c == 0 {
@@ -444,6 +560,7 @@ fn mul_div(cx: &Cx<'_>) -> u64 {
 
 /// `LoadLibrary`'s kind of text table: `CharLowerW` and `CharUpperW` take a
 /// string, or one letter in the low half.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn case(cx: &Cx<'_>, all: Sys) -> u64 {
     let at = cx.n(0);
     if at >> 16 == 0 {
@@ -457,12 +574,13 @@ fn case(cx: &Cx<'_>, all: Sys) -> u64 {
     u64::from(cx.m.system(all, [at, 0, 0, 0]))
 }
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn invalid(cx: &Cx<'_>) -> u64 {
     cx.m.error(INVALID);
     0
 }
 
-library!(Dll::Coredll, LIST, FUNS, 0, {
+library!(small Dll::Coredll, LIST, FUNS, 0, {
     // (what a stack frame is marked with; never 0, and its top half always
     // is: the check in a program takes a mark with any bit there for one
     // written over, and the program ends itself. Heretic, 2026-12-28.)
@@ -474,9 +592,11 @@ library!(Dll::Coredll, LIST, FUNS, 0, {
     "ceil" => |c| real(math::ceil(c.d(0))),
     "cos" => |c| real(math::cos(c.d(0))),
     "cosh" => |c| real(math::cosh(c.d(0))),
+    // (the seconds from the second time to the first)
+    "difftime" => |c| real(f64::from(c.i(0).wrapping_sub(c.i(1)))),
     "exp" => |c| real(math::exp(c.d(0))),
     "floor" => |c| real(math::floor(c.d(0))),
-    "fmod" => |c| real(math::fmod(c.d(0), c.d(2))),
+    "fmod" => |c| real(numbers::left(c.d(0), c.d(2))),
     "ldexp" => |c| real(math::ldexp(c.d(0), c.i(2))),
     "log" => |c| real(math::log(c.d(0))),
     "log10" => |c| real(math::log10(c.d(0))),
@@ -491,7 +611,7 @@ library!(Dll::Coredll, LIST, FUNS, 0, {
     "sqrtf" => |c| u64::from((math::sqrt(f64::from(c.f(0))) as f32).to_bits()),
     "ceilf" => |c| u64::from((math::ceil(f64::from(c.f(0))) as f32).to_bits()),
     "floorf" => |c| u64::from((math::floor(f64::from(c.f(0))) as f32).to_bits()),
-    "fmodf" => |c| u64::from((math::fmod(f64::from(c.f(0)), f64::from(c.f(1))) as f32).to_bits()),
+    "fmodf" => |c| u64::from((numbers::left(f64::from(c.f(0)), f64::from(c.f(1))) as f32).to_bits()),
     "_hypot" => |c| real(math::sqrt(c.d(0) * c.d(0) + c.d(2) * c.d(2))),
     "_copysign" => |c| real(c.d(0).copysign(c.d(2))),
     "_isnan" => |c| u64::from(c.d(0).is_nan()),
@@ -517,9 +637,14 @@ library!(Dll::Coredll, LIST, FUNS, 0, {
     "strtod" => |c| point(c, false, true),
     "wcstod" => |c| point(c, true, true),
     "atof" => |c| point(c, false, false),
+    "_ecvt" => |c| places(c, false),
+    "_fcvt" => |c| places(c, true),
+    "GetCPInfo" => code_page,
     "sscanf" => |c| scan_text(c, false),
     "swscanf" => |c| scan_text(c, true),
-    "fscanf" => scan_file,
+    "fscanf" => |c| scan_file(c, false),
+    "fwscanf" => |c| scan_file(c, true),
+    "fgetws" => wide_line,
     "_itoa" => |c| digits(c, false, true),
     "_itow" => |c| digits(c, true, true),
     "_ltoa" => |c| digits(c, false, true),
@@ -552,8 +677,6 @@ library!(Dll::Coredll, LIST, FUNS, 0, {
     "setvbuf" => nothing,
     "fgetpos" => position,
     "fsetpos" => go_to,
-    // (the program's three streams: what is written there goes nowhere)
-    "_getstdfilex" => nothing,
     "HeapCreate" => |_| HEAP,
     "GetProcessHeap" => |_| HEAP,
     "HeapDestroy" => yes,
@@ -561,7 +684,6 @@ library!(Dll::Coredll, LIST, FUNS, 0, {
     "HeapReAlloc" => heap_again,
     "HeapFree" => heap_free,
     "LocalReAlloc" => local_again,
-    "GlobalMemoryStatus" => memory,
     "GetVersionExW" => version,
     "GetSystemInfo" => system_info,
     "InterlockedCompareExchange" => |c| exchange(c, false),
@@ -586,6 +708,17 @@ mod tests {
 
     fn halves(v: f64) -> [u32; 2] {
         [v.to_bits() as u32, (v.to_bits() >> 32) as u32]
+    }
+
+    /// An allocator many programs hold ends the program unless the step is
+    /// a power of two: each answer in its own field.
+    #[test]
+    fn the_system_s_answers_are_each_in_their_place() {
+        let p = Pretend::new();
+        let to = p.room(36);
+        p.ask(Dll::Coredll, "GetSystemInfo", &[to]);
+        let [page, processors, step] = [4, 20, 28].map(|at| p.word(to + at));
+        assert_eq!([page, processors, step], [4096, 1, 0x1_0000]);
     }
 
     #[test]
@@ -629,6 +762,29 @@ mod tests {
         for (s, want) in [("1.5e3x", 1500.0), ("-.25", -0.25), ("2e", 2.0), ("x", 0.0)] {
             let got = p.ask(Dll::Coredll, "atof", &[p.text(s)]);
             assert_eq!(f64::from_bits(got), want, "{s}");
+        }
+    }
+
+    #[test]
+    fn a_number_s_digits_alone_and_where_its_point_goes() {
+        let p = Pretend::new();
+        let to = p.room(8);
+        for (all, v, n, want, at) in [
+            (false, 1234.5, 6, "123450", 4),
+            (false, -0.00125, 3, "125", -2),
+            (false, 0.0, 3, "000", 0),
+            (false, 9.99, 2, "10", 2),
+            (true, 1234.5, 2, "123450", 4),
+            (true, 0.00125, 5, "125", -2),
+            (true, 0.0, 2, "00", 0),
+            (true, -7.0, 0, "7", 1),
+        ] {
+            let [a, b] = halves(v);
+            let name = if all { "_fcvt" } else { "_ecvt" };
+            let s = p.core(name, &[a, b, n, to, to + 4]);
+            assert_eq!(Cx::new(&p, 0).text(s), want.as_bytes(), "{name} {v}");
+            assert_eq!(p.word(to).cast_signed(), at, "{name} {v}");
+            assert_eq!(p.word(to + 4), u32::from(v < 0.0), "{name} {v}");
         }
     }
 

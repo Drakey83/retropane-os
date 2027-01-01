@@ -1120,6 +1120,90 @@ fn slide_photo() -> Option<Vec<u8>> {
     std::fs::read(std::env::var_os("RP_PREVIEW_SLIDE")?).ok()
 }
 
+/// The games in the folder `RP_PREVIEW_GAMES` names, a folder each: its
+/// title and its program.
+fn games_there() -> Vec<(String, std::path::PathBuf)> {
+    let Some(at) = std::env::var_os("RP_PREVIEW_GAMES") else {
+        return Vec::new();
+    };
+    let files = |p: &std::path::Path| {
+        let all = std::fs::read_dir(p).into_iter().flatten().flatten();
+        let mut all: Vec<_> = all.map(|e| e.path()).collect();
+        all.sort();
+        all
+    };
+    let program =
+        |p: &std::path::PathBuf| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe"));
+    let mut out = Vec::new();
+    for dir in files(at.as_ref()) {
+        if let Some(exe) = files(&dir).into_iter().find(program) {
+            let title = dir.file_name().unwrap_or_default().to_string_lossy();
+            out.push((title.into_owned(), exe));
+        }
+    }
+    out
+}
+
+/// Their list and their own icons, as the shell answers for them.
+fn games_answer(what: &[u8], arg: &[u8]) -> Vec<u8> {
+    let all = games_there();
+    if what == b"CARDGAMESNEW" {
+        let mut out = format!("0 {}\n", all.len());
+        for (k, (title, _)) in all.iter().enumerate() {
+            out += &format!("{:08x} 1 {title}|G.EXE\n", k + 1);
+        }
+        return out.into_bytes();
+    }
+    let mut out = vec![0u8; 4];
+    for (k, w) in String::from_utf8_lossy(arg).split_whitespace().enumerate() {
+        out[0] += 1;
+        let number = usize::from_str_radix(w, 16).unwrap_or(0);
+        let file = all.get(number.wrapping_sub(1));
+        let bytes = file
+            .and_then(|(_, p)| std::fs::read(p).ok())
+            .unwrap_or_default();
+        let mut read = |at: u32, to: &mut [u8]| {
+            let from = bytes.get(at as usize..).and_then(|b| b.get(..to.len()));
+            from.map(|b| to.copy_from_slice(b)).is_some()
+        };
+        let mut px = vec![0u8; 48 * 48 * 4];
+        let mut room = vec![0; rp_today::gameicon::PROGRAM_ROOM];
+        let mut work = vec![0; 64 * 1024];
+        if rp_today::gameicon::program(&mut read, &mut room, &mut work, &mut px, 48) {
+            out[1] |= 1 << k;
+            out.extend(px);
+        }
+    }
+    out
+}
+
+/// The desktop with the cards' games on it (R1466): the page they were put
+/// on, and it with some let go off the grid.
+fn games_desk(s: &mut rp_shell::Shell, dark: bool, free: bool) {
+    // (their icons are kept in the pictures' store as they are answered)
+    s.give_pics(crate::emu::preview_pics());
+    built_desk(s, dark, "", &[]);
+    let mut kept = vec![4u8, u8::from(free) << 7, 0, 3, 2, 12, 5, 9];
+    kept.extend([0; 14]);
+    let n = games_there().len() as u8;
+    kept.extend([2 | 1 << 4, n]);
+    for k in 0..n {
+        kept.extend((u32::from(k) + 1).to_le_bytes());
+    }
+    kept.extend([4, 0, 0, 1, 1, 2, 2, 3, 3, n]);
+    for k in 0..n {
+        if free && k % 3 != 0 {
+            let (c, r) = (k % 4, k / 4);
+            let (x, y) = (c * 60 + k * 5 % 23, r * 47 + k * 17 % 60);
+            kept.extend([0x80 | k, 5 << 5, x.min(180), y]);
+        } else {
+            kept.extend([0x80 | k, k]);
+        }
+    }
+    s.restore_desk(&kept);
+    desk_answers(s);
+}
+
 /// The Radar widget's question answered as the device does: the built-in
 /// map in the look up, sample rain over it (three cells, moving east).
 fn radar_answer(s: &rp_shell::Shell, arg: &[u8]) -> Vec<u8> {
@@ -1270,6 +1354,8 @@ fn desk_answers(s: &mut rp_shell::Shell) {
             station_logo()
         } else if what == b"CARDRADAR" {
             radar_answer(s, arg.get())
+        } else if matches!(what, b"CARDGAMESNEW" | b"CARDGAMEICON") {
+            games_answer(what, arg.get())
         } else if what == b"CARDGAMES" {
             // (looked through, no programs, every port's folder on the SD)
             format!("0 0{}\n", " 1".repeat(rp_app::system::GAMES.len())).into_bytes()
@@ -1363,6 +1449,16 @@ fn r811_mocks() -> Vec<Mock> {
         ),
     ];
     out.extend(r1146_built());
+    for (key, free) in [("grid", false), ("free", true)] {
+        for dark in [false, true] {
+            let tail = if dark { "-dark" } else { "" };
+            out.push(Mock {
+                name: Box::leak(format!("r1466-{key}{tail}").into_boxed_str()),
+                what: "R1466: the cards' games on the desktop (RP_PREVIEW_GAMES)",
+                prepare: Box::new(move |s| games_desk(s, dark, free)),
+            });
+        }
+    }
     for (key, what, pen) in built {
         for dark in [false, true] {
             let tail = if dark { "-dark" } else { "" };

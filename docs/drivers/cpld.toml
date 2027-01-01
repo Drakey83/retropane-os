@@ -35,6 +35,14 @@ log = "local/rp-drivers-os-20261228.txt"
 whole_os = true
 quote = "group: board chip read: 256 ns over 10000 reads"
 
+[[measure.ours]]
+value = 260
+date = "2026-12-31"
+run = "docs/reports/runs/2026-12-31-handsoff.md"
+log = "local/rp-handsoff-20261231.txt"
+whole_os = true
+quote = "group: board chip read: 260 ns over 10000 reads"
+
 [[copied]]
 id = "bus.cs4"
 what = "The chip's bus timing: ours is RDF 6"
@@ -44,6 +52,24 @@ verdict = "beaten"
 run = "docs/reports/runs/2026-10-24-cpldbus-reads.md"
 log = "local/rp-cpldbus-reads.txt"
 quote = "A9 RDF 6 RDN 15 RRR 7: MSC2 7FF47F6C, 82 clocks, 215 ns a read (327 at Windows Mobile's), 0 wrong of 6000"
+
+[[copied]]
+id = "cpld.panel-down"
+what = "The panel's supplies off: the order and the waits"
+path = "hal/x51v/src/panel.rs"
+tag = "iv-A5, the order and the waits of Dell's display driver"
+verdict = "hardware"
+source = "docs/hw/cpld.md"
+quote = "| 3 | `0x12` bit 2 off, 20 ms | serial words (6, 7), (6, 5) |"
+
+[[copied]]
+id = "cpld.panel-up"
+what = "The panel's supplies on: the order and the waits"
+path = "hal/x51v/src/panel.rs"
+tag = "iv-A5, as DOWN"
+verdict = "hardware"
+source = "docs/hw/cpld.md"
+quote = "| 4 | **`0x14` bit 3 off**, 10 ms | PWM1 set again (VCOM, backlight.md), 16 ms |"
 
 [[copied]]
 id = "cpld.panel-id"

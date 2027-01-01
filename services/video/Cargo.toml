@@ -20,6 +20,7 @@ rp-flv = { path = "../../lib/flv" }
 rp-drv-mved = { path = "../../drivers/mved" }
 # The walled program's memory made in place (`call::Block`).
 rp-hal-mem = { path = "../../hal/mem" }
+rp-hal-simd = { path = "../../hal/simd" }
 # A film's sound (`sound`), by the Music app's own decoders.
 rp-mp3 = { path = "../../lib/mp3" }
 rp-ac3 = { path = "../../lib/ac3" }

@@ -67,7 +67,11 @@ pub(super) fn relay_pass(
         }
         let frame = n.udc.read_reg(UDCFNR);
         n.cable.look(frame, now_ms);
-        let here = n.pc_here(now_ms);
+        // (a check whose board has no PC greets none: the emulator's is always
+        // there, and 31 greetings a minute kept a still page's voltage up)
+        // (nor does the USB speed test's build ask anything: its orders have
+        // the port, and a greeting among the answers was taken for one)
+        let here = n.pc_here(now_ms) && !wakes::NO_PC && !usblink::ON;
         if !(here && n.udc.host_open()) {
             n.heard.closed();
         }
@@ -93,7 +97,7 @@ pub(super) fn relay_pass(
         // whether it knows the OS's port with the cards beside it.
         if !n.waiting
             && ls.forecast_owed.is_none()
-            && n.udc.configured()
+            && here
             && n.udc.host_open()
             && n.heard(now_ms)
             // (never while an older question's answer is still to come)

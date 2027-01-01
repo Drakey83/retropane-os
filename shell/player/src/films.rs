@@ -159,7 +159,9 @@ fn key_of(path: &[u8], size: u64) -> u64 {
     of(of(0xCBF2_9CE4_8422_2325, path), &size.to_le_bytes()).max(1)
 }
 
-fn is_film(name: &[u8]) -> bool {
+/// Whether a file called `name` is taken for a film.
+#[must_use]
+pub fn is_film(name: &[u8]) -> bool {
     KINDS
         .iter()
         .any(|k| name.len() > k.len() && name[name.len() - k.len()..].eq_ignore_ascii_case(k))
@@ -406,6 +408,16 @@ impl Films {
     #[must_use]
     pub fn row(&self, row: usize) -> Option<usize> {
         self.order[..self.n].get(row).map(|&k| k.into())
+    }
+
+    /// The number of the film called `name` of `size` bytes on card `card`,
+    /// if it is found yet.
+    #[must_use]
+    pub fn numbered(&self, card: u8, name: &[u8], size: u64) -> Option<usize> {
+        (0..self.n).find(|&n| {
+            let f = &self.films[n];
+            f.card == card && f.size == size && self.name(n) == name
+        })
     }
 
     fn film(&self, n: usize) -> Option<&Film> {

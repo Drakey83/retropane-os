@@ -505,6 +505,12 @@ impl Shell {
                 .as_mut()
                 .map_or(rp_app::Reply::Nothing, |d| d.card_answer(ok, body, cx))
         });
+        if let rp_app::Reply::Open(p) = reply {
+            // (an answer has nobody to hand an action to: the next tick has)
+            self.desk_owed = Some(p);
+            self.prog_anim = Some(self.now);
+            return;
+        }
         let start = self.desk_start;
         self.desk_reply(reply, start);
     }
@@ -793,6 +799,22 @@ impl Shell {
                 self.intent = rp_app::INTENT_RADIO;
                 Action::OpenProgram(rp_app::system::MUSIC)
             }
+            // A file File Explorer's door handed over (ADR-0045 rule 7), to an
+            // app that takes one; what it reads is that file or nothing.
+            Place::Handed(n) if self.programs && rp_app::system::TAKES_FILE.contains(&n) => {
+                if rp_app::system::READS_FILE.contains(&n) {
+                    self.intent = rp_app::INTENT_FILE;
+                }
+                Action::OpenProgram(n)
+            }
+            Place::Handed(rp_app::system::GONE) => {
+                self.show_notice("That file isn't there any more");
+                Action::Redraw
+            }
+            Place::Handed(_) => {
+                self.tell_not_yet(b"That");
+                Action::Redraw
+            }
             Place::Film(n) if self.programs => {
                 self.film_pick = Some(n);
                 Action::OpenProgram(rp_app::system::VIDEOS)
@@ -857,6 +879,7 @@ impl Shell {
                 Action::Redraw
             }
             Place::Game(n) if usize::from(n) < rp_app::system::GAMES.len() => Action::Game(n),
+            Place::OldGame(n) => Action::OldGame(n),
             Place::Game(_) => {
                 self.show_notice("No such game");
                 Action::Redraw

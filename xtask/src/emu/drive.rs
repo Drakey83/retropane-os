@@ -1226,3 +1226,168 @@ pub fn boot_loader_locked(root: &Path) -> Result<(), String> {
     eprintln!("    locked card OK: the lock switch refused the write, the card is unchanged");
     Ok(())
 }
+
+/// `cargo xtask emu-cardtest`: the loader's card test (R1438, a loader built
+/// with `RP_SD_WRITE_TEST`): the four ways each write a piece of the test's
+/// own file and read it back right, nothing else on the card changes, and a
+/// card over 32 GB is refused.
+pub fn boot_loader_card_test(root: &Path) -> Result<(), String> {
+    const FILE: &str = "RPSDTEST.BIN";
+    let loader = raw_image(root, "rp-loader")?;
+    let kept: Vec<u8> = (0..3_000_000u32).map(|i| (i * 7 + 3) as u8).collect();
+    let image = rp_fat::format::build(&rp_fat::format::Image {
+        total_sectors: 2 * 1024 * 1024,
+        sectors_per_cluster: 8,
+        files: &[rp_fat::format::Entry {
+            name: "kept.bin",
+            data: &kept,
+        }],
+        blocked_clusters: &[],
+        ballast: 0,
+    });
+    for large in [false, true] {
+        let sd = scratch(root, "sd-cardtest.img")?;
+        std::fs::write(&sd, &image).map_err(|e| format!("{}: {e}", sd.display()))?;
+        if large {
+            // (sparse first: 64 GiB of nothing takes no room on the PC)
+            let sparse = std::process::Command::new("fsutil")
+                .args(["sparse", "setflag"])
+                .arg(&sd)
+                .status();
+            if cfg!(windows) && !sparse.is_ok_and(|s| s.success()) {
+                return Err("card test: the large card's image isn't sparse".into());
+            }
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&sd)
+                .and_then(|f| f.set_len(64 << 30))
+                .map_err(|e| format!("{}: {e}", sd.display()))?;
+        }
+        let args = usb_args(5);
+        let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+        let check = || -> Result<(), String> {
+            let mut serial = usb_connect(5)?;
+            usb_read_until(&mut serial, "RPLOAD1 READY", 10)?;
+            let mut ask = |cmd: &str, want: &str| -> Result<String, String> {
+                serial
+                    .write_all(&rp_loadproto::control_frame(cmd))
+                    .map_err(|e| e.to_string())?;
+                // (the loader says it is ready by itself now and then)
+                let mut said = usb_read_until(&mut serial, "\r\n", 60)?;
+                while !said.contains("RPL ") {
+                    said = usb_read_until(&mut serial, "\r\n", 60)?;
+                }
+                eprintln!("    {cmd}: {}", said.trim());
+                if said.contains(want) {
+                    Ok(said)
+                } else {
+                    Err(format!("card test: {cmd}: wanted {want}, got {said}"))
+                }
+            };
+            if large {
+                ask("card test make", "RPL ERR test: refused, a card over 32 GB")?;
+                ask(
+                    "card test w 0 0 1",
+                    "RPL ERR test: refused, a card over 32 GB",
+                )?;
+                return Ok(());
+            }
+            ask("card test w 0 0 1", "RPL ERR test: no test file")?;
+            ask("card test make", "RPL OK test file at")?;
+            for way in 0..4 {
+                ask(
+                    &format!("card test w {way} {way} 1"),
+                    " 0 errors, 0 blocks wrong",
+                )?;
+            }
+            for unit in 0..4 {
+                ask(
+                    &format!("card test r {unit} 1"),
+                    " 0 errors, 0 blocks wrong",
+                )?;
+            }
+            // Each switch of the test over a piece already written: no ACMD23,
+            // 64 KiB a command, half the clock, a rest after each command, the old
+            // DMA order (a build with `RP_DRIVERTEST_ORDER=both`), 192 and 128 KiB
+            // a command.
+            for (unit, way) in [
+                (0, 4),
+                (1, 10),
+                (3, 18),
+                (3, 34),
+                (0, 66),
+                (1, 74),
+                (2, 128),
+                (3, 136),
+                (2, 8),
+                (0, 258),
+                (1, 266),
+            ] {
+                ask(
+                    &format!("card test w {unit} {way} 2"),
+                    " 0 errors, 0 blocks wrong",
+                )?;
+                ask(
+                    &format!("card test r {unit} 2"),
+                    " 0 errors, 0 blocks wrong",
+                )?;
+            }
+            // Timed reads, every length: unit 1 in its last round's words.
+            for way in [8, 128, 136, 256, 264] {
+                ask(
+                    &format!("card test r 1 2 {way}"),
+                    " 0 errors, 0 blocks wrong",
+                )?;
+            }
+            // (another round's words are told from these: the test can fail)
+            ask("card test r 2 9", " 0 errors, 8192 blocks wrong")?;
+            ask("card test w 96 0 1", "RPL ERR")?;
+            Ok(())
+        };
+        boot(
+            root,
+            &Boot {
+                image: &loader,
+                marker: LOADER_MARKER,
+                screenshot: None,
+                sd_image: Some(&sd),
+                steps: &[],
+                extra: &extra,
+                input: None,
+                during: Some(&check),
+                then: None,
+                timeout: Duration::from_secs(300),
+            },
+        )?;
+        if !large {
+            if card_file(&sd, "kept.bin")? != kept {
+                return Err("card test: the other file changed".into());
+            }
+            let after = std::fs::read(&sd).map_err(|e| e.to_string())?;
+            let wrote = card_file(&sd, FILE)?;
+            let changed = |a: &[u8], b: &[u8]| {
+                a.chunks(512)
+                    .zip(b.chunks(512))
+                    .filter(|(a, b)| a != b)
+                    .count()
+            };
+            let all = changed(&image, &after);
+            let own = wrote
+                .chunks(512)
+                .filter(|b| b.iter().any(|&x| x != 0))
+                .count();
+            eprintln!(
+                "    card test: {all} blocks of the card changed, {own} of them the test file's"
+            );
+            // The rest: its FAT links in both copies, its entry, the loader's logs' lists.
+            if own != 4 * 8192 {
+                return Err(format!(
+                    "card test: {own} blocks of the test's file written"
+                ));
+            }
+        }
+        std::fs::remove_file(&sd).map_err(|e| format!("{}: {e}", sd.display()))?;
+    }
+    eprintln!("    card test OK: four ways written and read back, a large card refused");
+    Ok(())
+}

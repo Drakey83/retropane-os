@@ -190,6 +190,8 @@ const IDLE: Dir = Dir {
     ram: false,
 };
 
+/// What it is lent ([`crate::lent`]).
+pub const LENT: usize = crate::lent::needs::<Dir>() + crate::lent::needs::<News>();
 /// The directory's state, used with interrupts on (its passes read the
 /// card and the Wi-Fi: [`Lent`]).
 static D: Lent<Dir> = Lent::new();

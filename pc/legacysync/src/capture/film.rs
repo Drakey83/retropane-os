@@ -296,6 +296,7 @@ fn by_windows(_: &Path, _: Open) -> Option<Frames> {
 }
 
 /// A picture `w` x `h` with its top put at the left.
+#[cfg(windows)]
 fn turn(px: &[u8], w: usize, h: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(px.len());
     for x in (0..w).rev() {

@@ -37,6 +37,7 @@ const fn date(n: u32) -> (u32, u32, u32) {
 }
 
 /// A `SYSTEMTIME`'s `FILETIME`; none for a day or an hour there isn't.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn file_time(t: [u16; 8]) -> Option<u64> {
     let [y, m, _, d, h, min, s, ms] = t.map(u32::from);
     let there = (1601..=30_827).contains(&y) && (1..=12).contains(&m) && d >= 1;
@@ -51,6 +52,7 @@ fn file_time(t: [u16; 8]) -> Option<u64> {
 }
 
 /// A `FILETIME`'s `SYSTEMTIME`; none past what one can say.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn system_time(t: u64) -> Option<[u16; 8]> {
     let days = u32::try_from(t / DAY).ok()?;
     let (y, m, d) = date(days.checked_add(TO_1601)?);
@@ -69,6 +71,15 @@ fn system_time(t: u64) -> Option<[u16; 8]> {
     ])
 }
 
+/// The day of the week (0: Sunday) of a `SYSTEMTIME`'s date; none for a day
+/// there isn't.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+pub(super) fn week_day([y, m, _, d, ..]: [u16; 8]) -> Option<u16> {
+    let t = system_time(file_time([y, m, 0, d, 0, 0, 0, 0])?)?;
+    Some(t[2])
+}
+
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn to_file_time(cx: &Cx<'_>) -> u64 {
     let t = core::array::from_fn(|k| cx.half(cx.n(0) + 2 * k as u32));
     file_time(t).map_or(0, |t| {
@@ -77,6 +88,7 @@ fn to_file_time(cx: &Cx<'_>) -> u64 {
     })
 }
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn to_system_time(cx: &Cx<'_>) -> u64 {
     let [low, high] = cx.words(cx.n(0));
     system_time(u64::from(low) | u64::from(high) << 32).map_or(0, |t| {
@@ -87,15 +99,42 @@ fn to_system_time(cx: &Cx<'_>) -> u64 {
     })
 }
 
+/// `GetCurrentFT`: the time now as a `FILETIME`.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+fn now(cx: &Cx<'_>) -> u64 {
+    // (where it goes has room for half of what the clock gives)
+    let at = cx.alloc(16);
+    if at != 0 {
+        cx.m.system(Sys::LocalTime, [at, 0, 0, 0]);
+        let t = core::array::from_fn(|k| cx.half(at + 2 * k as u32));
+        cx.free(at);
+        let t = file_time(t).unwrap_or(0);
+        cx.put(cx.n(0), &[t as u32, (t >> 32) as u32]);
+    }
+    0
+}
+
 /// A `FILETIME` in the other of UTC and local time: the same one here.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn same_time(cx: &Cx<'_>) -> u64 {
     let t: [u32; 2] = cx.words(cx.n(0));
     cx.put(cx.n(1), &t);
     1
 }
 
-library!(Dll::Coredll, LIST, FUNS, 0, {
+/// The one program's number (`GetCurrentProcessId`: `rp_hal_ce::faults`).
+pub(super) const PROGRAM: u32 = 0x4000_FE02;
+
+library!(small Dll::Coredll, LIST, FUNS, 0, {
     "GetSystemTime" => |c| u64::from(c.m.system(Sys::LocalTime, [c.n(0), 0, 0, 0])),
+    "GetCurrentFT" => now,
+    "GetOwnerProcess" => |_| PROGRAM.into(),
+    // (how long a thread itself ran isn't counted: said, not made up)
+    "GetThreadTimes" => |c| {
+        const NOT_SUPPORTED: u32 = 50;
+        c.m.error(NOT_SUPPORTED);
+        0
+    },
     "SystemTimeToFileTime" => to_file_time,
     "FileTimeToSystemTime" => to_system_time,
     "FileTimeToLocalFileTime" => same_time,
@@ -108,8 +147,7 @@ library!(Dll::Coredll, LIST, FUNS, 0, {
     "GetTimeZoneInformation" => |c| { c.put(c.n(0), &[0; 43]); 0 },
     // (a program here has the screen until it ends: it never goes dark)
     "SystemIdleTimerReset" => |_| 0,
-    // The display's own escapes: none is known, as a query for one is told.
-    "ExtEscape" => |_| 0,
+    "ExtEscape" => super::gx::escape,
     // Never the kernel's rights (ADR-0043 rule 8): it was, and stays, a
     // program.
     "SetKMode" => |_| 0,
@@ -162,6 +200,12 @@ mod tests {
         assert_eq!(file_time(t), Some(116_444_736_000_000_000));
         assert_eq!(system_time(116_444_736_000_000_000), Some(t));
         let p = Pretend::new();
+        // now, and nothing past its two words
+        let now = p.put(&[0xEE; 12]);
+        p.core("GetCurrentFT", &[now]);
+        let got = u64::from(p.word(now)) | u64::from(p.word(now + 4)) << 32;
+        assert_eq!(got, 116_444_736_000_000_000);
+        assert_eq!(p.word(now + 8), 0xEEEE_EEEE);
         let (at, ft) = (p.room(16), p.room(8));
         let leap = [2004u16, 2, 0, 29, 23, 59, 58, 999];
         let b: Vec<u8> = leap.iter().flat_map(|w| w.to_le_bytes()).collect();

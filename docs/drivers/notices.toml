@@ -8,7 +8,7 @@ what = "From the hardware changing to its notice on screen"
 unit = "ms"
 better = "lower"
 test = "the lock tab moved ten times, filmed, the median to the notice on each system"
-note = "Never timed on either"
+note = "Never timed on either as the test says. From the dock's power line to the system's status, without the notice, Windows Mobile took 226 to 517 ms going in and 75 to 314 coming out on 2026-12-28 (docs/reports/runs/2026-12-28-wmgroup.md)"
 
 [[job]]
 id = "23.1"

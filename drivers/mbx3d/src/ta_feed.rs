@@ -97,6 +97,15 @@ pub struct Clock {
 }
 
 impl Clock {
+    /// Whether `us` have gone since `t0`: the ticks compared, no 64-bit
+    /// divide (each of a feed's looks made two: a tenth of an old game's
+    /// processor time in Heretic on the X51v, 2026-12-29).
+    #[must_use]
+    pub fn past(&self, t0: u32, us: u32) -> bool {
+        let ticks = u64::from(us) * u64::from(self.ticks_per_ms);
+        u64::from((self.now)().wrapping_sub(t0)) * 1000 > ticks
+    }
+
     fn us_since(&self, t0: u32) -> u32 {
         let t = u64::from((self.now)().wrapping_sub(t0));
         (t * 1000 / u64::from(self.ticks_per_ms.max(1))) as u32
@@ -164,7 +173,59 @@ pub struct Feed<'r, B> {
     t0: u32,
 }
 
+/// A scene begun and let go of for a while ([`Feed::held`]): the chip goes
+/// on with the words it has, and the processor with something else.
+pub struct Held {
+    credit: u32,
+    fed: Fed,
+    at: usize,
+    ends: usize,
+    en: u32,
+    grid: u32,
+}
+
+impl Held {
+    /// The scene taken up again; its limit counts from now.
+    pub fn on<B: RegisterBus>(self, regs: &mut B, clock: Clock, limit_us: u32) -> Feed<'_, B> {
+        let t0 = (clock.now)();
+        Feed {
+            regs,
+            clock,
+            limit_us,
+            credit: self.credit,
+            fed: self.fed,
+            at: self.at,
+            ends: self.ends,
+            en: self.en,
+            grid: self.grid,
+            t0,
+        }
+    }
+}
+
 impl<'r, B: RegisterBus> Feed<'r, B> {
+    /// Let go of until [`Held::on`].
+    #[must_use]
+    pub fn held(self) -> Held {
+        Held {
+            credit: self.credit,
+            fed: self.fed,
+            at: self.at,
+            ends: self.ends,
+            en: self.en,
+            grid: self.grid,
+        }
+    }
+
+    /// How many words go in now without a wait, looked at again once fewer
+    /// than `n` are known to (at most one status read).
+    pub fn free(&mut self, n: u32) -> u32 {
+        if self.credit < n {
+            self.room();
+        }
+        self.credit
+    }
+
     /// The done bit cleared and enabled, then the TA's start table for `l`.
     /// `_ready`: the manager set up for the TA ([`super::ta_setup::set_up`],
     /// once, never between scenes: audit C81).
@@ -280,21 +341,18 @@ impl<'r, B: RegisterBus> Feed<'r, B> {
     /// time-out, said the FIFO empty, so every chunk wrote on without a
     /// wait and the feed spun for 30 s until the run limit; now each chunk
     /// checks the scene's time against the limit [`Self::finish`] keeps
-    /// (one clock read a chunk of up to 510 words), and past it the scene
-    /// is stuck.
+    /// (one clock read a look at the room, 510 words at most: an old game's
+    /// shapes are of a dozen, and a read for each was 7% of its time), and
+    /// past it the scene is stuck.
     pub fn put_words(&mut self, words: &[u32]) -> bool {
         let mut i = 0;
         while i < words.len() {
-            if self.past_limit() || (self.credit == 0 && !self.wait_room()) {
+            if self.credit == 0 && (self.past_limit() || !self.wait_room()) {
                 return false;
             }
             let window = (PORT_SIZE - self.at) / 4;
             let k = (self.credit as usize).min(words.len() - i).min(window);
-            let mut at = PORT + self.at;
-            for &w in &words[i..i + k] {
-                self.regs.write32(at, w);
-                at += 4;
-            }
+            self.regs.write_run(PORT + self.at, &words[i..i + k]);
             self.at = (self.at + 4 * k) % PORT_SIZE;
             self.credit -= k as u32;
             self.fed.words += k as u32;
@@ -328,7 +386,7 @@ impl<'r, B: RegisterBus> Feed<'r, B> {
             if self.room() != 0 {
                 return true;
             }
-            if self.clock.us_since(t0) > self.limit_us {
+            if self.clock.past(t0, self.limit_us) {
                 self.fed.stuck = Some(self.regs.read32(MBX + reg::STATUS));
                 return false;
             }
@@ -341,7 +399,7 @@ impl<'r, B: RegisterBus> Feed<'r, B> {
         if self.fed.stuck.is_some() {
             return true;
         }
-        if self.clock.us_since(self.t0) > self.limit_us {
+        if self.clock.past(self.t0, self.limit_us) {
             self.fed.stuck = Some(self.regs.read32(MBX + reg::STATUS));
             return true;
         }
@@ -384,7 +442,7 @@ impl<'r, B: RegisterBus> Feed<'r, B> {
         let (clock, t0) = (self.clock, self.t0);
         self.fed.feed_us = clock.us_since(t0);
         if sent {
-            while clock.us_since(t0) < self.limit_us {
+            while !clock.past(t0, self.limit_us) {
                 if self.regs.read32(MBX + reg::STATUS) & DONE != 0 {
                     self.fed.done = true;
                     self.fed.ta_us = clock.us_since(t0);

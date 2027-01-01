@@ -96,6 +96,7 @@ alternate function. Directions are as the board uses them.
 | 94 | 0 | in | **touch pen-down**, low while touched (falling edge, SYSINTR 17) | likely | [touch.md](touch.md) |
 | 96 | 0 | in | reads 1 whenever audio is powered (not the jack: measured); both edges, SYSINTR 39; **low = a microphone on the plug** (Dell records from the headset's input when the jack is in and it reads 0) | confirmed level; meaning from Dell's code (2026-12-17), device run pending | [audio.md](audio.md) |
 | 99 | 0 | out | **board reset**: driven high, the board resets (Windows Mobile's software reboot) | likely | [README](README.md) |
+| 106 | 0 | out | high from the boot loader on, no owner found in Dell's code. **NEVER low: the screen went dark at once and the X51v needed a reset** (2026-12-30, [run](../reports/runs/2026-12-30-pin106.md)); what it feeds is not known; not the panel's color mode (R136) | confirmed | [cpld.md](cpld.md) |
 | 107 | 0 | in | **Wi-Fi interrupt**, falling | confirmed (driver) | [interrupts.md](interrupts.md) |
 | 113 | 1 | out | **I2S system clock** (the codec's master clock) | confirmed | [audio.md](audio.md) |
 | 117 | 1 | — | **I2C clock** (SCL) | confirmed | [audio.md](audio.md) |

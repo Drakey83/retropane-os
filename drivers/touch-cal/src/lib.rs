@@ -517,6 +517,19 @@ impl Filter {
         self.dragging && !self.lifting && self.gap == 0
     }
 
+    /// Whether the next sample may decide something at `now_ms`: a landing
+    /// not yet reported, for `within_ms` after it, or a lift not yet sure.
+    /// Whoever looks seldom (an old game, once a frame) looks on until this
+    /// is over, so that a short tap is not lost between two frames.
+    #[must_use]
+    pub const fn unsettled(&self, now_ms: u32, within_ms: u32) -> bool {
+        match (self.landed, self.at) {
+            (Some(_), Some(_)) => self.gap > 0,
+            (Some(from), None) => now_ms.wrapping_sub(from) < within_ms,
+            _ => false,
+        }
+    }
+
     /// When the pen landed, if it is down (for latency: the person's
     /// touch, not the filter's verdict).
     #[must_use]

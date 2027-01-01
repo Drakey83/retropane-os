@@ -11,6 +11,7 @@ use super::super::wave::Heard;
 use super::super::{Cx, Machine, Sys, gles};
 use super::{Kind, LONG, MAGIC, SQUARE, WIDE};
 use crate::windows::Rect;
+use rp_ce_tape::Near;
 
 /// What a recording gives, in its order, each at the ms it says.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,11 +34,26 @@ pub enum Event {
     /// A row of the picture over the program's; that one shown, or not.
     Row(usize, Vec<u16>),
     Front(bool),
+    /// The frame counter's number from now on; at the left; how it is held.
+    Count(u32, bool, u32),
+}
+
+/// The counter's tag, to be put over a video's picture.
+pub use super::super::fps::Art;
+
+/// The tag's art, drawn as on the X51v.
+#[must_use]
+pub fn counter() -> Art {
+    let m = Played::new((480, 640), None, false, true);
+    Art::new(&Cx::new(&m, 0))
 }
 
 /// A tape that isn't one, or is damaged: where.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bad(pub usize);
+
+/// The format before [`MAGIC`]'s.
+const BEFORE: [u8; 5] = *b"RPOP\x03";
 
 struct Bytes<'a> {
     b: &'a [u8],
@@ -69,6 +85,9 @@ impl<'a> Bytes<'a> {
     }
 }
 
+/// Where a call read, and the stretches that lay there.
+type Lay = (Near, [(u32, Vec<u8>); 4]);
+
 /// The program as the tape has it: it only answers what a 3D call reads.
 struct Played<'a> {
     screen: (i32, i32),
@@ -78,6 +97,9 @@ struct Played<'a> {
     /// stretch so far.
     call: RefCell<(Bytes<'a>, bool)>,
     seen: RefCell<Vec<&'a [u8]>>,
+    /// Where the call read, and what lay there. None: a recording from
+    /// before 2026-12-30, each stretch whole every time it was read.
+    near: RefCell<Option<Lay>>,
     got: RefCell<Vec<Event>>,
     /// The 3D memory's texels as far as any were given, for a call that
     /// reads them back.
@@ -85,7 +107,46 @@ struct Played<'a> {
 }
 
 impl Played<'_> {
-    fn answer(&self, to: &mut [u8]) -> Result<(), Bad> {
+    fn new(screen: (i32, i32), solid: Option<(u32, u32)>, model: bool, four: bool) -> Self {
+        Self {
+            screen,
+            solid,
+            desk: RefCell::new(Box::new(Desk {
+                for_the_model: Some(model),
+                ..Desk::default()
+            })),
+            call: RefCell::new((Bytes { b: &[], at: 0 }, true)),
+            seen: RefCell::default(),
+            near: RefCell::new(four.then(Default::default)),
+            got: RefCell::default(),
+            texels: RefCell::default(),
+        }
+    }
+
+    /// `to.len()` bytes read at `at`, as [`rp_ce_tape::Seen::told`] has them.
+    fn answer(&self, at: u32, to: &mut [u8]) -> Result<(), Bad> {
+        let mut near = self.near.borrow_mut();
+        let Some((near, had)) = near.as_mut().filter(|_| to.len() >= LONG) else {
+            return self.next(to);
+        };
+        let (k, from, end) = near.read(at, to.len());
+        let had = &mut had[k];
+        self.next(&mut to[..from])?;
+        self.next(&mut to[end..])?;
+        if from == to.len() {
+            *had = (at, to.to_vec());
+            return Ok(());
+        }
+        let first = (at + from as u32 - had.0) as usize;
+        let known = had.1.get(first..first + end - from).ok_or(Bad(0))?;
+        to[from..end].copy_from_slice(known);
+        had.1.splice(..0, to[..from].iter().copied());
+        had.1.extend_from_slice(&to[end..]);
+        had.0 = had.0.min(at);
+        Ok(())
+    }
+
+    fn next(&self, to: &mut [u8]) -> Result<(), Bad> {
         let (b, _) = &mut *self.call.borrow_mut();
         let from = if to.len() < LONG {
             b.some(to.len())?
@@ -109,11 +170,22 @@ impl Played<'_> {
 }
 
 impl Machine for Played<'_> {
-    fn read(&self, _: u32, to: &mut [u8]) {
-        if self.answer(to).is_err() {
+    fn read(&self, at: u32, to: &mut [u8]) {
+        if self.answer(at, to).is_err() {
             to.fill(0);
             self.call.borrow_mut().1 = false;
         }
+        #[cfg(test)]
+        super::tests::AGAIN.with(|a| {
+            if let Some(s) = &mut *a.borrow_mut() {
+                s.told(at, to);
+            }
+        });
+        #[cfg(test)]
+        super::tests::SPENT.with(|s| s.borrow_mut().read(to));
+    }
+    fn told(&self) -> bool {
+        true
     }
     fn write(&self, _: u32, _: &[u8]) {}
     fn bytes(&self, _: u32, _: usize, _: &mut dyn FnMut(&mut [u8])) {}
@@ -121,7 +193,13 @@ impl Machine for Played<'_> {
         0
     }
     fn system(&self, _: Sys, _: [u32; 4]) -> u32 {
-        0
+        // (no clock on a tape: for that look, one of 27 frames a second)
+        static NOW: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+        if self.shows_fps() {
+            NOW.fetch_add(37, core::sync::atomic::Ordering::Relaxed)
+        } else {
+            0
+        }
     }
     fn error(&self, _: u32) {}
     fn exit(&self, code: u32) -> ! {
@@ -131,8 +209,8 @@ impl Machine for Played<'_> {
     fn thread(&self) -> usize {
         0
     }
-    fn desk(&self, f: &mut dyn FnMut(&mut Desk)) {
-        f(&mut self.desk.borrow_mut());
+    fn desk(&self) -> super::super::desk::Held<'_> {
+        core::cell::RefMut::map(self.desk.borrow_mut(), |d| &mut **d)
     }
     fn wake(&self, _: usize) {}
     fn nap(&self, _: u32) {}
@@ -183,6 +261,10 @@ impl Machine for Played<'_> {
     fn frame(&self, words: &[u32]) {
         self.got.borrow_mut().push(Event::Frame(words.to_vec()));
     }
+    // (a look at the counter on the PC: `RP_SHOW_FPS=1` as this is built)
+    fn shows_fps(&self) -> bool {
+        option_env!("RP_SHOW_FPS").is_some()
+    }
     fn drawn(&self) {}
     fn glass(&self, _: usize, _: &mut [u16]) {}
     fn over(&self, _: usize, _: &[u16]) {}
@@ -202,7 +284,8 @@ impl Machine for Played<'_> {
 /// Not a tape, or damaged from there on.
 pub fn play(tape: &[u8], told: &mut dyn FnMut(u32, Event)) -> Result<(), Bad> {
     let mut b = Bytes { b: tape, at: 0 };
-    if b.some(MAGIC.len())? != MAGIC {
+    let four = b.some(MAGIC.len())? == MAGIC;
+    if !four && !tape.starts_with(&BEFORE) {
         return Err(Bad(0));
     }
     let (w, h) = (b.number()?, b.number()?);
@@ -211,18 +294,12 @@ pub fn play(tape: &[u8], told: &mut dyn FnMut(u32, Event)) -> Result<(), Bad> {
     if w.max(h) > 2048 {
         return Err(Bad(MAGIC.len()));
     }
-    let m = Played {
-        screen: (w.cast_signed(), h.cast_signed()),
-        solid: (room > 0).then_some((base, room)),
-        desk: RefCell::new(Box::new(Desk {
-            for_the_model: Some(for_the_model),
-            ..Desk::default()
-        })),
-        call: RefCell::new((Bytes { b: &[], at: 0 }, true)),
-        seen: RefCell::default(),
-        got: RefCell::default(),
-        texels: RefCell::default(),
-    };
+    let m = Played::new(
+        (w.cast_signed(), h.cast_signed()),
+        (room > 0).then_some((base, room)),
+        for_the_model,
+        four,
+    );
     let mut now = 0u32;
     let mut picture = (0, Vec::new());
     while b.at < tape.len() {
@@ -244,6 +321,15 @@ pub fn play(tape: &[u8], told: &mut dyn FnMut(u32, Event)) -> Result<(), Bad> {
                     },
                     true,
                 );
+                #[cfg(test)]
+                super::tests::AGAIN.with(|a| {
+                    a.borrow_mut().iter_mut().for_each(|s| s.begin());
+                });
+                if let Some((near, _)) = &mut *m.near.borrow_mut() {
+                    *near = Near::default();
+                }
+                #[cfg(test)]
+                super::tests::SPENT.with(|s| s.borrow_mut().call(which, n));
                 f(&Cx::new(&m, 0));
                 for e in m.got.take() {
                     told(now, e);
@@ -282,6 +368,7 @@ pub fn play(tape: &[u8], told: &mut dyn FnMut(u32, Event)) -> Result<(), Bad> {
             Kind::Over => Event::Over(b.number()?),
             Kind::Row => Event::Row(b.number()? as usize, b.halves(WIDE)?),
             Kind::Front => Event::Front(b.number()? != 0),
+            Kind::Count => Event::Count(b.number()?, b.number()? != 0, b.number()?),
         };
         told(now, event);
     }

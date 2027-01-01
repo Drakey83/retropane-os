@@ -43,6 +43,21 @@ fn missing(log: &str) -> Option<&'static str> {
     })
 }
 
+/// The last reading's time, s since the start.
+fn read_at(log: &str) -> Option<u32> {
+    log.lines()
+        .filter(|l| l.contains("battery: ") && l.contains(" mV (about "))
+        .filter_map(|l| {
+            l.rsplit(", at ")
+                .next()?
+                .trim()
+                .strip_suffix(" s")?
+                .parse()
+                .ok()
+        })
+        .next_back()
+}
+
 /// The check, started again by itself with its build switch set.
 pub fn runout(root: &Path) -> Result<(), String> {
     if std::env::var(VAR).is_err() {
@@ -82,10 +97,20 @@ pub fn runout(root: &Path) -> Result<(), String> {
         music_opened(&hands, &mut qmp)?;
         hands.play(
             &mut qmp,
-            &tap(super::radio::place(Target::Player(1), false)?),
+            &tap(super::spots::place(Target::Player(1), false)?),
         )?;
-        hands.hold(4000)?;
-        hands.play(&mut qmp, &tap(super::radio::place(Target::Lyrics, false)?))?;
+        // The lyrics opened late, so that they still roll at the sag (123 s):
+        // a minute after the last touch the standby clock is over them, and
+        // nothing moves (2026-12-28: a change went to the card then, and this
+        // waited in vain for one written while they rolled).
+        for _ in 0..90 {
+            if read_at(&ram_log(root, hands.wsl)?) >= Some(60) {
+                break;
+            }
+            hands.hold(1000)?;
+        }
+        hands.hold(25_000)?;
+        hands.play(&mut qmp, &tap(super::spots::place(Target::Lyrics, false)?))?;
         for _ in 0..300 {
             hands.hold(1000)?;
             let log = ram_log(root, hands.wsl)?;
@@ -137,6 +162,17 @@ pub fn runout(root: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reading_s_time_is_read() {
+        let l = "battery: 3690 mV (about 25%), 300 mA from the battery, 3760 mV at rest, 235 mohm (0 learned), at 63 s\n";
+        assert_eq!(read_at(l), Some(63));
+        assert_eq!(
+            read_at(&format!("{l}battery: 14.0 C (raw 2000)\n")),
+            Some(63)
+        );
+        assert_eq!(read_at("battery: a change on the card\n"), None);
+    }
 
     #[test]
     fn the_steps_count_only_in_their_order() {

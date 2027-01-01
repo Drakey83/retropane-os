@@ -590,6 +590,19 @@ mod image {
         Some(v) => parse_u64(v),
         None => 0,
     };
+    /// `RP_TODAY_AUTO_GAME_LINK=<ms>`: that test starts this long after the PC
+    /// has its link back with the cards offered (R1505: the start that stopped
+    /// the X51v came 0.8 s after it), or at `AUTO_GAME_S` if it never does.
+    const AUTO_GAME_LINK: Option<u64> = match option_env!("RP_TODAY_AUTO_GAME_LINK") {
+        Some(v) => Some(parse_u64(v)),
+        None => None,
+    };
+    /// When the PC had its link back with the cards offered (ms).
+    static LINK_BACK: rt::Global<Option<u64>> = rt::Global::new(None);
+    /// ... with the screen recorder on from 5 s before it
+    /// (`RP_TODAY_AUTO_REC`), so that what was on the X51v's screen is seen
+    /// after; the way back to the loader ends the recording.
+    const AUTO_REC: bool = option_env!("RP_TODAY_AUTO_REC").is_some();
     /// The unattended app test (`RP_TODAY_AUTO_APP=<n>`, a test image only,
     /// never the OS's card kit): app program `n` (of `rp_app::system::APPS`)
     /// opened 10 s after the start as if its icon were tapped, then the
@@ -687,12 +700,16 @@ mod image {
     /// the volume says. 2026-12-15: the motion replay tapped into Music
     /// and played the songs at the level on the dock; the rule since
     /// 2026-11-23 is every test at 5%.
-    const UNATTENDED: bool = REPLAY
+    const UNATTENDED: bool = option_env!("RP_KIT_QUIET").is_some()
+        || REPLAY
         || PAGING_TEST
         || LOOK_CHECK
         || SOUND_TEST
         || WALL_TEST
+        || clocksoak::ON
+        || option_env!("RP_TODAY_AUTO_FILM").is_some()
         || grouptest::ON
+        || soundcost::ON
         || crate::osradio::CHECKING;
     /// The startup sound is dropped if the store hasn't said how loud by
     /// this long into the loop (ms): late, it would belong to nothing seen.
@@ -780,7 +797,9 @@ mod image {
     fn clock_wm(gfx: &mut Graphics<'static, rp_hal_pxa27x::Mmio, Vram>, when: &str) {
         use rp_drv_mbx_display::clock;
         let regs = &mut gfx.two_d().parts().0.regs;
-        let a = clock::put_back(regs, rt::delay_us, set_cs3);
+        let a = clock::in_the_dark(regs, rt::delay_us, |regs| {
+            clock::put_back(regs, rt::delay_us, set_cs3)
+        });
         let under = rp_drv_mbx_display::ack_events(regs, GFX_UNDERRUN) & GFX_UNDERRUN != 0;
         gfx.clock_changed();
         let _ = rp_logln!(
@@ -788,6 +807,46 @@ mod image {
             "clock: Windows Mobile's 2700G clock put back {when}: {a:?}; underrun flag {under}"
         );
     }
+    /// The 2700G tried and, where its engine doesn't answer, reset whole and
+    /// rebuilt ([`rp_drv_mbx_display::rebuild`], its memory lost): a run that
+    /// ends on frames the chip never finished leaves it so, and a core reset
+    /// doesn't bring it back (Heretic's second run on the X51v, 2026-12-29:
+    /// the next start drew nothing and hung on the wait before the game;
+    /// R344, Half-Life's runner having this from its own first such run).
+    #[inline(never)]
+    #[optimize(size)]
+    fn chip_mended(two_d: &mut Mbx2dRenderer<rp_hal_pxa27x::Mmio, Vram>, when: &str) {
+        use rp_drv_mbx_display::{clock, rebuild};
+        two_d.parts().0.reset(rt::delay_us);
+        if two_d.finish() {
+            return;
+        }
+        let t0 = rt::ticks();
+        set_cs3(clock::CS3_LONG);
+        let r = rebuild::run(&mut two_d.parts().0.regs, rt::delay_us);
+        set_cs3(clock::CS3_WM);
+        two_d.parts().0.reset(rt::delay_us);
+        let ok = two_d.finish();
+        let _ = rp_logln!(
+            RunLog,
+            "2700G: stuck {when}: reset and rebuilt in {} us, the display {}, {} writes read back differently, the engine {}",
+            rt::ticks().wrapping_sub(t0) / 13 * 4,
+            if r.sending() {
+                "sending"
+            } else {
+                "NOT sending"
+            },
+            r.off_by,
+            if ok { "answers" } else { "STILL STUCK" }
+        );
+    }
+    /// Whether the 2700G runs at the OS's own speed now.
+    fn clock_is_top(gfx: &mut Graphics<'static, rp_hal_pxa27x::Mmio, Vram>) -> bool {
+        use rp_drv_mbx_display::clock::Rung;
+        let now = Rung::now(&mut gfx.two_d().parts().0.regs);
+        (now.speed, now.div) == (Rung::TOP.speed, Rung::TOP.div)
+    }
+
     /// The 2700G to [`CLOCK_TOP`]'s rung (put back to Windows Mobile's if
     /// the step fails), the service told, the run log said.
     #[inline(never)]
@@ -796,7 +855,9 @@ mod image {
         use rp_hal_api::RegisterBus as _;
         use rp_today::bustiming;
         let regs = &mut gfx.two_d().parts().0.regs;
-        let a = bustiming::top(regs, rt::delay_us, set_cs3, bustiming::CS3_FAST);
+        let a = clock::in_the_dark(regs, rt::delay_us, |regs| {
+            bustiming::top(regs, rt::delay_us, set_cs3, bustiming::CS3_FAST)
+        });
         let under = rp_drv_mbx_display::ack_events(regs, GFX_UNDERRUN) & GFX_UNDERRUN != 0;
         let (pll, clk) = (regs.read32(clock::COREPLL), regs.read32(clock::MBXCLK));
         if a.is_none() {
@@ -885,6 +946,8 @@ mod image {
         if still::ON {
             still::rescue();
         }
+        // and a panel whose supplies are off shows no crash at all
+        darkpanel::rescue();
         if let Some((mut regs, _)) = rp_hal_x51v::devices::emergency_mbx() {
             // and a crash at a night level still readable
             let _ = rp_drv_mbx_display::clock::put_back_lit(&mut regs, rt::delay_us, set_cs3);
@@ -1111,6 +1174,11 @@ mod image {
     /// settled it (never for a log sector lost).
     static RUN: rt::Global<(bool, bool)> = rt::Global::new((false, false));
 
+    /// The SD card's reads that failed whole and gave their blocks one by one
+    /// ([`rp_today::cardback::failing`]).
+    pub(crate) static RESCUED: core::sync::atomic::AtomicU32 =
+        core::sync::atomic::AtomicU32::new(0);
+
     /// The card's sectors kept (R801, [`rp_today::sectors`]): taken out for
     /// each read and put back, so nothing is locked while the card answers.
     /// Only the card's one owner reaches it.
@@ -1154,7 +1222,11 @@ mod image {
                 };
             };
             let r = match self {
-                Self::Sd(c) => kept.read(c, 1, lba, buf),
+                Self::Sd(c) => {
+                    let r = kept.read(c, 1, lba, buf);
+                    RESCUED.store(c.read_fallbacks(), core::sync::atomic::Ordering::Relaxed);
+                    r
+                }
                 Self::Cf(c) => kept.read(c, 2, lba, buf),
             };
             KEPT_SECTORS.with(|k| *k = Some(kept));
@@ -1295,6 +1367,34 @@ mod image {
             match self {
                 Self::Sd(c) => c.told_at_stop(),
                 Self::Cf(_) => 0,
+            }
+        }
+        /// The SD card's own number (R1344's test).
+        pub(crate) fn cid(&mut self) -> Option<[u32; 4]> {
+            match self {
+                Self::Sd(c) => c.cid().ok(),
+                Self::Cf(_) => None,
+            }
+        }
+        /// The most blocks one of the SD card's write commands brings
+        /// (R1344's test, which must still be able to lose the old way).
+        pub(crate) fn runs_of(&mut self, blocks: u32) {
+            if let Self::Sd(c) = self {
+                c.runs_of(blocks);
+            }
+        }
+        /// The SD card's blocks erased (R1344's test, its own file only).
+        pub(crate) fn erase(&mut self, lba: u32, blocks: u32) -> bool {
+            match self {
+                Self::Sd(c) => c.erase(lba, blocks).is_ok(),
+                Self::Cf(_) => false,
+            }
+        }
+        /// The SD card let go and taken again (R1344's test).
+        pub(crate) fn reselect(&mut self) -> bool {
+            match self {
+                Self::Sd(c) => c.reselect().is_ok(),
+                Self::Cf(_) => false,
             }
         }
         /// The SD card's writes by DMA from now on, or not, if its reads
@@ -1490,30 +1590,21 @@ mod image {
         }
     }
 
-    /// The files of the old program the card names, if it names one, as the
-    /// list Game Mode's kernel reads by (ADR-0043 rule 8): its words at the
-    /// start of `room`.
+    /// The old program `NAMED_BY` names on the SD card, and what is wanted
+    /// of every run.
     #[inline(never)]
     #[optimize(size)]
-    fn old_program<'a>(
+    fn old_named<'t>(
         card: &mut Option<(Card, u32)>,
-        room: &'a mut [u8],
-        names: &mut [u8],
-        now: u32,
-    ) -> Option<rp_kernel_os::ProgramFiles<'a>> {
-        use rp_today::{oldfiles, oldsaves};
-        // (first: it changes where the files lie)
-        let ready = put_saves(card, room, names);
+        text: &'t mut [u8; 264],
+    ) -> Option<(&'t str, u32)> {
         let (c, start) = card.as_mut()?;
-        let t0 = rt::ticks();
         rp_hal_x51v::cardsink::settle_sd();
-        let (id, cf) = (c.sd_identity(), c.cf_sectors());
         let mut vol = AnyVolume::mount(&mut *c, *start).ok()?;
-        let mut text = [0u8; 264];
         let mut len = 0;
         rp_today::cardread::with(|scratch| {
             vol.read_range(
-                oldfiles::NAMED_BY,
+                rp_today::oldfiles::NAMED_BY,
                 0,
                 text.len() as u64,
                 scratch,
@@ -1526,18 +1617,93 @@ mod image {
             )
         })
         .ok()?;
-        let path = oldfiles::named(&mut text[..len])?;
+        rp_today::oldfiles::named(&mut text[..len])
+    }
+
+    /// The files of the old program at `path` on `card`, as the list Game
+    /// Mode's kernel reads by (ADR-0043 rule 8): in the memory lent for the
+    /// runner's file, past its `len` bytes (`room` is the saves'). The CF
+    /// card is only read: a program there writes in the space on the SD card
+    /// (`home`) and is recorded there. It sees what it wrote until it ends;
+    /// then that is let go (R1445).
+    #[inline(never)]
+    #[optimize(size)]
+    fn old_program<'a>(
+        card: &mut Option<(Card, u32)>,
+        mut home: Option<&mut Option<(Card, u32)>>,
+        (path, wants): (&str, u32),
+        len: usize,
+        room: &'a mut [u8],
+        names: &mut [u8],
+        now: u32,
+    ) -> Option<rp_kernel_os::ProgramFiles<'a>> {
+        use rp_today::{oldfiles, oldsaves};
+        let sd = matches!(card, Some((Card::Sd(_), _)));
+        // (first: it changes where the files lie)
+        let ready = match home.as_deref_mut() {
+            _ if sd => put_saves(card, room, names),
+            Some(h) => matches!(h, Some((Card::Sd(_), _))) && put_saves(h, room, names),
+            None => false,
+        };
+        let (c, start) = card.as_mut()?;
+        let t0 = rt::ticks();
+        rp_hal_x51v::cardsink::settle_sd();
+        let (id, cf) = (c.sd_identity(), c.cf_sectors());
         let on = if cf == 0 { "SD Card" } else { "CF Card" };
-        let words = rp_hal_mem::bytes_as_words_mut(room)?;
-        let found = oldfiles::walk(&mut vol, on, path, words, names);
+        let mut real = [0; rp_kernel_gamemode::files::NAME_MOST];
+        let meant = AnyVolume::with(&mut *c, *start, |vol| {
+            oldfiles::behind(vol, path, room, names, &mut real)
+        })
+        .ok()
+        .flatten()
+        .and_then(|n| core::str::from_utf8(real.get(..n)?).ok());
+        if let Some(meant) = meant {
+            let _ = rp_logln!(
+                RunLog,
+                "game: {path} only starts another program: {meant} is opened in its place"
+            );
+        }
+        let path = meant.unwrap_or(path);
+        let mut program = 0;
+        let head = room.get_mut(..4096)?;
+        let mut got = 0;
+        let _ = AnyVolume::with(&mut *c, *start, |vol| {
+            vol.read_range(path, 0, head.len() as u64, names, &mut |b| {
+                if let Some(to) = head.get_mut(got..got + b.len()) {
+                    to.copy_from_slice(b);
+                    got += b.len();
+                }
+            })
+        })
+        .ok()?;
+        if let Some(head) = head.get(..got) {
+            program = oldfiles::takes(head);
+        }
+        let from = len.next_multiple_of(4096);
+        let mut asked = [0; 3];
+        let found = rp_kernel_os::with_game_file(|lent| {
+            let rest = lent.get_mut(from..)?;
+            let ahead = rest.len().checked_sub(oldfiles::AHEAD_ROOM)?;
+            let (rest, ahead) = rest.split_at_mut(ahead);
+            let (list, names) = oldfiles::parted(rest);
+            let words = rp_hal_mem::bytes_as_words_mut(list)?;
+            AnyVolume::with(oldfiles::Ahead::new(&mut *c, ahead), *start, |vol| {
+                let w = oldfiles::walk(vol, on, (path, wants), words, names);
+                asked = vol.device_mut().asked;
+                w
+            })
+            .ok()?
+        })
+        .flatten();
         let _ = match &found {
             Some(w) => rp_logln!(
                 RunLog,
-                "game: the old program {path}: {} files and folders it may read listed in {} words, {} left out, in {} us",
+                "game: the old program {path}: {} files and folders it may read listed in {} words, {} left out, in {} us ({asked:?}: blocks looked at, reads of the card, blocks read); it takes {program} bytes for itself, its libraries {} at most",
                 w.listed,
                 w.words,
                 w.left_out,
-                rt::ticks().wrapping_sub(t0) / 13 * 4
+                rt::ticks().wrapping_sub(t0) / 13 * 4,
+                w.libraries
             ),
             None => rp_logln!(
                 RunLog,
@@ -1545,10 +1711,22 @@ mod image {
             ),
         };
         let found = found?;
+        let program = program.saturating_add(found.libraries);
         let folder = path.rsplit_once('/').map(|(folder, _)| folder);
+        let mut away = home.and_then(Option::as_mut).filter(|_| !sd);
+        let aside = away.as_ref().and_then(|(c, _)| c.sd_identity());
+        let (c, start) = match away.as_mut() {
+            Some((c, start)) => (c, start),
+            None => (c, start),
+        };
+        // (with no folder nothing waits to be put in place after it)
+        let folder = folder.map(|f| if sd { f } else { "" });
         let space = folder.filter(|_| ready).and_then(|folder| {
-            let made = oldsaves::open(&mut vol, oldsaves::MIB << 20, names)
-                .and_then(|s| oldsaves::begin(&mut vol, &s, folder).map(|()| s.program()));
+            let made = AnyVolume::with(&mut *c, *start, |vol| {
+                let s = oldsaves::open(vol, oldsaves::MIB << 20, names)?;
+                oldsaves::begin(vol, &s, folder).map(|()| s.program())
+            })
+            .and_then(|made| made);
             if let Err(e) = &made {
                 let _ = rp_logln!(
                     RunLog,
@@ -1558,9 +1736,12 @@ mod image {
             }
             made.ok()
         });
-        drop(vol);
         // (a recording runs: this program's own beside it, R1351)
-        let tape = rp_today::rec::tape_claimed(c, *start, names);
+        let tape = if sd || aside.is_some() {
+            rp_today::rec::tape_claimed(c, *start, names)
+        } else {
+            None
+        };
         if let Some((_, blocks)) = tape {
             let _ = rp_logln!(
                 RunLog,
@@ -1569,10 +1750,15 @@ mod image {
             );
         }
         Some(rp_kernel_os::ProgramFiles {
-            list: words.get(..found.words)?,
+            list: rp_kernel_os::FileList::Lent {
+                at: from / 4,
+                words: found.words,
+            },
+            program,
             // (on CF the SD card's identity is unused)
             card: id.unwrap_or(NO_CARD),
             cf,
+            aside,
             space,
             tape,
             clock: Some(now.wrapping_sub(rp_hal_pxa27x::rtc::seconds())),
@@ -1634,7 +1820,7 @@ mod image {
         cf: &mut Option<(Card, u32)>,
         zeros: &mut [u8],
     ) -> Option<(rp_today::swapfile::Place, u32)> {
-        let cf_ok = !CF_SWAP_SLOW.with(|s| *s);
+        let cf_ok = !rp_drv_cf::READ_ONLY && !CF_SWAP_SLOW.with(|s| *s);
         if cf_ok && cf.is_none() {
             *cf = take_cf_card();
         }
@@ -1902,10 +2088,11 @@ mod image {
         }
     }
 
-    /// Whether the OS writes the SD card by DMA (R1272). Off until its own
-    /// files have been written so on the X51v and compared, every byte: so
-    /// far only the drivers' test has, inside a room of its own.
-    const SD_WRITES_BY_DMA: bool = false;
+    /// Whether the OS writes the SD card by DMA (R1272, R1438): on since a
+    /// new card took every way of it on the X51v with no byte wrong
+    /// (2026-12-29, docs/hw/sd.md). A command that fails goes again by the
+    /// FIFO.
+    const SD_WRITES_BY_DMA: bool = true;
 
     /// The SD card, taken over as the loader left it when its card log is
     /// on (no command sent: the log keeps writing through the same
@@ -1951,6 +2138,9 @@ mod image {
                     && one[..] == two.0[k as usize * BLOCK..(k as usize + 1) * BLOCK]
             });
         card.host_mut().set_dma(dma_ok, dma_ok && SD_WRITES_BY_DMA);
+        if crate::storage::RESTS {
+            card.host_mut().set_rest(Some(crate::storage::rest));
+        }
         let _ = rp_logln!(
             RunLog,
             "sd: reads{} by DMA {}",
@@ -2015,16 +2205,24 @@ mod image {
     #[allow(clippy::wildcard_imports)]
     use power::*;
     mod checks;
+    mod clocksoak;
+    mod darkpanel;
     mod grouptest;
     mod small3d;
     pub(crate) use grouptest::{ON as GROUP_TEST, PORT as GROUP_PORT, heard as group_heard};
     mod draws;
+    mod eightcolors;
+    mod lift;
     mod lowvolts;
-    pub(crate) use lowvolts::{card_let_go, holds_card};
+    mod savings;
+    pub(crate) use lowvolts::{card_let_go, hold_due, holds_card};
     pub(crate) use wakes::calm;
+    mod codefetch;
     mod question;
+    mod soundcost;
     mod splash;
     mod still;
+    mod unused;
     mod wakes;
     #[allow(clippy::wildcard_imports)]
     use checks::*;
@@ -2039,6 +2237,8 @@ mod image {
     use system::*;
     mod pccards;
     mod relay;
+    #[cfg(target_os = "none")]
+    mod usblink;
     #[allow(clippy::wildcard_imports)]
     use relay::*;
     mod align;
@@ -2063,6 +2263,8 @@ mod image {
     mod film;
     // The programs on the cards (R682).
     mod games;
+    // File Explorer's door (R1352, ADR-0045).
+    mod files;
     pub(crate) use film::playing as film_playing;
     // A program the shell holds while something needs it (os-slim F5, F6).
     pub(crate) mod held;
@@ -3059,6 +3261,7 @@ mod image {
             crash(format_args!("no room for the stations"))
         }
         let (pen_stack, rest) = rest.split_at_mut(pen::STACK_WORDS);
+        let (wifi_stack, rest) = rest.split_at_mut(crate::oswifi::STACK_WORDS);
         // The startup screen's fade's, 2 KB (R860).
         let (splash_stack, rest) = rest.split_at_mut(splash::STACK_WORDS);
         let Some((pen_queue, rest)) =
@@ -3066,6 +3269,15 @@ mod image {
         else {
             crash(format_args!("the pen's queue's room"))
         };
+        // What the image's own long-lived objects are made in, 30 KB.
+        let (lent_words, rest) = rest.split_at_mut(crate::lent::WORDS);
+        crate::lent::give(lent_words);
+        // The touch screen's port's own readings (R1355), on cache lines.
+        let (pen_run, rest) = rp_hal_mem::take_lines(
+            rest,
+            core::mem::size_of::<rp_hal_pxa27x::spirun::Room>().div_ceil(4),
+        )
+        .expect("the pool's DMA carves");
         // The shell's last two draw lists' keys (R191: a picture or an
         // answer draws only where the list changed), 8 KB.
         let (shown_words, rest) = rest.split_at_mut(rp_shell::SHOWN_WORDS);
@@ -3419,7 +3631,19 @@ mod image {
             }
             Err(e) => crash(format_args!("the shell's RAM back to the kernel: {e}")),
         }
+        match rp_kernel_os::fast_code() {
+            Ok((pages, bytes)) => {
+                let _ = rp_logln!(
+                    RunLog,
+                    "kernel: {pages} pages of its busiest code on the processor's own memory, of {bytes} bytes"
+                );
+            }
+            Err(e) => {
+                let _ = rp_logln!(RunLog, "kernel: its busiest code stays in RAM: {e}");
+            }
+        }
         core_full_speed("at start");
+        chip_mended(two_d, "at start");
         // The startup screen (R860), up under all the rest.
         let mut globe = splash::Room::Held(globe_words);
         let splash = splash::begin(two_d, &mut globe, splash_stack);
@@ -3427,7 +3651,7 @@ mod image {
             globe.lend();
         }
         idle_slow(true);
-        if SLEEP_LOG || wakes::ON {
+        if SLEEP_LOG || wakes::ON || film::ALONE || soundcost::ON {
             rt::count_sleeps(true);
         }
         // The radar's memory lent to the kernel until the radar first needs
@@ -4454,15 +4678,23 @@ mod image {
         if let Some(b) = bt {
             sound::put_bt(b);
         }
+        // (a chip without its supply isn't fed through its reset, R659)
+        if rp_wifi_x51v::LINE_LOW
+            && let Some(c) = cpld_of(&mut audio, &mut spare_cpld)
+        {
+            rp_wifi_x51v::rest(&mut gpio.borrow_mut(), c);
+        }
         // Wi-Fi (R681): the chip left as found until the Wireless app's
         // switch; its window and room kept for then.
-        let wifi = match rp_hal_x51v::devices::take_wifi() {
+        let _ = match rp_hal_x51v::devices::take_wifi() {
             Some((_attr, common, _timings)) => {
                 let room = rp_hal_mem::words_as_bytes_mut(wifi_words);
                 rp_hal_mem::uninit_in::<crate::oswifi::Wifi>(rp_hal_mem::words_as_bytes_mut(
                     wifi_state,
                 ))
-                .map(|(at, _)| at.write(crate::oswifi::Wifi::new(room, common)))
+                .map(|(at, _)| {
+                    crate::oswifi::put(at.write(crate::oswifi::Wifi::new(room, common)));
+                })
             }
             _ => {
                 let _ = rp_logln!(RunLog, "wi-fi: no window: no Wi-Fi");
@@ -4504,6 +4736,12 @@ mod image {
             // R1111: the film's thread, between the sound and the loop
             if film_ready && let Err(e) = film::start(film_stack) {
                 let _ = rp_logln!(RunLog, "films: no thread ({e}): none is played");
+            }
+            // the radio's thread: frames off its chip while the loop draws
+            if crate::oswifi::THREAD
+                && let Err(e) = crate::oswifi::start(wifi_stack)
+            {
+                let _ = rp_logln!(RunLog, "wi-fi: no thread ({e}): the loop takes its frames");
             }
             // R779 M2: storage's worker, in the loop's sleeps
             let _ = match crate::storage::start(storage_stack, storage_job) {
@@ -4557,8 +4795,9 @@ mod image {
         };
         // R779 M4a: the controller in, and the pen's own thread (a tap
         // never lost to a busy loop)
+        let run = pen::Run::new(in_pool(pen_run, rp_hal_pxa27x::spirun::Room::new));
         let touch = Tsc2046::new(
-            ssp,
+            ssp.with_runner(run),
             OwnPin::new(cs_pin, TS_CS),
             OwnPin::new(pen_pin, TS_PENIRQ),
         );
@@ -4669,6 +4908,7 @@ mod image {
         } else {
             None
         };
+        unused::at_start();
         let _ = rp_logln!(
             RunLog,
             "touch: GPIO24 function {cs_found} as found, now a plain GPIO (chip select)"
@@ -5080,7 +5320,6 @@ mod image {
             audio_found,
             spare_cpld,
             song_info,
-            wifi,
             usb,
             keys_irq,
             key_events,
@@ -5441,6 +5680,7 @@ mod image {
                 a @ (Action::OpenProgram(_)
                 | Action::Changed(_)
                 | Action::Game(_)
+                | Action::OldGame(_)
                 | Action::Recorder(_)) => a,
                 _ => Action::Nothing,
             };
@@ -5640,26 +5880,34 @@ mod image {
                 draw::rest_line(&ls);
             }
             let _ = turn::turn(Unit::Wifi, now_ms, || {
-                wifi_loop_pass(
-                    &mut ls.wifi,
-                    &mut audio,
-                    &mut ls.spare_cpld,
-                    &mut *shell,
-                    &gpio,
-                    &mut *card,
-                    now_ms,
-                    &mut key_redraw,
-                    &mut ls.radio_us,
-                )
+                crate::oswifi::with(|wifi| {
+                    wifi_loop_pass(
+                        wifi,
+                        &mut audio,
+                        &mut ls.spare_cpld,
+                        &mut *shell,
+                        &gpio,
+                        &mut *card,
+                        now_ms,
+                        &mut key_redraw,
+                        &mut ls.radio_us,
+                    )
+                })
             });
+            if usblink::ON {
+                usblink::pass(&mut ls, card, now_ms);
+            }
             if grouptest::ON {
                 grouptest::pass(&gpio, &mut audio, &mut ls.spare_cpld, &mut *shell, now_ms);
-                grouptest::air(ls.wifi.as_deref_mut(), now_ms);
+                crate::oswifi::with(|w| grouptest::air(w.as_deref_mut(), now_ms));
                 grouptest::engines(&mut *gfx, &mut ls.gclock, &mut *shell, cpu.scratch());
             }
             align::pass(&mut cal, &*shell, filter.down(), &mut *card, now_ms);
             trace_mark(&mut ls, 22);
             if WALL_TEST && now_ms > 5000 {
+                back = true;
+            }
+            if soundcost::ON && soundcost::pass(card, &mut ls.card_tried, now_ms as u32) {
                 back = true;
             }
             if SOUND_TEST {
@@ -5703,14 +5951,16 @@ mod image {
                 None => ls.spare_cpld.as_mut(),
             };
             if sound::bt(|bt| {
-                radios_pass(
-                    shell,
-                    ls.wifi.as_deref(),
-                    bt.as_deref(),
-                    cpld,
-                    &mut ls.radio_light,
-                    now_ms,
-                )
+                crate::oswifi::with(|w| {
+                    radios_pass(
+                        shell,
+                        w.as_deref(),
+                        bt.as_deref(),
+                        cpld,
+                        &mut ls.radio_light,
+                        now_ms,
+                    )
+                })
             }) {
                 key_redraw = true;
             }
@@ -6055,14 +6305,44 @@ mod image {
             {
                 let _ = rp_logln!(RunLog, "auto: opens app {n} at {now_ms} ms");
                 // (the group test's own parts end within 20 minutes)
-                let stay = if grouptest::ON { 25 * 60_000 } else { 20_000 };
+                let stay = if grouptest::ON {
+                    25 * 60_000
+                } else if option_env!("RP_TODAY_AUTO_FILM").is_some() {
+                    // (the cards walked, the film's 30 s and its end)
+                    90_000
+                } else {
+                    20_000
+                };
                 ls.auto_back_ms = Some(now_ms + stay);
+                if let Some(film) = option_env!("RP_TODAY_AUTO_FILM") {
+                    files::tap_film(film);
+                }
                 Action::OpenProgram(n)
-            } else if act == Action::Nothing && ls.auto_game && now_ms >= AUTO_GAME_S * 1000 {
+            } else if AUTO_REC
+                && act == Action::Nothing
+                && ls.auto_game
+                && ls.recording.asked.is_none()
+                && ls.recording.live.is_none()
+                && now_ms + 5_000 >= AUTO_GAME_S * 1000
+                && now_ms < AUTO_GAME_S * 1000
+            {
+                Action::Recorder(rp_shell::recorder::RecAct::Start)
+            } else if act == Action::Nothing
+                && ls.auto_game
+                && (now_ms >= AUTO_GAME_S * 1000
+                    || AUTO_GAME_LINK.is_some_and(|after| {
+                        LINK_BACK.with(|b| b.is_some_and(|b| now_ms >= b + after))
+                    }))
+            {
                 ls.auto_game = false;
-                let _ = rp_logln!(RunLog, "auto: the game test starts game 0 at {now_ms} ms");
+                let _ = rp_logln!(RunLog, "auto: the game test starts at {now_ms} ms");
                 Action::Game(0)
-            } else if act == Action::Nothing && ls.auto_back_ms.is_some_and(|t| now_ms >= t) {
+            } else if act == Action::Nothing
+                && (clocksoak::over(now_ms)
+                    || ls
+                        .auto_back_ms
+                        .is_some_and(|t| now_ms >= t || grouptest::too_hot()))
+            {
                 let _ = rp_logln!(RunLog, "auto: back to the loader");
                 Action::BackToLoader
             } else if act == Action::Nothing
@@ -6590,6 +6870,14 @@ mod image {
             if link_up {
                 if ls.link_down_since.take().is_some() {
                     let _ = rp_logln!(RunLog, "net: the link to the PC is up at {now_ms} ms");
+                    if AUTO_GAME_LINK.is_some()
+                        && ls
+                            .net
+                            .as_ref()
+                            .is_some_and(|n| n.udc.layout() == rp_drv_pxa_udc::Layout::Cards)
+                    {
+                        LINK_BACK.with(|b| *b = b.or(Some(now_ms)));
+                    }
                 }
                 ls.link_said_down = false;
                 shell.net_link(true);
@@ -6645,18 +6933,22 @@ mod image {
                 player::clock_line(shell);
             }
             wakes::play(shell, now_ms);
+            clocksoak::step(shell, now_ms);
             lowvolts::play(shell, now_ms);
             // Dell's voltage for that speed too, with nothing playing, no
             // screen recording (it writes the card as things change) and no
             // PC on the port; up again before the turbo (ADR-0031, R659).
+            let pc_here = ls.net.as_ref().is_some_and(|n| n.pc_here(now_ms));
             if draws::ON {
                 let frame = ls.net.as_mut().map(|n| n.udc.read_reg(draws::FRAME));
                 let c = cpld_of(&mut audio, &mut ls.spare_cpld);
                 draws::step(shell, &gpio, frame, c, now_ms);
             }
             lowvolts::step(
-                draws::volts(face && !configured)
-                    && shell.on_battery()
+                draws::volts(
+                    (face || draws::lit_low() || lowvolts::lit())
+                        && !draws::pc(lowvolts::pc(pc_here), now_ms),
+                ) && shell.on_battery()
                     && ls.recording.live.is_none()
                     && !sound::with(|p| {
                         p.bell.is_some()
@@ -6664,6 +6956,7 @@ mod image {
                                 .as_ref()
                                 .is_some_and(|m| m.song.is_some() && !m.paused)
                     }),
+                face,
                 now_ms,
             );
             if face != ls.standby_slow {
@@ -6696,17 +6989,41 @@ mod image {
                     duty: want,
                     picture,
                 } = rp_drv_pxa_pwm::split(level * 10);
-                let want = draws::light(want);
-                if picture != ls.picture_on {
+                let want = darkpanel::light(eightcolors::light(draws::light(want)));
+                // (R1489: less light and a picture lifted by as much)
+                let share = if lift::ON {
+                    let away = !pen_down
+                        && !shell.animating()
+                        && !film::playing()
+                        && !shell.on_standby()
+                        && picture == rp_drv_pxa_pwm::PICTURE_FULL;
+                    let front = gfx.two_d().front();
+                    let mem = gfx.two_d().parts().1;
+                    lift::pass(away, still, want, mem, front, now_ms as u32)
+                } else {
+                    rp_today::lift::FULL
+                };
+                let want = (want * share + rp_today::lift::FULL / 2) / rp_today::lift::FULL;
+                let quiet = lift::moving();
+                // (the lift's part of it above the brightness's own)
+                let picture_key = picture | (rp_today::lift::FULL - share) << 16;
+                if picture_key != ls.picture_on {
                     let regs = &mut gfx.two_d().parts().0.regs;
                     let full = *ls.gamma.get_or_insert_with(|| picture_tables(regs));
-                    set_picture(regs, &full, picture);
-                    ls.picture_on = picture;
-                    let _ = rp_logln!(
-                        RunLog,
-                        "look: the picture {picture} of {} (brightness {level}%)",
-                        rp_drv_pxa_pwm::PICTURE_FULL
-                    );
+                    if lift::ON && share < rp_today::lift::FULL {
+                        let up = full.map(|t| rp_today::lift::table(&t, share));
+                        set_picture(regs, &up, picture);
+                    } else {
+                        set_picture(regs, &full, picture);
+                    }
+                    ls.picture_on = picture_key;
+                    if !quiet {
+                        let _ = rp_logln!(
+                            RunLog,
+                            "look: the picture {picture} of {} (brightness {level}%, the light {share} of 256)",
+                            rp_drv_pxa_pwm::PICTURE_FULL
+                        );
+                    }
                 }
                 // (0 is also "not set yet": at the start, after a game)
                 if want != ls.backlight_on || (want == 0 && b.duty().0 != 0) {
@@ -6730,17 +7047,64 @@ mod image {
                         driver(&mut c, false);
                     }
                     ls.backlight_on = want;
-                    let _ = rp_logln!(
-                        RunLog,
-                        "look: the backlight {want} of {} counts on (brightness {level}%; Windows Mobile's was {found})",
-                        rp_drv_pxa_pwm::COUNTS
-                    );
+                    if !quiet {
+                        let _ = rp_logln!(
+                            RunLog,
+                            "look: the backlight {want} of {} counts on (brightness {level}%; Windows Mobile's was {found})",
+                            rp_drv_pxa_pwm::COUNTS
+                        );
+                    }
                 }
                 if grouptest::ON {
                     // (the register read back, not what was asked for)
                     grouptest::light_seen(b.duty().0, picture);
                 }
             }
+            savings::pass(
+                still,
+                &mut *shell,
+                &mut *card,
+                &gpio,
+                &mut audio,
+                &mut ls.spare_cpld,
+                now_ms,
+            );
+            // The panel's supplies after its light (R1400).
+            let panel_due = if darkpanel::ON {
+                let dark = ls.backlight_on == 0;
+                let c = cpld_of(&mut audio, &mut ls.spare_cpld);
+                let idle = !gfx.busy() && !gfx.commit_pending();
+                let front = gfx.two_d().front();
+                if draws::ON && draws::white(gfx.two_d().parts().1, front, idle) {
+                    shell.redraw_all();
+                }
+                let mut c = c;
+                darkpanel::colors(
+                    shell,
+                    &gpio,
+                    c.as_deref_mut(),
+                    idle && !shell.needs_frame(),
+                    ls.picture_on & 0xFFFF == rp_drv_pxa_pwm::PICTURE_FULL,
+                );
+                eightcolors::begin(shell.on_battery(), now_ms);
+                if eightcolors::ON
+                    && eightcolors::step(
+                        gfx.two_d().parts().1,
+                        front,
+                        idle,
+                        &gpio,
+                        c.as_deref_mut(),
+                        now_ms,
+                    )
+                {
+                    shell.redraw_all();
+                }
+                darkpanel::step(&mut gfx.two_d().parts().0.regs, &gpio, c, dark, now_ms)
+                    // (that run's steps are 2 s and more: none slept past)
+                    .or(eightcolors::ON.then_some(100))
+            } else {
+                None
+            };
             // From the press to the light back (docs/drivers/clocks.toml
             // `wake`); the picture's own time is the frame's after it.
             if waking
@@ -7448,13 +7812,15 @@ mod image {
             });
             // (R659) a card's song on the speaker's ring, nearly full, and
             // nothing on the screen following it: the loop sleeps as with
-            // none. A headset, a station and a film are fed as before, and
-            // a program's file waiting is read as before.
+            // none. A film's sound the same, its own looks far closer than a
+            // song's (R1253: 2,934 of a film's minute's wakes were its
+            // sound's). A headset and a station are fed as before, and a
+            // program's file waiting is read as before.
             let song_rides = music_on
                 && !ls.coming.as_ref().is_some_and(|c| c.wants())
-                && player::unfed_ms().is_some_and(|unfed| {
+                && player::unfed_ms().is_some_and(|(unfed, film)| {
                     let quiet = rt::ticks().wrapping_sub(FRAME_AT.with(|f| *f)) / TICKS_MS;
-                    naps::song_rides(unfed, quiet, shell.music_in_front())
+                    naps::song_rides(unfed, quiet, shell.music_in_front(), film)
                 });
             // (R813) the meters' levels, for the app to draw: fresh for
             // each of its frames (R801)
@@ -7484,6 +7850,9 @@ mod image {
                 && !fading
                 && !gfx.busy()
                 && !gfx.commit_pending();
+            // (a folder's look takes 25 ms, 60 at most; as long is left)
+            const GAMES_STEP_MS: u32 = 40;
+            const GAMES_AFTER_MS: u32 = 1_500;
             // (whether this sleep is the seldom look's: nothing plays or runs)
             let mut look = 0;
             let nap: (u32, Who) = if reading {
@@ -7540,7 +7909,13 @@ mod image {
                 if SOUND_THREAD && ls.coming.as_ref().is_some_and(|c| c.wants()) {
                     (MUSIC_READ_WAKE_MS, Who::Sound)
                 } else {
-                    (MUSIC_WAKE_MS, Who::Sound)
+                    // (R1510: a headset's, left to the sound thread)
+                    let quiet = rt::ticks().wrapping_sub(FRAME_AT.with(|f| *f)) / TICKS_MS;
+                    let still = shell.untouched_ms(now_ms as u32);
+                    let front = shell.music_in_front();
+                    let sky = shell.sky_due_in(now_ms as u32);
+                    let nap = naps::headset_nap(player::hs_carried(), quiet, still, front, sky);
+                    (nap.unwrap_or(MUSIC_WAKE_MS), Who::Sound)
                 }
             } else if REPLAY && !replay_touching {
                 // The pause before the next touch.
@@ -7578,7 +7953,10 @@ mod image {
             } else if let Some(due) = shell.sky_due_in(now_ms as u32) {
                 // The living sky's next step, when it is due.
                 (due, Who::Sky)
-            } else if shell.notice().is_some() {
+            } else if shell.notice_runs() {
+                // (R1502: one waiting behind the dark clock face had the
+                // loop round ten times a second until the wake, all night,
+                // and kept the low voltage off: it asked, not the look)
                 (100, Who::Other)
             } else {
                 // The next minute, but look at the pen line every 50 ms
@@ -7587,14 +7965,16 @@ mod image {
                 // were missed; the counts in the run log will say).
                 // (R659: seldom once nothing has happened for a while)
                 let quiet = rt::ticks().wrapping_sub(FRAME_AT.with(|f| *f)) / TICKS_MS;
-                let busy = music_on
-                    || power::RADIOS.load(core::sync::atomic::Ordering::Relaxed) != 0
+                // (a song on a nearly full ring needs no more looks than none)
+                let busy = music_on && !song_rides
+                    || power::radios_want()
                     || ls
                         .net
                         .as_ref()
-                        .is_some_and(|n| n.waiting || n.heard(now_ms));
+                        .is_some_and(|n| n.waiting || !soundcost::ON && n.heard(now_ms));
                 let most = naps::look_ms(shell.untouched_ms(now_ms as u32), quiet, busy);
                 look = most;
+                player::SLEPT_LONG.with(|s| *s = music_on && most == naps::LONG_MS);
                 let left = (60_000 - (now_ms % 60_000) as u32).clamp(1, most);
                 (left, Who::Look)
             };
@@ -7614,6 +7994,9 @@ mod image {
             };
             // (R1111) a film's next work
             let nap = naps::sooner((nap.0.max(1), nap.1), film::soon(), Who::Film);
+            let nap = naps::sooner(nap, lift::soon(now_ms as u32), Who::Other);
+            // frames coming in over Wi-Fi
+            let nap = naps::sooner(nap, crate::oswifi::soon(), Who::Net);
             // (R805) the radio's set-up is between two commands: its next
             // answer is a few milliseconds away
             let nap = if BT_RISING.with(|r| *r) {
@@ -7647,15 +8030,38 @@ mod image {
                 .unwrap_or(10);
                 NAPS.with(|n| n[k] = n[k].wrapping_add(1));
             }
-            // (a chime's codec coming up, then its notes: a look every few)
+            // the Games page's list, while nothing else is wanted: no hand
+            // for a while, no song, nothing due before the step is over
+            let nap = if matches!(nap.1, Who::Look | Who::Sky)
+                && nap.0 >= GAMES_STEP_MS
+                && !music_on
+                && shell.untouched_ms(now_ms as u32) >= GAMES_AFTER_MS
+                && games::quiet_step(card, ls.cf, (ls.net_buf, ls.map_scratch))
+            {
+                look = 0;
+                naps::sooner(nap, GAMES_STEP_MS, Who::Ahead)
+            } else {
+                nap
+            };
+            // (a chime's codec coming up: until its next step is due; then
+            // its notes, a look every few)
             let (wait_ms, who) = if ringing {
-                naps::sooner(nap, 20, Who::Sound)
+                let step = audio.as_mut().and_then(rp_audio::Audio::step_in);
+                naps::sooner(nap, step.map_or(20, |ms| ms.clamp(1, 20)), Who::Sound)
             } else {
                 nap
             };
             wakes::asked(who);
             // (a chime, a film's or a check's own wake came sooner: not calm)
-            let seldom = naps::rests(look, who, desk_due.is_some());
+            // (nor with a radio on or a song playing, however seldom they let
+            // the loop look: the low voltage was only ever proven with none,
+            // ADR-0031)
+            // (and that measuring build looks as on battery with the PC there:
+            // never the low voltage in it)
+            let seldom = naps::rests(look, who, desk_due.is_some())
+                && !music_on
+                && !soundcost::ON
+                && power::RADIOS.load(core::sync::atomic::Ordering::Relaxed) == 0;
             if ls.coming.as_ref().is_some_and(|c| c.wants()) {
                 // (the wait, and in its upper bits why: pen pending, a
                 // frame shown, a fade, the engine, a commit, the network,
@@ -7676,7 +8082,7 @@ mod image {
                     WAIT_JOBS.with(|w| w[9] = w[9].wrapping_add(1));
                 }
             }
-            let mut wait_ticks = wait_ms * TICKS_MS;
+            let mut wait_ticks = panel_due.map_or(wait_ms, |p| wait_ms.min(p)) * TICKS_MS;
             // On the way out (R860): Today settled is met within a refresh.
             if ls.stopping.is_some() {
                 wait_ticks = wait_ticks.min(16 * TICKS_MS);
@@ -7732,6 +8138,7 @@ mod image {
                     let back;
                     pen::loop_asleep(true);
                     let from = rt::ticks();
+                    power::rests();
                     (card, back) = sleep_lent(card, ahead, from.wrapping_add(ticks.max(1)));
                     power::rested(rt::ticks().wrapping_sub(from));
                     pen::loop_asleep(false);
@@ -7787,15 +8194,24 @@ mod image {
             let until = from.wrapping_add(wait_ticks);
             pen::loop_sleeps(until);
             wakes::be_calm(seldom);
+            let low = lowvolts::between(who == Who::Sky, wait_ms);
+            power::rests();
             (card, back) = if still::ON {
                 let still = player::LOG_STILL.with(|s| *s) && draws::memory();
                 still::asleep(gfx, still, wait_ticks, || sleep_lent(card, ahead, until))
             } else {
                 sleep_lent(card, ahead, until)
             };
+            lowvolts::stepped(low);
             let slept = rt::ticks().wrapping_sub(from);
             power::rested(slept);
             ls.roll.slept(wait_ticks, slept);
+            // (a finger or a button cut it short: full speed before its frame)
+            let cut = (rt::ticks().wrapping_sub(until) as i32) < 0;
+            if film::ALONE {
+                film::woken(who, cut, slept);
+            }
+            lowvolts::woke(seldom, cut, ls.standby_slow, now_ms);
             wakes::be_calm(false);
             pen::loop_asleep(false);
             if wakes::ON {

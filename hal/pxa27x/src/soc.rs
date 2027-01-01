@@ -345,6 +345,19 @@ impl Dispatch {
         self.signalled != 0 || self.signalled_gpio.iter().any(|&w| w != 0)
     }
 
+    /// The lowest signalled source, or 64 and the pin for a GPIO's; none taken.
+    #[must_use]
+    pub fn first_signal(&self) -> Option<u32> {
+        if self.signalled != 0 {
+            return Some(self.signalled.trailing_zeros());
+        }
+        self.signalled_gpio
+            .iter()
+            .zip(0u32..)
+            .find(|(w, _)| **w != 0)
+            .map(|(w, i)| 64 + 32 * i + w.trailing_zeros())
+    }
+
     /// Takes (and clears) source `n`'s signal.
     pub fn take_signal(&mut self, n: u32) -> bool {
         let bit = 1u64 << n;

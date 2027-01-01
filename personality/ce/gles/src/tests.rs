@@ -1,6 +1,7 @@
 extern crate std;
 
 use super::*;
+use rp_drv_mbx3d::factor;
 use std::vec;
 use std::vec::Vec;
 
@@ -626,13 +627,42 @@ fn a_clear_takes_the_place_of_what_it_covers_and_states_are_said_once() {
     assert_eq!(s.len(), 5, "what was under the clear is gone");
     let c = &s[0].1;
     assert_eq!((c[0].x, c[0].y, c[3].x, c[3].y), (0.0, 0.0, 480.0, 640.0));
-    assert_eq!((c[0].z, c[0].colour), (1.0, 0xFFFF_0000));
+    // (a hair past the farthest a shape can lie)
+    assert!(c[0].z > 1.0 && c[0].z < 1.0 + 1.0 / 65_536.0, "{}", c[0].z);
+    assert_eq!(c[0].colour, 0xFFFF_0000);
     assert_eq!(f.iter().filter(|&&w| w == STATE).count(), 3);
     let (tsp, isp) = (s[4].0[0], s[4].0[1]);
     assert_eq!(tsp >> 26, 4 << 3 | 5);
-    assert_eq!((tsp >> 9 & 7, tsp >> 7 & 1, tsp >> 13 & 3), (3, 0, 3));
-    assert_eq!(isp, 4 << 29 | 128 << 21);
+    // (all of it passes the test: mixed, and not asked again)
+    assert_eq!((tsp >> 9 & 7, tsp >> 7 & 1, tsp >> 13 & 3), (3, 0, 1));
+    assert_eq!(isp, 7 << 29);
     assert_eq!(s[1].0[0] >> 26, 1 << 3, "nothing mixed");
+}
+
+/// A sky drawn at the very back (`glDepthRange(1, 1)`, Quake 3's) lies in
+/// front of what was cleared, by more than the chip's own rounding.
+#[test]
+fn a_sky_at_the_very_back_is_in_front_of_the_clear() {
+    let (mut g, mut chip) = gl((240, 320));
+    flat(&mut g);
+    let tri = Block(bytes(&[10, 10, 100, 10, 10, 100].map(|v: i32| v * ONE)));
+    g.pointer(VERTEX_ARRAY, 2, FIXED, 0, 0x1000);
+    g.clear(COLOR_BUFFER_BIT | DEPTH_BUFFER_BIT);
+    g.enable(DEPTH_TEST, true);
+    g.depth_func(0x203);
+    g.depth_range(ONE, ONE);
+    g.draw_arrays(TRIANGLES, 0, 3, &tri);
+    g.swap(&mut chip);
+    let s = shapes(&chip.frames[0]);
+    assert_eq!(s.len(), 2);
+    for c in &s[1].1 {
+        assert!(
+            s[0].1[0].z - c.z > 1.0 / 262_144.0,
+            "{} {}",
+            s[0].1[0].z,
+            c.z
+        );
+    }
 }
 
 /// A wall's light times its picture in one pass, as Heretic asks for its
@@ -696,7 +726,14 @@ fn two_textures_are_drawn_in_one_pass() {
         "both ways the same"
     );
     for (t, o) in two.iter().zip(&rest) {
-        assert_eq!(t.0[0] & !TSP_TWO, o.0[0]);
+        // (the count of places a corner has, two for one: the chip steps
+        // through the corners by it, and the PC's model doesn't)
+        assert_eq!(
+            (t.0[0] & TSP_PLACES, o.0[0] & TSP_PLACES),
+            (2 << 17, 1 << 17)
+        );
+        let places = 1 << 16 | TSP_PLACES;
+        assert_eq!(t.0[0] & !places, o.0[0] & !places);
         assert_eq!(t.1.len(), o.1.len());
         for (c, d) in t.1.iter().zip(&o.1) {
             let (s, r) = c.second.unwrap();
@@ -1136,4 +1173,399 @@ fn a_draw_is_lit_from_its_normals() {
     assert_eq!((c[0], c[1]), (0xFFFF_FF0A, 0xFF0A_0A0A));
     let red = c[2] >> 16 & 255;
     assert!((180..=200).contains(&red), "{red}");
+}
+
+/// A recording reads each draw's arrays whole, a game's own run only what is
+/// seen of them: the words are the same, whatever the numbers' kind and where
+/// they lie, with triangles away, past the sides and cut by them.
+#[test]
+fn a_recording_s_reading_draws_the_same() {
+    struct Told(Block);
+    impl Memory for Told {
+        fn read(&self, at: u32, to: &mut [u8]) {
+            self.0.read(at, to);
+        }
+        fn told(&self) -> bool {
+            true
+        }
+    }
+    let mut seed = 11u32;
+    let mut any = |n: u32| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) % n
+    };
+    let mut drawn = 0;
+    for round in 0..120 {
+        let (kind, each) = [(FIXED, 4), (SHORT, 2)][round % 2];
+        // (a number's place in its entry, and an entry's odd length)
+        let (off, stride) = [(0, 44), (2, 46)][round / 2 % 2];
+        let mut mem = vec![0; 8 + off as usize + stride as usize * 64];
+        for k in 0..64 {
+            let mut at = off as usize + stride as usize * k;
+            let numbers = [any(400), any(500)]
+                .map(|v| v as i32 - 80)
+                .into_iter()
+                .chain([0])
+                .chain([0; 5].map(|_| any(200) as i32 - 100));
+            for v in numbers {
+                let v = if kind == FIXED { v * ONE } else { v };
+                mem[at..at + each].copy_from_slice(&v.to_le_bytes()[..each]);
+                at += each;
+            }
+            mem[at..at + 4].copy_from_slice(&any(1 << 24).to_le_bytes());
+        }
+        let names: Vec<u8> = (0..48).map(|_| any(20) as u8 + 30).collect();
+        let base = 0x1000 + off;
+        let list = 0x1000 + mem.len() as u32;
+        mem.extend(names);
+        let words = [false, true].map(|told| {
+            let (mut g, mut chip) = gl((240, 320));
+            flat(&mut g);
+            g.enable(CULL_FACE, round % 3 != 0);
+            g.enable(LIGHTING, round % 5 < 3);
+            g.enable(LIGHT0, true);
+            let size = each as u32;
+            g.enable_array(NORMAL_ARRAY, true);
+            g.enable_array(COLOR_ARRAY, round % 7 < 4);
+            g.pointer(VERTEX_ARRAY, 3, kind, stride, base);
+            g.pointer(NORMAL_ARRAY, 3, kind, stride, base + 3 * size);
+            g.pointer(COLOR_ARRAY, 4, UNSIGNED_BYTE, stride, base + 8 * size);
+            let block = Block(mem.clone());
+            let mode = [TRIANGLES, TRIANGLE_STRIP, TRIANGLE_FAN][round / 4 % 3];
+            let m: &dyn Memory = if told { &Told(block) } else { &block };
+            g.draw_elements(mode, 48, UNSIGNED_BYTE, list, m);
+            g.swap(&mut chip);
+            chip.frames
+        });
+        assert_eq!(words[0], words[1], "round {round}");
+        drawn += usize::from(!words[0].is_empty());
+    }
+    assert!(drawn > 60, "{drawn}");
+}
+
+/// Every state block says how many places in a texture its corners have, as
+/// Half-Life's words do on the X51v (`RP_TSP_WORLD`): said to be none, the
+/// chip reads the corners from the wrong words (its first run there).
+#[test]
+fn a_state_says_its_corners_have_a_place_in_a_texture() {
+    for (smooth, punch) in [(false, false), (true, false), (true, true)] {
+        for blend in [None, Some((4, 5))] {
+            let w = tsp(smooth, punch, blend, Z_OFF);
+            assert_eq!(w & TSP_PLACES, 0x2222_0C00 & TSP_PLACES, "{w:08x}");
+        }
+    }
+}
+
+/// Every triangle [`unseen`] leaves out has no centre of a pixel in it, by
+/// the plain test of all of them; and it leaves out most that have none.
+#[test]
+fn a_triangle_with_no_pixel_s_centre_in_it_is_left_out() {
+    let mut seed = 7u32;
+    let mut any = |n: u32| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) % n
+    };
+    let (mut none, mut left_out) = (0, 0);
+    for k in 0..20_000 {
+        let size = [1 << 15, 1 << 16, 3 << 16, 9 << 16][k % 4];
+        let at = [any(64 << 16), any(64 << 16)];
+        let c = [0; 3].map(|_| Corner {
+            x: (at[0] + any(size)) as i32,
+            y: (at[1] + any(size)) as i32,
+            ..Corner::default()
+        });
+        let [a, b, d] = [&c[0], &c[1], &c[2]];
+        let side = |a: &Corner, b: &Corner, x: i32, y: i32| {
+            i64::from(b.x - a.x) * i64::from(y - a.y) - i64::from(b.y - a.y) * i64::from(x - a.x)
+        };
+        let turn = side(a, b, d.x, d.y).signum();
+        let holds = (0..74).any(|y| {
+            (0..74).any(|x| {
+                let (x, y) = ((x << 16) + (1 << 15), (y << 16) + (1 << 15));
+                [(a, b), (b, d), (d, a)]
+                    .iter()
+                    .all(|(a, b)| turn * side(a, b, x, y) >= 0)
+            })
+        });
+        let out = unseen([a, b, d]);
+        assert!(!(out && holds), "{:?}", c.map(|c| (c.x, c.y)));
+        none += u32::from(!holds);
+        left_out += u32::from(out);
+    }
+    assert!(left_out * 10 > none * 7, "{left_out} of {none}");
+}
+
+#[test]
+fn no_shape_is_tested_and_blended_both() {
+    let z = (3, true);
+    let over = Some((factor::SRC_ALPHA, factor::INV_SRC_ALPHA));
+    let both = 1 << 14 | rp_drv_mbx3d::TSP_BLEND;
+    let mut kinds = 0;
+    for by in 0..8 {
+        for least in [0, 100, 128, 255] {
+            for blend in [None, over, Some((1, 1)), Some((0, 1))] {
+                for texels in [Texels::Solid, Texels::Holed, Texels::Soft] {
+                    for even in [None, Some(0), Some(100), Some(128), Some(255)] {
+                        let test = Some((by, least));
+                        let Some((t, b, d)) = one_kind(test, blend, z, texels, even) else {
+                            // left out only where every pixel fails
+                            assert!(texels == Texels::Solid && !passes((by, least), even.unwrap()));
+                            continue;
+                        };
+                        let word = tsp(true, t.is_some(), b, d);
+                        assert_ne!(word & both, both);
+                        assert!(t.is_none() || t == test);
+                        // what isn't mixed when it was asked for is all or nothing
+                        assert!(b == blend || (texels, even) == (Texels::Holed, Some(255)));
+                        kinds += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(kinds > 1000);
+    // half-seen water: mixed, its depth as asked for
+    let water = one_kind(Some((4, 100)), over, z, Texels::Solid, Some(128));
+    assert_eq!(water, Some((None, over, z)));
+    // a masked wall: as it was
+    let wall = one_kind(Some((4, 128)), None, z, Texels::Holed, Some(255));
+    assert_eq!(wall, Some((Some((4, 128)), None, z)));
+}
+
+/// A chip that takes every other time what the frame has so far.
+struct Early(Pretend, Vec<u32>, bool);
+
+impl Chip for Early {
+    fn store(&mut self, at: u32, texels: &[u16]) {
+        self.0.store(at, texels);
+    }
+    fn load(&mut self, at: u32, to: &mut [u16]) {
+        self.0.load(at, to);
+    }
+    fn pour(&mut self, words: &[u32]) -> usize {
+        self.2 = !self.2;
+        if !self.2 {
+            return 0;
+        }
+        self.1.extend(words);
+        words.len()
+    }
+    fn frame(&mut self, words: &[u32]) {
+        let mut all = core::mem::take(&mut self.1);
+        all.extend(words);
+        self.0.frame(&all);
+    }
+    fn wait(&mut self) {}
+}
+
+/// Given as it is made, a frame is the same to the word; one cleared after
+/// some of it went is drawn over, and the next is whole again.
+#[test]
+fn a_frame_given_early_is_the_same_frame() {
+    let mem = Block(bytes(&[0, 0, 0, 90, 0, 0, 0, 90, 0].map(|v: i32| v * ONE)));
+    let play = |early: bool, cleared: bool| {
+        let (mut g, chip) = gl((240, 320));
+        let mut chip = Early(chip, vec![], false);
+        flat(&mut g);
+        g.pointer(VERTEX_ARRAY, 3, FIXED, 0, 0x1000);
+        for _ in 0..2 {
+            g.clear(COLOR_BUFFER_BIT | DEPTH_BUFFER_BIT);
+            for k in 0..5 {
+                g.color([k * ONE / 5, ONE, 0, ONE]);
+                g.draw_arrays(TRIANGLES, 0, 3, &mem);
+                if early {
+                    g.pour(&mut chip);
+                }
+                if cleared && k == 2 {
+                    g.clear(COLOR_BUFFER_BIT | DEPTH_BUFFER_BIT);
+                }
+            }
+            g.swap(&mut chip);
+        }
+        chip.0.frames
+    };
+    let whole = play(false, false);
+    assert_eq!(play(true, false), whole);
+    assert_eq!(whole[0], whole[1]);
+    let [kept, dropped] = [true, false].map(|e| play(e, true));
+    assert!(shapes(&kept[1]).len() > shapes(&dropped[1]).len());
+    let last = |f: &Vec<u32>| f[f.len() - 40..].to_vec();
+    assert_eq!(last(&kept[1]), last(&dropped[1]));
+}
+
+/// The counter's pieces are the frame's last shapes, upright as the game's
+/// flat drawing lies, and its sheet takes no name from the game.
+#[test]
+fn pieces_go_over_a_frame_the_way_it_is_held() {
+    use crate::over::{Piece, Right};
+    let mem = Block(bytes(&[0, 0, 40, 0, 40, 40].map(|v: i32| v * ONE)));
+    let p = [Piece {
+        at: [10, 20],
+        size: [30, 8],
+        from: [64, 0],
+    }];
+    // (the game's x to the screen's right, foot, left and top)
+    let ways = [
+        ([ONE, 0, 0, ONE], Right::Right, [(10.0, 20.0), (40.0, 28.0)]),
+        ([0, ONE, ONE, 0], Right::Up, [(20.0, 630.0), (28.0, 600.0)]),
+        (
+            [0, -ONE, ONE, 0],
+            Right::Down,
+            [(460.0, 10.0), (452.0, 40.0)],
+        ),
+        (
+            [-ONE, 0, 0, ONE],
+            Right::Left,
+            [(470.0, 620.0), (440.0, 612.0)],
+        ),
+    ];
+    for ([a, b, c, d], way, want) in ways {
+        let (mut g, mut chip) = gl((480, 640));
+        g.over(&p);
+        assert!(g.sheet((256, 64), &mut chip, &|x, _| x << 24 | 0xFF_FFFF));
+        assert_eq!(g.textures.fresh(), 1);
+        g.matrix_mode(PROJECTION);
+        let m = [a, b, 0, 0, c, d, 0, 0, 0, 0, ONE, 0, 0, 0, 0, ONE];
+        g.load(&m.map(|v| v / 100));
+        g.pointer(VERTEX_ARRAY, 2, FIXED, 0, 0x1000);
+        g.enable_array(VERTEX_ARRAY, true);
+        g.draw_arrays(TRIANGLES, 0, 3, &mem);
+        assert_eq!(g.held(), way);
+        g.clear(COLOR_BUFFER_BIT | DEPTH_BUFFER_BIT);
+        g.over(&p);
+        g.swap(&mut chip);
+        let s = shapes(&chip.frames[0]);
+        let last = &s.last().unwrap().1;
+        assert_eq!((last[0].x, last[0].y), want[0], "{way:?}");
+        assert_eq!((last[3].x, last[3].y), want[1], "{way:?}");
+    }
+}
+
+/// The quick rows and the quick look at the sides say what the long ones do.
+#[test]
+fn the_quick_ways_say_what_the_long_ones_do() {
+    use crate::matrix::{Matrix, Rows};
+    let mut n = 7_u32;
+    let mut next = || {
+        n = n.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        n.cast_signed() >> (n >> 7 & 15)
+    };
+    let full = crate::Place {
+        mid: [240 << 16, 320 << 16],
+        half: [240 << 16, -(320 << 16)],
+        cross: false,
+        sides: [-(1 << 30), 1 << 30, -(1 << 30), 1 << 30],
+        near: 0,
+        deep: 1 << 16,
+        whole: true,
+    };
+    let long = crate::Place {
+        whole: false,
+        ..full
+    };
+    let mut inside = 0;
+    for _ in 0..4_000 {
+        let m = Matrix::of(&core::array::from_fn(|_| next()));
+        for one in [1, 1 << 16] {
+            let p = [next(), next(), next()];
+            let at = Rows::of(&m, one).on(p);
+            let [x, y, z] = p;
+            assert_eq!(at, [0, 1, 2, 3].map(|r| m.row(r, [x, y, z, one])));
+            assert_eq!(crate::past(&at, &full), crate::past(&at, &long));
+            inside += u32::from(crate::past(&at, &full) == 0);
+            // (on a side and just past it)
+            let w = at[3].abs();
+            let edge = w + (w >> 18);
+            for x in [edge, edge + 1, -edge, -edge - 1] {
+                for at in [[x, 0, 0, w], [0, x, 0, w], [0, 0, x, w]] {
+                    assert_eq!(crate::past(&at, &full), crate::past(&at, &long));
+                }
+            }
+        }
+    }
+    assert!(inside > 100, "{inside}");
+}
+
+/// The memory full: the largest pictures go on at half their sides and the
+/// new one is drawn as given; none turns white (Quake 3's face, 2026-12-29).
+#[test]
+fn a_full_memory_makes_room_from_its_largest_pictures() {
+    let (mut g, mut chip) = gl((240, 320));
+    let image = |g: &mut Gl, chip: &mut Pretend, name: u32, level: u32, side: u32, v: u8| {
+        g.bind_texture(name);
+        let b = Block(vec![v; (side * side * 2).max(4) as usize]);
+        g.tex_image(level, (side, side), (RGB, US_565), 0x1000, 4, (&b, chip));
+    };
+    // 512 a side is half the memory; the first brings its smaller ones
+    for (level, side) in (0..10).map(|l| (l, 512 >> l)) {
+        image(&mut g, &mut chip, 1, level, side, level as u8 + 1);
+    }
+    let one = g.textures.drawn(Some(1));
+    image(&mut g, &mut chip, 2, 0, 256, 0x22);
+    assert_eq!((g.error(), g.textures.drawn(Some(1)).at), (0, one.at));
+    // no room for this: the first goes on with its second picture, and what
+    // was scattered is one piece again
+    image(&mut g, &mut chip, 3, 0, 512, 0x33);
+    let now = g.textures.drawn(Some(1));
+    assert_eq!((g.error(), now.at, now.levels), (0, one.at, one.levels - 1));
+    assert_eq!(g.missed & miss::ROOM, 0);
+    // the game still knows it by the sides it gave, and so does its part
+    assert_eq!(g.textures.size(1), Some((512, 512)));
+    assert!(now.holds(0, (512, 512)) && now.holds(2, (128, 128)));
+    let part = Block(vec![0x77; 256 * 256 * 2]);
+    g.bind_texture(1);
+    let kind = (RGB, US_565);
+    g.tex_part(
+        0,
+        ((256, 256), (256, 256)),
+        kind,
+        0x1000,
+        4,
+        (&part, &mut chip),
+    );
+    let mut texels = vec![0; 256 * 256];
+    chip.load(now.at, &mut texels);
+    assert_eq!((texels[0], texels[256 * 256 - 1]), (0x0202, 0x7777));
+    // again: now one with no smaller pictures, its texels joined by four
+    image(&mut g, &mut chip, 4, 0, 512, 0x44);
+    let three = g.textures.drawn(Some(3));
+    assert_eq!((g.error(), three.bytes, three.levels), (0, 0x2_0000, 0));
+    chip.load(three.at, &mut texels);
+    assert_eq!((texels[0], texels[256 * 256 - 1]), (0x3333, 0x3333));
+}
+
+#[test]
+fn pictures_moved_together_each_keep_their_own_texels() {
+    let (mut g, mut chip) = gl((240, 320));
+    let mut image = |g: &mut Gl, name: u32, side: u32, v: u8| {
+        g.bind_texture(name);
+        let b = Block(vec![v; (side * side * 2) as usize]);
+        g.tex_image(0, (side, side), (RGB, US_565), 0x1000, 4, (&b, &mut chip));
+    };
+    // all over the memory, the later names in the lower places
+    for name in 1..=24 {
+        image(&mut g, 100 + name, 128, 0xEE);
+    }
+    for name in 1..=24 {
+        g.delete_texture(100 + name);
+        g.textures.next_frame();
+        g.textures.next_frame();
+        image(&mut g, 60 - name, 128, name as u8);
+        if name % 3 == 0 {
+            g.delete_texture(60 - name);
+        }
+    }
+    image(&mut g, 1, 512, 0x33);
+    assert_eq!((g.error(), g.missed & miss::ROOM), (0, 0));
+    let mut places = Vec::new();
+    for name in (1..=24).filter(|n| n % 3 != 0) {
+        let t = g.textures.drawn(Some(60 - name));
+        let mut texels = vec![0; t.bytes as usize / 2];
+        chip.load(t.at, &mut texels);
+        let v = name as u16 * 0x101;
+        assert!(t.bytes > 0 && texels.iter().all(|&x| x == v), "{name}");
+        places.push((t.at, t.at + t.bytes));
+    }
+    places.sort_unstable();
+    assert!(places.windows(2).all(|w| w[0].1 <= w[1].0));
 }

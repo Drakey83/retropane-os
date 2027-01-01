@@ -34,7 +34,7 @@
 
 use grid::{Desk, Size};
 use home::{Chosen, Gallery, Glide, Moving, StripKey, Wall};
-use rp_app::desktop::{Bars, Home, KEEP, Running, START, WeatherNow};
+use rp_app::desktop::{Bars, Home, Running, START, WeatherNow};
 use rp_app::dials::{self, Space};
 use rp_app::did;
 use rp_app::kit::{self, DIM, Focus, Hits, KeyState, TEXT, keep};
@@ -182,7 +182,7 @@ const ITEMS: [Item; 14] = [
     Item {
         icon: 13,
         label: b"Files",
-        to: not_yet(b"Files"),
+        to: Place::App(rp_app::system::FILES),
         kind: Group::Place,
     },
     Item {
@@ -200,7 +200,7 @@ const ITEMS: [Item; 14] = [
     Item {
         icon: 10,
         label: b"My Device",
-        to: not_yet(b"My Device"),
+        to: Place::App(rp_app::system::FILES),
         kind: Group::Place,
     },
     Item {
@@ -321,8 +321,12 @@ enum MenuRow {
     IconSize,
     /// The page wall (2B, R1146).
     Pages,
-    /// Item `n` on this page or not.
+    /// What Start calls `n` on this page or not.
     Add(u8),
+    /// More of them.
+    MoreIcons,
+    /// File Explorer opened, to send one from there.
+    Browse,
     Wallpaper,
     DeskProps,
     By(Arrange),
@@ -460,6 +464,8 @@ pub struct Classic {
     slides: slides::Slides,
     watch: watch::Watch,
     games: games::Games,
+    /// Start's Programs page: the cards' games, the installed programs.
+    mine: mine::Mine,
     radar: radar::Radar,
     /// (the Radio widget: `radio` is the radios' switch)
     tuner: radio::Radio,
@@ -472,6 +478,12 @@ pub struct Classic {
     timer: Option<u8>,
     arrange: Arrange,
     auto: bool,
+    /// Align to grid is off: an icon stays where it is let go.
+    free: bool,
+    /// Which game each of the desktop's [`grid::OWN`] ids is, by its number
+    /// (0: none); one taken off the desktop keeps its place here, so it
+    /// isn't put on again.
+    own: [u32; OWN_MOST],
     /// Times each item was opened (Most used), on the device only.
     uses: [u8; N_ITEMS],
     recent: [u8; 6],
@@ -502,7 +514,7 @@ pub struct Classic {
     spress: Option<(StartHit, u16, u16)>,
 
     /// Each icon's picture at each size of [`PACKS`].
-    pics: [[Option<Pic>; ICONS.len()]; 3],
+    pics: [[Option<mine::Held>; ICONS.len()]; 3],
     /// [`WX_PACK`]'s, those a widget shows.
     big: [Option<Pic>; BIG],
     /// The pack asked and not answered.
@@ -519,12 +531,16 @@ pub struct Classic {
 const VIEW: Rect = CONTENT;
 /// Start's rows.
 const ROW_H: u16 = 44;
-/// The Add list's rows: every program (R811).
-const ADD_ROWS: [MenuRow; N_ITEMS] = {
-    let mut a = [MenuRow::Close; N_ITEMS];
+/// The Add list's rows: every program (R811), then the cards' own.
+const ADD_ROWS: [MenuRow; 1 + N_ITEMS + mine::MOST] = {
+    let mut a = [MenuRow::Browse; 1 + N_ITEMS + mine::MOST];
     let mut k = 0;
-    while k < N_ITEMS {
-        a[k] = MenuRow::Add(k as u8);
+    while k < a.len() - 1 {
+        a[1 + k] = MenuRow::Add(if k < N_ITEMS {
+            k
+        } else {
+            k - N_ITEMS + MINE as usize
+        } as u8);
         k += 1;
     }
     a
@@ -546,6 +562,48 @@ const FOLDERS: [(Group, &[u8]); 3] = [
     (Group::Place, b"PLACES"),
 ];
 
+/// The ids from here on are the cards' own ([`mine::Mine`]).
+const MINE: u8 = 64;
+/// The targets the D-pad steps through in Start, at most.
+const NAV: usize = ROWS + 4;
+/// The cards' own with an icon on the desktop, at most.
+const OWN_MOST: usize = 32;
+/// The Programs page's rows at most.
+const ROWS: usize = N_ITEMS + mine::MOST + FOLDERS.len();
+
+/// What Start shows and opens for `id`: its icon in [`ICONS`], its name,
+/// where it goes, its folder.
+fn item(mine: &mine::Mine, id: u8) -> (u8, Text<40>, Place, Group) {
+    if let Some(o) = id.checked_sub(MINE).and_then(|k| mine.get(k)) {
+        // (a file has its app's icon)
+        use rp_app::system::{CALENDAR, CONTACTS, MUSIC, NOTES, VIDEOS};
+        let (icon, kind) = if let Some(app) = o.file() {
+            let icon = match app {
+                CALENDAR => 0,
+                NOTES => 2,
+                CONTACTS => 4,
+                MUSIC => 7,
+                VIDEOS => 20,
+                _ => I_PROGRAMS,
+            };
+            (icon, Group::Place)
+        } else if o.game() {
+            (I_GAMES, Group::Game)
+        } else {
+            (I_PROGRAMS, Group::App)
+        };
+        return (icon, o.title(), Place::OldGame(o.number()), kind);
+    }
+    let it = ITEMS[usize::from(id) % N_ITEMS];
+    (it.icon, Text::of(it.label), it.to, it.kind)
+}
+
+/// Names in order, a letter's two cases alike.
+fn by_name(a: &[u8], b: &[u8]) -> core::cmp::Ordering {
+    let low = |c: &u8| c.to_ascii_lowercase();
+    a.iter().map(low).cmp(b.iter().map(low))
+}
+
 /// One row of the Programs page: a folder's heading or a program.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum ListRow {
@@ -556,20 +614,26 @@ enum ListRow {
 /// The Programs page's rows, top to bottom: each folder's heading, then
 /// its programs by name; each with its top from the list's top. Rows and
 /// the list's whole height.
-fn program_rows() -> ([(u16, ListRow); N_ITEMS + FOLDERS.len()], usize, u16) {
-    let mut ids = [0u8; N_ITEMS];
-    for (k, id) in ids.iter_mut().enumerate() {
-        *id = k as u8;
+fn program_rows(mine: &mine::Mine) -> ([(u16, ListRow); ROWS], usize, u16) {
+    let mut all = [0u8; N_ITEMS + mine::MOST];
+    let mut count = 0;
+    // (a file sent to the desktop is on the desktop alone)
+    let program = |k: &u8| mine.get(*k).is_some_and(|o| o.file().is_none());
+    let cards = (0..mine.len()).filter(program).map(|k| MINE + k);
+    for id in (0..N_ITEMS as u8).chain(cards) {
+        all[count] = id;
+        count += 1;
     }
-    ids.sort_unstable_by_key(|&id| ITEMS[usize::from(id)].label);
-    let mut rows = [(0u16, ListRow::Head(0)); N_ITEMS + FOLDERS.len()];
+    let ids = &mut all[..count];
+    ids.sort_unstable_by(|&a, &b| {
+        let (a, b) = (item(mine, a).1, item(mine, b).1);
+        by_name(a.get(), b.get())
+    });
+    let mut rows = [(0u16, ListRow::Head(0)); ROWS];
     let (mut n, mut y) = (0, 0u16);
     for (f, &(kind, _)) in FOLDERS.iter().enumerate() {
         let mut first = true;
-        for &id in ids
-            .iter()
-            .filter(|&&id| ITEMS[usize::from(id)].kind == kind)
-        {
+        for &id in ids.iter().filter(|&&id| item(mine, id).3 == kind) {
             if first {
                 rows[n] = (y, ListRow::Head(f));
                 n += 1;
@@ -635,6 +699,7 @@ macro_rules! classic_start {
             slides: slides::Slides::NEW,
             watch: watch::Watch::NEW,
             games: games::Games::NEW,
+            mine: mine::Mine::NEW,
             radar: radar::Radar::NEW,
             tuner: radio::Radio::NEW,
             ms: 0,
@@ -643,6 +708,8 @@ macro_rules! classic_start {
             timer: None,
             arrange: Arrange::Placed,
             auto: false,
+            free: false,
+            own: [0; OWN_MOST],
             uses: @each 0,
             recent: DEFAULT_RECENT,
             changed: false,
@@ -706,6 +773,7 @@ impl Classic {
     #[inline(never)]
     fn lay_first(&mut self) {
         self.desks[0] = home::first_page(Some(Size::Wide), false, true, &DEFAULT_DESK, |_| ());
+        self.mine.come();
     }
 
     // ---- pictures ----
@@ -715,10 +783,19 @@ impl Classic {
         let bit = |i: u8| 1u32 << i;
         let desk = || {
             let on = self.all_icons();
+            // (a card's own that has no icon, or not yet)
+            let own = match self.own_shown() {
+                0 => 0,
+                on => (0..self.mine.len())
+                    .filter(|k| on & 1 << k != 0)
+                    .fold(bit(I_GAMES) | bit(I_PROGRAMS), |m, k| {
+                        m | bit(item(&self.mine, MINE + k).0)
+                    }),
+            };
             (0u8..)
                 .zip(&ITEMS)
                 .filter(|&(id, _)| on & 1 << id != 0)
-                .fold(0, |m, (_, it)| m | bit(it.icon))
+                .fold(own, |m, (_, it)| m | bit(it.icon))
         };
         match s {
             // (the Game widget's, from a card whose 64s are from before it)
@@ -755,6 +832,14 @@ impl Classic {
             .iter()
             .enumerate()
             .fold(0, |m, (i, p)| if p.is_some() { m | 1 << i } else { m })
+    }
+
+    /// The pictures the cards' own need: the desktop's of those on it,
+    /// Start's while Start or the wall shows them.
+    fn own_wanted(&mut self) {
+        let side = if self.small { PACKS[1].1 } else { PACKS[0].1 };
+        self.mine.desk = (self.own_shown(), side);
+        self.mine.start |= matches!(self.menu, Menu::Wall(_));
     }
 
     /// The next file to ask the card for, if a picture is wanted.
@@ -840,7 +925,7 @@ impl Classic {
                 if w & 1 << i == 0
                     && let Some(q) = p.take()
                 {
-                    pics.free(q);
+                    pics.free(q.pic());
                 }
             }
         }
@@ -893,7 +978,7 @@ impl Classic {
                     // A short file or a full store: drawn plainly from now.
                     self.missing |= 1 << s;
                 }
-                self.pics[k][i] = p;
+                self.pics[k][i] = p.and_then(mine::Held::of);
             }
         }
     }
@@ -904,8 +989,22 @@ impl Classic {
     /// plain key with its initial while its picture isn't in (never
     /// nothing: the rule, a missing part draws plainly).
     fn icon(&self, f: &mut Frame, cx: &Ctx, icon: u8, side: u16, x: u16, y: i32) {
+        if rp_app::system::GAME_ICONS.contains(&icon) {
+            // (a native game: R1459)
+            let rise = match side {
+                48 => kit::Rise::Icon48,
+                32 => kit::Rise::Icon32,
+                _ => kit::Rise::Icon24,
+            };
+            kit::sunrise(f, cx, rise, x + side / 2, y + i32::from(side) * 3 / 4);
+        }
         let k = PACKS.iter().position(|p| p.1 == side).unwrap_or(2);
-        if let Some(p) = self.pics[k].get(usize::from(icon)).copied().flatten() {
+        if let Some(p) = self.pics[k]
+            .get(usize::from(icon))
+            .copied()
+            .flatten()
+            .map(mine::Held::pic)
+        {
             if let Ok(y) = i16::try_from(y) {
                 f.push(Cmd::Pic { x, y, pic: p });
             }
@@ -929,19 +1028,40 @@ impl Classic {
     /// shadow alone was unreadable on the bright sunset). On a key (the
     /// pressed icon's glass, `on_key`) no pill: the key's glass is the
     /// words' backing, as Windows 7 writes a selected icon's name on its
-    /// highlight (2026-12-04: a box behind the words on the key is against
-    /// the design language; R487 had shown the wallpaper through it).
-    fn label(f: &mut Frame, cx: &Ctx, cell: Rect, y: u16, s: &[u8], on_key: bool) {
-        let w = cx.fonts.ui.width(s);
+    /// highlight (the owner, 2026-12-04: a box behind the words on the key
+    /// is against the design language; R487 had shown the wallpaper
+    /// through it).
+    ///
+    /// A long name (a game's folder) stands on two lines, as Windows' did,
+    /// its last cut with "..": the first line is as much of it as fits.
+    fn label(f: &mut Frame, cx: &Ctx, cell: Rect, s: &[u8], on_key: bool) {
+        let font = cx.fonts.ui;
+        let room = cell.w - 4;
+        let y = cell.y + cell.h - 16;
+        if font.width(s) <= room {
+            return Self::label_line(f, cx, cell, y, s, on_key);
+        }
+        let fits = |&k: &usize| s[k] == b' ' && font.width(&s[..k]) <= room;
+        let Some(k) = (1..s.len()).rev().find(fits) else {
+            return Self::label_line(f, cx, cell, y, s, on_key);
+        };
+        Self::label_line(f, cx, cell, y - 8, &s[..k], on_key);
+        Self::label_line(f, cx, cell, y + 10, &s[k + 1..], on_key);
+    }
+
+    /// One line of it, cut to the cell.
+    fn label_line(f: &mut Frame, cx: &Ctx, cell: Rect, y: u16, s: &[u8], on_key: bool) {
+        let room = cell.w - 4;
+        let w = cx.fonts.ui.width(s).min(room);
         let x = cell.x + cell.w.saturating_sub(w) / 2;
         // A name over the wallpaper has no box behind it (kit os-0021; the
         // desktop's names had kept theirs): the shell gives every word
         // over the wallpaper its glyphs' own soft glow (R722). On a key
         // the word has its 1 px shadow, as every key's has.
         if on_key {
-            f.text(x + 1, y + 1, cx.fonts.ui, SHADOW, s);
+            kit::fitted(f, x + 1, y + 1, cx.fonts.ui, SHADOW, s, room);
         }
-        f.text(x, y, cx.fonts.ui, WHITE, s);
+        kit::fitted(f, x, y, cx.fonts.ui, WHITE, s, room);
     }
 
     fn programs_page(&self) -> bool {
@@ -949,8 +1069,8 @@ impl Classic {
     }
 
     /// The Start menu's targets, the Programs page's unscrolled.
-    fn start_nav(&self) -> ([(Rect, StartHit); 40], usize) {
-        let mut out = [(Rect::new(0, 0, 0, 0), StartHit::Panel); 40];
+    fn start_nav(&self) -> ([(Rect, StartHit); NAV], usize) {
+        let mut out = [(Rect::new(0, 0, 0, 0), StartHit::Panel); NAV];
         let mut n = 0;
         let mut add = |r: Rect, h: StartHit| {
             if n < out.len() {
@@ -965,7 +1085,7 @@ impl Classic {
             if let Some(r) = self.shits.find(StartHit::Back) {
                 add(r, StartHit::Back);
             }
-            let (rows, n_rows, _) = program_rows();
+            let (rows, n_rows, _) = program_rows(&self.mine);
             for &(y, row) in &rows[..n_rows] {
                 if let ListRow::Item(id) = row {
                     let r = Rect::new(START.x + 8, LIST_TOP + y, START.w - 16, ROW_H);
@@ -992,10 +1112,10 @@ impl Classic {
     /// The rows the find line's words match (any part of a name, any case).
     fn found(&self) -> impl Iterator<Item = u8> + '_ {
         let q = self.find.get();
-        (0..N_ITEMS as u8).filter(move |&id| {
-            let l = ITEMS[usize::from(id)].label;
-            rp_app::words::find(l, q).is_some()
-        })
+        let mine = (0..self.mine.len()).map(|k| MINE + k);
+        (0..N_ITEMS as u8)
+            .chain(mine)
+            .filter(move |&id| rp_app::words::find(item(&self.mine, id).1.get(), q).is_some())
     }
 
     fn start_row(
@@ -1010,7 +1130,19 @@ impl Classic {
         if pressed {
             kit::key(f, cx, r, KeyState::On);
         }
-        self.icon(f, cx, icon, 24, r.x + 10, i32::from(r.y + (r.h - 24) / 2));
+        let y = r.y + (r.h - 24) / 2;
+        let own = match hit {
+            StartHit::Item(id) => id.checked_sub(MINE).and_then(|k| self.mine.pic(k)),
+            _ => None,
+        };
+        match (own, i16::try_from(y)) {
+            (Some(pic), Ok(y)) => f.push(Cmd::Pic {
+                x: r.x + 10,
+                y,
+                pic,
+            }),
+            _ => self.icon(f, cx, icon, 24, r.x + 10, i32::from(y)),
+        }
         kit::text(f, r.x + 44, r.y + r.h / 2 + 7, cx.fonts.ui, TEXT, word);
         if more {
             kit::right(f, r.right() - 12, r.y + r.h / 2 + 7, cx.fonts.ui, DIM, b">");
@@ -1022,6 +1154,7 @@ impl Classic {
         match h {
             StartHit::Find => {
                 self.typing = true;
+                self.mine.start = true;
                 did::did(did::b(4));
                 Reply::Redraw
             }
@@ -1038,9 +1171,13 @@ impl Classic {
                 self.turn = None;
                 Reply::Open(Place::Home)
             }
+            // (the shell keeps when each was played: none of Recent's)
+            StartHit::Item(id) if id >= MINE => self.open_mine(id),
             StartHit::Item(id) => self.open(id),
             StartHit::Programs => {
                 self.page = Page::Programs;
+                self.mine.come();
+                self.mine.start = true;
                 did::did(did::w(7));
                 self.slist.top();
                 self.sfsel = None;
@@ -1085,7 +1222,10 @@ impl Home for Classic {
                 let t = self.desk().get(k)?;
                 match Kind::of(t.id) {
                     Some(kind) => Some(kind.opens()),
-                    None => Some(ITEMS.get(usize::from(t.id))?.to),
+                    None => {
+                        let id = mine::shown(&self.own, &self.mine, t.id)?;
+                        Some(item(&self.mine, id).2)
+                    }
                 }
             }
             _ => None,
@@ -1130,6 +1270,9 @@ impl Home for Classic {
     }
 
     fn draw(&mut self, f: &mut Frame, cx: &Ctx) {
+        self.put_games();
+        self.own_wanted();
+        self.mine.tidy(cx);
         self.tidy(cx);
         self.now.tidy(cx);
         self.watch.passed(cx.ms);
@@ -1258,18 +1401,18 @@ impl Home for Classic {
             let mut any = false;
             let ids: [u8; N_ITEMS] = {
                 let mut a = [u8::MAX; N_ITEMS];
-                for (k, id) in self.found().enumerate() {
-                    a[k] = id;
+                for (a, id) in a.iter_mut().zip(self.found()) {
+                    *a = id;
                 }
                 a
             };
             for &id in ids.iter().take_while(|&&i| i != u8::MAX).take(5) {
-                let it = ITEMS[usize::from(id)];
+                let it = item(&self.mine, id);
                 self.start_row(
                     f,
                     cx,
                     Rect::new(x, y, iw, ROW_H),
-                    (it.icon, it.label, false),
+                    (it.0, it.1.get(), false),
                     StartHit::Item(id),
                 );
                 y += ROW_H;
@@ -1355,7 +1498,7 @@ impl Home for Classic {
             let view = LIST_VIEW;
             let outer = self.slist.window(f, view);
             let top = i32::from(view.y) - self.slist.offset();
-            let (rows, n_rows, height) = program_rows();
+            let (rows, n_rows, height) = program_rows(&self.mine);
             for &(y, row) in &rows[..n_rows] {
                 let ry = top + i32::from(y);
                 let h = match row {
@@ -1377,9 +1520,9 @@ impl Home for Classic {
                         });
                     }
                     ListRow::Item(id) => {
-                        let it = ITEMS[usize::from(id)];
+                        let it = item(&self.mine, id);
                         let r = Rect::new(x, ry, iw, ROW_H);
-                        self.start_row(f, cx, r, (it.icon, it.label, false), StartHit::Item(id));
+                        self.start_row(f, cx, r, (it.0, it.1.get(), false), StartHit::Item(id));
                     }
                 }
             }
@@ -1436,7 +1579,7 @@ impl Home for Classic {
                     }
                 };
                 if let Some(id) = one {
-                    return self.open(id);
+                    return self.start_tap(StartHit::Item(id));
                 }
                 Reply::Redraw
             }
@@ -1514,6 +1657,10 @@ impl Home for Classic {
     fn looked_at(&mut self, yes: bool) {
         // (a running stopwatch goes on while its page is lit)
         self.slides.looked_at(yes);
+        // (a card put in, a program installed since)
+        if yes {
+            self.mine.come();
+        }
         self.radar.looked_at(yes);
         self.tuner.looked_at(yes);
     }
@@ -1661,10 +1808,17 @@ impl Home for Classic {
             || self.games.asked()
             || self.radar.asked()
             || self.tuner.asked()
+            || self.mine.asked()
         {
             return None;
         }
         let Some(s) = self.next_pack() else {
+            self.own_wanted();
+            if !self.mine.waits()
+                && let Some(a) = self.mine.ask()
+            {
+                return Some(a);
+            }
             if let Some(n) = self.space_ask.take() {
                 self.spacing = true;
                 return Some(NetAsk {
@@ -1690,9 +1844,9 @@ impl Home for Classic {
             // (the song's own questions first: a picture is thousands)
             let song = self.now.ask();
             if song.is_none() && self.at_rest() {
-                return self.slides.ask();
+                return self.slides.ask().or_else(|| self.mine.ask());
             }
-            return song;
+            return song.or_else(|| self.mine.ask());
         };
         self.asking = Some(s);
         let stem = if s == 3 {
@@ -1735,6 +1889,20 @@ impl Home for Classic {
                 Reply::Nothing
             } else {
                 Reply::Redraw
+            };
+        }
+        if self.mine.asked() {
+            if self.mine.opening() {
+                let _ = self.mine.answer(ok, body, cx);
+                return Reply::Open(Place::Handed(match (ok, body) {
+                    (true, [app]) => *app,
+                    _ => rp_app::system::GONE,
+                }));
+            }
+            return if self.mine.answer(ok, body, cx) {
+                Reply::Redraw
+            } else {
+                Reply::Wait
             };
         }
         if self.games.asked() {
@@ -1812,6 +1980,7 @@ fn lerp(a: Argb, b: Argb, k: u32) -> Argb {
 mod games;
 mod grid;
 mod home;
+mod mine;
 pub mod music;
 mod puzzle;
 mod radar;

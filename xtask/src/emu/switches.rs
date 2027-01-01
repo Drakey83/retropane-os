@@ -228,7 +228,7 @@ fn cord(hands: &Hands, n: usize) -> Result<(), String> {
 
 /// Step 7.
 fn headset(hands: &Hands, qmp: &mut crate::screen::Qmp) -> Result<(), String> {
-    use super::radio::place;
+    use super::spots::place;
     use rp_app_music::Target;
     let pressed = "headset: its button, ";
     hands.play(qmp, &[rp_shell::Input::Key(rp_shell::Key::Home)])?;

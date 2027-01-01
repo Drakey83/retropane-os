@@ -3860,7 +3860,9 @@ impl Screen for Chip {
                 ));
             } else {
                 let before = underrun_take(regs);
-                match clock::step(regs, rung, rt::delay_us, set_cs3) {
+                match clock::in_the_dark(regs, rt::delay_us, |regs| {
+                    clock::step(regs, rung, rt::delay_us, set_cs3)
+                }) {
                     Some(a) if a.unwritten == 0 => {
                         stepped = true;
                         (self.log)(format_args!(
@@ -4911,7 +4913,9 @@ impl Screen for Chip {
         if o.stepped {
             // Windows Mobile's clock and bus timing back (ADR-0035 rule 2),
             // the underrun flag checked after (rule 8).
-            let a = clock::put_back(regs, rt::delay_us, set_cs3);
+            let a = clock::in_the_dark(regs, rt::delay_us, |regs| {
+                clock::put_back(regs, rt::delay_us, set_cs3)
+            });
             (self.log)(format_args!(
                 "rp-gfx: clock put back to Windows Mobile's ({}); the underrun flag {} (cleared)",
                 match a {

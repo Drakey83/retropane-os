@@ -14,7 +14,7 @@ use rp_app::desktop::STOP_ALL;
 /// Rows it can hold: every app there is.
 const ROWS: usize = rp_app::system::APPS.len();
 /// The panel.
-const PANEL: Rect = Rect::new(8, 44, W - 16, 548);
+const PANEL: Rect = Rect::new(8, 40, W - 16, 556);
 /// A row's place down the panel at most, and the air between two. Every app
 /// open at once, however many there are, stands above the keys with no
 /// scroll: the rows share what the panel has.
@@ -23,7 +23,7 @@ const AIR: u16 = 3;
 /// A row's height at most.
 const ROW_H: u16 = PITCH - AIR;
 /// The first row's top in the panel, under its title.
-const TOP: u16 = 58;
+const TOP: u16 = 54;
 
 /// The list's keys, in order.
 const KEYS: [&[u8]; 3] = [b"Activate", b"Stop", b"Stop All"];
@@ -55,7 +55,13 @@ const fn row(k: u8, n: u8) -> Rect {
     let share = (key_at(0).y - PANEL.y - TOP) / if n > 0 { n as u16 } else { 1 };
     let pitch = if share < PITCH { share } else { PITCH };
     let y = PANEL.y + TOP + k as u16 * pitch;
-    Rect::new(PANEL.x + 8, y, PANEL.w - 16, pitch - AIR)
+    // (all thirteen open: the air goes to the rows, their icons whole)
+    let air = match pitch {
+        37.. => AIR,
+        36 => AIR - 1,
+        _ => 1,
+    };
+    Rect::new(PANEL.x + 8, y, PANEL.w - 16, pitch - air)
 }
 
 const fn key_at(k: u8) -> Rect {
@@ -266,7 +272,7 @@ mod tests {
             assert!(row(n - 1, n).bottom() <= key_at(0).y);
             assert!(row(0, n).bottom() < row(1, n).y);
             // the icon whole, the second line's foot inside
-            assert!(row(0, n).h >= 34);
+            assert!(row(0, n).h >= 33);
         }
         assert!(key_at(2).right() <= PANEL.right() && PANEL.bottom() <= VIEW.bottom());
     }

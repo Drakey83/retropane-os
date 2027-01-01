@@ -8,6 +8,8 @@ use rp_hal_x51v::devices::RunLog;
 use rp_shell::Shell;
 use rp_today::dayload::{Did, Loader, With};
 
+/// What it is lent ([`crate::lent`]).
+pub const LENT: usize = crate::lent::needs::<Loader>();
 static L: Lent<Loader> = Lent::new();
 static LINKS: rt::Global<Option<u32>> = rt::Global::new(None);
 

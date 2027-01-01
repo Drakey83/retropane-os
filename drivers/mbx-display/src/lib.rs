@@ -15,6 +15,7 @@ pub mod blendtest;
 pub mod clock;
 pub mod console;
 pub mod crash;
+pub mod dark;
 #[cfg(test)]
 mod datasheet_check;
 pub mod filter;
@@ -54,6 +55,8 @@ pub mod reg {
     /// `VSCTRL` bit 26 is set: neither table touches the other plane or the
     /// cursor (docs/hw/2700g.md, steps 17 and 20 on the X51v).
     pub const VIDGAM0: usize = 0x2200;
+    /// Video stream control.
+    pub const VSCTRL: usize = 0x2004;
     /// The look-up table's port: `index << 24 | 0x00RRGGBB`
     /// ([`super::palette`]).
     pub const GPLUT: usize = 0x2150;

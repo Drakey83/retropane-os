@@ -96,7 +96,16 @@ impl Scroll {
     /// The content's length changed: it scrolls `max_px` now (where it is
     /// kept, inside the new end).
     pub fn set_max(&mut self, max_px: u16) {
-        self.max = i32::from(max_px) * PX;
+        self.set_max_long(u32::from(max_px));
+    }
+
+    /// [`Self::set_max`] for a list longer than 65,535 px (a folder of 2,048
+    /// files or more); it ends at 8 million.
+    pub fn set_max_long(&mut self, max_px: u32) {
+        self.max = max_px
+            .min((i32::MAX / PX - 1).cast_unsigned())
+            .cast_signed()
+            * PX;
         if self.pen.is_none() && self.vel == 0 {
             self.pos = self.pos.clamp(0, self.max);
         }
@@ -256,7 +265,7 @@ pub struct List {
     /// come up past it.
     under_kb: u16,
     /// The content's length ([`List::fit`]'s).
-    content: u16,
+    content: u32,
     /// Its page shows where it stands another way (Songs' letters, R1103):
     /// no more-below key, the rows cut at the foot fade there at rest too.
     pub fades: bool,
@@ -321,12 +330,17 @@ impl List {
 
     /// The content is `content` px tall in a window `view_h` tall.
     pub fn fit(&mut self, content: u16, view_h: u16) {
+        self.fit_long(u32::from(content), view_h);
+    }
+
+    /// [`Self::fit`] for content longer than 65,535 px.
+    pub fn fit_long(&mut self, content: u32, view_h: u16) {
         // the window as [`Self::window`] shows it (whole tiles), so the
         // list's end still scrolls fully into it
         let h = whole_tiles(crate::Rect::new(0, 0, 1, view_h)).h;
         self.content = content;
         self.scroll
-            .set_max(content.saturating_sub(h.saturating_sub(self.under_kb)));
+            .set_max_long(content.saturating_sub(u32::from(h.saturating_sub(self.under_kb))));
     }
 
     /// Back to the top, still.
@@ -504,6 +518,45 @@ impl List {
 
     /// The part of window `view` inside `outer`, the content's end kept
     /// within reach of it.
+    /// [`Self::close`] for a list of plain lines `row` px each that fills
+    /// its box (File Explorer's ten to a page): a line standing whole at an
+    /// edge is shown whole, one cut there fades by as much of it as shows or
+    /// is gone, whichever is less, so the fade grows from nothing as a drag
+    /// starts and is gone again as the next line lands. A bar beside the
+    /// list says there is more ([`Self::close`]'s last line fades for that).
+    pub fn close_rows(
+        &mut self,
+        f: &mut crate::Frame,
+        (view, outer): (crate::Rect, crate::Rect),
+        row: u16,
+    ) {
+        self.more = None;
+        let shown = self.shown(view, outer);
+        let (off, row) = (self.offset(), i32::from(row.max(1)));
+        let dim = f.dim_behind(shown);
+        let cut = |past: i32| {
+            let c = past.rem_euclid(row);
+            c.min(row - c) as u16
+        };
+        let left = self.scroll.max() - off;
+        let over = if off > 0 { cut(off) } else { 0 };
+        let under = if left > 0 {
+            cut(off + i32::from(shown.bottom()) - i32::from(view.y))
+        } else {
+            0
+        };
+        f.push(crate::Cmd::Clip { r: outer });
+        for (h, y, up) in [
+            (over, shown.y, true),
+            (under, shown.bottom().saturating_sub(under), false),
+        ] {
+            if h > 0 {
+                let r = crate::Rect::new(shown.x, y, shown.w, h);
+                f.push(crate::Cmd::Fade { r, dim, up });
+            }
+        }
+    }
+
     fn shown(&mut self, view: crate::Rect, outer: crate::Rect) -> crate::Rect {
         let whole = whole_tiles(view);
         let shown = whole.intersect(&outer);
@@ -516,7 +569,7 @@ impl List {
         };
         if hid != self.under_kb {
             self.under_kb = hid;
-            self.fit(self.content, whole.h);
+            self.fit_long(self.content, whole.h);
         }
         shown
     }

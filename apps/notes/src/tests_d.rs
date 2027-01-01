@@ -1853,3 +1853,27 @@ fn zoomed_ink_is_painted_twice_as_big_and_slid() {
     };
     assert!(thick(&two, 40, 20) >= 2 * thick(&one, 30, 10) - 1);
 }
+
+/// ADR-0045 rule 7: File Explorer's text file, read into a new note.
+#[test]
+fn a_file_handed_over_opens_as_a_new_note() {
+    let pim = store();
+    let cx = ctx(pim);
+    let mut n = opened(19_723);
+    assert!(n.reopen(rp_app::INTENT_FILE));
+    draw(&mut n, &cx);
+    assert!(matches!(n.view, View::Note(_)));
+    let ask = n.card_ask().expect("the handed file asked");
+    assert_eq!(
+        (ask.what, ask.arg.get()),
+        (&b"CARDFILE"[..], &b"255 txt 0"[..])
+    );
+    let mut b = 9u32.to_le_bytes().to_vec();
+    b.extend_from_slice(b"Milk\nTea\n");
+    n.net_answer(true, &b, &cx);
+    let id = n.open_id().unwrap();
+    assert!(lines(pim, id).iter().any(|l| l == b"Tea"));
+    draw(&mut n, &cx);
+    assert!(n.card_ask().is_none());
+    assert_eq!(pim.borrow().as_ref().unwrap().all(Kind::Note).count(), 1);
+}

@@ -832,6 +832,17 @@ impl<D: BlockDevice> ExVolume<D> {
         self.for_each(dir, f)
     }
 
+    /// ... of the folder `at` ([`ExFile::found`]).
+    #[optimize(size)]
+    pub(crate) fn for_each_under(
+        &mut self,
+        at: &crate::Found,
+        f: impl FnMut(&[u8], &ExFile),
+    ) -> Result<(), Error> {
+        let dir = self.dir_from(at.first, at.size, at.contiguous)?;
+        self.for_each(dir, f)
+    }
+
     #[optimize(size)]
     fn for_each(&mut self, dir: Dir, mut f: impl FnMut(&[u8], &ExFile)) -> Result<(), Error> {
         self.walk_dir(dir, &mut |n, file, _| {
@@ -872,19 +883,24 @@ impl<D: BlockDevice> ExVolume<D> {
     /// The folder an entry describes, checked against the volume.
     #[optimize(size)]
     fn dir_of(&self, f: &ExFile) -> Result<Dir, Error> {
+        self.dir_from(f.first_cluster, f.size, f.contiguous)
+    }
+
+    #[optimize(size)]
+    fn dir_from(&self, first: u32, size: u64, contiguous: bool) -> Result<Dir, Error> {
         let cb = self.cluster_bytes() as u64;
-        if !self.valid_cluster(f.first_cluster) || f.size == 0 || !f.size.is_multiple_of(cb) {
+        if !self.valid_cluster(first) || size == 0 || !size.is_multiple_of(cb) {
             return Err(Error::Corrupt);
         }
-        let len = f.size / cb;
+        let len = size / cb;
         if len > u64::from(self.clusters)
-            || (f.contiguous && u64::from(f.first_cluster) + len > 2 + u64::from(self.clusters))
+            || (contiguous && u64::from(first) + len > 2 + u64::from(self.clusters))
         {
             return Err(Error::Corrupt);
         }
         Ok(Dir {
-            first: f.first_cluster,
-            contiguous: f.contiguous,
+            first,
+            contiguous,
             len: len as u32,
             entry: None,
         })

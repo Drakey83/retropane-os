@@ -44,6 +44,9 @@ const CRATES: [&str; rp_today::program::PROGRAMS.len()] = [
     "rp-app-videos",
     // The PC and what syncs with it (R940).
     "rp-app-legacysync",
+    // The cards' folders and files (R1352).
+    "rp-app-files",
+    "rp-app-install",
 ];
 /// Modern's Start menu row (`shell/core` MENU) that opens each of
 /// `rp_today::program::PROGRAMS`: the five organiser apps, Settings, and

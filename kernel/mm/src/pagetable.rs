@@ -457,6 +457,47 @@ impl PageTables {
         Ok(())
     }
 
+    /// Puts the page at `mva` onto the memory at `phys`, its permissions and
+    /// its domain kept, splitting what it lies in ([`Self::split`]). The
+    /// caller has written `phys` with the same bytes and holds no line of
+    /// the page in the data cache, so what runs there runs on: the busiest
+    /// code on the processor's own memory (ADR-0006, 54 ns a line against
+    /// 238 on the X51v), its addresses unmoved. Returns where it was.
+    ///
+    /// # Errors
+    /// Not a page, no memory for a table, or nothing mapped there.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    pub fn repoint(
+        &mut self,
+        mem: &mut impl PhysMem,
+        frames: &mut impl FrameAlloc,
+        mmu: &mut impl Mmu,
+        mva: u32,
+        phys: u32,
+    ) -> Result<u32, MapError> {
+        if !phys.is_multiple_of(PAGE) {
+            return Err(MapError::Misaligned);
+        }
+        // both its ends a boundary: a page of its own
+        for edge in [mva, mva.wrapping_add(PAGE)] {
+            if !edge.is_multiple_of(MIB) {
+                self.split(mem, frames, mmu, edge)?;
+            }
+        }
+        let L1::Coarse { table_phys, .. } = arm::l1_decode(mem.l1()[(mva >> 20) as usize]) else {
+            return Err(MapError::Conflict);
+        };
+        let i = (mva >> 12) & 0xFF;
+        let e = &mut mem.l2(table_phys)[i as usize];
+        let L2::Small { phys: was, attrs } = arm::l2_decode(*e) else {
+            return Err(MapError::Conflict);
+        };
+        *e = arm::l2_small(phys, attrs);
+        mem.sync(table_phys + i * 4, 4);
+        mmu.invalidate_tlb(mva);
+        Ok(was)
+    }
+
     /// Switches every mapping in `mva..mva + len` between the two
     /// write-back policies ([`Cache::write_back`]): to `cache`, which must
     /// be one of them (`None`, nothing changed, otherwise). Sections
@@ -1105,6 +1146,38 @@ mod tests {
         assert_eq!(pt.table_frames(), 0);
         assert!(
             pt.split(&mut ram, &mut fr, &mut Log::default(), 0x4000_0000)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_page_is_repointed_alone_and_back() {
+        let (mut pt, mut ram, mut fr) = setup();
+        let (at, own) = (0xA810_0000, 0x5C00_8000);
+        pt.map_section(&mut ram, at, at, 0, RO).unwrap();
+        // a megabyte's first page, one inside, its last
+        for page in [at, at + 0x1_3000, at + 0xF_F000] {
+            let mut log = Log::default();
+            let was = pt.repoint(&mut ram, &mut fr, &mut log, page, own).unwrap();
+            assert_eq!(was, page);
+            assert_eq!(pt.translate(&mut ram, page + 4), Some((own + 4, RO)));
+            for other in (at..at + MIB).step_by(0x1000).filter(|&o| o != page) {
+                assert_eq!(pt.translate(&mut ram, other), Some((other, RO)));
+            }
+            assert_eq!(pt.repoint(&mut ram, &mut fr, &mut log, page, was), Ok(own));
+            assert_eq!(pt.translate(&mut ram, page), Some((page, RO)));
+        }
+        let mut log = Log::default();
+        assert!(
+            pt.repoint(&mut ram, &mut fr, &mut log, at + 4, own)
+                .is_err()
+        );
+        assert!(
+            pt.repoint(&mut ram, &mut fr, &mut log, at, own + 4)
+                .is_err()
+        );
+        assert!(
+            pt.repoint(&mut ram, &mut fr, &mut log, 0x4000_0000, own)
                 .is_err()
         );
     }

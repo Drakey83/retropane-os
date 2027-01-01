@@ -13,9 +13,8 @@ what = "How late a 10 ms sleep wakes, the worst of 20"
 unit = "us"
 better = "lower"
 noise = 10
-test = "20 sleeps of 10 ms (rp-wmbench sleep_lateness_max; rp-threads)"
-not_same_test = "ours is 5 sleeps of a kernel thread with nothing else running, theirs 20 by an ordinary program on the whole system"
-note = "15 us at worst of 20 inside the whole OS on 2026-12-28 (docs/reports/runs/2026-12-28-drivers-os-1.md), the OS's own thread, still with no system call. ours 10.8 us at most on 2026-12-26 (docs/reports/runs/2026-12-26-rp-threads.md), to be run as an ordinary program on the whole OS"
+test = "sleeps of 10 ms, the latest, by the same ordinary program on both systems since 2026-12-31 (tools/wmbench/rp-wmthreads.c)"
+note = "15 us at worst of 20 inside the whole OS on 2026-12-28 (docs/reports/runs/2026-12-28-drivers-os-1.md), the OS's own thread, still with no system call. ours 10.8 us at most on 2026-12-26 (docs/reports/runs/2026-12-26-rp-threads.md), both of them ours alone. Run again as the ordinary program later on 2026-12-31 (docs/reports/runs/2026-12-31-threads-2.md): 38 us, the worst of each round from 22 to 38"
 
 [[measure.dell]]
 value = 1921
@@ -23,6 +22,21 @@ date = "2026-10-23"
 run = "docs/reports/runs/2026-10-23-wm-baseline-stock.md"
 log = "local/rp-wm-baseline-stock.txt"
 quote = "BENCH sleep_lateness_max 1921 us"
+
+[[measure.dell]]
+value = 1880
+date = "2026-12-31"
+run = "docs/reports/runs/2026-12-31-wm-visit.md"
+log = "local/wmgroup-20261231-rp-wmthreads.txt"
+quote = "BENCH sleep_lateness_worst_of_100 1880 us"
+
+[[measure.ours]]
+value = 30
+date = "2026-12-31"
+run = "docs/reports/runs/2026-12-31-threads.md"
+log = "local/rp-threads-20261231.txt"
+whole_os = true
+quote = "BENCH sleep_lateness_worst_of_100 30 us"
 
 [[measure]]
 id = "wake"
@@ -32,7 +46,7 @@ better = "lower"
 noise = 5
 test = "Dell's: five sleeps ended by the clock's alarm, from the alarm to the light back and the screen drawn on (rp-wmwake). Ours: the power button's edge to the light back, five presses (the run log's standby lines)"
 not_same_test = "Dell's is from a real sleep and the alarm; ours can only be timed from the standby clock, the processor awake, until our sleep has run"
-note = "ours comes back from its standby screen, the processor slowed and not asleep; its sleep (hal/pxa27x/src/standby.rs) has never run on the X51v."
+note = "ours comes back from its standby screen, the processor slowed and not asleep; its real standby (hal/pxa27x/src/standby.rs) ran on the X51v 2026-12-28, four ended by their alarm on the second, from a test image and not the OS; its full sleep has never run."
 
 [[measure.dell]]
 value = 498.242

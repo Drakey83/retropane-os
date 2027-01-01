@@ -41,6 +41,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(target_os = "none", feature(optimize_attribute))]
 
+use rp_hal_mem::soon;
 use rp_mdct as mdct;
 
 mod lossless;
@@ -810,8 +811,15 @@ impl Decoder {
     fn overlap(&self, r: &mut Room<'_>, ch: usize, at: usize, len: usize) {
         let frame = self.c.frame();
         let ring = &mut r.ring[ch][..frame];
+        // Four walks at once, more than the cache holds: each line is asked
+        // for two before its use, in time with the sums (31 % of a film's
+        // sound went here on the X51v, nearly all of it waiting, 2026-12-31).
+        const AHEAD: usize = 16;
         // (a word is a pair; one channel is both ears')
         let mut out = |at: usize, v: i32| {
+            if at.is_multiple_of(8) {
+                soon(r.pcm, at + AHEAD);
+            }
             if let Some(p) = r.pcm.get_mut(at).filter(|_| at < frame) {
                 // (this transform's sound is upside down)
                 let v = (((1 << (OUT - 1)) - v.max(-i32::MAX / 2)) >> OUT).clamp(-32_768, 32_767);
@@ -839,7 +847,14 @@ impl Decoder {
         };
         let (n, flat, window) = edge(self.size[1]);
         for (k, (&v, &w)) in left[flat..].iter().zip(window).enumerate() {
+            if k % 8 == 0 {
+                soon(left, flat + k + AHEAD);
+                soon(window, k + AHEAD);
+            }
             let k = start + flat + k;
+            if k.is_multiple_of(8) {
+                soon(ring, (k + AHEAD) & mask);
+            }
             out(k, ring[k & mask].saturating_add(mdct::mulq31(v, w)));
             if k >= frame {
                 ring[k & mask] = ring[k & mask].saturating_add(mdct::mulq31(v, w));
@@ -859,6 +874,11 @@ impl Decoder {
         }
         let falling = right[flat..].iter().zip(window.iter().rev());
         for (k, (&v, &w)) in falling.enumerate() {
+            if k % 8 == 0 {
+                soon(right, flat + k + AHEAD);
+                soon(window, n.saturating_sub(k + AHEAD));
+                soon(ring, (start + flat + k + AHEAD) & mask);
+            }
             ring[(start + flat + k) & mask] = mdct::mulq31(v, w);
         }
         for k in flat + n..len {
@@ -1208,13 +1228,18 @@ impl Decoder {
             return;
         };
         let [left, right] = pcm;
-        for ((&v, l), r) in made.iter().take(n).zip(left).zip(right) {
-            *l = v as i16;
-            *r = if self.c.channels == 2 {
-                (v >> 16) as i16
-            } else {
-                v as i16
-            };
+        // (a line of each at a time, asked for before it is written)
+        let high = if self.c.channels == 2 { 16 } else { 0 };
+        let (left, right) = (left.chunks_mut(16), right.chunks_mut(16));
+        for ((v, l), r) in made[..n.min(made.len())].chunks(16).zip(left).zip(right) {
+            soon(v, 32);
+            soon(v, 40);
+            soon(l, 32);
+            soon(r, 32);
+            for ((&v, l), r) in v.iter().zip(l).zip(r) {
+                *l = v as i16;
+                *r = (v >> high) as i16;
+            }
         }
     }
 }

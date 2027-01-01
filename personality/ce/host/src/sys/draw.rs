@@ -260,6 +260,8 @@ pub const fn needs_source(way: u8) -> bool {
 pub enum On {
     /// A window's inside (0: the whole screen).
     Window(u32),
+    /// All of a window, its edge too.
+    Frame(u32),
     /// A bitmap, by its handle; 0: none chosen yet.
     Memory(u32),
 }
@@ -291,7 +293,16 @@ pub struct Dc {
     pub zero: (i32, i32),
     /// Only here, if there is one, in its own numbers.
     pub clip: Option<Rect>,
+    /// Nor past the part to be painted, in its window's numbers: a program
+    /// that draws all of itself then draws over nothing it isn't asked for
+    /// (Pocket Heretic's Launch was gone once a list over it closed).
+    pub within: Option<Rect>,
+    /// And not here (`ExcludeClipRect`); an empty one is none.
+    pub holes: [Rect; HOLES],
 }
+
+/// As many places as may be left out at a time.
+pub const HOLES: usize = 8;
 
 /// A font as the program asked for it (`LOGFONT`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

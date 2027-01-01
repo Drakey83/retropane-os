@@ -3,7 +3,7 @@
 //! (`rt` under the `user` feature, a mask the game's threads share): both
 //! give `irq_save` and `irq_restore`.
 
-use crate::rt::{hold_live, hold_mark, irq_restore, irq_save};
+use crate::rt::{hold_live, hold_mark, irq_mask, irq_restore, irq_save};
 
 /// A hold's mark ([`crate::held`]): 0 free, else the guarded call it was
 /// taken in, or outside any.
@@ -37,10 +37,19 @@ impl Hold {
 /// # Panics
 /// It is held already.
 #[inline(never)]
+#[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
 fn enter(hold: &Hold) -> bool {
-    let was = irq_save();
+    let was = irq_mask();
     assert!(hold.take(), "Global re-entered");
     was
+}
+
+/// Given back, IRQs as [`enter`] found them.
+#[inline(never)]
+#[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+fn leave(hold: &Hold, was: bool) {
+    hold.free();
+    irq_restore(was);
 }
 
 /// A global value for bare-metal images, used safely: [`with`](Self:with)
@@ -74,8 +83,24 @@ impl<T> Global<T> {
         // SAFETY: IRQs are masked and `busy` was free, so this is the only
         // live reference (see the Sync impl).
         let r = f(unsafe { &mut *self.value.get() });
+        leave(&self.busy, was);
+        r
+    }
+
+    /// [`with`](Self::with) for a caller that has masked IRQs already (a
+    /// thread's switch, eleven times over): the mark alone taken and given
+    /// back.
+    ///
+    /// # Panics
+    /// As [`with`](Self:with).
+    #[cfg(not(feature = "user"))]
+    #[inline(always)]
+    pub fn with_masked<R>(&self, _: &crate::rt::Masked, f: impl FnOnce(&mut T) -> R) -> R {
+        assert!(self.busy.take(), "Global re-entered");
+        // SAFETY: as `with`: IRQs are masked (the caller's word, `Masked`)
+        // and `busy` was free.
+        let r = f(unsafe { &mut *self.value.get() });
         self.busy.free();
-        irq_restore(was);
         r
     }
 

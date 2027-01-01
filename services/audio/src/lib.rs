@@ -37,6 +37,7 @@
 //! stream alone (S1's runs). Volumes per output and routing come in S3.
 
 #![cfg_attr(not(test), no_std)]
+#![cfg_attr(target_os = "none", feature(optimize_attribute))]
 #![forbid(unsafe_code)]
 
 pub mod chain;
@@ -528,6 +529,21 @@ impl<B: Board, I: I2cBus, L: Link> Audio<B, I, L> {
             }
             Codec::Moving => unreachable!("between two states only inside a call"),
         }
+    }
+
+    /// How long until [`Self::up_step`] has something to do again (ms), 0 if
+    /// it has now; `None` when no step is owed (up, or the first not taken).
+    /// The caller sleeps so long and no longer.
+    ///
+    /// Rule 0: Dell waits every step out with his thread held (161 ms to the
+    /// first sound); our loop looked every 20 ms, so each of the two waits
+    /// ended up to 20 ms late (92, 109 and 150 ms on the X51v, 2026-12-30).
+    pub fn step_in(&mut self) -> Option<u32> {
+        let Codec::Coming { due, .. } = self.codec else {
+            return None;
+        };
+        let left = due.wrapping_sub(self.board.now_ms());
+        Some(if left < 1 << 31 { left } else { 0 })
     }
 
     /// The first step: the supply, the pins, I2S, the codec's set-up, its

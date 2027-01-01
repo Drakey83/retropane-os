@@ -33,6 +33,8 @@ pub enum From {
 pub enum Want {
     /// The app's files there.
     List,
+    /// The one File Explorer handed over.
+    Handed,
     /// File `n` of that list.
     File(u8),
     /// The export written there.
@@ -152,6 +154,13 @@ impl Files {
         self.status = Text::of(b"Looking for files...");
     }
 
+    /// The one file File Explorer handed over asked for ([`crate::door`]):
+    /// the list holds it alone, and a tap reads it in, as any other.
+    pub fn list_handed(&mut self) {
+        self.list();
+        (self.want_card, self.want_pc) = (Some(Want::Handed), None);
+    }
+
     /// Whether the next answer is one of this list's (the card's or the
     /// PC's question is out).
     #[must_use]
@@ -215,6 +224,11 @@ impl Files {
                 arg.push(self.kind);
                 if card { b"CARDFILES" } else { b"FILES" }
             }
+            Want::Handed => {
+                arg.push(self.kind);
+                arg.push(crate::door::HANDED_ONLY);
+                b"CARDFILES"
+            }
             Want::File(k) => {
                 push_num(&mut arg, usize::from(k));
                 arg.push(b" ");
@@ -244,7 +258,7 @@ impl Files {
             (None, None) => return Got::Listed,
         };
         match want {
-            Want::List => {
+            Want::List | Want::Handed => {
                 if ok {
                     self.take(body, from);
                 }

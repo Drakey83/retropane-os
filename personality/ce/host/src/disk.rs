@@ -44,6 +44,7 @@ impl Disk {
     }
 
     /// The space is there, of so many units.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn space(&mut self, units: u32) {
         self.0 = Saves::new(units);
     }
@@ -52,18 +53,25 @@ impl Disk {
     ///
     /// # Errors
     /// Access denied, as on a locked card.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn saves(&mut self) -> Result<&mut Saves, u32> {
         self.0.as_mut().ok_or(error::ACCESS_DENIED)
     }
 
     /// What was made of `name` since the start, if anything.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn since(&self, name: &str) -> Option<Is> {
         self.0.as_ref()?.is(name)
     }
 
     /// The entry at `path`.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn find<F: Fn(usize) -> Option<u32>>(&self, v: &View<F>, path: &Path) -> Option<u32> {
-        let name = str::from_utf8(v.inside(path.bytes())?).ok()?;
+        let Some(name) = v.inside(path.bytes()) else {
+            // (a folder the program's lies in, or nothing)
+            return v.find(path).map(|k| k as u32);
+        };
+        let name = str::from_utf8(name).ok()?;
         let is = self.since(name);
         if is == Some(Is::Gone) {
             return None;
@@ -79,6 +87,7 @@ impl Disk {
     }
 
     /// The first entry from `from` on that `search` asks for.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn next<F: Fn(usize) -> Option<u32>>(
         &self,
         v: &View<F>,
@@ -104,6 +113,7 @@ impl Disk {
     }
 
     /// What entry `k` is, its last name put in `name`.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn about<F: Fn(usize) -> Option<u32>>(
         &self,
         v: &View<F>,
@@ -140,6 +150,7 @@ impl Disk {
 
     /// `path` as a name from the program's folder, spelled as the list does
     /// if it is on it, and what the card has there.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn on_card<'b, F: Fn(usize) -> Option<u32>>(
         v: &View<F>,
         path: &'b Path,
@@ -160,6 +171,7 @@ impl Disk {
     }
 
     /// Whether the folder `name` is in is there.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn parent<F: Fn(usize) -> Option<u32>>(&self, v: &View<F>, name: &str) -> Result<(), u32> {
         let folder = str::from_utf8(split(name.as_bytes()).0).unwrap_or_default();
         let there = match self.since(folder) {
@@ -176,6 +188,7 @@ impl Disk {
     ///
     /// # Errors
     /// Windows' number for what is wrong.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn open<F: Fn(usize) -> Option<u32>>(
         &mut self,
         v: &View<F>,
@@ -215,6 +228,7 @@ impl Disk {
     ///
     /// # Errors
     /// As [`Self::open`].
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn delete<F: Fn(usize) -> Option<u32>>(
         &mut self,
         v: &View<F>,
@@ -230,6 +244,7 @@ impl Disk {
     ///
     /// # Errors
     /// As [`Self::open`].
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn folder<F: Fn(usize) -> Option<u32>>(
         &mut self,
         v: &View<F>,
@@ -247,6 +262,7 @@ impl Disk {
     ///
     /// # Errors
     /// As [`Self::open`].
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn rename<F: Fn(usize) -> Option<u32>>(
         &mut self,
         v: &View<F>,
@@ -264,6 +280,7 @@ impl Disk {
 
     /// Where page `page` of the open file `work` is.
     #[must_use]
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn page(&self, work: u32, page: u32) -> Where {
         self.0
             .as_ref()
@@ -378,6 +395,16 @@ mod tests {
         assert_eq!((n, d.next(&v, &p, 0)), (5, None));
     }
 
+    /// As a program on a card that is only read has it: the kernel says 0.
+    #[test]
+    fn with_no_space_given_it_goes_on_and_a_write_is_refused() {
+        for units in 0..=rp_kernel_gamemode::space::TABLES {
+            let mut d = Disk::new();
+            d.space(units);
+            assert_eq!(d.saves().err(), Some(ACCESS_DENIED), "{units}");
+        }
+    }
+
     #[test]
     fn it_writes_only_in_its_folder_and_only_with_a_space() {
         let (v, mut d) = (view(), Disk::new());
@@ -393,10 +420,20 @@ mod tests {
         }
         let mut d = disk();
         let out = |p: &str| Path::new(p.as_bytes()).unwrap();
-        for p in [r"\SD Card\x", r"\Windows\x", "x"] {
+        for p in [r"\Windows\x", r"\x", "x"] {
             assert_eq!(d.open(&v, &out(p), MAKE), Err(PATH_NOT_FOUND), "{p}");
         }
-        assert_eq!(d.open(&v, &at(r"..\x"), MAKE), Err(PATH_NOT_FOUND));
+        // Asked for anywhere else, a new file is made in its own folder.
+        for (p, own) in [(r"\SD Card\x", "x"), (r"\Mine\data\y", r"data\y")] {
+            assert!(d.find(&v, &at(own)).is_none());
+            assert!(d.open(&v, &out(p), MAKE).unwrap().work.is_some());
+            assert!(d.find(&v, &at(own)).is_some(), "{p}");
+        }
+        // The folder above is one of those: it doesn't get out by `..`.
+        assert!(d.open(&v, &at(r"..\up"), MAKE).unwrap().work.is_some());
+        assert!(d.find(&v, &at("up")).is_some());
+        let r = d.open(&v, &at(r"..\..\Windows\x"), MAKE);
+        assert_eq!(r, Err(PATH_NOT_FOUND));
         assert_eq!(d.open(&v, &at(r"none\x"), MAKE), Err(PATH_NOT_FOUND));
         assert_eq!(d.open(&v, &at(r"a.cfg\x"), MAKE), Err(PATH_NOT_FOUND));
         assert_eq!(d.open(&v, &at("a:b"), MAKE), Err(INVALID_NAME));

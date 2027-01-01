@@ -24,12 +24,15 @@
 //! part of a texture, a texture's mixing by a colour of its own (`GL_BLEND`).
 
 #![no_std]
+#![cfg_attr(target_os = "none", feature(optimize_attribute))]
 #![forbid(unsafe_code)]
 
 extern crate alloc;
 
 pub mod light;
 pub mod matrix;
+mod order;
+pub mod over;
 #[cfg(test)]
 mod tests;
 pub mod textures;
@@ -39,7 +42,7 @@ pub mod words;
 use alloc::vec::Vec;
 
 use light::{Lights, Ready};
-use matrix::{Matrix, part, recip};
+use matrix::{Matrix, Rows, part, recip};
 use textures::{Given, Textures, palette, texel, texel_bytes};
 use words::*;
 
@@ -47,6 +50,22 @@ use words::*;
 pub trait Memory {
     /// Bytes from it.
     fn read(&self, at: u32, to: &mut [u8]);
+
+    /// `f` with `len` bytes of it, where they lie if they can be lent: a
+    /// draw's arrays are read once each, so a copy of them is only more for
+    /// the memory to do. `f` lets nothing of the program's run.
+    fn lend(&self, at: u32, len: usize, f: &mut dyn FnMut(&[u8])) {
+        let mut b = alloc::vec![0; len];
+        self.read(at, &mut b);
+        f(&b);
+    }
+
+    /// Whether what is read must be the same whatever is seen of a draw: a
+    /// recording has the bytes in the order they were read, and no more, and
+    /// is played by whatever this has become since.
+    fn told(&self) -> bool {
+        false
+    }
 }
 
 /// The 2700G as the port layer gives it.
@@ -58,6 +77,11 @@ pub trait Chip {
     /// A frame's words, drawn while the next is made; the one before is
     /// drawn once this returns.
     fn frame(&mut self, words: &[u32]);
+    /// The next words of the frame being made, as many as go to the chip
+    /// without a wait: how many it took. [`Self::frame`] gives the rest.
+    fn pour(&mut self, _words: &[u32]) -> usize {
+        0
+    }
     /// Waits until the last frame is drawn.
     fn wait(&mut self);
 }
@@ -127,6 +151,36 @@ fn number(b: &[u8], kind: u32) -> i32 {
     }
 }
 
+/// Numbers `0..N` of an array's entry `k`, from its part `raw`: those it
+/// has, and `or` for the rest.
+///
+/// Iterate: the kind is looked at once an entry and not once a number, and
+/// whole words are read as words: a corner has ten numbers, and the byte at
+/// a time way was a tenth of Heretic's drawing on the X51v (2026-12-29).
+#[inline(always)]
+fn numbers<const N: usize>(a: &Array, raw: &[u8], k: usize, or: [i32; N]) -> [i32; N] {
+    let mut to = or;
+    let stride = a.stride as usize;
+    let n = N.min(a.size as usize);
+    if !matches!(a.kind, BYTE | UNSIGNED_BYTE | SHORT)
+        && stride.is_multiple_of(4)
+        && let Some(w) = rp_hal_mem::bytes_as_words(raw)
+    {
+        // (each number by itself: a loop over `n` is made a call to copy, one
+        // for every array of every corner)
+        let w = &w[k * (stride / 4)..][..n];
+        return core::array::from_fn(|i| match w.get(i) {
+            Some(w) => w.to_le().cast_signed(),
+            None => or[i],
+        });
+    }
+    let (b, each) = (&raw[k * stride..], bytes_of(a.kind) as usize);
+    for (i, t) in to[..n].iter_mut().enumerate() {
+        *t = number(&b[i * each..], a.kind);
+    }
+    to
+}
+
 const fn bytes_of(kind: u32) -> u32 {
     match kind {
         BYTE | UNSIGNED_BYTE => 1,
@@ -138,23 +192,45 @@ const fn bytes_of(kind: u32) -> u32 {
 /// The first of the picture's six sides a corner may be past.
 const NEAR: u8 = 1;
 
-/// A corner, worked.
+/// A corner, worked: 40 bytes, so that a model's few hundred stay in the
+/// processor's 32 KB.
 #[derive(Clone, Copy, Debug, Default)]
+#[repr(C)]
 struct Corner {
-    /// Before the division: x, y, z, w, all under the draw's one shift.
-    at: [i64; 4],
     /// On the screen, 16.16; the depth with 20 bits after the point.
     x: i32,
     y: i32,
     z: i32,
     /// 1/w: `r / 2^62`, `up` places further up.
     r: u32,
-    up: u32,
     colour: u32,
-    /// Its place in each unit's texture.
-    uv: [[i32; 2]; 2],
+    up: u8,
     /// The sides it is past.
     out: u8,
+    /// Its place in each unit's texture.
+    uv: [[i32; 2]; 2],
+}
+
+/// A corner before the division: x, y, z, w, all under the draw's one
+/// shift. Only a triangle cut by the picture's sides needs it.
+type Before = [i64; 4];
+
+/// How a triangle is seen: not at all, cut by the picture's sides, whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Seen {
+    No,
+    Cut,
+    Whole,
+}
+
+/// Triangle `k`'s three of a draw's names.
+fn three(mode: u32, k: usize) -> [usize; 3] {
+    match mode {
+        TRIANGLES => [k * 3, k * 3 + 1, k * 3 + 2],
+        TRIANGLE_STRIP if k & 1 != 0 => [k + 1, k, k + 2],
+        TRIANGLE_STRIP => [k, k + 1, k + 2],
+        _ => [0, k + 1, k + 2],
+    }
 }
 
 /// Where a draw's picture lies: made from the viewport, the scissor and
@@ -171,6 +247,8 @@ struct Place {
     sides: [i64; 4],
     near: i32,
     deep: i32,
+    /// The sides are the viewport's own, -1 and 1.
+    whole: bool,
 }
 
 /// The state, and the frame being made.
@@ -228,17 +306,26 @@ pub struct Gl {
     missed: u32,
 
     frame: Vec<u32>,
-    /// The frame before, which the chip may still be reading.
-    given: Vec<u32>,
     /// The state block the frame's last shape has.
     said: [u32; 9],
 
     corners: Vec<Corner>,
+    /// How the picture is held, by its last flat drawing.
+    held: Option<over::Right>,
+    /// How many of the frame's words the chip has.
+    poured: usize,
+    /// Those wanted before the division, where a triangle is cut.
+    before: Vec<Before>,
+    cut: bool,
+    /// The draw's triangles, how each is seen; and the corners those have.
+    seen: Vec<Seen>,
+    wanted: Vec<u32>,
     /// The draw each of `corners` was worked in.
     worked: Vec<u32>,
     draw: u32,
     names: Vec<u32>,
-    raw: [Vec<u8>; 5],
+    /// The best orders of the lists drawn over and over.
+    orders: order::Orders,
 }
 
 impl Gl {
@@ -287,13 +374,18 @@ impl Gl {
             error: 0,
             missed: 0,
             frame: Vec::new(),
-            given: Vec::new(),
             said: [0; 9],
             corners: Vec::new(),
+            held: None,
+            poured: 0,
+            before: Vec::new(),
+            cut: false,
+            seen: Vec::new(),
+            wanted: Vec::new(),
             worked: Vec::new(),
             draw: 0,
             names: Vec::new(),
-            raw: [const { Vec::new() }; 5],
+            orders: order::Orders::default(),
         }
     }
 
@@ -401,6 +493,7 @@ impl Gl {
     }
 
     /// `glLightxv` (`glLightx`: the first of `v`).
+    #[cfg_attr(target_os = "none", optimize(size))]
     pub fn light(&mut self, light: u32, what: u32, v: [i32; 4]) {
         let model = self.stacks[0].last().copied().unwrap_or(Matrix::ONE);
         match self
@@ -546,6 +639,7 @@ impl Gl {
             sides,
             near: self.range[0],
             deep: self.range[1] - self.range[0],
+            whole: sides == [-(1 << 30), 1 << 30, -(1 << 30), 1 << 30],
         };
         self.place = Some(p);
         p
@@ -625,6 +719,7 @@ impl Gl {
     }
 
     /// `glRotatex`: `angle` in degrees about the way (x, y, z).
+    #[cfg_attr(target_os = "none", optimize(size))]
     pub fn rotate(&mut self, angle: i32, x: i32, y: i32, z: i32) {
         let v = [x, y, z].map(i64::from);
         let long = v.iter().map(|v| (v * v) as u64).sum::<u64>().isqrt() as i64;
@@ -663,6 +758,7 @@ impl Gl {
 
     /// `glOrthox`, and `glFrustumx` where `deep`: left, right, bottom, top,
     /// near, far.
+    #[cfg_attr(target_os = "none", optimize(size))]
     pub fn view(&mut self, b: [i32; 6], deep: bool) {
         let [l, r, d, u, n, f] = b.map(i64::from);
         if l == r || d == u || n == f || deep && (n <= 0 || f <= 0) {
@@ -795,6 +891,7 @@ impl Gl {
 
     /// `glTexSubImage2D`: as [`Self::tex_image`], over the part of the bound
     /// texture that starts at `from`.
+    #[cfg_attr(target_os = "none", optimize(size))]
     pub fn tex_part(
         &mut self,
         level: u32,
@@ -877,6 +974,7 @@ impl Gl {
     /// `glCompressedTexImage2D`: a palette, then the texels' places in it,
     /// which every library of this kind reads; or the 2700G's own packed
     /// kind. (Others are missed.)
+    #[cfg_attr(target_os = "none", optimize(size))]
     pub fn compressed(
         &mut self,
         level: u32,
@@ -1021,7 +1119,8 @@ impl Gl {
         if !colour && !depth {
             return;
         }
-        if colour && depth && self.scissor.is_none() {
+        // (what the chip has already is drawn over)
+        if colour && depth && self.scissor.is_none() && self.poured == 0 {
             self.frame.clear();
             self.said = [0; 9];
         }
@@ -1038,7 +1137,7 @@ impl Gl {
             self.frame.extend([
                 on_screen(mid[0] + x * half[0], 0),
                 on_screen(mid[1] + y * half[1], 1),
-                (self.clear_depth << 4) as u32,
+                ((self.clear_depth << 4) + BEHIND) as u32,
                 1 << 16,
                 self.clear_colour,
                 0,
@@ -1062,7 +1161,7 @@ impl Gl {
             self.said = block;
             if second.is_some() {
                 self.frame.push(STATE2);
-                self.frame.push(tsp | TSP_TWO);
+                self.frame.push(tsp & !TSP_PLACES | TSP_TWO);
                 self.frame.extend(&block[1..]);
             } else {
                 self.frame.push(STATE);
@@ -1078,7 +1177,7 @@ impl Gl {
         let mut names = core::mem::take(&mut self.names);
         names.clear();
         names.extend(first..first.saturating_add(count.min(0xFFFF)));
-        self.shapes(mode, &names, memory);
+        self.shapes(mode, &names, None, memory);
         self.names = names;
     }
 
@@ -1096,22 +1195,28 @@ impl Gl {
             UNSIGNED_SHORT => 2,
             _ => return self.wrong(INVALID_ENUM),
         };
-        let mut raw = core::mem::take(&mut self.raw[0]);
-        raw.clear();
-        raw.resize(count as usize * each, 0);
-        memory.read(at, &mut raw);
         let mut names = core::mem::take(&mut self.names);
         names.clear();
-        names.extend(
-            raw.chunks_exact(each)
-                .map(|b| b.iter().rev().fold(0, |v, &b| v << 8 | u32::from(b))),
-        );
-        self.raw[0] = raw;
-        self.shapes(mode, &names, memory);
+        let mut order = None;
+        memory.lend(at, count as usize * each, &mut |raw| {
+            match each {
+                1 => names.extend(raw.iter().map(|&b| u32::from(b))),
+                _ => names.extend(
+                    raw.as_chunks()
+                        .0
+                        .iter()
+                        .map(|&b| u32::from(u16::from_le_bytes(b))),
+                ),
+            }
+            if mode == TRIANGLES {
+                order = self.orders.of(at, raw, each);
+            }
+        });
+        self.shapes(mode, &names, order, memory);
         self.names = names;
     }
 
-    fn shapes(&mut self, mode: u32, names: &[u32], memory: &dyn Memory) {
+    fn shapes(&mut self, mode: u32, names: &[u32], order: Option<usize>, memory: &dyn Memory) {
         if !(TRIANGLES..=TRIANGLE_FAN).contains(&mode) {
             if mode < TRIANGLES {
                 self.missed |= miss::LINES;
@@ -1120,14 +1225,135 @@ impl Gl {
             }
             return;
         }
-        let (Some(&low), Some(&high)) = (names.iter().min(), names.iter().max()) else {
-            return;
+        let (low, high) = match order.map_or(&[][..], |o| self.orders.once(o)) {
+            [low, .., high] => (u32::from(*low), u32::from(*high)),
+            _ => match (names.iter().min(), names.iter().max()) {
+                (Some(&low), Some(&high)) => (low, high),
+                _ => return,
+            },
         };
         if names.len() < 3 || !self.vertex.on || self.cull && self.cull_side == FRONT_AND_BACK {
             return;
         }
         let place = self.placed();
-        let far_up = self.work(names, (low, high), &place, memory);
+        // GL's front is counted with y up; the screen's goes down, and
+        // turning it changes nothing
+        let shown = match (self.cull, self.front == CW, self.cull_side == FRONT) {
+            (false, _, _) => 0,
+            (true, cw, front) => {
+                if cw != front {
+                    1
+                } else {
+                    -1
+                }
+            }
+        };
+        let all = (low, (high - low) as usize + 1);
+        let (told, mut far_up, mut any) = (memory.told(), 0, false);
+        let (at, len) = lies(&self.vertex, all);
+        memory.lend(at, len, &mut |places| {
+            let orders = core::mem::take(&mut self.orders);
+            let once = order.map_or(&[][..], |o| orders.once(o));
+            far_up = self.place((names, once), all, &place, places);
+            self.orders = orders;
+            if !told {
+                any = self.look(mode, names, low, shown);
+                if !any {
+                    return;
+                }
+            }
+            let (least, part) = if told {
+                (0, all)
+            } else {
+                let least = self.wanted.iter().copied().min().unwrap_or(0);
+                let most = self.wanted.iter().copied().max().unwrap_or(0);
+                let n = (most - least) as usize + 1;
+                (least, (low.wrapping_add(least), n))
+            };
+            let arrays = self.others(part);
+            lent(
+                memory,
+                &arrays,
+                [places, &[], &[], &[], &[]],
+                1,
+                &mut |raw| {
+                    if told {
+                        any = self.look(mode, names, low, shown);
+                    }
+                    if any {
+                        self.finish(least, raw);
+                    }
+                },
+            );
+        });
+        if any {
+            self.ready((mode, order), names, low, &place, (far_up, shown));
+        }
+    }
+
+    /// Which of the draw's triangles are seen, and whose corners are wanted;
+    /// whether any is.
+    ///
+    /// Iterate: most of a busy frame's triangles face away, so that answer
+    /// comes first and by the least: a look at the sides, one product, its
+    /// sign.
+    fn look(&mut self, mode: u32, names: &[u32], low: u32, shown: i64) -> bool {
+        let count = match mode {
+            TRIANGLES => names.len() / 3,
+            _ => names.len() - 2,
+        };
+        let mut seen = core::mem::take(&mut self.seen);
+        let mut wanted = core::mem::take(&mut self.wanted);
+        seen.clear();
+        seen.reserve(count);
+        wanted.clear();
+        let mut cut = false;
+        let new = self.draw + 1;
+        let (corners, worked) = (&self.corners[..], &mut self.worked[..]);
+        let mut one = |names: [u32; 3]| {
+            let t = names.map(|n| (n - low) as usize);
+            let c = [&corners[t[0]], &corners[t[1]], &corners[t[2]]];
+            let how = if c[0].out | c[1].out | c[2].out != 0 {
+                if c[0].out & c[1].out & c[2].out != 0 {
+                    Seen::No
+                } else {
+                    cut = true;
+                    Seen::Cut
+                }
+            } else if hidden(c, shown) || unseen(c) {
+                Seen::No
+            } else {
+                Seen::Whole
+            };
+            seen.push(how);
+            if how != Seen::No {
+                for i in t {
+                    if worked[i] != new {
+                        worked[i] = new;
+                        wanted.push(i as u32);
+                    }
+                }
+            }
+        };
+        if mode == TRIANGLES {
+            names.as_chunks().0.iter().for_each(|&t| one(t));
+        } else {
+            (0..count).for_each(|k| one(three(mode, k).map(|i| names[i])));
+        }
+        let any = !wanted.is_empty();
+        (self.seen, self.wanted, self.cut) = (seen, wanted, cut);
+        any
+    }
+
+    /// The shapes of corners worked already, into the frame.
+    fn ready(
+        &mut self,
+        (mode, order): (u32, Option<usize>),
+        names: &[u32],
+        low: u32,
+        place: &Place,
+        (far_up, shown): (u32, i64),
+    ) {
         // (no colours let through: mixed as nothing of the new, all of the old)
         let blend = match self.coloured {
             true => self.blend.then_some(self.factors),
@@ -1158,9 +1384,26 @@ impl Gl {
             [a, b, env.word(k, t.alpha)]
         };
         let (t, second) = (words(0), self.units[1].on.then(|| words(1)));
+        let test = (self.alpha || holes).then_some((by, least));
+        let texels = |k: usize| {
+            let u = &self.units[k];
+            let t = self.textures.drawn(u.on.then_some(u.bound));
+            Texels::of(t.alpha, t.tex0)
+        };
+        let texels = texels(0).max(texels(1));
+        let mut alphas = self
+            .wanted
+            .iter()
+            .map(|&i| self.corners[i as usize].colour >> 24);
+        let first = alphas.next().unwrap_or(255);
+        let even = alphas.all(|a| a == first).then_some(first);
+        let Some((test, blend, z)) = one_kind(test, blend, z, texels, even) else {
+            return;
+        };
+        let (by, least) = test.unwrap_or((7, 0));
         // (a picture drawn over with nothing to test or mix is the quick
         // kind; the alpha test acts on its own kind alone)
-        let tsp = tsp(self.smooth, self.alpha || holes, blend, z);
+        let tsp = tsp(self.smooth, test.is_some(), blend, z);
         let isp = rp_drv_mbx3d::alpha_test(by, least);
         self.say([tsp, isp], t, second);
         let two = second.is_some();
@@ -1174,40 +1417,23 @@ impl Gl {
             two,
         };
         let corners = core::mem::take(&mut self.corners);
-        // GL's front is counted with y up; the screen's goes down, and
-        // turning it changes nothing
-        let shown = match (self.cull, self.front == CW, self.cull_side == FRONT) {
-            (false, _, _) => 0,
-            (true, cw, front) => {
-                if cw != front {
-                    1
-                } else {
-                    -1
-                }
+        // (the nearest wins whatever comes first: any order does)
+        let order = match order {
+            Some(o) if blend.is_none() && z.1 && matches!(z.0, 1 | 3) => self.orders.at(o),
+            _ => &[],
+        };
+        for k in 0..self.seen.len() {
+            let k = order.get(k).map_or(k, |&k| k.into());
+            let seen = self.seen[k];
+            if seen == Seen::No {
+                continue;
             }
-        };
-        let count = match mode {
-            TRIANGLES => names.len() / 3,
-            _ => names.len() - 2,
-        };
-        for k in 0..count {
-            let t = match mode {
-                TRIANGLES => [k * 3, k * 3 + 1, k * 3 + 2],
-                TRIANGLE_STRIP if k & 1 != 0 => [k + 1, k, k + 2],
-                TRIANGLE_STRIP => [k, k + 1, k + 2],
-                _ => [0, k + 1, k + 2],
-            };
-            let t = t.map(|i| names[i] - low);
+            let t = three(mode, k).map(|i| names[i] - low);
             let c = t.map(|i| &corners[i as usize]);
-            if c[0].out & c[1].out & c[2].out != 0 {
-                continue;
-            }
-            if c[0].out | c[1].out | c[2].out != 0 {
+            if seen == Seen::Cut {
                 out.end();
-                clipped(&mut out.words, c, &place, shown, (self.smooth, two));
-                continue;
-            }
-            if hidden(c, shown) {
+                let c = t.map(|i| (self.before[i as usize], corners[i as usize]));
+                clipped(&mut out.words, c, place, shown, (self.smooth, two));
                 continue;
             }
             if self.smooth {
@@ -1231,19 +1457,94 @@ impl Gl {
         self.corners = corners;
     }
 
-    /// The corners `names` (from `low` to `high`) worked, each once; the
-    /// most any's 1/w is shifted up.
-    fn work(
+    /// The corners `names` (or `once`, each once, where that is known) placed, each
+    /// once; the most any's 1/w is shifted up.
+    ///
+    /// Iterate: GL's own order works a corner whole and then looks at the
+    /// triangle. Of a busy frame of Heretic's 16,000 triangles 9,900 face
+    /// away, so here a corner is only placed, and the light, the colour and
+    /// the texture's place are worked ([`Self::finish`]) for those that a
+    /// triangle that is seen has.
+    fn place(
         &mut self,
-        names: &[u32],
-        (low, high): (u32, u32),
+        (names, once): (&[u32], &[u16]),
+        (low, n): (u32, usize),
         place: &Place,
-        memory: &dyn Memory,
+        raw: &[u8],
     ) -> u32 {
         let joined = *self.joined.get_or_insert_with(|| {
             let last = |s: &Vec<Matrix>| s.last().copied().unwrap_or(Matrix::ONE);
             last(&self.stacks[1]).times(&last(&self.stacks[0]))
         });
+        // (flat: every corner as far, as a game's text and its counters)
+        let m = &joined.m;
+        if m[3] | m[7] | m[11] == 0 && m[0] | m[1] != 0 {
+            let [x, y] = [m[0], m[1]].map(i64::from);
+            let (x, y) = if place.cross { (y, x) } else { (x, y) };
+            let [a, b] = place.half.map(|h| i64::from(h.signum()));
+            self.held = Some(over::Right::of(x * a, y * b));
+        }
+        // (two numbers a draw: placed, and wanted)
+        self.draw = self.draw.wrapping_add(2).max(2) & !1;
+        if self.corners.len() < n {
+            self.corners.resize(n, Corner::default());
+            self.worked.resize(n, 0);
+        }
+        let v = self.vertex;
+        let or = [0, 0, 0, one_of(v.kind)];
+        let rows = Rows::of(&joined, or[3]);
+        let mut far_up = 0;
+        let mut one = |c: &mut Corner, k: usize| {
+            let at = if v.size < 4 {
+                rows.on(numbers(&v, raw, k, [0; 3]))
+            } else {
+                let p = numbers(&v, raw, k, or);
+                core::array::from_fn(|r| joined.row(r, p))
+            };
+            c.up = 0;
+            c.out = past(&at, place);
+            if c.out == 0 {
+                project(c, &at, place);
+                far_up = far_up.max(c.up);
+            }
+        };
+        if once.is_empty() {
+            for &name in names {
+                let k = (name - low) as usize;
+                if self.worked[k] != self.draw {
+                    self.worked[k] = self.draw;
+                    one(&mut self.corners[k], k);
+                }
+            }
+        } else {
+            for &name in once {
+                let k = (u32::from(name) - low) as usize;
+                one(&mut self.corners[k], k);
+            }
+        }
+        far_up.into()
+    }
+
+    /// Where the arrays past the corners' own places lie, in the order they
+    /// are asked for, and how long they are (nothing: not used); `part` is
+    /// the first entry and how many.
+    fn others(&self, part: (u32, usize)) -> [(u32, usize); 4] {
+        let placed = self.units.map(|u| u.on && u.coords.on);
+        let normals = self.lights.on && self.normals.on;
+        [
+            (&self.colours, self.colours.on),
+            (&self.units[0].coords, placed[0]),
+            (&self.normals, normals),
+            (&self.units[1].coords, placed[1]),
+        ]
+        .map(|(a, on)| if on { lies(a, part) } else { (0, 0) })
+    }
+
+    /// The corners wanted given their colour and their textures' places:
+    /// `raw` is the places' array and [`Self::others`]', those from corner
+    /// `least` on.
+    fn finish(&mut self, least: u32, raw: [&[u8]; 5]) {
+        let on = self.units.map(|u| u.on);
         let placed = self.units.map(|u| u.on && u.coords.on);
         let turned = [2, 3].map(|k| {
             let m = self.stacks[k].last().copied();
@@ -1253,58 +1554,28 @@ impl Gl {
             let model = self.stacks[0].last().copied().unwrap_or(Matrix::ONE);
             *self.lit.get_or_insert_with(|| self.lights.ready(&model))
         });
-        // each array's part, read at one go
-        let n = (high - low) as usize + 1;
-        let arrays = [
-            (self.vertex, true),
-            (self.colours, self.colours.on),
-            (self.units[0].coords, placed[0]),
-            (self.normals, lit.is_some() && self.normals.on),
-            (self.units[1].coords, placed[1]),
-        ];
-        let mut raw = core::mem::take(&mut self.raw);
-        for ((a, on), raw) in arrays.iter().zip(&mut raw) {
-            raw.clear();
-            if *on {
-                let last = a.size * bytes_of(a.kind);
-                raw.resize((n - 1) * a.stride as usize + last as usize, 0);
-                memory.read(a.at.wrapping_add(low.wrapping_mul(a.stride)), raw);
-            }
-        }
-        self.draw = self.draw.wrapping_add(1).max(1);
-        if self.corners.len() < n {
-            self.corners.resize(n, Corner::default());
-            self.worked.resize(n, 0);
-        }
         // (no colour of the corner's: a texture that replaces it)
         let plain = if self.units[0].on && self.units[0].env == Env::Alone {
             0x00FF_FFFF
         } else {
             0
         };
-        let (v, vone) = (self.vertex, one_of(self.vertex.kind));
-        let mut far_up = 0;
-        for &name in names {
-            let k = (name - low) as usize;
-            if self.worked[k] == self.draw {
-                continue;
+        let up = if self.vertex.kind == FIXED { 0 } else { 16 };
+        // (the few cut are worked once more, so that the rest hold less)
+        if self.cut {
+            let joined = self.joined.unwrap_or(Matrix::ONE);
+            let or = [0, 0, 0, one_of(self.vertex.kind)];
+            if self.before.len() < self.corners.len() {
+                self.before.resize(self.corners.len(), Before::default());
             }
-            self.worked[k] = self.draw;
-            let b = &raw[0][k * v.stride as usize..];
-            let each = bytes_of(v.kind) as usize;
-            let get = |i: u32, or: i32| {
-                if i < v.size {
-                    number(&b[i as usize * each..], v.kind)
-                } else {
-                    or
-                }
-            };
-            let p = [get(0, 0), get(1, 0), get(2, 0), get(3, vone)];
-            let mut c = Corner {
-                at: core::array::from_fn(|r| joined.row(r, p)),
-                colour: self.colour,
-                ..Corner::default()
-            };
+            for &i in &self.wanted {
+                let p = numbers(&self.vertex, raw[0], i as usize, or);
+                self.before[i as usize] = core::array::from_fn(|r| joined.row(r, p));
+            }
+        }
+        for &name in &self.wanted {
+            let (i, k) = (name as usize, (name - least) as usize);
+            let mut colour = self.colour;
             if self.colours.on {
                 let a = self.colours;
                 let b = &raw[1][k * a.stride as usize..];
@@ -1313,57 +1584,50 @@ impl Gl {
                     UNSIGNED_BYTE => u32::from(b[i]),
                     kind => byte(number(&b[i * bytes_of(kind) as usize..], kind)),
                 };
-                c.colour = part(3) << 24 | part(0) << 16 | part(1) << 8 | part(2);
+                colour = part(3) << 24 | part(0) << 16 | part(1) << 8 | part(2);
             }
             if let Some(lit) = &lit {
                 let mut normal = self.normal;
                 if self.normals.on {
-                    let a = self.normals;
-                    let b = &raw[3][k * a.stride as usize..];
-                    let each = bytes_of(a.kind) as usize;
-                    normal = core::array::from_fn(|i| {
-                        let v = number(&b[i * each..], a.kind);
-                        // (a whole number's most is one)
-                        match a.kind {
-                            BYTE => v * 516,
-                            SHORT => v * 2,
-                            _ => v,
-                        }
-                    });
+                    let a = &self.normals;
+                    // (a whole number's most is one)
+                    let by = match a.kind {
+                        BYTE => 516,
+                        SHORT => 2,
+                        _ => 1,
+                    };
+                    normal = numbers(a, raw[3], k, [0; 3]).map(|v| v * by);
                 }
-                let up = if self.vertex.kind == FIXED { 0 } else { 16 };
-                c.colour = lit.at([p[0] << up, p[1] << up, p[2] << up], normal, c.colour);
+                let p = numbers(&self.vertex, raw[0], i, [0; 3]);
+                colour = lit.at(p.map(|v| v << up), normal, colour);
             }
-            c.colour |= plain;
+            let mut uv = [[0; 2]; 2];
             for (u, from) in [(0, 2), (1, 4)] {
                 if placed[u] {
-                    let a = self.units[u].coords;
-                    let b = &raw[from][k * a.stride as usize..];
-                    let each = bytes_of(a.kind) as usize;
-                    let get = |i: usize| {
-                        let n = number(&b[i * each..], a.kind);
-                        if a.kind == FIXED { n } else { n << 16 }
-                    };
-                    c.uv[u] = [get(0), get(1)];
-                } else if self.units[u].on {
-                    c.uv[u] = self.units[u].held;
+                    let a = &self.units[u].coords;
+                    let up = if a.kind == FIXED { 0 } else { 16 };
+                    uv[u] = numbers(a, raw[from], k, [0; 2]).map(|n| n << up);
+                } else if on[u] {
+                    uv[u] = self.units[u].held;
                 } else {
                     continue;
                 }
                 if let Some(m) = &turned[u] {
-                    let p = [c.uv[u][0], c.uv[u][1], 0, 1 << 16];
-                    c.uv[u] = [0, 1].map(|r| shifted(m.row(r, p), m.q));
+                    let p = [uv[u][0], uv[u][1], 0, 1 << 16];
+                    uv[u] = [0, 1].map(|r| shifted(m.row(r, p), m.q));
                 }
             }
-            c.out = past(&c.at, place);
-            if c.out == 0 {
-                project(&mut c, place);
-                far_up = far_up.max(c.up);
-            }
-            self.corners[k] = c;
+            let c = &mut self.corners[i];
+            (c.colour, c.uv) = (colour | plain, uv);
         }
-        self.raw = raw;
-        far_up
+    }
+
+    /// What the frame has so far given to a chip that has room, whole shapes
+    /// at a time: asked after a draw, which may be far from the frame's end.
+    pub fn pour(&mut self, chip: &mut impl Chip) {
+        if self.poured < self.frame.len() {
+            self.poured += chip.pour(&self.frame[self.poured..]);
+        }
     }
 
     /// `eglSwapBuffers`.
@@ -1371,11 +1635,38 @@ impl Gl {
         if self.frame.is_empty() {
             return;
         }
-        chip.frame(&self.frame);
+        chip.frame(&self.frame[core::mem::take(&mut self.poured)..]);
         self.textures.next_frame();
-        core::mem::swap(&mut self.frame, &mut self.given);
         self.frame.clear();
         self.said = [0; 9];
+    }
+}
+
+/// Where entries `from` and on, `n` of them, of array `a` lie, and how long
+/// they are.
+fn lies(a: &Array, (from, n): (u32, usize)) -> (u32, usize) {
+    let last = a.size * bytes_of(a.kind);
+    let len = (n - 1) * a.stride as usize + last as usize;
+    (a.at.wrapping_add(from.wrapping_mul(a.stride)), len)
+}
+
+/// `f` with `have`, its places from `k` on filled with the stretches `of`
+/// the program's memory.
+fn lent(
+    memory: &dyn Memory,
+    of: &[(u32, usize)],
+    have: [&[u8]; 5],
+    k: usize,
+    f: &mut dyn FnMut([&[u8]; 5]),
+) {
+    match of {
+        [] => f(have),
+        [(_, 0), rest @ ..] => lent(memory, rest, have, k + 1, f),
+        [(at, len), rest @ ..] => memory.lend(*at, *len, &mut |b| {
+            let mut have = have;
+            have[k] = b;
+            lent(memory, rest, have, k + 1, f);
+        }),
     }
 }
 
@@ -1433,6 +1724,14 @@ fn inside(at: &[i64; 4], side: usize, place: &Place) -> i64 {
 /// pixel, as a square over the whole picture has its corners on the sides
 /// and the last bit falls either way ([`on_screen`] holds them).
 fn past(at: &[i64; 4], place: &Place) -> u8 {
+    // (nearly every corner is inside: three tests for its six sides)
+    let w = at[3];
+    if place.whole && w > 0 {
+        let most = w + (w >> 18);
+        if at[0].abs() <= most && at[1].abs() <= most && at[2].abs() <= most {
+            return 0;
+        }
+    }
     let mut out = if at[3] <= 0 { NEAR } else { 0 };
     for side in 0..6 {
         if inside(at, side, place) < -(at[3].max(0) >> 18) {
@@ -1442,21 +1741,28 @@ fn past(at: &[i64; 4], place: &Place) -> u8 {
     out
 }
 
+/// How far past its depth a clear lies: half of the least a 16-bit depth
+/// tells apart, in the chip's 20 bits. What is drawn exactly as far (a sky,
+/// `glDepthRange(1, 1)`) is there by OpenGL's rule, but the chip works its
+/// depth out again at each pixel and came out a hair farther at one in some
+/// 15 (Quake 3's sky, 2026-12-30: 682 black pixels of 10,000 looked at).
+pub const BEHIND: i32 = 8;
+
 /// A corner on the picture put on the screen.
-fn project(c: &mut Corner, p: &Place) {
-    let w = c.at[3];
+fn project(c: &mut Corner, at: &Before, p: &Place) {
+    let w = at[3];
     // (w's top bit at 62, so that x and y, no longer than it, fit)
     let up = w.leading_zeros() - 1;
     let r = recip((w << up >> 31) as u32);
     let ndc = |v: i64| ((v << up >> 31) * i64::from(r)) >> 32;
-    let (x, y, z) = (ndc(c.at[0]), ndc(c.at[1]), ndc(c.at[2]));
+    let (x, y, z) = (ndc(at[0]), ndc(at[1]), ndc(at[2]));
     let (a, b) = if p.cross { (y, x) } else { (x, y) };
     let to = |k: usize, v: i64| p.mid[k] + ((v * i64::from(p.half[k]) + (1 << 29)) >> 30) as i32;
     (c.x, c.y) = (to(0, a), to(1, b));
     // (from -1 and 1 to near and far, with 20 bits after the point)
     let deep = ((z + (1 << 30)) >> 1).clamp(0, 1 << 30);
     c.z = (p.near << 4) + ((deep * i64::from(p.deep)) >> 26) as i32;
-    (c.r, c.up) = (r, up);
+    (c.r, c.up) = (r, up as u8);
 }
 
 /// Whether three corners on the screen turn the way that isn't `shown` (0:
@@ -1465,24 +1771,78 @@ fn hidden(c: [&Corner; 3], shown: i64) -> bool {
     let d = |k: usize| (i64::from(c[k].x - c[0].x), i64::from(c[k].y - c[0].y));
     let ((ax, ay), (bx, by)) = (d(1), d(2));
     let area = ax * by - ay * bx;
-    area == 0 || area.signum() == -shown
+    match shown {
+        0 => area == 0,
+        1.. => area <= 0,
+        _ => area >= 0,
+    }
+}
+
+/// Whether three corners on the screen have no pixel's centre between them:
+/// the chip fills a pixel by its centre (measured on the X51v, 2700g.md), so
+/// nothing of the triangle would show.
+///
+/// Iterate: the vendor's library sends every triangle that faces the glass.
+/// A third to near a half of a Heretic level's 5,400 to 8,900 are such ones
+/// (its far models), at a corner's full price to the processor, the bus and
+/// the chip. A sixteenth of a pixel is given each way, so that a triangle
+/// the chip rounds onto a centre is never left out.
+fn unseen(c: [&Corner; 3]) -> bool {
+    const HALF: i32 = 1 << 15;
+    const NEAR_BY: i32 = 1 << 12;
+    // (the centres in the box around it, the first and the last)
+    let span = |v: [i32; 3]| {
+        let (lo, hi) = (v[0].min(v[1]).min(v[2]), v[0].max(v[1]).max(v[2]));
+        (
+            (lo - HALF - NEAR_BY + 0xFFFF) >> 16,
+            (hi - HALF + NEAR_BY) >> 16,
+        )
+    };
+    let (x0, x1) = span(c.map(|c| c.x));
+    let (y0, y1) = span(c.map(|c| c.y));
+    if x1 < x0 || y1 < y0 {
+        return true;
+    }
+    if x1 - x0 > 1 || y1 - y0 > 1 {
+        return false;
+    }
+    // (four at most: each looked at from the three sides)
+    let side = |a: &Corner, b: &Corner, x: i32, y: i32| {
+        let (dx, dy) = (i64::from(b.x - a.x), i64::from(b.y - a.y));
+        (
+            dx * i64::from(y - a.y) - dy * i64::from(x - a.x),
+            i64::from(NEAR_BY) * (dx.abs() + dy.abs()),
+        )
+    };
+    let turn = side(c[0], c[1], c[2].x, c[2].y).0.signum();
+    !(x0..=x1).any(|x| {
+        (y0..=y1).any(|y| {
+            let (x, y) = ((x << 16) + HALF, (y << 16) + HALF);
+            [(0, 1), (1, 2), (2, 0)].iter().all(|&(a, b)| {
+                let (far, by) = side(c[a], c[b], x, y);
+                turn * far >= -by
+            })
+        })
+    })
 }
 
 /// A corner's words, with its place in the second texture where there are
 /// `two`; `far_up` is the most any of its draw's 1/w is shifted.
 fn put(words: &mut Vec<u32>, c: &Corner, far_up: u32, two: bool) {
-    words.extend([
-        on_screen(c.x, 0),
-        on_screen(c.y, 1),
-        c.z as u32,
-        // (the nearest from 8 to 16; the farthest never nothing)
-        c.r.checked_shr(11 + far_up - c.up).unwrap_or(0).max(1),
-        c.colour,
-        c.uv[0][0] as u32,
-        c.uv[0][1] as u32,
-    ]);
+    // (room asked for once, and each a push: `extend` calls to copy)
+    words.reserve(9);
+    words.push(on_screen(c.x, 0));
+    words.push(on_screen(c.y, 1));
+    words.push(c.z as u32);
+    // (the nearest from 8 to 16; the farthest never nothing)
+    let r = c.r.checked_shr(11 + far_up - u32::from(c.up));
+    words.push(r.unwrap_or(0).max(1));
+    words.push(c.colour);
+    words.push(c.uv[0][0] as u32);
+    words.push(c.uv[0][1] as u32);
     if two {
-        words.extend(c.uv[1].map(i32::cast_unsigned));
+        words.push(c.uv[1][0] as u32);
+        words.push(c.uv[1][1] as u32);
     }
 }
 
@@ -1564,28 +1924,26 @@ impl Strips {
 #[inline(never)]
 fn clipped(
     words: &mut Vec<u32>,
-    c: [&Corner; 3],
+    c: [(Before, Corner); 3],
     place: &Place,
     shown: i64,
     (smooth, two): (bool, bool),
 ) {
-    let mut now = [Corner::default(); 10];
+    let mut now = [(Before::default(), Corner::default()); 10];
     let mut n = 3;
-    for (to, c) in now.iter_mut().zip(c) {
-        *to = *c;
-    }
+    now[..3].copy_from_slice(&c);
     if !smooth {
         for p in &mut now[..3] {
-            p.colour = c[2].colour;
+            p.1.colour = c[2].1.colour;
         }
     }
-    let past = c[0].out | c[1].out | c[2].out;
+    let past = c[0].1.out | c[1].1.out | c[2].1.out;
     for side in (0..6).filter(|s| past >> s & 1 != 0) {
-        let mut next = [Corner::default(); 10];
+        let mut next = [(Before::default(), Corner::default()); 10];
         let mut m = 0;
         for k in 0..n {
             let (a, b) = (&now[k], &now[(k + 1) % n]);
-            let (da, db) = (inside(&a.at, side, place), inside(&b.at, side, place));
+            let (da, db) = (inside(&a.0, side, place), inside(&b.0, side, place));
             if da >= 0 && m < next.len() {
                 next[m] = *a;
                 m += 1;
@@ -1607,34 +1965,37 @@ fn clipped(
         }
     }
     let mut up = 0;
-    for c in &mut now[..n] {
-        if c.at[3] <= 0 {
+    for (at, c) in &mut now[..n] {
+        if at[3] <= 0 {
             return;
         }
         // (cut on the side, or past it by the last bit)
         for (k, s) in [(0, 0), (1, 2)] {
-            let w = i128::from(c.at[3]);
+            let w = i128::from(at[3]);
             let of = |p: i64| ((w * i128::from(p)) >> 30) as i64;
             let (lo, hi) = (of(place.sides[s]), of(place.sides[s + 1]));
-            c.at[k] = c.at[k].max(lo).min(hi.max(lo));
+            at[k] = at[k].max(lo).min(hi.max(lo));
         }
-        c.at[2] = c.at[2].clamp(-c.at[3], c.at[3]);
-        project(c, place);
+        at[2] = at[2].clamp(-at[3], at[3]);
+        project(c, at, place);
         up = up.max(c.up);
     }
     // (cut, it turns the way it did: any three of its corners say so, but
     // the first may be in a line)
-    let seen = (1..n - 1).any(|k| !hidden([&now[0], &now[k], &now[k + 1]], shown));
+    let seen = (1..n - 1).any(|k| {
+        let c = [&now[0].1, &now[k].1, &now[k + 1].1];
+        !hidden(c, shown) && !unseen(c)
+    });
     if seen {
         words.push(FAN | n as u32);
-        for c in &now[..n] {
-            put(words, c, up, two);
+        for (_, c) in &now[..n] {
+            put(words, c, up.into(), two);
         }
     }
 }
 
 /// The corner `t` (30 bits after the point) of the way from `a` to `b`.
-fn between(a: &Corner, b: &Corner, t: i64) -> Corner {
+fn between((pa, a): &(Before, Corner), (pb, b): &(Before, Corner), t: i64) -> (Before, Corner) {
     let wide = |a: i64, b: i64| {
         a + (((i128::from(b) - i128::from(a)) * i128::from(t) + (1 << 29)) >> 30) as i64
     };
@@ -1643,15 +2004,16 @@ fn between(a: &Corner, b: &Corner, t: i64) -> Corner {
         let of = |c: u32| i64::from(c >> s & 255);
         colour |= (wide(of(a.colour), of(b.colour)) as u32) << s;
     }
-    Corner {
-        at: core::array::from_fn(|k| wide(a.at[k], b.at[k])),
+    let at = core::array::from_fn(|k| wide(pa[k], pb[k]));
+    let c = Corner {
         colour,
         uv: core::array::from_fn(|u| {
             let of = |k: usize| wide(i64::from(a.uv[u][k]), i64::from(b.uv[u][k])) as i32;
             [of(0), of(1)]
         }),
         ..Corner::default()
-    }
+    };
+    (at, c)
 }
 
 /// The sine and the cosine of `angle` (16.16 degrees), 28 bits after the

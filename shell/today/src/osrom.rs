@@ -45,6 +45,8 @@ const NONE: Rom = Rom {
     total: 0,
 };
 
+/// What it is lent ([`crate::lent`]).
+pub const LENT: usize = crate::lent::needs::<Rom>();
 /// Used with interrupts on: its passes read the set.
 static ROM: Lent<Rom> = Lent::new();
 

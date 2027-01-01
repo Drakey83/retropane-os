@@ -1050,6 +1050,8 @@ pub struct Notes {
     typing: bool,
     /// A new note to start on the first frame (the Note button).
     start_new: bool,
+    /// That new note is File Explorer's text file, read in.
+    start_file: bool,
     /// The home's search (being typed), grid or list; a note's menu open,
     /// and Delete asked once.
     query: [u8; 32],
@@ -1656,6 +1658,7 @@ macro_rules! notes_start {
             n_checks: 0,
             typing: false,
             start_new: false,
+            start_file: false,
             query: [0; 32],
             query_n: 0,
             searching: false,
@@ -4645,6 +4648,9 @@ pub fn opened_in(slot: &mut core::mem::MaybeUninit<Notes>, _today: i32, intent: 
     if intent == rp_app::INTENT_SETTINGS {
         n.show_settings();
     }
+    if intent == rp_app::INTENT_FILE {
+        n.start_with_file();
+    }
     n
 }
 
@@ -4654,6 +4660,27 @@ impl Notes {
     pub fn show_settings(&mut self) {
         self.set_focus = None;
         self.page = Some(menu::Pick::Settings);
+    }
+}
+
+impl Notes {
+    /// Text file `file` of the card's list read into note `id`.
+    fn read_file(&mut self, id: u32, file: u8) {
+        self.job = Job::Read {
+            id,
+            put: 0,
+            file,
+            at: 0,
+        };
+        self.asking = Some(card_q(b"CARDFILE", u32::from(file), &[b"txt", b"0"]));
+        self.said = b"IMPORTING...";
+    }
+
+    /// A new note, File Explorer's text file read into it, at the next
+    /// frame ([`rp_app::INTENT_FILE`]).
+    pub fn start_with_file(&mut self) {
+        self.page = None;
+        (self.start_new, self.start_file) = (true, true);
     }
 }
 
@@ -4671,6 +4698,10 @@ impl Program for Notes {
             }
             rp_app::INTENT_SETTINGS => {
                 self.show_settings();
+                true
+            }
+            rp_app::INTENT_FILE => {
+                self.start_with_file();
                 true
             }
             _ => false,
@@ -4705,6 +4736,11 @@ impl Program for Notes {
         }
         self.refresh(cx);
         self.find(cx);
+        if core::mem::take(&mut self.start_file)
+            && let Some(id) = self.open_id()
+        {
+            self.read_file(id, rp_app::door::HANDED);
+        }
         if let Some(id) = self.open_id() {
             if self.open_changes.is_none() {
                 self.open_changes = cx
@@ -5206,15 +5242,7 @@ impl Notes {
                 )
                 .unwrap_or(usize::MAX);
                 if let (Some(id), true) = (id, k < self.n_files) {
-                    let file = self.file_no[k];
-                    self.job = Job::Read {
-                        id,
-                        put: 0,
-                        file,
-                        at: 0,
-                    };
-                    self.asking = Some(card_q(b"CARDFILE", u32::from(file), &[b"txt", b"0"]));
-                    self.said = b"IMPORTING...";
+                    self.read_file(id, self.file_no[k]);
                     self.menu = false;
                     self.menu_row = 0;
                 }

@@ -67,8 +67,8 @@ and the branches (2026-12-26).
 | LegacySync's icon B | R940 | in e8cb2720c | legacysync_is_on_applications, legacysync_is_on_the_desktop_and_in_start |
 | LegacySync's VPN page A | R1145 | waits: not built | - |
 | Startup screen B, shutdown screen A, sound Q | R860 | in 8bb9f9a3a | start_has_no_globe_until_it_lands_and_the_way_out_begins_from_today |
-| Games A with ten games | R682 | in 76c932951 | ten_games_are_last_played_first_found_by_a_letter_and_picked, games_show_from_either_card |
-| Games A with ten games, System A | R682 | in 76c932951, f80e93081 | ten_games_are_last_played_first_found_by_a_letter_and_picked, system_s_dials_have_their_arcs_when_a_share_comes_later |
+| Games A with ten games | R682 | in 76c932951 | ten_games_are_last_played_first_found_by_a_letter_and_started, games_show_from_either_card |
+| Games A with ten games, System A | R682 | in 76c932951, f80e93081 | ten_games_are_last_played_first_found_by_a_letter_and_started, system_s_dials_have_their_arcs_when_a_share_comes_later |
 | "Add a game" B: tiles, the cards' keys above them, Find (2026-12-26) | R682 | in 76c932951 | a_game_is_added_and_taken_off_and_looks_like_any_other, the_d_pad_reaches_every_program |
 | System A, three instruments | R682 | in f80e93081 | system_s_dials_have_their_arcs_when_a_share_comes_later |
 | One scrolling photo grid B | R478 | in 27c66a005 | the_picture_grid_scrolls_through_them_all_read_ahead_and_once, the_d_pad_walks_the_whole_picture_grid_and_the_one_tried_is_kept |
@@ -77,3 +77,8 @@ and the branches (2026-12-26).
 | Blurred screen C | R482 | in 44098169d | the_ground_is_the_picture_blurred_at_half_its_light |
 | Choosing several A | R692 | in ab2c70a50 | a_name_held_chooses_several_and_deletes_them_together, a_note_held_chooses_several_and_deletes_them_together, a_chosen_note_shows_its_check_on_the_large_sheet_too |
 | Lyrics timing in the corner | R1078 | in 907fe3645 | the_words_are_set_sooner_and_later_and_kept_with_the_song, the_words_time_is_there_when_music_opens_again |
+| File Explorer D, one list first | R1352 | waits: reading built, not in a kit; writing built, switched off | - |
+| File Explorer shows only SD and CF until Axim and PC have files | R1352, R1361 | waits: built, not in a kit | - |
+| File Explorer's Trash can page, one can a card | R1352 | waits: not built, comes with the writing | - |
+| File Explorer's Delete goes to the can at once, with UNDO | R1352 | waits: not built, comes with the writing | - |
+| File Explorer's red card before emptying the can or deleting inside it | R1352 | waits: the card built, switched off with the writing | - |

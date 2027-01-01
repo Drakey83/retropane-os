@@ -9,7 +9,7 @@ Every decision record, generated from the records themselves by `cargo xtask adr
 | [0003](0003-ce5-slot-memory-model.md) | CE5-style 32 MB slot memory model with FCSE | Accepted | 2026-10-10 |  |
 | [0004](0004-testing-policy.md) | Testing policy | Accepted | 2026-10-10 |  |
 | [0005](0005-memory-and-storage-architecture.md) | Memory and storage architecture: designed for 64 MB | Accepted | 2026-10-10 |  |
-| [0006](0006-physical-memory-beyond-the-textbook.md) | Physical memory: designed for this chip, not the textbook | Accepted | 2026-10-11 | 2 |
+| [0006](0006-physical-memory-beyond-the-textbook.md) | Physical memory: designed for this chip, not the textbook | Accepted | 2026-10-11 | 3 |
 | [0007](0007-interrupt-ownership.md) | Interrupt ownership: no driver code runs in interrupt mode | Accepted | 2026-10-11 |  |
 | [0008](0008-virtual-memory-layer.md) | The virtual memory layer | Accepted | 2026-10-11 |  |
 | [0009](0009-pe-image-loading.md) | Loading PE images: an image view in the page cache, relocated on demand | Accepted | 2026-10-11 |  |
@@ -48,5 +48,6 @@ Every decision record, generated from the records themselves by `cargo xtask adr
 | [0042](0042-video-playback.md) | Playing films: the 2700G draws, the sound keeps time, the display takes the decoder's own frames | Accepted | 2026-12-25 | 2 |
 | [0043](0043-running-windows-mobile-programs.md) | Running a Windows Mobile program: our libraries beside it, in its own process | Accepted | 2026-12-25 |  |
 | [0044](0044-one-picture-store.md) | One picture store for the whole OS | Accepted | 2026-12-27 |  |
+| [0045](0045-file-explorers-door.md) | File Explorer's door to the cards | Accepted | 2026-12-28 |  |
 
-44 records: 42 accepted, 2 proposed, 0 superseded, 0 rejected.
+45 records: 43 accepted, 2 proposed, 0 superseded, 0 rejected.

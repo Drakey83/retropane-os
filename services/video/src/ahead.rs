@@ -326,6 +326,12 @@ impl<'a> Ahead<'a> {
         Some((&ring[from..to], work))
     }
 
+    /// The decoder's own part of the memory.
+    #[must_use]
+    pub fn work(&self) -> &[u8] {
+        &self.bytes[self.work..]
+    }
+
     /// The memory it was lent, back.
     #[must_use]
     #[cfg_attr(target_os = "none", optimize(size))]

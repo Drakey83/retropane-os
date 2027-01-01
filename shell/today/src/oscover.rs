@@ -65,6 +65,8 @@ const IDLE: Find = Find {
     url_n: 0,
 };
 
+/// What it is lent ([`crate::lent`]).
+pub const LENT: usize = crate::lent::needs::<Find>();
 /// The finder's state, used with interrupts on (its pass reads the
 /// Wi-Fi: [`Lent`]).
 static F: Lent<Find> = Lent::new();

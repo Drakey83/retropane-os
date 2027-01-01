@@ -880,7 +880,7 @@ mod image {
 
     /// A fault from user mode, on the faulting thread's kernel stack: here
     /// the thread is ended (later: the VM resolves page faults and resumes).
-    fn on_user_fault(f: &mut Frame, kind: rt::Fault, addr: u32) {
+    fn on_user_fault(f: &mut Frame, kind: rt::Fault, addr: u32, _fsr: u32) {
         let caught = f.from_user() && kind == rt::Fault::DataAbort;
         DEMO.with(|d| d.fault_addr = if caught { addr } else { 0 });
         let done = DEMO.with(|d| d.done);

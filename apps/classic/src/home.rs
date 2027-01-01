@@ -9,21 +9,26 @@
 //! rest nothing is drawn.
 
 use super::*;
-use crate::grid::{COLS, Size, Tile};
+use crate::grid::{CH, COLS, CW, OWN, Size, Tile};
 use crate::widget::{Kind, Show};
 use rp_app::dials::DIALS;
 use rp_ring::motion::Spring;
 
 /// A cell, in pixels: a page is exactly its window.
-const CW: u16 = W / COLS as u16;
-const CH: u16 = VIEW.h / grid::ROWS as u16;
-const _: () = assert!(CW == 120 && CH == 94);
+const _: () = assert!(CW == W / COLS as u16 && CH == VIEW.h / grid::ROWS as u16);
+/// An arrow's step with an icon off the grid (px).
+const STEP: u16 = 12;
+/// The Add list's rows at once: more turn over under them.
+const ADD_AT_ONCE: usize = 14;
 
 /// The glow round what is chosen or carried.
 const GLOW: Argb = keep(0xFF5A_C8FF);
 
 /// The cells `t` takes, on the screen.
 fn cells(t: &Tile) -> Rect {
+    if let Some((x, y)) = t.free() {
+        return Rect::new(x, VIEW.y + y, CW, CH);
+    }
     let (w, h) = t.size.cells();
     Rect::new(
         u16::from(t.at % COLS) * CW,
@@ -539,9 +544,21 @@ impl Classic {
         None
     }
 
+    /// Whether `id` has an icon on any page.
+    fn has_icon(&self, id: u8) -> bool {
+        let pages = &self.desks[..usize::from(self.pages)];
+        pages.iter().any(|d| d.find(id).is_some())
+    }
+
     /// Thing `k` of the page shown taken off; the others stay put.
     pub(super) fn take(&mut self, k: u8) {
+        let id = self.desk().tiles().get(usize::from(k)).map(|t| t.id);
         self.desks[usize::from(self.at)].remove(k);
+        let own = id.filter(|id| id & OWN != 0 && !self.has_icon(*id));
+        let own = own.and_then(|id| mine::shown(&self.own, &self.mine, id));
+        if let Some(k) = own.and_then(|k| k.checked_sub(MINE)) {
+            self.mine.deleted(k);
+        }
         let d = *self.desk();
         self.glide.rest(&d);
         (self.fsel, self.chosen) = (None, None);
@@ -582,7 +599,10 @@ impl Classic {
     fn land(&mut self) {
         let Some(mut m) = self.moving else { return };
         let i = usize::from(self.at);
-        if self.at == m.from.0 {
+        if self.at == m.from.0 && m.tile.free().is_some() {
+            self.desks[i] = m.base.let_go(m.k, m.tile);
+            m.fits = true;
+        } else if self.at == m.from.0 {
             match m.base.moved(m.k, m.tile.at) {
                 Some(d) => self.desks[i] = d,
                 // no room for that: where it last could be
@@ -610,6 +630,11 @@ impl Classic {
         let hy =
             (i32::from(y) - gy).clamp(i32::from(VIEW.y), i32::from(VIEW.bottom() - c.h)) as u16;
         self.glide.hand = at(Rect::new(hx, hy, c.w, c.h));
+        if self.free && !m.tile.widget() {
+            // (off the grid: where it is, exactly)
+            m.tile.let_go(hx, hy - VIEW.y);
+            return self.land();
+        }
         // (over a cell once half way on it)
         let cell = m.tile.size.near(
             i32::from((hx + CW / 2) / CW),
@@ -649,6 +674,9 @@ impl Classic {
                 // The arrows: in at the side it came over, on its row.
                 let c = if dir > 0 { 0 } else { i32::from(COLS) };
                 m.tile.at = m.tile.size.near(c, i32::from(m.tile.at / COLS));
+                if let Some((_, y)) = m.tile.free() {
+                    m.tile.let_go(if dir > 0 { 0 } else { W }, y);
+                }
             }
         }
         self.desks[usize::from(to)] = base;
@@ -744,6 +772,9 @@ impl Classic {
             }
             Key::App => return Reply::Nothing,
         };
+        if self.free && !m.tile.widget() {
+            return self.move_free(m, dc, dr);
+        }
         // Over the page's edge: to the page there, one made past the last
         // (and before the first only from its first cell, so Left on a row
         // never makes one by accident).
@@ -777,6 +808,28 @@ impl Classic {
         Reply::Nothing
     }
 
+    /// An arrow with an icon in the hand and the grid off: a step that way,
+    /// on to the page there from its edge.
+    fn move_free(&mut self, mut m: Moving, dc: i32, dr: i32) -> Reply {
+        let c = cells(&m.tile);
+        let (x, y) = (i32::from(c.x), i32::from(c.y - VIEW.y));
+        if dc < 0 && x == 0 && (self.beside(-1).is_some() || y == 0) || dc > 0 && c.right() == W {
+            return if self.carry(dc) {
+                Reply::Animate
+            } else {
+                Reply::Nothing
+            };
+        }
+        let step = i32::from(STEP);
+        m.tile
+            .let_go((x + dc * step).max(0) as u16, (y + dr * step).max(0) as u16);
+        self.moving = Some(m);
+        self.land();
+        self.glide.send(cells(&m.tile), true);
+        self.aim();
+        Reply::Animate
+    }
+
     /// The D-pad over the page's edge (Launcher3's rule: the row is kept),
     /// or `false` where something is still that way, or no page.
     fn key_turn(&mut self, dir: i32) -> bool {
@@ -785,13 +838,16 @@ impl Classic {
                 let Some(t) = self.desk().get(k) else {
                     return false;
                 };
-                let (w, h) = t.size.cells();
-                let (c, r) = (t.at % COLS, t.at / COLS);
-                let more = self.desk().tiles().iter().any(|o| {
-                    let (ow, oh) = o.size.cells();
-                    let (oc, or) = (o.at % COLS, o.at / COLS);
-                    let level = or < r + h && r < or + oh;
-                    level && if dir > 0 { oc >= c + w } else { oc + ow <= c }
+                let (r, c) = (t.at / COLS, cells(t));
+                let more = self.desk().tiles().iter().any(|t| {
+                    let o = cells(t);
+                    let level = o.y < c.bottom() && c.y < o.bottom();
+                    let past = if dir > 0 {
+                        o.x >= c.right()
+                    } else {
+                        o.right() <= c.x
+                    };
+                    level && past && self.there(t.id)
                 });
                 if more {
                     return false;
@@ -821,7 +877,10 @@ impl Classic {
                     c,
                 )
             };
-            let near = (0u8..).zip(self.desk().tiles()).min_by_key(|(_, t)| far(t));
+            let near = (0u8..)
+                .zip(self.desk().tiles())
+                .filter(|(_, t)| self.there(t.id))
+                .min_by_key(|(_, t)| far(t));
             self.fsel = near.map(|(k, _)| HomeHit::Tile(k));
         }
         true
@@ -889,14 +948,23 @@ impl Classic {
         if by == Arrange::Placed {
             return;
         }
+        let (own, mine) = (&self.own, &self.mine);
+        let first = |id: u8| match by {
+            Arrange::Placed | Arrange::Name => 0,
+            Arrange::Type if id & OWN != 0 => Group::Game as u8,
+            Arrange::Type => ITEMS[usize::from(id)].kind as u8,
+            // (the shell counts how often a game was played, not we)
+            Arrange::Used => 255 - uses.get(usize::from(id)).unwrap_or(&0),
+        };
+        let name = |id| mine::shown(own, mine, id).map(|k| item(mine, k).1);
         for d in &mut self.desks[..usize::from(self.pages)] {
-            d.sort(|id| {
-                let it = &ITEMS[usize::from(id)];
-                match by {
-                    Arrange::Placed | Arrange::Name => (0, it.label),
-                    Arrange::Type => (it.kind as u32, it.label),
-                    Arrange::Used => (255 - u32::from(uses[usize::from(id)]), it.label),
-                }
+            d.sort(|a, b| {
+                let (na, nb) = (name(a), name(b));
+                let low = |n: &Option<Text<40>>| n.is_none();
+                let words = |n: &Option<Text<40>>| n.unwrap_or(Text::EMPTY);
+                (first(a), low(&na))
+                    .cmp(&(first(b), low(&nb)))
+                    .then_with(|| by_name(words(&na).get(), words(&nb).get()))
             });
         }
         let d = *self.desk();
@@ -907,7 +975,9 @@ impl Classic {
         (self.pages, self.at, self.main, self.turn) = (1, 0, 0, None);
         self.desks[0] = first_page(Some(Size::Wide), false, true, &DEFAULT_DESK, |_| ());
         self.arrange = Arrange::Placed;
-        self.auto = false;
+        (self.auto, self.free) = (false, false);
+        // (the games put on it again)
+        (self.own, self.mine.news) = ([0; OWN_MOST], true);
         let d = *self.desk();
         self.glide.rest(&d);
         self.changed = true;
@@ -916,6 +986,10 @@ impl Classic {
     /// Item `id` opened: counted, put first in the recent strip, and the
     /// shell sent there.
     pub(super) fn open(&mut self, id: u8) -> Reply {
+        if id & OWN != 0 {
+            return mine::shown(&self.own, &self.mine, id)
+                .map_or(Reply::Nothing, |k| self.open_mine(k));
+        }
         let Some(it) = ITEMS.get(usize::from(id)) else {
             return Reply::Nothing;
         };
@@ -929,6 +1003,105 @@ impl Classic {
         }
         self.changed = true;
         Reply::Open(it.to)
+    }
+
+    // ---- the cards' own games and programs ----
+
+    /// What Start calls `id`, a card's own, opened: a file by the shell, which
+    /// says which app it is for.
+    pub(super) fn open_mine(&mut self, id: u8) -> Reply {
+        match id.checked_sub(MINE).and_then(|k| self.mine.get(k)) {
+            Some(o) if o.file().is_some() => {
+                let number = o.number();
+                self.mine.open(number);
+                Reply::Wait
+            }
+            _ => Reply::Open(item(&self.mine, id).2),
+        }
+    }
+
+    /// Whether thing `id` can be shown: a card's game only while the card
+    /// is in (its place is kept for it).
+    pub(super) fn there(&self, id: u8) -> bool {
+        id & OWN == 0 || mine::shown(&self.own, &self.mine, id).is_some()
+    }
+
+    /// The desktop's id for what Start calls `id`; a card's own is given
+    /// one here, `None` with none left.
+    pub(super) fn desk_id(&mut self, id: u8) -> Option<u8> {
+        let Some(k) = id.checked_sub(MINE) else {
+            return Some(id);
+        };
+        let number = self.mine.get(k)?.number();
+        let at = |own: &[u32], n| own.iter().position(|&o| o == n);
+        let slot = at(&self.own, number)
+            .or_else(|| at(&self.own, 0))
+            .or_else(|| {
+                // (one of a game that is gone and has no icon)
+                (0..OWN_MOST).find(|&s| {
+                    let used = |d: &Desk| d.find(OWN | s as u8).is_some();
+                    self.mine.numbered(self.own[s]).is_none() && !self.desks.iter().any(used)
+                })
+            })?;
+        self.own[slot] = number;
+        Some(OWN | slot as u8)
+    }
+
+    /// The games new on the cards given an icon each, as an installer puts
+    /// one on Windows' desktop: on the main page, then those after it. Once
+    /// a game: one he took off stays off.
+    pub(super) fn put_games(&mut self) {
+        if !self.mine.news || self.menu != Menu::None || !self.at_rest() {
+            return;
+        }
+        self.mine.news = false;
+        let mut put = false;
+        for k in 0..self.mine.len() {
+            let on = self.own_shown() & 1 << k != 0;
+            let new = |o: &&mine::One| {
+                (o.game() || o.file().is_some()) && !self.own.contains(&o.number())
+            };
+            let sent = self.mine.get(k).is_some_and(mine::One::sent);
+            if sent && on {
+                // (it has its icon already)
+                self.mine.put_on(k);
+                continue;
+            }
+            if !sent && self.mine.get(k).filter(new).is_none() {
+                continue;
+            }
+            let Some(id) = self.desk_id(MINE + k) else {
+                break;
+            };
+            for p in self.main..PAGES as u8 {
+                if p == self.pages {
+                    self.insert_page(p);
+                }
+                if self.desks[usize::from(p)].add(Tile::icon(id)).is_some() {
+                    self.mine.put_on(k);
+                    put = true;
+                    break;
+                }
+            }
+        }
+        if put {
+            if self.auto {
+                self.sort_all();
+            }
+            let d = *self.desk();
+            self.glide.rest(&d);
+            self.changed = true;
+        }
+    }
+
+    /// Which of the cards' own have an icon on a page, by their places in
+    /// the list.
+    pub(super) fn own_shown(&self) -> u64 {
+        (0..self.pages)
+            .flat_map(|p| self.page(p).tiles())
+            .filter(|t| t.id & OWN != 0)
+            .filter_map(|t| mine::shown(&self.own, &self.mine, t.id))
+            .fold(0, |m, k| m | 1 << (k - MINE))
     }
 
     // ---- what the pages show ----
@@ -1007,7 +1180,7 @@ impl Classic {
     pub(super) fn all_icons(&self) -> u32 {
         (0..self.pages)
             .flat_map(|p| self.page(p).tiles())
-            .filter(|t| !t.widget())
+            .filter(|t| !t.widget() && t.id & OWN == 0)
             .fold(0, |m, t| m | 1 << t.id)
     }
 
@@ -1034,6 +1207,9 @@ impl Classic {
 
     /// Thing `t` in the cells `c`; `on`: pressed. Its number, for its hits.
     fn tile_draw(&mut self, f: &mut Frame, cx: &Ctx, t: Tile, c: Rect, k: Option<u8>, on: bool) {
+        if !self.there(t.id) {
+            return;
+        }
         if let Some(k) = k {
             self.hits.add(c.intersect(&VIEW), HomeHit::Tile(k));
         }
@@ -1072,9 +1248,10 @@ impl Classic {
             );
             return;
         }
-        let Some(it) = ITEMS.get(usize::from(t.id)) else {
+        let Some(id) = mine::shown(&self.own, &self.mine, t.id) else {
             return;
         };
+        let it = item(&self.mine, id);
         if on {
             kit::key(
                 f,
@@ -1085,15 +1262,16 @@ impl Classic {
         }
         let size = if self.small { 32 } else { 48 };
         let down = 6 + (48 - size) / 2;
-        self.icon(
-            f,
-            cx,
-            it.icon,
-            size,
-            c.x + (c.w - size) / 2,
-            i32::from(c.y + down),
-        );
-        Self::label(f, cx, c, c.y + c.h - 16, it.label, on);
+        let (x, y) = (c.x + (c.w - size) / 2, c.y + down);
+        match id.checked_sub(MINE).and_then(|k| self.mine.big(k)) {
+            Some(pic) => f.push(Cmd::Pic {
+                x,
+                y: y as i16,
+                pic,
+            }),
+            None => self.icon(f, cx, it.0, size, x, i32::from(y)),
+        }
+        Self::label(f, cx, c, it.1.get(), on);
     }
 
     /// Page `p`: what is on it, each on its way where it is moving.
@@ -1104,7 +1282,8 @@ impl Classic {
             return self.new_page_draw(f, cx);
         }
         let hand = self.moving.filter(|m| here && m.fits).map(|m| m.k);
-        if let Some(t) = hand.and_then(|k| d.get(k)) {
+        // (off the grid it stays where it is let go)
+        if let Some(t) = hand.and_then(|k| d.get(k)).filter(|t| t.free().is_none()) {
             // Where it will land.
             let c = cells(t);
             let r = if t.widget() {
@@ -1122,7 +1301,12 @@ impl Classic {
             });
         }
         let over = hand.or(self.glide.top.filter(|_| here));
-        for (k, &t) in (0u8..).zip(d.tiles()) {
+        // (those off the grid last: they may lie over another)
+        let last = |free: bool| {
+            let all = (0u8..).zip(d.tiles());
+            all.filter(move |(_, t)| t.free().is_some() == free)
+        };
+        for (k, &t) in last(false).chain(last(true)) {
             if over == Some(k) {
                 continue;
             }
@@ -1487,6 +1671,7 @@ impl Classic {
                     .get(usize::from(icon.unwrap_or(super::I_GAMES)))
                     .copied()
                     .flatten()
+                    .map(super::mine::Held::pic)
             })
         })
     }
@@ -1551,9 +1736,10 @@ impl Classic {
         let (cw, ch) = (c.w / u16::from(COLS), c.h / grid::ROWS as u16);
         for t in self.page(p).tiles() {
             let (w, h) = t.size.cells();
+            let at = cells(t);
             let r = Rect::new(
-                c.x + u16::from(t.at % COLS) * cw,
-                c.y + u16::from(t.at / COLS) * ch,
+                c.x + at.x * cw / CW,
+                c.y + (at.y - VIEW.y) * ch / CH,
                 u16::from(w) * cw,
                 u16::from(h) * ch,
             );
@@ -1567,9 +1753,17 @@ impl Classic {
                     }
                 }
                 None => {
-                    if let Some(it) = ITEMS.get(usize::from(t.id)) {
-                        let (x, y) = (r.x + (r.w - 24) / 2, r.y + (r.h - 24) / 2);
-                        self.icon(f, cx, it.icon, 24, x, i32::from(y));
+                    let Some(id) = mine::shown(&self.own, &self.mine, t.id) else {
+                        continue;
+                    };
+                    let (x, y) = (r.x + (r.w - 24) / 2, r.y + (r.h - 24) / 2);
+                    match id.checked_sub(MINE).and_then(|k| self.mine.pic(k)) {
+                        Some(pic) => f.push(Cmd::Pic {
+                            x,
+                            y: y as i16,
+                            pic,
+                        }),
+                        None => self.icon(f, cx, item(&self.mine, id).0, 24, x, i32::from(y)),
                     }
                 }
             }
@@ -1976,7 +2170,7 @@ impl Classic {
                 M::Wallpaper,
                 M::DeskProps,
             ],
-            Menu::Desk(Some(Sub::Add)) => &ADD_ROWS,
+            Menu::Desk(Some(Sub::Add)) => &ADD_ROWS[..1 + N_ITEMS + usize::from(self.mine.len())],
             Menu::Desk(Some(Sub::Arrange)) => &[
                 M::By(Arrange::Name),
                 M::By(Arrange::Type),
@@ -1988,27 +2182,38 @@ impl Classic {
         }
     }
 
-    pub(super) fn row_words(&self, m: MenuRow) -> (&'static [u8], bool, Option<bool>) {
+    pub(super) fn row_words(&self, m: MenuRow) -> (Text<40>, bool, Option<bool>) {
+        let (word, more, check) = self.row_said(m);
+        if let MenuRow::Add(id) = m {
+            return (item(&self.mine, id).1, more, check);
+        }
+        (Text::of(word), more, check)
+    }
+
+    fn row_said(&self, m: MenuRow) -> (&'static [u8], bool, Option<bool>) {
         use MenuRow as M;
         match m {
             M::Open => (b"Open", false, None),
             M::Rename => (b"Rename", false, None),
             M::ChangeIcon => (b"Change icon...", false, None),
             M::Move => (b"Move", false, None),
-            M::Remove => (b"Remove from desktop", false, None),
+            M::Remove => (b"Delete", false, None),
             M::IconProps => (b"Properties", false, None),
             M::NewShortcut => (b"Add icons", true, None),
             M::NewWidget => (b"Add a widget", false, None),
             M::Pages => (b"Pages", false, None),
-            M::Add(id) => (
-                ITEMS[usize::from(id)].label,
-                false,
-                Some(self.desk().find(id).is_some()),
-            ),
+            M::Add(id) => {
+                let on = |t: &Tile| mine::shown(&self.own, &self.mine, t.id) == Some(id);
+                let icons = |t: &&Tile| !t.widget();
+                let on = self.desk().tiles().iter().filter(icons).any(on);
+                (b"", false, Some(on))
+            }
+            M::MoreIcons => (b"More...", false, None),
+            M::Browse => (b"From File Explorer...", false, None),
             M::NewFolder => (b"New folder", false, None),
             M::ArrangeBy => (b"Arrange icons by", true, None),
             M::AutoArrange => (b"Auto arrange", false, Some(self.auto)),
-            M::AlignGrid => (b"Align to grid", false, Some(true)),
+            M::AlignGrid => (b"Align to grid", false, Some(!self.free)),
             M::IconSize => (b"Icon size", true, None),
             M::Wallpaper => (b"Change wallpaper...", false, None),
             M::DeskProps => (b"Properties", false, None),
@@ -2106,10 +2311,23 @@ impl Classic {
         }
         // The sub-menu over the main one.
         if let Some(s) = sub {
+            // (a long list a part at a time: the part its row is in)
+            let from = if s.len() > ADD_AT_ONCE + 1 {
+                usize::from(self.row) / ADD_AT_ONCE * ADD_AT_ONCE
+            } else {
+                0
+            };
+            let part = s
+                .len()
+                .min(from + ADD_AT_ONCE + usize::from(from == 0 && s.len() == ADD_AT_ONCE + 1));
+            let more = s.len() > ADD_AT_ONCE + 1;
+            let all = s.len();
+            let s = &s[from..part];
+            let n = if more { ADD_AT_ONCE + 1 } else { all };
             // (the list of every program: its rows a little closer, so it
             // stands whole on the page)
-            let rh = if s.len() > 10 {
-                ((VIEW.h - 36) / s.len() as u16).min(40)
+            let rh = if n > 10 {
+                ((VIEW.h - 36) / n as u16).min(40)
             } else {
                 rh
             };
@@ -2119,15 +2337,17 @@ impl Classic {
             };
             let sp = Rect::new(
                 (p.right() - 24).min(W - sw - 6),
-                (open_y + 2).min(VIEW.bottom() - s.len() as u16 * rh - 20),
+                (open_y + 2).min(VIEW.bottom() - n as u16 * rh - 20),
                 sw,
-                s.len() as u16 * rh + 16,
+                n as u16 * rh + 16,
             );
             kit::panel(f, cx, sp);
             self.hits.add(sp, HomeHit::Row(MenuRow::Close));
-            for (k, &m) in s.iter().enumerate() {
+            let end = more.then_some((ADD_AT_ONCE, &MenuRow::MoreIcons));
+            for (k, &m) in s.iter().enumerate().chain(end) {
                 let r = Rect::new(sp.x + 8, sp.y + 8 + k as u16 * rh, sp.w - 16, rh);
-                self.row_draw(f, cx, r, self.row_words(m), self.row == k as u8, m);
+                let on = usize::from(self.row) == from + k && m != MenuRow::MoreIcons;
+                self.row_draw(f, cx, r, self.row_words(m), on, m);
             }
         }
     }
@@ -2139,7 +2359,7 @@ impl Classic {
         f: &mut Frame,
         cx: &Ctx,
         r: Rect,
-        words: (&[u8], bool, Option<bool>),
+        words: (Text<40>, bool, Option<bool>),
         on: bool,
         hit: MenuRow,
     ) {
@@ -2159,7 +2379,8 @@ impl Classic {
             }
             x += 28;
         }
-        kit::text(f, x, r.y + r.h / 2 + 7, cx.fonts.ui, TEXT, word);
+        let room = r.right().saturating_sub(x + 4);
+        kit::fitted(f, x, r.y + r.h / 2 + 7, cx.fonts.ui, TEXT, word.get(), room);
         if more {
             // (drawn: a letter for it looked like one)
             for n in 0..5u16 {
@@ -2203,7 +2424,20 @@ impl Classic {
             }
             M::ArrangeBy => return sub(self, Sub::Arrange, 0),
             M::IconSize => return sub(self, Sub::Size, u8::from(self.small)),
+            M::Browse => {
+                self.menu = Menu::None;
+                return Reply::Open(Place::App(rp_app::system::FILES));
+            }
+            M::MoreIcons => {
+                let n = self.menu_rows().len();
+                let next = (usize::from(self.row) / ADD_AT_ONCE + 1) * ADD_AT_ONCE;
+                self.row = if next < n { next as u8 } else { 0 };
+                return Reply::Redraw;
+            }
             M::Add(id) => {
+                let Some(id) = self.desk_id(id) else {
+                    return Reply::Nothing;
+                };
                 match self.desk().find(id) {
                     Some(k) => self.take(k),
                     None => {
@@ -2227,6 +2461,19 @@ impl Classic {
                 self.changed = true;
                 return Reply::Redraw;
             }
+            // Windows' own: ticked, an icon let go snaps to the grid (and
+            // those off it go to it now); not, it stays where it is let go.
+            M::AlignGrid => {
+                self.free = !self.free;
+                if !self.free {
+                    for d in &mut self.desks {
+                        d.align();
+                    }
+                    self.aim();
+                }
+                self.changed = true;
+                return Reply::Animate;
+            }
             M::DeskProps => {
                 self.menu = Menu::Props;
                 self.row = 0;
@@ -2244,8 +2491,6 @@ impl Classic {
             M::ChangeIcon => return Reply::Open(not_yet(b"Change icon")),
             M::IconProps => return Reply::Open(not_yet(b"Properties")),
             M::NewFolder => return Reply::Open(not_yet(b"New folder")),
-            // Free placement isn't built: icons always sit on the grid.
-            M::AlignGrid => return Reply::Open(not_yet(b"Free placement")),
             M::Wallpaper => return Reply::Open(Place::Wallpaper),
             M::Move => {
                 if let Some(k) = at {
@@ -2537,7 +2782,8 @@ impl Classic {
     pub(super) fn home_nav(&self) -> ([(Rect, HomeHit); grid::CELLS + 1], usize) {
         let mut out = [(Rect::new(0, 0, 0, 0), HomeHit::Wall); grid::CELLS + 1];
         let mut n = 0;
-        for (k, t) in (0u8..).zip(self.desk().tiles()) {
+        let there = |(_, t): &(u8, &Tile)| self.there(t.id);
+        for (k, t) in (0u8..).zip(self.desk().tiles()).filter(there) {
             out[n] = (cells(t), HomeHit::Tile(k));
             n += 1;
         }
@@ -2575,12 +2821,19 @@ impl Classic {
     }
 
     /// The thing whose cells hold `x`, `y`.
-    fn under(&self, x: u16, y: u16) -> Option<u8> {
+    pub(super) fn under(&self, x: u16, y: u16) -> Option<u8> {
+        let tiles = self.desk().tiles();
+        let off = |t: &Tile| t.free().is_some() && self.there(t.id);
+        let at = |t: &Tile| cells(t).contains_point(x, y);
+        if let Some(k) = tiles.iter().rposition(|t| off(t) && at(t)) {
+            return Some(k as u8);
+        }
         let c = x / CW;
         let r = y.checked_sub(VIEW.y)? / CH;
         (c < u16::from(COLS) && r < u16::from(grid::ROWS))
             .then(|| self.desk().on(r as u8 * COLS + c as u8))
             .flatten()
+            .filter(|&k| self.there(tiles[usize::from(k)].id))
     }
 
     fn home_pen(&mut self, e: Event, cx: &Ctx) -> Reply {
@@ -2600,6 +2853,12 @@ impl Classic {
                             i32::from(x / CW),
                             (i32::from(y) - i32::from(VIEW.y)) / i32::from(CH),
                         );
+                        if self.free && !m.tile.widget() {
+                            m.tile.let_go(
+                                x.saturating_sub(CW / 2),
+                                y.saturating_sub(VIEW.y + CH / 2),
+                            );
+                        }
                     }
                     self.land();
                     self.put_down();
@@ -2812,13 +3071,43 @@ impl Classic {
 
     // ---- kept ----
 
+    /// The arrangement for the settings' record. Five pages full of icons
+    /// off the grid are more than it holds: then each is kept by its cell,
+    /// and if that is still too much, without the cards' own (put on again
+    /// at the next start); so nothing he placed is ever lost whole.
     pub(super) fn keep_into(&self, out: &mut [u8]) -> usize {
-        let mut b = [0u8; KEEP];
-        b[0] = 3;
-        b[1] = u8::from(self.small) | (self.arrange as u8) << 3 | u8::from(self.auto) << 5;
+        let mut b = [0u8; 9 + N_ITEMS + 1 + 4 * OWN_MOST + PAGES * Desk::KEPT];
+        let mut n = 0;
+        for (free, own) in [(true, true), (false, true), (false, false)] {
+            n = self.kept(&mut b, free, own);
+            if n <= out.len() {
+                break;
+            }
+        }
+        let n = n.min(out.len());
+        out[..n].copy_from_slice(&b[..n]);
+        n
+    }
+
+    #[inline(never)]
+    fn kept(&self, b: &mut [u8], free: bool, own: bool) -> usize {
+        b[0] = 4;
+        b[1] = u8::from(self.small)
+            | (self.arrange as u8) << 3
+            | u8::from(self.auto) << 5
+            | u8::from(self.free) << 7;
         b[2..8].copy_from_slice(&self.recent);
         b[8..8 + N_ITEMS].copy_from_slice(&self.uses);
         let mut k = 9 + N_ITEMS;
+        // Which game each of the cards' own is.
+        let used = self.own.iter().rposition(|&n| n != 0).map_or(0, |k| k + 1);
+        let used = if own { used } else { 0 };
+        b[k] = used as u8;
+        k += 1;
+        for n in &self.own[..used] {
+            b[k..k + 4].copy_from_slice(&n.to_le_bytes());
+            k += 4;
+        }
         // (a side page with nothing on it isn't kept)
         let mut pages = 0;
         let mut main = 0;
@@ -2835,21 +3124,20 @@ impl Classic {
                 continue;
             }
             let mut one = [0u8; Desk::KEPT];
-            let n = d.write(&mut one);
+            let n = d.write(&mut one, free, own);
             b[k..k + n].copy_from_slice(&one[..n]);
             k += n;
             pages += 1;
         }
         b[8 + N_ITEMS] = pages | main << 4;
-        let n = k.min(out.len());
-        out[..n].copy_from_slice(&b[..n]);
-        n
+        k
     }
 
     pub(super) fn restore_from(&mut self, kept: &[u8]) {
         let done = match kept.split_first() {
-            Some((&3, rest)) => self.restore_grid::<N_ITEMS>(rest),
-            Some((&2, rest)) => self.restore_grid::<OLD_ITEMS>(rest),
+            Some((&4, rest)) => self.restore_grid(rest, N_ITEMS, true),
+            Some((&3, rest)) => self.restore_grid(rest, N_ITEMS, false),
+            Some((&2, rest)) => self.restore_grid(rest, OLD_ITEMS, false),
             Some((&1, rest)) => self.restore_flow(rest),
             _ => None,
         };
@@ -2878,33 +3166,46 @@ impl Classic {
             _ => Arrange::Placed,
         };
         self.auto = flags & 1 << 5 != 0;
+        self.free = flags & 1 << 7 != 0;
     }
 
-    /// An arrangement on the grid (version 3, and version 2 with the items
-    /// of its day, `N`), whole or not at all.
-    fn restore_grid<const N: usize>(&mut self, b: &[u8]) -> Option<()> {
+    /// An arrangement on the grid (version 4; 3 without the cards' `own`;
+    /// 2 with the `n` items of its day), whole or not at all.
+    fn restore_grid(&mut self, b: &[u8], n: usize, own: bool) -> Option<()> {
         let (&flags, b) = b.split_first()?;
         let (recent, b) = b.split_first_chunk::<6>()?;
-        let (used, b) = b.split_first_chunk::<N>()?;
+        let (used, b) = b.split_at_checked(n)?;
         let (&head, mut b) = b.split_first()?;
         let (pages, main) = (head & 15, head >> 4);
         if pages == 0
             || usize::from(pages) > PAGES
             || main >= pages
-            || recent.iter().any(|&id| usize::from(id) >= N)
+            || recent.iter().any(|&id| usize::from(id) >= n)
         {
             return None;
         }
+        let mut mine = [0u32; OWN_MOST];
+        if own {
+            let (&many, rest) = b.split_first()?;
+            let (all, rest) = rest.split_at_checked(4 * usize::from(many))?;
+            b = rest;
+            for (k, w) in all.as_chunks::<4>().0.iter().enumerate() {
+                *mine.get_mut(k)? = u32::from_le_bytes(*w);
+            }
+        }
+        let known = |id: u8| mine.get(usize::from(id & !OWN)).is_some_and(|&n| n != 0);
         let mut desks = [Desk::EMPTY; PAGES];
         for d in &mut desks[..usize::from(pages)] {
             (*d, b) = Desk::read(b, |id, size| match Kind::of(id) {
+                None if id & OWN != 0 => known(id) && size == Size::One,
                 Some(k) => k.sizes().contains(&size),
-                None => usize::from(id) < N && size == Size::One,
+                None => usize::from(id) < n && size == Size::One,
             })?;
         }
         let mut uses = [0; N_ITEMS];
-        uses[..N].copy_from_slice(used);
+        uses[..n].copy_from_slice(used);
         (self.recent, self.uses, self.desks) = (*recent, uses, desks);
+        (self.own, self.mine.news) = (mine, true);
         (self.pages, self.at, self.main) = (pages, main, main);
         self.restore_flags(flags);
         Some(())
@@ -2980,6 +3281,7 @@ impl Classic {
                 }
             }
         }
+        (self.own, self.mine.news) = ([0; OWN_MOST], true);
         self.recent = *recent;
         self.uses = [0; N_ITEMS];
         self.uses[..OLD_ITEMS].copy_from_slice(used);

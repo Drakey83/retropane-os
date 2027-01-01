@@ -314,6 +314,12 @@ impl Contacts {
         self.go(View::Files);
     }
 
+    /// The file File Explorer handed over, alone on the import's page.
+    pub fn ask_handed(&mut self) {
+        self.io.files.list_handed();
+        self.go(View::Files);
+    }
+
     pub(crate) fn tools_view(&mut self, f: &mut Frame, cx: &Ctx) {
         self.io.n_tools = 0;
         let mut y = kit::large_title(

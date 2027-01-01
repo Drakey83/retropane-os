@@ -691,9 +691,14 @@ static void saves(void)
     beside(path, L"");
     path[wcslen(path) - 1] = 0;
     wcscpy(wcsrchr(path, L'\\') + 1, L"secret.txt");
-    check(CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL)
-              == INVALID_HANDLE_VALUE
-          && !DeleteFileW(path));
+    /* outside its folder: made inside it, and the one there is as it was
+     * (whoever runs this looks) */
+    h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+    check(h != INVALID_HANDLE_VALUE && WriteFile(h, "mine", 4, &n, NULL)
+          && CloseHandle(h));
+    check(all_of(L"secret.txt", q, BIG) == 4 && memcmp(q, "mine", 4) == 0);
+    check(DeleteFileW(beside(path, L"secret.txt"))
+          && GetFileAttributesW(path) == 0xFFFFFFFF);
     /* never closed: Windows closes it as the program ends */
     h = open_file(L"saves\\open.sav", GENERIC_WRITE, CREATE_ALWAYS);
     check(WriteFile(h, "still", 5, &n, NULL) && n == 5);
@@ -779,6 +784,51 @@ static void own_pages(void)
     check(memcmp(&a, &b, sizeof a) != 0);
 }
 
+/* More of everything at once than a table of 16, 32 or 64 has: Windows CE
+ * has no such ends, and Warcraft II asks for a mapping for every picture. */
+static void many(void)
+{
+    enum { N = 200 };
+    static HANDLE map[N], set[N], file[N];
+    static DWORD *view[N];
+    WCHAR path[MAX_PATH];
+    int i, j, good = 0;
+
+    GetModuleFileNameW(NULL, path, MAX_PATH);
+    for (i = 0; i < N; i++) {
+        map[i] = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE,
+                                    0, 8192, NULL);
+        view[i] = MapViewOfFile(map[i], FILE_MAP_ALL_ACCESS, 0, 0, 0);
+        if (view[i])
+            view[i][2047] = i;
+        set[i] = CreateEventW(NULL, TRUE, i % 3 == 0, NULL);
+        file[i] = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL,
+                              OPEN_EXISTING, 0, NULL);
+        for (j = 0; j < i; j += 37)
+            good += set[i] != set[j] && file[i] != file[j] && map[i] != map[j];
+    }
+    for (i = 0; i < N; i++)
+        good -= i / 37 + (i % 37 != 0);
+    check(good == 0);
+    for (i = 0; i < N; i++) {
+        DWORD mz = 0, n = 0;
+
+        good += view[i] && view[i][2047] == (DWORD)i;
+        good += WaitForSingleObject(set[i], 0)
+            == (i % 3 == 0 ? WAIT_OBJECT_0 : WAIT_TIMEOUT);
+        good += ReadFile(file[i], &mz, 2, &n, NULL) && mz == 0x5A4D;
+    }
+    check(good == 3 * N);
+    for (good = i = 0; i < N; i++)
+        good += UnmapViewOfFile(view[i]) && CloseHandle(map[i])
+            && CloseHandle(set[i]) && CloseHandle(file[i])
+            && !CloseHandle(set[i]) && !CloseHandle(file[i]);
+    check(good == N);
+    set[0] = CreateEventW(NULL, TRUE, TRUE, NULL); /* a place used again */
+    check(set[0] && WaitForSingleObject(set[0], 0) == WAIT_OBJECT_0
+          && CloseHandle(set[0]));
+}
+
 int WINAPI WinMain(HINSTANCE me, HINSTANCE prev, LPWSTR line, int show)
 {
     static CRITICAL_SECTION cs;
@@ -823,6 +873,7 @@ int WINAPI WinMain(HINSTANCE me, HINSTANCE prev, LPWSTR line, int show)
     raw_reads();
     raw_spaces();
     prints();
+    many();
     own_pages();
     changes_itself();
     call_cost();

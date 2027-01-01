@@ -33,12 +33,14 @@ pub const DEEP: Point = Point {
 /// His code for it: all three pins low (`nk.exe` 0x8c253238, 0x41a).
 pub const DEEP_CODE: Code = Code::for_turbo_khz(104_000);
 
-/// Whether [`Level::Deep`] is in this build at all. Approval of
-/// 2026-12-26 is to building it and testing it on the PC: a build for the
-/// X51v has it only as a run the user watches.
-pub const DEEP_BUILT: bool = option_env!("RP_LOW_VOLTS_104").is_some();
+/// Whether [`Level::Deep`] is in this build at all: a kit's
+/// ([`crate::savings`], decided 2026-12-28), or asked for by its own switch.
+/// The check of 208 MHz alone (`RP_LOW_VOLTS_TEST`) goes without.
+pub const DEEP_BUILT: bool = option_env!("RP_LOW_VOLTS_104").is_some()
+    || crate::savings::KIT & crate::savings::DEEP != 0
+        && option_env!("RP_LOW_VOLTS_TEST").is_none();
 const _: () = assert!(
-    !DEEP_BUILT
+    option_env!("RP_LOW_VOLTS_104").is_none()
         || option_env!("RP_LOW_VOLTS_TEST").is_some()
         || option_env!("RP_OWNER_PRESENT").is_some(),
     "RP_LOW_VOLTS_104 is for the emulator's check, or a run with the owner present"
@@ -107,6 +109,9 @@ pub enum Refused {
         /// The sound is.
         sound: bool,
     },
+    /// Low, and the pins would not come back up ([`Stuck`]): only
+    /// `down_alone` says it, `down` resets.
+    StaysLow,
 }
 
 /// The pins would not go back up: the caller must not go on.
@@ -346,9 +351,42 @@ mod target {
         (t / u64::from(rt::TICK_HZ / 1000)) as u32
     }
 
+    /// The checks' builds that play the cable out keep what raised it, too:
+    /// a count alone named nobody (emu-volts, 2026-12-28: three times in 75 s
+    /// of the standby clock, with two lines logged).
+    const NAMES: bool = option_env!("RP_TODAY_WAKE_LOG").is_some();
+    /// The devices' openings as it last went down, the raises kept since
+    /// asked and how many: when (ticks), and the opening's code and address,
+    /// or none, a faster clock's.
+    static RAISERS: rt::Global<(u32, [(u32, Option<(u32, u32)>); 8], usize)> =
+        rt::Global::new((0, [(0, None); 8], 0));
+
+    /// What raised it since the last call, the first eight, to `f`: ms ago,
+    /// and the opening's place in the code and address, or none.
+    pub fn raisers(mut f: impl FnMut(u32, Option<(u32, u32)>)) {
+        if NAMES {
+            let (_, list, n) = RAISERS.with(|r| (r.0, r.1, core::mem::take(&mut r.2)));
+            let now = rt::ticks();
+            for (at, who) in list.into_iter().take(n) {
+                f(now.wrapping_sub(at) / (rt::TICK_HZ / 1000), who);
+            }
+        }
+    }
+
     /// `clocks`' ceiling reached, or a device opened that must not run low.
     fn raise_now() {
         RAISES.fetch_add(1, Relaxed);
+        if NAMES {
+            let (n, last) = hosts::faults();
+            let at = rt::ticks();
+            RAISERS.with(|r| {
+                if let Some(slot) = r.1.get_mut(r.2) {
+                    let who = last.filter(|_| n != r.0).map(|(pc, addr, _)| (pc, addr));
+                    *slot = (at, who);
+                    r.2 += 1;
+                }
+            });
+        }
         if with(|s, c| s.raise(c)).is_err() {
             stuck();
         }
@@ -372,22 +410,69 @@ mod target {
     /// # Errors
     /// [`Refused`], everything as it was found.
     pub fn down(level: Level) -> Result<(), Refused> {
+        go_down(level, || hosts::busy(QUIET_MS * (rt::TICK_HZ / 1000)))
+            .unwrap_or_else(|Stuck| stuck())
+    }
+
+    /// [`down`] in a program with no threads (`hosts::busy_alone`). Nothing
+    /// raises the voltage there for a card or the sound: the caller has
+    /// settled both cards, and touches neither until [`up`].
+    ///
+    /// # Errors
+    /// As [`down`].
+    pub fn down_alone(level: Level) -> Result<(), Refused> {
+        go_down(level, hosts::busy_alone).unwrap_or_else(|Stuck| {
+            stay_slow(level);
+            Err(Refused::StaysLow)
+        })
+    }
+
+    /// [`up`] for [`down_alone`]'s program. `false`: the pins would not come
+    /// up. No reset then, which ends at Dell's restore screen: the clock
+    /// stays where this voltage is Dell's own for it, for good
+    /// (`clocks::hold`). The program must stop where it is: the loader
+    /// doesn't know the voltage is low.
+    pub fn up_alone() -> bool {
+        let was = rt::irqs_enabled_now();
+        rt::irq_disable();
+        let up = with(|s, c| s.raise(c)).is_ok();
+        if up {
+            clocks::ceiling_off();
+            let _ = with(|s, c| s.back(c));
+        } else {
+            stay_slow(with(|s, _| s.level));
+        }
+        if was {
+            rt::irq_enable();
+        }
+        up
+    }
+
+    fn stay_slow(level: Level) {
+        clocks::hold(level.khz());
+    }
+
+    /// `Err(Stuck)`: low, and the pins would not come back up.
+    fn go_down(level: Level, busy: fn() -> u32) -> Result<Result<(), Refused>, Stuck> {
         if level == Level::Deep && !DEEP_BUILT {
-            return Err(Refused::NotShown);
+            return Ok(Err(Refused::NotShown));
         }
         let was = rt::irqs_enabled_now();
         rt::irq_disable();
         // a kept opening comes back at a thread's switch without a fault, so
         // none may be there when it goes down
-        let busy = hosts::busy(QUIET_MS * (rt::TICK_HZ / 1000));
+        let busy = busy();
         if busy != 0 {
             if was {
                 rt::irq_enable();
             }
-            return Err(Refused::Busy {
+            return Ok(Err(Refused::Busy {
                 card: busy & hosts::Host::Storage.bits() != 0,
                 sound: busy & hosts::Host::Audio.bits() != 0,
-            });
+            }));
+        }
+        if NAMES {
+            RAISERS.with(|r| r.0 = hosts::faults().0);
         }
         // before the pins: from the first low instant a touch raises
         clocks::ceiling(level.khz(), raise_now);
@@ -399,9 +484,9 @@ mod target {
             rt::irq_enable();
         }
         match r {
-            Ok(()) => Ok(()),
-            Err(Ok(why)) => Err(why),
-            Err(Err(Stuck)) => stuck(),
+            Ok(()) => Ok(Ok(())),
+            Err(Ok(why)) => Ok(Err(why)),
+            Err(Err(Stuck)) => Err(Stuck),
         }
     }
 
@@ -440,7 +525,9 @@ mod target {
 }
 
 #[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
-pub use target::{at, code, down, is_low, low_ms, raises, test_dead_pins, up};
+pub use target::{
+    at, code, down, down_alone, is_low, low_ms, raisers, raises, test_dead_pins, up, up_alone,
+};
 
 #[cfg(test)]
 mod tests {
@@ -651,7 +738,9 @@ mod tests {
         assert_eq!((DEEP.cccr(0x0200_0310), DEEP.clkcfg()), (0x108, 0));
         assert_eq!(DEEP_CODE.dell_label_mv(), Some(0x41A));
         assert_eq!((DEEP.core_khz(), DEEP.mem_khz()), (104_000, 104_000));
-        assert!(DEEP.legal() && !DEEP_BUILT);
+        assert!(DEEP.legal());
+        // in a kit's build, which has to be allowed it by the last start
+        assert!(DEEP_BUILT == crate::savings::built(crate::savings::DEEP, false));
     }
 
     #[test]

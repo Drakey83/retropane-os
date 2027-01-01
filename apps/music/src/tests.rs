@@ -1499,16 +1499,18 @@ fn the_music_program_is_drawn_again_when_its_headset_changes() {
         paired: true,
         connected,
     };
-    let on = Note::Radios {
-        wifi: false,
-        bt: true,
-    };
+    let radio = |bt| Note::Radios { wifi: false, bt };
+    let on = radio(true);
     for (n, want, why) in [
         (on, Reply::Nothing, "the radio on"),
         (told(0x80, Kind::Headset, true), Reply::Redraw, "connected"),
         (told(0x80, Kind::Headset, true), Reply::Nothing, "the same"),
         (told(0x81, Kind::Controller, true), Reply::Nothing, "a pad"),
         (told(0x80, Kind::Headset, false), Reply::Redraw, "gone"),
+        (told(0x80, Kind::Headset, true), Reply::Redraw, "back"),
+        (radio(false), Reply::Redraw, "the radio off"),
+        (on, Reply::Nothing, "on again, no device yet"),
+        (told(0x80, Kind::Headset, true), Reply::Redraw, "back again"),
     ] {
         assert_eq!(p.radio(n, &cx), want, "{why}");
     }
@@ -5216,7 +5218,8 @@ fn spotify_stops_a_playing_station_and_opens() {
 }
 
 /// Finding 47: a song with no `.lrc` whose lyrics are looked for online is
-/// asked again until they are in, a second apart, or 20 s with no network;
+/// asked again until they are in, a second apart, or with no network 20 s,
+/// then twice as long each time;
 /// nobody's: never again.
 #[test]
 fn lyrics_looked_for_online_are_asked_again_until_they_come() {
@@ -5253,7 +5256,8 @@ fn lyrics_looked_for_online_are_asked_again_until_they_come() {
     let at = run(&mut p, 300, false, b"away");
     assert!((2..=3).contains(&at.len()), "{at:?}");
     assert!(!p.lib.m.lyrics.looking);
-    let at = run(&mut p, 300, true, b"[00:01.00]here\n");
+    // (the second wait with no network is 40 s)
+    let at = run(&mut p, 450, true, b"[00:01.00]here\n");
     assert_eq!((at.len(), p.lib.m.lyrics.count()), (1, 1));
 }
 

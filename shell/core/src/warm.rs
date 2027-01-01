@@ -158,7 +158,7 @@ impl Shell {
         let g = self.program.borrow_mut().take();
         let owner = core::mem::replace(&mut self.prog_owner, PROGRAM_PICS);
         let open = self.open_n.take();
-        let Some(g) = g else {
+        let Some(mut g) = g else {
             return;
         };
         // The desktop's dials never take a picture of the app just left, nor
@@ -168,6 +168,7 @@ impl Shell {
         }
         match open {
             Some((n, day)) if !g.fault() && self.prog_held.is_none() && usize::from(n) < WARM => {
+                g.left();
                 self.warm[usize::from(n)] = Some((g, day));
             }
             _ => {

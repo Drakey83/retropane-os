@@ -12,5 +12,21 @@ what = "Buttons that act while the hold switch is on"
 unit = "presses"
 better = "lower"
 noise = 0
-test = "Hold on, 20 presses of the D-pad's centre, hold off: presses a program receives. Windows Mobile's side: rp-wmdrivers' key count, not written yet; ours: the run log"
-note = "Which of Dell's drivers reads the hold switch is that branch's to name. Built on claude/all-drivers-re-77bef3, joined into kit 22 (2026-12-26). Never compared, and never run on the X51v by this record"
+test = "Hold on, 20 presses of the D-pad's centre, hold off: presses a program receives. Windows Mobile's side: rp-wmgroup's hold step; ours: the run log"
+note = "Which of Dell's drivers reads the hold switch is that branch's to name. Built on claude/all-drivers-re-77bef3, joined into kit 22 (2026-12-26). Both sides ran on the X51v on 2026-12-28: none got through on either, which is as few as there can be"
+
+[[measure.dell]]
+value = 0
+date = "2026-12-28"
+run = "docs/reports/runs/2026-12-28-wmgroup.md"
+log = "local/wmgroup-20261228/repeats/rp-wm-group.txt"
+quote = "BENCH hold_presses 0 reached the program, 0 of other keys; the keypad saw 20"
+
+[[measure.ours]]
+value = 0
+date = "2026-12-28"
+run = "docs/reports/runs/2026-12-28-drivers-os-3.md"
+log = "local/rp-drivers-20261228-1.txt"
+whole_os = true
+quote = "program: Drivers: BENCH hold_presses 0 reached the program"
+

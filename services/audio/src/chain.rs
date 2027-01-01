@@ -228,6 +228,44 @@ impl State {
         b
     }
 
+    /// The speaker's block straight from a lone stream's own samples (left
+    /// and right in turn, little-endian, at full volume), in one pass: what
+    /// [`State::run`] gives for them mixed alone, bit for bit (a test holds
+    /// them equal). `None`, nothing changed but `out`: a sample passes full
+    /// scale or the limiter is at work, so the block is `run`'s.
+    ///
+    /// Rule 0 (R1339, 2026-12-31): a mixer, Dell's and ours until now,
+    /// writes every stream into a wide block, then reads it for each step.
+    /// With one stream there is nothing to add: zeroing the block, writing
+    /// it, and reading it again for the filter, the peak and the dither all
+    /// go, and the peak is looked for as the word is made.
+    pub fn run_lone(&mut self, src: &[i16], out: &mut [u8]) -> Option<Block> {
+        if self.gain != UNITY || src.len() != 2 * BLOCK {
+            return None;
+        }
+        let words = rp_hal_simd::words_mut(out).filter(|w| w.len() == BLOCK)?;
+        // (values the compiler can't see into: `run_speaker` says why)
+        let c = core::hint::black_box([SPEAKER_HP[0], NEG_A1, NEG_A2]);
+        let (mut st, mut rng) = (self.hp, self.rng);
+        let (mut low, mut high) = (0i32, 0i32);
+        for (w, f) in words.iter_mut().zip(src.as_chunks::<2>().0) {
+            // `half_sum` of the two in Q8, exactly
+            let x = (i32::from(i16::from_le(f[0])) + i32::from(i16::from_le(f[1]))) << 7;
+            let y = high_pass_mac(&c, &mut st, x);
+            low = low.min(y);
+            high = high.max(y);
+            *w = both(dither_one(&mut rng, y)).to_le();
+        }
+        if high > CEIL || low < -CEIL - 256 {
+            return None;
+        }
+        self.hp = st;
+        self.rng = rng;
+        // (as `limit_at` with nothing to ride down)
+        self.hold = self.hold.saturating_sub(1);
+        Some(Block::default())
+    }
+
     /// The old way (before R360's fused pass, kept for the A/B:
     /// `-rpsndchain0` in the port runner, and as the reference its test
     /// holds [`State::run`] to).
@@ -742,6 +780,74 @@ mod tests {
                 assert_eq!(a, b, "speaker {speaker} block {k}");
             }
         }
+    }
+
+    /// A lone stream's one pass gives what the block way gives: quiet,
+    /// loud, over full scale (handed back untouched), the limiter's hold and
+    /// release after it, silence, and an output off a word.
+    #[test]
+    fn a_lone_streams_one_pass_is_the_block_way_exactly() {
+        let mut r = 0x9E37_79B9u32;
+        let mut next = move || {
+            r ^= r << 13;
+            r ^= r >> 17;
+            r ^= r << 5;
+            r
+        };
+        #[repr(C, align(4))]
+        struct Words([u8; 4 * BLOCK + 4]);
+        let (mut a, mut b) = (State::default(), State::default());
+        let (mut taken, mut held) = (0, 0);
+        for k in 0..40_000u32 {
+            let mut src = [0i16; 2 * BLOCK];
+            // (short overloads, each with time for the limiter to let go)
+            let kind = match k % 6_000 {
+                0..2_000 => 0,
+                2_000..2_060 => 1,
+                2_060..4_000 => 4,
+                4_000..4_040 => 3,
+                4_040..5_500 => 2,
+                5_500..5_510 => 5,
+                _ => 4,
+            };
+            for (i, s) in src.iter_mut().enumerate() {
+                let n = next() as i16;
+                *s = match kind {
+                    0 => n / 2,
+                    1 => n,
+                    2 => 0,
+                    // (a square wave the filter throws past full scale)
+                    3 => [i16::MAX, i16::MIN][i / 16 % 2],
+                    4 => n >> 12,
+                    _ => [i16::MIN, i16::MAX, 1, -1][i % 4],
+                }
+                .to_le();
+            }
+            let mut mix = src.map(|s| i32::from(i16::from_le(s)) << 8);
+            let mut mix2 = mix;
+            let (mut oa, mut ob) = (Words([0; 4 * BLOCK + 4]), Words([0; 4 * BLOCK + 4]));
+            let off = usize::from(k % 97 == 0);
+            let (oa, ob) = (
+                &mut oa.0[off..off + 4 * BLOCK],
+                &mut ob.0[off..off + 4 * BLOCK],
+            );
+            let ra = a.run(&mut mix, true, oa);
+            let before = b;
+            let rb = match b.run_lone(&src, ob) {
+                Some(done) => {
+                    taken += 1;
+                    done
+                }
+                None => {
+                    held += 1;
+                    assert_eq!(b, before, "block {k}: handed back changed");
+                    b.run(&mut mix2, true, ob)
+                }
+            };
+            assert_eq!(oa, ob, "block {k}");
+            assert_eq!((ra, &a), (rb, &b), "block {k}");
+        }
+        assert!(taken > 10_000 && held > 1_000, "{taken} taken, {held} held");
     }
 
     /// The one speaker plays both sides: a note on either alone comes out

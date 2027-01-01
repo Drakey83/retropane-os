@@ -11,8 +11,8 @@
 //! together, one TLB entry for sixteen pages (the XScale has 32).
 
 use super::{BASE, FRAMES, KERNEL, KERNEL_DOMAIN, Mem, TABLES, XscaleMmu};
-use rp_hal_pxa27x::cpu;
 use rp_hal_pxa27x::rt::Global;
+use rp_hal_pxa27x::{cpu, diag, sram_map};
 use rp_kernel_mm::arm::{Ap, Attrs, Cache};
 use rp_kernel_mm::layout;
 use rp_kernel_mm::pagetable::{FrameAlloc, PhysMem};
@@ -57,6 +57,13 @@ pub const fn room_at(n: usize) -> usize {
     AT + (n % ROOMS) * ROOM
 }
 
+/// A test build's rooms take a line into the cache when it is written, not
+/// only when it is read, and so lie in small pages (a large one has no such
+/// kind). The film's decoder on the X51v stood 10 % of its cycles for a full
+/// write buffer (2026-12-31); whether this beats the wider pages is measured
+/// there with `RP_FILM_RACE`, both ways, before either is the shipped one.
+const ALLOCATE: bool = option_env!("RP_TODAY_FILM_ALLOC").is_some();
+
 /// The bytes room `n` has under it now (0: shut).
 #[must_use]
 pub fn room_len(n: usize) -> usize {
@@ -97,7 +104,11 @@ pub fn room_open_in(n: usize, bytes: usize, domain: u32) -> Result<(), &'static 
     }
     let attrs = Attrs {
         ap: Ap::Kernel,
-        cache: Cache::WriteBack,
+        cache: if ALLOCATE {
+            Cache::WriteAllocate
+        } else {
+            Cache::WriteBack
+        },
     };
     let mut p = 0;
     while p < pages {
@@ -106,7 +117,7 @@ pub fn room_open_in(n: usize, bytes: usize, domain: u32) -> Result<(), &'static 
             FRAMES.with(|frames| {
                 TABLES.with(|t| {
                     let mut mem = Mem { k };
-                    let whole = p.is_multiple_of(BIG) && pages - p >= BIG;
+                    let whole = !ALLOCATE && p.is_multiple_of(BIG) && pages - p >= BIG;
                     let (f, many) = match whole.then(|| FrameAlloc::alloc(frames, 4)).flatten() {
                         Some(f) => (f, BIG),
                         None => (FrameAlloc::alloc(frames, 0).ok_or("no memory left")?, 1),
@@ -177,6 +188,12 @@ pub fn room_settle(n: usize) {
     if len == 0 {
         return;
     }
+    room_far(n);
+    to_memory(n, room_at(n) as u32, len as u32);
+}
+
+/// `len` bytes from `at`, room `n`'s, out of the caches and in memory.
+fn to_memory(n: usize, at: u32, len: u32) {
     // a room in a domain of its own is reached here only for this (masked:
     // no switch sees the domain open)
     let domain = HELD.with(|h| u32::from(h[n].domain));
@@ -184,11 +201,173 @@ pub fn room_settle(n: usize) {
     rp_hal_pxa27x::rt::irq_disable();
     let dacr = cpu::dacr();
     cpu::set_dacr(dacr | 0b01 << (2 * domain));
-    cpu::clean_invalidate_range(room_at(n) as u32, len as u32);
+    cpu::clean_invalidate_range(at, len);
     cpu::set_dacr(dacr);
     if was {
         rp_hal_pxa27x::rt::irq_enable();
     }
+}
+
+/// Pages of rooms on the processor's own memory at once: all of the range
+/// kept for them.
+const NEAR: usize = sram_map::KERNEL_HIGH.size / PAGE;
+
+/// Those pages: the range once taken, and for each of its pages which
+/// room's page lies there (its address, 0: none) and the memory it left.
+struct Near {
+    words: Option<&'static mut [u32]>,
+    held: [(u32, u32); NEAR],
+}
+
+static NEARBY: Global<Near> = Global::new(Near {
+    words: None,
+    held: [(0, 0); NEAR],
+});
+
+/// The pages that `len` bytes from `at` lie in, of the room that `area` is
+/// in (a program's call area: it names no other's memory), put on the
+/// processor's own memory at the addresses they have, as far as there is
+/// room for them (54 ns a cache line there against 238 on the X51v); how
+/// many are there now. No bytes: all the room's go home, as they do when it
+/// is settled or closed ([`room_far`]). The program must be waiting. For a program that says which of its pages it lives in:
+/// the film decoder's working state and the strip it draws in.
+///
+/// Rule 0: a textbook program is linked for its fast memory, and Linux's
+/// `sram_alloc` hands out blocks a driver copies through by hand. Ours moves
+/// the page under the program while it waits: no address in it changes, it
+/// may do nothing more than before, and any program can ask.
+#[optimize(size)]
+pub fn room_near(area: usize, at: usize, len: usize) -> usize {
+    if !ROOMS_AT.contains(&area) {
+        return 0;
+    }
+    let n = (area - AT) / ROOM;
+    if len == 0 {
+        room_far(n);
+        return 0;
+    }
+    let off = at.wrapping_sub(room_at(n));
+    if len > room_len(n) || off > room_len(n) - len {
+        return 0;
+    }
+    let mut there = 0;
+    for page in off / PAGE..=(off + len - 1) / PAGE {
+        let mva = (room_at(n) + page * PAGE) as u32;
+        there += usize::from(one_near(n, mva));
+    }
+    there
+}
+
+/// `len` bytes from `at`, of one open room, all in memory and as the bus has
+/// them (its domain open to the caller's thread), for a channel that only reads them: pieces that lie
+/// together in `out`, (address, bytes); how many, 0 where they aren't all
+/// the room's or are more pieces than that. The program leaves them alone
+/// until the channel is through.
+#[optimize(size)]
+pub fn room_pieces(at: usize, len: usize, out: &mut [(u32, u32)]) -> usize {
+    if !ROOMS_AT.contains(&at) || len == 0 {
+        return 0;
+    }
+    let n = (at - AT) / ROOM;
+    let off = at - room_at(n);
+    if len > room_len(n) || off > room_len(n) - len {
+        return 0;
+    }
+    cpu::clean_range(at as u32, len as u32);
+    let mut count = 0;
+    KERNEL.with(|k| {
+        TABLES.with(|t| {
+            let mut mem = Mem { k };
+            let (mut at, end) = (at as u32, (at + len) as u32);
+            while at < end {
+                let some = (PAGE as u32 - at % PAGE as u32).min(end - at);
+                let Some((phys, _)) = t.translate(&mut mem, at) else {
+                    return 0;
+                };
+                if let Some(last) = out[..count].last_mut()
+                    && last.0 + last.1 == phys
+                {
+                    last.1 += some;
+                } else if let Some(new) = out.get_mut(count) {
+                    *new = (phys, some);
+                    count += 1;
+                } else {
+                    return 0;
+                }
+                at += some;
+            }
+            count
+        })
+    })
+}
+
+/// Room `n`'s page at `mva` put there; whether it is.
+fn one_near(n: usize, mva: u32) -> bool {
+    NEARBY.with(|s| {
+        if s.held.iter().any(|h| h.0 == mva) {
+            return true;
+        }
+        if s.words.is_none() {
+            s.words = diag::take_sram_range(sram_map::KERNEL_HIGH);
+        }
+        let (Some(words), Some(k)) = (&mut s.words, s.held.iter().position(|h| h.0 == 0)) else {
+            return false;
+        };
+        let to = &mut words[k * PAGE / 4..][..PAGE / 4];
+        to_memory(n, mva, PAGE as u32);
+        let was = moved(mva, |mem, was| {
+            mem.with_page(was, |from| {
+                rp_hal_mem::words_as_bytes_mut(to).copy_from_slice(from);
+            });
+            cpu::clean_invalidate_range(to.as_ptr().addr() as u32, PAGE as u32);
+            diag::SRAM_BASE + (sram_map::KERNEL_HIGH.at + k * PAGE) as u32
+        });
+        if let Some(was) = was {
+            s.held[k] = (mva, was);
+        }
+        was.is_some()
+    })
+}
+
+/// Room `n`'s pages on the processor's own memory home again, what they
+/// hold with them.
+#[optimize(size)]
+fn room_far(n: usize) {
+    let of = room_at(n)..room_at(n) + ROOM;
+    NEARBY.with(|s| {
+        for (k, held) in s.held.iter_mut().enumerate() {
+            let (mva, home) = *held;
+            let Some(words) = s.words.as_mut().filter(|_| of.contains(&(mva as usize))) else {
+                continue;
+            };
+            let from = &mut words[k * PAGE / 4..][..PAGE / 4];
+            to_memory(n, mva, PAGE as u32);
+            let _ = moved(mva, |mem, _| {
+                mem.with_page(home, |to| {
+                    to.copy_from_slice(rp_hal_mem::words_as_bytes(from));
+                });
+                // (read through its own address: nothing of it stays cached)
+                cpu::clean_invalidate_range(from.as_ptr().addr() as u32, PAGE as u32);
+                home
+            });
+            *held = (0, 0);
+        }
+    });
+}
+
+/// The page at `mva` put on the memory `fill` says, once `fill` has written
+/// it; where it was.
+fn moved(mva: u32, fill: impl FnOnce(&mut Mem<'_>, u32) -> u32) -> Option<u32> {
+    KERNEL.with(|k| {
+        FRAMES.with(|frames| {
+            TABLES.with(|t| {
+                let mut mem = Mem { k };
+                let (was, _) = t.translate(&mut mem, mva)?;
+                let to = fill(&mut mem, was);
+                t.repoint(&mut mem, frames, &mut XscaleMmu, mva, to).ok()
+            })
+        })
+    })
 }
 
 /// Room `n`'s memory given back, what was in it gone. Out of every app's
@@ -199,6 +378,7 @@ pub fn room_close(n: usize) {
     if len == 0 {
         return;
     }
+    room_far(n);
     let big = HELD.with(|h| core::mem::replace(&mut h[n], SHUT).big);
     let at = room_at(n) as u32;
     KERNEL.with(|k| {

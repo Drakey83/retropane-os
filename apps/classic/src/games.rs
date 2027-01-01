@@ -187,6 +187,11 @@ pub fn draw(f: &mut Frame, cx: &Ctx, r: Rect, show: &Show, key: &mut dyn FnMut(R
     let own = on.and_then(|g| show.game_pics.get(usize::from(g)).copied().flatten());
     if let Some(pic) = own.or(show.game_pics[n]) {
         let x = r.x + r.w.saturating_sub(pic.w) / 2;
+        if on.is_some() {
+            // (they are native games: R1459)
+            let feet = i32::from(r.y) + 80;
+            kit::sunrise(f, cx, kit::Rise::Icon48, r.x + r.w / 2, feet);
+        }
         f.push(Cmd::Pic {
             x,
             // (its feet where they are at any size, clear of the name)

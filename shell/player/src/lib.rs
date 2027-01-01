@@ -53,6 +53,7 @@ pub mod radiodir;
 pub mod radionew;
 pub mod radiorom;
 pub mod reel;
+pub mod sent;
 pub mod slide;
 pub mod songcache;
 pub mod speaker;

@@ -1565,8 +1565,8 @@ pub const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "cab: data block checksums ignored",
         file: "personality/ce/cab/src/lib.rs",
-        from: "            if csum != 0 && checksum(&h[4..8], checksum(data, 0)) != csum {",
-        to: "            if csum != 0 && checksum(&h[4..8], checksum(data, 0)) != csum && false {",
+        from: "        if csum != 0 && checksum(&h[4..8], checksum(data, 0)) != csum {",
+        to: "        if csum != 0 && checksum(&h[4..8], checksum(data, 0)) != csum && false {",
         check: Check::Host(&["-p", "rp-cab", "a_changed_byte_fails_the_checksum"]),
     },
     Mutant {

@@ -96,10 +96,26 @@ impl CePath {
     }
 
     /// Appends `piece` (which may itself hold `\`-separated pieces) after a
-    /// `\`, checking every piece as a file-system name.
+    /// `\`, checking every piece as a file-system name. One that only says
+    /// "here" before any other (Google Maps 4: `\.`, then `%CE1%`) is none.
     pub fn push(&mut self, piece: &[u8]) -> Result<(), Error> {
-        check_pieces(piece, b"/:*?\"<>|")?;
-        self.append(piece)
+        if self.len == 0 && matches!(piece, b"\\" | b"." | b"\\.") {
+            return Ok(());
+        }
+        // (Call of Duty 2's folder is `%CE1%\\COD2`: a slash too many is
+        // none, as to Windows)
+        let (mut at, mut some) = (0, false);
+        for one in piece.split(|&b| b == b'\\') {
+            if !one.is_empty() {
+                // (with the slash before it, if any: an absolute path's)
+                let one = &piece[at - usize::from(at > 0)..at + one.len()];
+                check_pieces(one, b"/:*?\"<>|")?;
+                self.append(one)?;
+                some = true;
+            }
+            at += one.len() + 1;
+        }
+        some.then_some(()).ok_or(Error::BadPath)
     }
 
     /// Appends registry key pieces. Key names may hold any printable
@@ -112,6 +128,11 @@ impl CePath {
     }
 
     fn append(&mut self, piece: &[u8]) -> Result<(), Error> {
+        // (`%CE2%` and then `\Start Menu`: one of them between)
+        let piece = match piece {
+            [b'\\', rest @ ..] if self.len > 0 => rest,
+            _ => piece,
+        };
         let sep = usize::from(self.len > 0);
         let new_len = self.len + sep + piece.len();
         if new_len > MAX_PATH {
@@ -127,7 +148,7 @@ impl CePath {
 
     /// Appends one name (a file or shortcut name): a single piece, no `\`.
     pub fn push_name(&mut self, name: &[u8]) -> Result<(), Error> {
-        if name.contains(&b'\\') {
+        if name == b"." || name.contains(&b'\\') {
             return Err(Error::BadPath);
         }
         self.push(name)
@@ -348,11 +369,32 @@ struct Entry {
 
 impl<'a> Script<'a> {
     /// Parses and validates `bytes` (a CAB's `.000` member) end to end.
+    ///
+    /// # Errors
+    /// The first thing wrong with it.
     pub fn parse(bytes: &'a [u8]) -> Result<Self, Error> {
+        let script = Self::again(bytes)?;
+        // Walk every table (bounds), then the whole plan (references and
+        // paths): after this nothing in the script can fail.
+        for t in 0..6 {
+            for e in script.entries(t) {
+                e?;
+            }
+        }
+        script.plan(|_| Ok(()))?;
+        Ok(script)
+    }
+
+    /// `bytes` that [`Self::parse`] took before: its head read alone.
+    ///
+    /// # Errors
+    /// Its head is wrong.
+    pub fn again(bytes: &'a [u8]) -> Result<Self, Error> {
         if bytes.len() > MAX_SCRIPT {
             return Err(Error::TooLarge);
         }
-        if bytes.len() < HEADER || &bytes[..4] != b"MSCE" {
+        // (`CE4+`: the same tables from Astraware's own maker of installers)
+        if bytes.len() < HEADER || !matches!(&bytes[..4], b"MSCE" | b"CE4+") {
             return Err(Error::NotScript);
         }
         let declared = u32_at(bytes, 8)? as usize;
@@ -395,15 +437,14 @@ impl<'a> Script<'a> {
             provider: text(field(88)?),
             unsupported: field(92)?,
         };
-        // Walk every table (bounds), then the whole plan (references and
-        // paths): after this nothing in the script can fail.
-        for t in 0..6 {
-            for e in script.entries(t) {
-                e?;
-            }
-        }
-        script.plan(|_| Ok(()))?;
         Ok(script)
+    }
+
+    /// Where the file numbered `id` goes, if it is one.
+    #[must_use]
+    pub fn file(&self, id: u16) -> Option<CePath> {
+        let e = self.find(T_FILES, id).ok()?;
+        self.file_dest(e).ok().map(|d| d.0)
     }
 
     /// The program's name.
@@ -509,9 +550,7 @@ impl<'a> Script<'a> {
             &self.bytes[e.at + 4..e.at + 4 + e.len],
             CePath::push,
         )?;
-        if p.len == 0 {
-            return Err(Error::BadPath);
-        }
+        // (empty: the device's root, `\` alone)
         Ok(p)
     }
 
@@ -656,17 +695,32 @@ mod tests {
         for bad in [
             &b"..\\x"[..],
             b"a\\..",
-            b"a\\\\b",
-            b".",
+            b"a\\.",
             b"a:b",
             b"a/b",
             b"a\x01",
             b"",
-            b"a\\",
         ] {
             assert_eq!(CePath::new().push(bad), Err(Error::BadPath), "{bad:?}");
         }
         assert_eq!(CePath::new().push_name(b"a\\b"), Err(Error::BadPath));
+        assert_eq!(CePath::new().push_name(b"."), Err(Error::BadPath));
+        // A slash too many, as Call of Duty 2 has.
+        for (piece, is) in [
+            (&b"%CE1%\\\\COD2"[..], &b"%CE1%\\COD2"[..]),
+            (b"a\\", b"a"),
+            (b"\\\\a\\b", b"\\a\\b"),
+        ] {
+            let mut p = CePath::new();
+            assert!(p.push(piece).is_ok());
+            assert_eq!(p.as_bytes(), is);
+        }
+        // "here", then where: Google Maps 4's folders.
+        let mut p = CePath::new();
+        for piece in [&b"\\."[..], b"%CE1%", b"GoogleMaps"] {
+            assert!(p.push(piece).is_ok());
+        }
+        assert_eq!(p.as_bytes(), b"%CE1%\\GoogleMaps");
         // Registry keys: quotes and dots are just characters there.
         assert!(
             CePath::new()

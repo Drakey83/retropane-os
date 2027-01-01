@@ -200,6 +200,48 @@ pub fn parts(x: f64) -> (f64, f64) {
     (f64::from_bits(part.to_bits() | sign), whole)
 }
 
+/// `fmod`: what is left of `a` with every whole `b` taken off, exactly, its
+/// sign `a`'s.
+///
+/// Iterate: the textbook takes a bit of the quotient a turn, up to 2,046 of
+/// them, and Rust's own writes those turns out, 4,072 bytes of the runner.
+/// Here it is eleven bits a turn, what a word of 64 has free over a double's
+/// 53, by the division that is there already.
+#[must_use]
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+pub fn left(a: f64, b: f64) -> f64 {
+    const ONE: u64 = 1 << 52;
+    const NO_END: u64 = 0x7FF << 52;
+    // (whole numbers alone: comparing them as fractions called three of the
+    // float helpers, on a processor with no such unit)
+    let sign = a.to_bits() & 1 << 63;
+    let (a, b) = (a.to_bits() ^ sign, b.to_bits() & !(1 << 63));
+    let part = |x: u64| {
+        let e = (x >> 52) as u32;
+        let m = x & (ONE - 1);
+        if e == 0 { (1, m) } else { (e, m | ONE) }
+    };
+    if a >= NO_END || b > NO_END || b == 0 {
+        return f64::NAN;
+    }
+    let ((mut e, mut m), (to, by)) = (part(a), part(b));
+    if b == NO_END || e < to {
+        return f64::from_bits(a | sign);
+    }
+    m %= by;
+    while e > to && m != 0 {
+        let k = (e - to).min(11);
+        m = (m << k) % by;
+        e -= k;
+    }
+    if m != 0 {
+        // (its first bit where a double's is, or as near as the smallest go)
+        let k = (m.leading_zeros() - 11).min(to - 1);
+        m = (m << k) + (u64::from(to - k - 1) << 52);
+    }
+    f64::from_bits(m | sign)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,5 +330,45 @@ mod tests {
         assert_eq!(parts(-0.5).1.to_bits(), (-0.0f64).to_bits());
         assert_eq!(parts(f64::NEG_INFINITY), (-0.0, f64::NEG_INFINITY));
         assert!(parts(f64::NAN).0.is_nan());
+    }
+
+    #[test]
+    fn what_is_left_is_exact() {
+        let odd = [
+            0.0,
+            1.0,
+            0.1,
+            5e-324,
+            3e-310,
+            f64::MIN_POSITIVE,
+            f64::MAX,
+            f64::INFINITY,
+            f64::NAN,
+            360.0,
+            core::f64::consts::TAU,
+        ];
+        let mut x = 88_172_645_463_325_252u64;
+        let mut some = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            f64::from_bits(x)
+        };
+        let mut two: Vec<_> = (0..20_000).map(|_| (some(), some())).collect();
+        // near each other, as a program's are
+        two.extend((0..20_000).map(|_| (some() % 1e6, some() % 1e3)));
+        for a in odd {
+            two.extend(odd.map(|b| (a, b)));
+        }
+        let mut n = 0;
+        for (a, b) in two {
+            for a in [a, -a] {
+                let (ours, its) = (left(a, b), a % b);
+                let same = ours.to_bits() == its.to_bits() || ours.is_nan() && its.is_nan();
+                assert!(same, "{a:e} {b:e}: {ours:e}, not {its:e}");
+                n += 1;
+            }
+        }
+        assert_eq!(n, 80_242);
     }
 }

@@ -22,3 +22,5 @@ trap 'rm -r "$lib"' EXIT
 "$bin-gcc" $flags -o hello.wmexe hello.c
 "$bin-gcc" $flags -L"$lib" -o hello-n.wmexe hello.c
 "$bin-gcc" $flags -L"$lib" -o window.wmexe window.c
+# The thread test both systems run, one file for the two (R1151).
+"$bin-gcc" $flags -L"$lib" -o rp-wmthreads.wmexe ../../../tools/wmbench/rp-wmthreads.c

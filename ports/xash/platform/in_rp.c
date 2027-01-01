@@ -107,6 +107,7 @@ once.
    console and stays. */
 static CVAR_DEFINE_AUTO( rp_tk_alpha, "0.18", FCVAR_ARCHIVE, "RetroPane: how opaque the touch keys are, 0 to 1" );
 
+static CVAR_DEFINE_AUTO( rp_fps_left, "0", FCVAR_ARCHIVE, "RetroPane: 1 puts the frame counter at the top left" );
 static CVAR_DEFINE_AUTO( rp_layout, "0", FCVAR_ARCHIVE, "RetroPane: the button layout the saved bindings follow (rp_defaults)" );
 
 static void RP_Defaults_f( void )
@@ -127,6 +128,7 @@ void RP_InputInit( void )
 {
 	Cvar_RegisterVariable( &rp_layout );
 	Cvar_RegisterVariable( &rp_tk_alpha );
+	Cvar_RegisterVariable( &rp_fps_left );
 	Cvar_Get( "rp_touchkeys", "0", 0, "RetroPane: 1 while the touch keys are shown (in_rp.c sets it)" );
 	/* R351's measure (-rptaplog): the stylus's place and the menu's own
 	   view of each press, in the run's log (BaseMenu.cpp reads the cvar) */
@@ -182,6 +184,37 @@ void Platform_DrawCursor( void )
 		return;
 	RP_GlassKey( RP_TK_X( 0 ), RP_TK_Y( 0 ), RP_TK_W, RP_TK_H, "LIGHT", in_rp.touch_key == K_C_BUTTON );
 	RP_GlassKey( RP_TK_X( 1 ), RP_TK_Y( 1 ), RP_TK_W, RP_TK_H, "FIRE 2", in_rp.touch_key == K_Z_BUTTON );
+}
+
+/*
+The frame counter (cl_showfps), as every other game shows it (R1443): the
+small tag of black glass at the top right (rp_fps_left: the left), its picture made by the old
+games' own counter (personality/ce/host/src/sys/fps.rs writes fps_tag.h, and
+its test fails when the two are no longer one), so they can't drift apart.
+Three pictures a frame where Xash's line of text was one a letter.
+*/
+#include "fps_tag.h"
+
+void RP_DrawFPS( int fps )
+{
+	static int tag;
+	const int  x = rp_fps_left.value ? RP_FPS_IN : refState.width - RP_FPS_IN - RP_FPS_W;
+
+	if( !tag )
+		tag = ref.dllFuncs.GL_LoadTexture( "#rp_fps.tga", rp_fps_tag, sizeof( rp_fps_tag ), TF_NOMIPMAP|TF_ALLOW_NEAREST );
+	if( !tag )
+		return;
+	fps = bound( 0, fps, 99 );
+	ref.dllFuncs.GL_SetRenderMode( kRenderTransTexture );
+	ref.dllFuncs.Color4ub( 255, 255, 255, 255 );
+#define RP_FPS_PIECE( to, from, w ) ref.dllFuncs.R_DrawStretchPic( x + ( to ), RP_FPS_IN, ( w ), RP_FPS_H, \
+	(float)( from ) / RP_FPS_SHEET_W, 0.0f, (float)(( from ) + ( w )) / RP_FPS_SHEET_W, (float)RP_FPS_H / RP_FPS_SHEET_H, tag )
+	RP_FPS_PIECE( 0, 0, RP_FPS_W );
+	if( fps >= 10 )
+		RP_FPS_PIECE( RP_FPS_DIGITS, RP_FPS_W + fps / 10 * RP_FPS_DIGIT, RP_FPS_DIGIT );
+	RP_FPS_PIECE( RP_FPS_DIGITS + RP_FPS_DIGIT, RP_FPS_W + fps % 10 * RP_FPS_DIGIT, RP_FPS_DIGIT );
+#undef RP_FPS_PIECE
+	ref.dllFuncs.GL_SetRenderMode( kRenderNormal );
 }
 
 /* The touch key at the game's (x, y), or -1. */

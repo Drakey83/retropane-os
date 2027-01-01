@@ -15,8 +15,8 @@ use alloc::vec::Vec;
 
 use rp_ce_api::Dll;
 
-use super::desk::{Class, Hot, Input, Sent, desk};
-use super::{Cx, Sys, ask, gdi, library};
+use super::desk::{Class, Desk, Hot, Input, Sent, desk};
+use super::{Cx, Sys, ask, dialog, gdi, library};
 use crate::queue::{Message, WM_MOUSEMOVE, WM_PAINT, WM_QUIT, WM_TIMER};
 use crate::windows::{Rect, WS_CHILD, WS_DISABLED, WS_VISIBLE, Window};
 
@@ -51,7 +51,7 @@ const NO_ROOM: u32 = 8;
 
 /// The longest a program at rest goes without a look at the stylus and the
 /// keys, ms.
-const LOOK: u32 = 10;
+pub const LOOK: u32 = 10;
 /// The action button's two keys (`VK_RETURN`, `VK_ACTION`).
 const RETURN: u8 = 0x0D;
 const ACTION: u8 = 0x86;
@@ -62,20 +62,25 @@ const REPEAT: u32 = 60;
 const DOUBLE: u32 = 500;
 const NEAR: i32 = 12;
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn int(v: i32) -> u64 {
     u64::from(v.cast_unsigned())
 }
 
 /// A place as a message has it: two halves of a word.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn pair(x: i32, y: i32) -> u32 {
     x.cast_unsigned() & 0xFFFF | y.cast_unsigned() << 16
 }
 
-fn now(cx: &Cx<'_>) -> u32 {
+/// The clock, in milliseconds.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+pub fn now(cx: &Cx<'_>) -> u32 {
     cx.m.system(Sys::Clock, [0; 4])
 }
 
 /// A rectangle from the program.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 pub fn rect(cx: &Cx<'_>, at: u32) -> Option<Rect> {
     let [l, t, r, b] = cx.words::<4>(if at == 0 { return None } else { at });
     let s = u32::cast_signed;
@@ -83,12 +88,14 @@ pub fn rect(cx: &Cx<'_>, at: u32) -> Option<Rect> {
 }
 
 /// A rectangle for the program.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 pub fn put_rect(cx: &Cx<'_>, at: u32, r: Rect) {
     cx.put(at, &[r.l, r.t, r.r, r.b].map(i32::cast_unsigned));
 }
 
 /// Window `h`'s function given a message, on its own thread; another
 /// thread's window: its answer waited for.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 pub fn send(cx: &Cx<'_>, h: u32, message: u32, w: u32, l: u32) -> u32 {
     let me = cx.m.thread();
     let Some((function, thread)) = desk(cx, |d| {
@@ -129,9 +136,12 @@ pub fn send(cx: &Cx<'_>, h: u32, message: u32, w: u32, l: u32) -> u32 {
 }
 
 /// A window function: the program's, or one of ours.
-fn run(cx: &Cx<'_>, function: u32, what: [u32; 4]) -> u32 {
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+pub fn run(cx: &Cx<'_>, function: u32, what: [u32; 4]) -> u32 {
     if function == 0 {
         default(cx, what)
+    } else if dialog::ours(function) {
+        dialog::answer(cx, function, what)
     } else {
         cx.m.call(function, what)
     }
@@ -160,6 +170,7 @@ fn serve(cx: &Cx<'_>, me: usize) {
 
 /// `m` for window `h`'s thread to find. Whether there was room.
 /// `PostMessageW`.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 pub fn post(cx: &Cx<'_>, h: u32, message: u32, w: u32, l: u32) -> bool {
     let time = now(cx);
     let me = cx.m.thread();
@@ -185,6 +196,41 @@ pub fn post(cx: &Cx<'_>, h: u32, message: u32, w: u32, l: u32) -> bool {
         None => cx.m.error(BAD_WINDOW),
     }
     put.is_some()
+}
+
+/// `PostThreadMessageW`: a thread's number, then a message for no window.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+fn post_thread(cx: &Cx<'_>) -> u64 {
+    post_to(cx, cx.n(0), [cx.n(1), cx.n(2), cx.n(3)]).into()
+}
+
+/// A message (it, its two words) for the thread of that number, for no window.
+/// Whether there is one with room for it.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+pub fn post_to(cx: &Cx<'_>, thread: u32, [message, w, l]: [u32; 3]) -> bool {
+    /// `ERROR_INVALID_THREAD_ID`.
+    const NO_THREAD: u32 = 1444;
+    let me = cx.m.thread();
+    let Some(to) = cx.m.numbered(thread) else {
+        cx.m.error(NO_THREAD);
+        return false;
+    };
+    let time = now(cx);
+    let done = desk(cx, |d| {
+        let at = d.pen.0;
+        d.queue(to).post(Message {
+            window: 0,
+            message,
+            w,
+            l,
+            time,
+            at,
+        })
+    });
+    if to != me {
+        cx.m.wake(to);
+    }
+    done
 }
 
 /// What the stylus and the keys did since the last look, made into
@@ -235,20 +281,16 @@ pub fn look(cx: &Cx<'_>) {
 /// The OS asks the program to end: the window in front is told as Windows
 /// Mobile's own way out tells it (`WM_CLOSE`), so that the program saves
 /// what it saves when it is closed. With no window its loop is ended.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn close(cx: &Cx<'_>) {
-    let front = desk(cx, |d| {
-        let mut h = d.active;
-        while let Some(p) = d.windows.get(h).map(|w| w.parent).filter(|&p| p != 0) {
-            h = p;
-        }
-        h
-    });
+    let front = desk(cx, |d| d.windows.top_of(d.active));
     if front == 0 || !post(cx, front, WM_CLOSE, 0, 0) {
         let me = cx.m.thread();
         desk(cx, |d| d.queue(me).quit(0));
     }
 }
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn key(cx: &Cx<'_>, k: u8, down: bool, time: u32) {
     let (at, bit) = (usize::from(k >> 5), 1 << (k & 31));
     let was = desk(cx, |d| {
@@ -270,9 +312,17 @@ fn key(cx: &Cx<'_>, k: u8, down: bool, time: u32) {
 
 /// A key's message, to the window that has asked for that key, or else the
 /// one the keys go to.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn give_key(cx: &Cx<'_>, k: u8, down: bool, was: bool, time: u32) {
     const MOD_KEYUP: u32 = 0x1000;
-    let hot = desk(cx, |d| d.hot.iter().rfind(|h| h.key == k).copied());
+    // Home is a key like any other to a game, never the order to leave it: a
+    // hand on it in play closed Doom and Heretic, as it did on Windows
+    // Mobile (the owner, 2026-12-29). Power, held, is the way out of all.
+    const HOME: u8 = 0xC4;
+    let hot = desk(cx, |d| {
+        let mine = |h: &&super::desk::Hot| h.key == k && k != HOME;
+        d.hot.iter().rfind(mine).copied()
+    });
     if let Some(h) = hot {
         if down != was && (down || h.with & MOD_KEYUP != 0) {
             let up = if down { 0 } else { MOD_KEYUP };
@@ -308,6 +358,7 @@ fn give_key(cx: &Cx<'_>, k: u8, down: bool, was: bool, time: u32) {
     }
 }
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn pen(cx: &Cx<'_>, at: (i32, i32), down: bool, time: u32) {
     let me = cx.m.thread();
     let (to, front) = desk(cx, |d| {
@@ -322,6 +373,15 @@ fn pen(cx: &Cx<'_>, at: (i32, i32), down: bool, time: u32) {
         let Some((_, i)) = d.windows.place(window) else {
             return (None, 0);
         };
+        // (one switched off, a dialog's owner say, isn't touched)
+        let top = d.windows.top_of(window);
+        let off = d
+            .windows
+            .get(top)
+            .is_some_and(|w| w.style & WS_DISABLED != 0);
+        if off && d.capture == 0 {
+            return (None, 0);
+        }
         let near = |a: (i32, i32)| (a.0 - at.0).abs() <= NEAR && (a.1 - at.1).abs() <= NEAR;
         let mut message = match (was, down) {
             (false, true) => WM_LBUTTONDOWN,
@@ -352,11 +412,11 @@ fn pen(cx: &Cx<'_>, at: (i32, i32), down: bool, time: u32) {
             at,
         });
         // (a tap on a window behind brings it to the front)
-        let mut front = window;
-        while let Some(p) = d.windows.get(front).map(|w| w.parent).filter(|&p| p != 0) {
-            front = p;
-        }
-        let front = if !was && front != d.active { front } else { 0 };
+        let front = if !was && d.capture == 0 && top != d.active {
+            top
+        } else {
+            0
+        };
         (Some(to), front)
     });
     if front != 0 {
@@ -374,9 +434,34 @@ fn next(cx: &Cx<'_>, take: bool) -> Option<Message> {
     serve(cx, me);
     let (window, range) = (cx.n(1), (cx.n(2), cx.n(3)));
     let time = now(cx);
-    desk(cx, |d| d.next(me, window, range, time, take))
+    let m = desk(cx, |d| d.next(me, window, range, time, take));
+    owed(cx, m.as_ref());
+    m
 }
 
+/// A program told to paint that doesn't say it did is told again, for ever:
+/// Windows Mobile's too, where the screen shows what is drawn at once and a
+/// call for a message is a call into the kernel. So here what is drawn is
+/// shown and the processor rests in between; and one that paints without a
+/// pause is seen as it goes.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+fn owed(cx: &Cx<'_>, m: Option<&Message>) {
+    let Some(m) = m.filter(|m| m.message == WM_PAINT) else {
+        return;
+    };
+    let again = desk(cx, |d| {
+        let now = (m.window, d.windows.painted);
+        core::mem::replace(&mut d.owing, now) == now
+    });
+    if again {
+        gdi::show(cx);
+        cx.m.nap(LOOK);
+    } else {
+        gdi::show_if_due(cx);
+    }
+}
+
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn put_message(cx: &Cx<'_>, at: u32, m: &Message) {
     let (x, y) = m.at;
     let all = [m.window, m.message, m.w, m.l, m.time];
@@ -384,6 +469,7 @@ fn put_message(cx: &Cx<'_>, at: u32, m: &Message) {
     cx.put(at + 20, &[x, y].map(i32::cast_unsigned));
 }
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn get_message(cx: &Cx<'_>) -> u64 {
     let me = cx.m.thread();
     loop {
@@ -399,8 +485,10 @@ fn get_message(cx: &Cx<'_>) -> u64 {
     }
 }
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn peek_message(cx: &Cx<'_>) -> u64 {
     const REMOVE: u32 = 1;
+    super::gx::show_straight(cx);
     let m = next(cx, cx.n(4) & REMOVE != 0);
     if let Some(m) = &m {
         put_message(cx, cx.n(0), m);
@@ -415,18 +503,23 @@ pub fn next_any(cx: &Cx<'_>) -> Option<Message> {
     let me = cx.m.thread();
     serve(cx, me);
     let time = now(cx);
-    desk(cx, |d| d.next(me, 0, (0, 0), time, true))
+    let m = desk(cx, |d| d.next(me, 0, (0, 0), time, true));
+    owed(cx, m.as_ref());
+    m
 }
 
 /// A message handed to whom it is for.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 pub fn hand(cx: &Cx<'_>, m: &Message) {
     give(cx, [m.window, m.message, m.w, m.l, m.time]);
 }
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn dispatch(cx: &Cx<'_>) -> u64 {
     give(cx, cx.words::<5>(cx.n(0)))
 }
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn give(cx: &Cx<'_>, [h, message, w, l, time]: [u32; 5]) -> u64 {
     if message == WM_TIMER && l != 0 {
         return u64::from(cx.m.call(l, [h, message, w, time]));
@@ -438,21 +531,29 @@ fn give(cx: &Cx<'_>, [h, message, w, l, time]: [u32; 5]) -> u64 {
 }
 
 /// `TranslateMessage`: a key that writes something says what.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn translate(cx: &Cx<'_>) -> u64 {
-    let [h, message, w, l] = cx.words::<4>(cx.n(0));
+    u64::from(say_letter(cx, cx.words(cx.n(0))))
+}
+
+/// A key's message said as a letter too, if it writes one. Whether it was a
+/// key's.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+pub fn say_letter(cx: &Cx<'_>, [h, message, w, l]: [u32; 4]) -> bool {
     if message != WM_KEYDOWN {
-        return 0;
+        return false;
     }
     let c = match w {
         0x08 | 0x09 | 0x0D | 0x1B | 0x20 | 0x30..=0x39 => w,
         // (no Shift on the device: small letters)
         0x41..=0x5A => w + 0x20,
-        _ => return 1,
+        _ => return true,
     };
     post(cx, h, WM_CHAR, c, l);
-    1
+    true
 }
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn register(cx: &Cx<'_>) -> u64 {
     let [style, function, _, extra, module, _, _, back, _, name] = cx.words::<10>(cx.n(0));
     let name = class_name(cx, name);
@@ -480,9 +581,106 @@ fn register(cx: &Cx<'_>) -> u64 {
     )
 }
 
+/// `GetClassInfoW`: a module, a name, where to: as [`register`] has it.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+fn class_info(cx: &Cx<'_>) -> u64 {
+    let name = class_name(cx, cx.n(1));
+    let found = desk(cx, |d| d.classes.iter().find(|c| c.name == name).cloned());
+    let Some(c) = found.or_else(|| dialog::class(u32::MAX, &name)) else {
+        cx.m.error(NO_CLASS);
+        return 0;
+    };
+    let about = [c.style, c.function, 0, c.extra, c.module, 0, 0, c.back, 0];
+    cx.put(cx.n(2), &about);
+    cx.put(cx.n(2) + 36, &[cx.n(1)]);
+    1
+}
+
+// ---- scrolling ----
+
+/// A window's scroll bar `which` (0 along its foot, 1 up its side), changed
+/// by `f` and kept within itself: where it stands. A bar is not drawn yet;
+/// what a program keeps in it is kept.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+fn scroll(cx: &Cx<'_>, which: u32, f: impl FnOnce(&mut [i32; 4])) -> i32 {
+    let h = cx.n(0);
+    desk(cx, |d| {
+        let k = d.scrolls.iter().position(|s| (s.0, s.1) == (h, which));
+        let k = k.unwrap_or_else(|| {
+            d.scrolls.push((h, which, [0, 100, 0, 0]));
+            d.scrolls.len() - 1
+        });
+        let s = &mut d.scrolls[k].2;
+        f(s);
+        let [least, most, page, at] = s;
+        *page = (*page).clamp(0, most.saturating_sub(*least).saturating_add(1).max(0));
+        let end = most.saturating_sub((*page - 1).max(0)).max(*least);
+        *at = (*at).clamp(*least, end);
+        *at
+    })
+}
+
+/// `SetScrollInfo` and `GetScrollInfo`: `SCROLLINFO`: its length, what is
+/// asked, least, most, a page, where, where it is dragged to.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+fn scroll_info(cx: &Cx<'_>, set: bool) -> u64 {
+    let at = cx.n(2);
+    let mask = cx.word(at + 4);
+    let given = cx.words::<4>(at + 8).map(u32::cast_signed);
+    // (its range is one bit for two)
+    let asked = [mask & 1, mask & 1, mask & 2, mask & 4];
+    let mut now = [0; 4];
+    let stands = scroll(cx, cx.n(1), |s| {
+        for k in 0..4 {
+            if set && asked[k] != 0 {
+                s[k] = given[k];
+            }
+        }
+        now = *s;
+    });
+    if set {
+        return int(stands);
+    }
+    for (k, v) in (0..).zip(now) {
+        if asked[k as usize] != 0 {
+            cx.put(at + 8 + 4 * k, &[v.cast_unsigned()]);
+        }
+    }
+    if mask & 0x10 != 0 {
+        cx.put(at + 24, &[now[3].cast_unsigned()]);
+    }
+    1
+}
+
+/// `ScrollWindowEx`: the windows in it moved with it if asked, and all of it
+/// to be painted again: what it would show, by a longer way.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+fn scroll_window(cx: &Cx<'_>) -> u64 {
+    const CHILDREN: u32 = 1;
+    const ERASE: u32 = 4;
+    const SIMPLE: u64 = 2;
+    let (h, x, y, how) = (cx.n(0), cx.i(1), cx.i(2), cx.n(7));
+    desk(cx, |d| {
+        if how & CHILDREN != 0 {
+            let all: Vec<u32> = d.windows.inside(h).collect();
+            for c in all {
+                if let Some(f) = d.windows.get(c).map(|w| w.frame) {
+                    d.windows.put(c, f.by(x, y));
+                }
+            }
+        }
+        d.windows.invalidate(h, None, how & ERASE != 0);
+    });
+    if let (Some(r), to @ 1..) = (desk(cx, |d| d.windows.client(h)), cx.n(6)) {
+        put_rect(cx, to, r);
+    }
+    SIMPLE
+}
+
 /// The first class's number, where a name may stand.
 const ATOM: u32 = 0xC001;
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn class_name(cx: &Cx<'_>, at: u32) -> Vec<u16> {
     let mut name = if at >> 16 == 0 {
         Vec::new()
@@ -493,6 +691,7 @@ fn class_name(cx: &Cx<'_>, at: u32) -> Vec<u16> {
     name
 }
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn small(s: &mut [u16]) {
     for c in s {
         if (0x41..0x5B).contains(c) {
@@ -502,19 +701,47 @@ fn small(s: &mut [u16]) {
 }
 
 /// `CreateWindowExW`.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn create(cx: &Cx<'_>) -> u64 {
-    let [ex, class, name, style, x, y, w, h] = cx.words::<8>(cx.at(0));
-    let [parent, menu, module, param] = cx.words::<4>(cx.at(8));
+    u64::from(make(cx, cx.words(cx.at(0))))
+}
+
+/// The same, from its twelve arguments: the window, 0 if there is none.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+pub fn make(cx: &Cx<'_>, what: [u32; 12]) -> u32 {
+    let [
+        ex,
+        class,
+        name,
+        style,
+        x,
+        y,
+        w,
+        h,
+        parent,
+        menu,
+        module,
+        param,
+    ] = what;
     let wanted = class_name(cx, class);
     let title = cx.wide(name);
     let me = cx.m.thread();
     gdi::screen(cx);
     let made = desk(cx, |d| {
-        let k = if class >> 16 == 0 {
-            class.checked_sub(ATOM).map(|k| k as usize)
-        } else {
-            d.classes.iter().position(|c| c.name == wanted)
+        let named = |d: &Desk, n: &[u16]| d.classes.iter().position(|c| c.name == n);
+        let k = match class.checked_sub(ATOM) {
+            Some(k) if class >> 16 == 0 => Some(k as usize),
+            _ if wanted.is_empty() => None,
+            _ => named(d, &wanted),
         };
+        // (the system's own, put with the program's the first time)
+        let k = k.or_else(|| {
+            let own = dialog::class(class, &wanted)?;
+            Some(named(d, &own.name).unwrap_or_else(|| {
+                d.classes.push(own);
+                d.classes.len() - 1
+            }))
+        });
         let Some((k, c)) = k.and_then(|k| Some((k, d.classes.get(k)?.clone()))) else {
             return Err(NO_CLASS);
         };
@@ -542,6 +769,12 @@ fn create(cx: &Cx<'_>) -> u64 {
         let e = i32::from(style & WS_BORDER != 0);
         let mut new = Window::default();
         new.parent = inside;
+        new.owner = if inside == 0 {
+            d.windows.top_of(parent)
+        } else {
+            0
+        };
+        (new.through, new.round) = dialog::open_to(c.function, style);
         new.style = style & !WS_VISIBLE;
         new.ex_style = ex;
         new.function = c.function;
@@ -580,10 +813,11 @@ fn create(cx: &Cx<'_>) -> u64 {
         show(cx, made, true);
     }
     // (its function may have closed it)
-    u64::from(desk(cx, |d| d.windows.get(made).map_or(0, |_| made)))
+    desk(cx, |d| d.windows.get(made).map_or(0, |_| made))
 }
 
 /// The window told where it is and how large.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn say_place(cx: &Cx<'_>, h: u32, moved: bool, sized: bool) {
     let Some((f, i)) = desk(cx, |d| {
         Some((d.windows.get(h)?.frame, d.windows.client(h)?))
@@ -599,7 +833,7 @@ fn say_place(cx: &Cx<'_>, h: u32, moved: bool, sized: bool) {
 }
 
 /// `ShowWindow`: whether it was shown.
-fn show(cx: &Cx<'_>, h: u32, on: bool) -> bool {
+pub fn show(cx: &Cx<'_>, h: u32, on: bool) -> bool {
     let (was, top) = desk(cx, |d| {
         let top = d.windows.get(h).is_some_and(|w| w.parent == 0);
         (d.windows.show(h, on), top)
@@ -614,6 +848,7 @@ fn show(cx: &Cx<'_>, h: u32, on: bool) -> bool {
 }
 
 /// The topmost window shown that isn't `h`.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn after(cx: &Cx<'_>, h: u32) -> u32 {
     desk(cx, |d| {
         let on = |&o: &u32| o != h && d.windows.is_shown(o);
@@ -622,7 +857,8 @@ fn after(cx: &Cx<'_>, h: u32) -> u32 {
 }
 
 /// `h` the window in front: those it concerns told, the keys its own.
-fn activate(cx: &Cx<'_>, h: u32) {
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+pub fn activate(cx: &Cx<'_>, h: u32) {
     let was = desk(cx, |d| {
         let was = core::mem::replace(&mut d.active, h);
         if was != h && h != 0 {
@@ -648,7 +884,8 @@ fn activate(cx: &Cx<'_>, h: u32) {
 }
 
 /// `SetFocus`: the one that had it.
-fn focus(cx: &Cx<'_>, h: u32) -> u32 {
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+pub fn focus(cx: &Cx<'_>, h: u32) -> u32 {
     let was = desk(cx, |d| core::mem::replace(&mut d.focus, h));
     if was != h {
         if was != 0 {
@@ -662,7 +899,8 @@ fn focus(cx: &Cx<'_>, h: u32) -> u32 {
 }
 
 /// `DestroyWindow`.
-fn destroy(cx: &Cx<'_>, h: u32) -> bool {
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+pub fn destroy(cx: &Cx<'_>, h: u32) -> bool {
     if desk(cx, |d| d.windows.get(h).is_none()) {
         cx.m.error(BAD_WINDOW);
         return false;
@@ -674,25 +912,38 @@ fn destroy(cx: &Cx<'_>, h: u32) -> bool {
         send(cx, o, WM_DESTROY, 0, 0);
         at = desk(cx, |d| d.windows.after(o, h));
     }
+    let mut waiting = Vec::new();
     desk(cx, |d| {
         let mut gone = Vec::new();
         d.windows.close(h, &mut |o, w| gone.push((o, w.thread)));
         for (o, thread) in gone {
             d.queue(usize::from(thread)).forget(o);
             d.words.retain(|w| w.0 != o);
+            d.scrolls.retain(|s| s.0 != o);
+            d.menus.bars.retain(|b| b.0 != o);
+            d.lists.retain(|l| !l.is_of(o));
             d.hot.retain(|k| k.window != o);
             for held in [&mut d.focus, &mut d.active, &mut d.capture] {
                 if *held == o {
                     *held = 0;
                 }
             }
+            // (who waits for its answer would wait for ever)
+            for s in d.sent.iter_mut().filter(|s| s.what[0] == o && s.state < 2) {
+                s.state = 2;
+                waiting.push(s.from);
+            }
         }
     });
+    for thread in waiting {
+        cx.m.wake(thread);
+    }
     true
 }
 
 /// `SetWindowPos`: a window, over which, where, how large, what to leave.
-fn set_place(cx: &Cx<'_>, h: u32, over: u32, [x, y, w, t]: [i32; 4], flags: u32) -> bool {
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+pub fn set_place(cx: &Cx<'_>, h: u32, over: u32, [x, y, w, t]: [i32; 4], flags: u32) -> bool {
     const NO_SIZE: u32 = 1;
     const NO_MOVE: u32 = 2;
     const NO_ORDER: u32 = 4;
@@ -741,16 +992,17 @@ fn set_place(cx: &Cx<'_>, h: u32, over: u32, [x, y, w, t]: [i32; 4], flags: u32)
 }
 
 /// What Windows does with a message a window leaves to it.
-fn default(cx: &Cx<'_>, [h, message, w, l]: [u32; 4]) -> u32 {
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+pub fn default(cx: &Cx<'_>, [h, message, w, l]: [u32; 4]) -> u32 {
     match message {
         WM_CLOSE => {
             destroy(cx, h);
         }
         WM_PAINT => {
             // (it paints nothing: only wiped)
-            let (_, erase) = desk(cx, |d| d.windows.paint(h)).unwrap_or_default();
+            let (part, erase) = desk(cx, |d| d.windows.paint(h)).unwrap_or_default();
             if erase {
-                erase_now(cx, h);
+                erase_now(cx, h, part);
             }
         }
         WM_ERASEBKGND => {
@@ -765,12 +1017,7 @@ fn default(cx: &Cx<'_>, [h, message, w, l]: [u32; 4]) -> u32 {
             return 1;
         }
         WM_SETTEXT => {
-            let text = cx.wide(l);
-            desk(cx, |d| {
-                if let Some(own) = d.words.iter_mut().find(|o| o.0 == h) {
-                    own.1 = text;
-                }
-            });
+            set_title(cx, h, cx.wide(l));
             return 1;
         }
         WM_GETTEXT => {
@@ -786,41 +1033,57 @@ fn default(cx: &Cx<'_>, [h, message, w, l]: [u32; 4]) -> u32 {
     0
 }
 
-fn title(cx: &Cx<'_>, h: u32) -> Vec<u16> {
+/// Window `h`'s name.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+pub fn title(cx: &Cx<'_>, h: u32) -> Vec<u16> {
     desk(cx, |d| {
         d.words.iter().find(|o| o.0 == h).map(|o| o.1.clone())
     })
     .unwrap_or_default()
 }
 
-/// `h` told to wipe itself. Whether it did.
-fn erase_now(cx: &Cx<'_>, h: u32) -> bool {
-    let dc = gdi::open_window(cx, h);
+/// Window `h`'s name made `words`, none told.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+pub fn set_title(cx: &Cx<'_>, h: u32, words: Vec<u16>) {
+    desk(cx, |d| {
+        if let Some(own) = d.words.iter_mut().find(|o| o.0 == h) {
+            own.1 = words;
+        }
+    });
+}
+
+/// `h` told to wipe `part` of itself. Whether it did.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+fn erase_now(cx: &Cx<'_>, h: u32, part: Rect) -> bool {
+    let dc = gdi::open_within(cx, h, part);
     let did = send(cx, h, WM_ERASEBKGND, dc, 0) != 0;
     gdi::close(cx, dc);
     did
 }
 
 /// `BeginPaint`: a window, where to tell.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn begin_paint(cx: &Cx<'_>) -> u64 {
     let (h, to) = (cx.n(0), cx.n(1));
     let Some((part, erase)) = desk(cx, |d| d.windows.paint(h)) else {
         cx.m.error(BAD_WINDOW);
         return 0;
     };
-    let erase = erase && !erase_now(cx, h);
-    let dc = gdi::open_window(cx, h);
+    let erase = erase && !erase_now(cx, h, part);
+    let dc = gdi::open_within(cx, h, part);
     cx.put(to, &[dc, u32::from(erase)]);
     put_rect(cx, to + 8, part);
     u64::from(dc)
 }
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn end_paint(cx: &Cx<'_>) -> u64 {
     gdi::close(cx, cx.word(cx.n(1)));
     1
 }
 
 /// `UpdateWindow`: it paints now, if it is to.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn update(cx: &Cx<'_>) -> u64 {
     let h = cx.n(0);
     if desk(cx, |d| {
@@ -832,6 +1095,7 @@ fn update(cx: &Cx<'_>) -> u64 {
 }
 
 /// `InvalidateRect`: a window (0: all), a part, whether to wipe it.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn invalidate(cx: &Cx<'_>) -> u64 {
     let (h, part, erase) = (cx.n(0), rect(cx, cx.n(1)), cx.n(2) != 0);
     desk(cx, |d| {
@@ -846,8 +1110,68 @@ fn invalidate(cx: &Cx<'_>) -> u64 {
     1
 }
 
+/// `RedrawWindow`: a window, a part, a region (all of it is taken), how.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+fn redraw(cx: &Cx<'_>) -> u64 {
+    const INVALIDATE: u32 = 1;
+    const ERASE: u32 = 4;
+    const VALIDATE: u32 = 8;
+    const NOW: u32 = 0x100;
+    let (h, part, how) = (cx.n(0), rect(cx, cx.n(1)), cx.n(3));
+    desk(cx, |d| {
+        if how & INVALIDATE != 0 {
+            let part = part.filter(|_| cx.n(2) == 0);
+            d.windows.invalidate(h, part, how & ERASE != 0);
+        } else if how & VALIDATE != 0 && part.is_none() {
+            d.windows.validate(h, None);
+        }
+    });
+    if how & NOW != 0 { update(cx) } else { 1 }
+}
+
+/// `DeferWindowPos`: a list, then `SetWindowPos`'s own words: done at once,
+/// since what is drawn is shown once all of it is.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+fn place_one(cx: &Cx<'_>) -> u64 {
+    let to = cx.words(cx.at(3)).map(u32::cast_signed);
+    set_place(cx, cx.n(1), cx.n(2), to, cx.n(7));
+    cx.n(0).into()
+}
+
+/// `MsgWaitForMultipleObjectsEx`: how many handles, they, how long, which
+/// messages, how: the handle's place, or how many there are for a message.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+fn wait_or_message(cx: &Cx<'_>) -> u64 {
+    const LATE: u32 = 258;
+    const FOR_EVER: u32 = u32::MAX;
+    let (n, handles, most) = (cx.n(0), cx.n(1), cx.n(2));
+    let (me, from) = (cx.m.thread(), now(cx));
+    loop {
+        if n != 0 {
+            let got = cx.m.system(Sys::WaitMany, [n, handles, 0, 0]);
+            if got != LATE {
+                return got.into();
+            }
+        }
+        look(cx);
+        serve(cx, me);
+        let time = now(cx);
+        if desk(cx, |d| d.next(me, 0, (0, 0), time, false)).is_some() {
+            return n.into();
+        }
+        let gone = time.wrapping_sub(from);
+        if most != FOR_EVER && gone >= most {
+            return LATE.into();
+        }
+        gdi::show(cx);
+        let rest = desk(cx, |d| d.queue(me).rest(time)).unwrap_or(LOOK);
+        cx.m.nap(rest.min(LOOK).min(most - gone.min(most)).max(1));
+    }
+}
+
 /// `GetWindowLongW` and `SetWindowLongW`: a window, which word, and what it
 /// is to be.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn long(cx: &Cx<'_>, set: Option<u32>) -> u64 {
     let (h, which) = (cx.n(0), cx.i(1));
     let was = desk(cx, |d| {
@@ -882,6 +1206,7 @@ fn long(cx: &Cx<'_>, set: Option<u32>) -> u64 {
 }
 
 /// `GetSystemMetrics`.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn metric(cx: &Cx<'_>) -> u64 {
     gdi::screen(cx);
     let (w, h) = desk(cx, |d| (d.screen.w, d.screen.h));
@@ -928,6 +1253,7 @@ fn metric(cx: &Cx<'_>) -> u64 {
 }
 
 /// `GetKeyState`, and `GetAsyncKeyState`: down now, and since last asked.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn key_state(cx: &Cx<'_>, since: bool) -> u64 {
     look(cx);
     let Ok(k) = u8::try_from(cx.n(0)) else {
@@ -949,7 +1275,109 @@ fn key_state(cx: &Cx<'_>, since: bool) -> u64 {
     })
 }
 
+/// `keybd_event`: a key the program presses itself (its number, the
+/// board's, up or down): as from the board, but it doesn't come again
+/// while held, since nothing holds it.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+fn press(cx: &Cx<'_>) -> u64 {
+    const UP: u32 = 2;
+    let (k, down) = (cx.n(0) as u8, cx.n(2) & UP == 0);
+    key(cx, k, down, now(cx));
+    desk(cx, |d| d.again = d.again.filter(|a| a.0 != k));
+    0
+}
+
+/// `mouse_event`: the stylus put down, moved or lifted by the program:
+/// what, and by how much, or where in 65,536ths of the screen.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+fn point(cx: &Cx<'_>) -> u64 {
+    const MOVE: u32 = 1;
+    const DOWN: u32 = 2;
+    const UP: u32 = 4;
+    const WHERE: u32 = 0x8000;
+    let what = cx.n(0);
+    gdi::screen(cx);
+    let (at, was) = desk(cx, |d| {
+        let ((x, y), was) = d.pen;
+        let (w, h) = (d.screen.w, d.screen.h);
+        let of = |n: i32, all: i32| ((i64::from(n) * i64::from(all)) >> 16) as i32;
+        let (x, y) = match (what & MOVE != 0, what & WHERE != 0) {
+            (true, true) => (of(cx.i(1), w), of(cx.i(2), h)),
+            (true, false) => (x.saturating_add(cx.i(1)), y.saturating_add(cx.i(2))),
+            _ => (x, y),
+        };
+        let at = (x.clamp(0, w - 1), y.clamp(0, h - 1));
+        d.pen.0 = at;
+        (at, was)
+    });
+    let time = now(cx);
+    if what & MOVE != 0 && was {
+        pen(cx, at, true, time);
+    }
+    if what & DOWN != 0 && !was {
+        pen(cx, at, true, time);
+    }
+    if what & UP != 0 && (was || what & DOWN != 0) {
+        pen(cx, at, false, time);
+    }
+    0
+}
+
+/// `MapWindowPoints`: from one window's places to another's (0: the
+/// screen's), how many points. How far they moved, down and across.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+fn map_points(cx: &Cx<'_>) -> u64 {
+    let zero = |h: u32| match h {
+        0 => Some((0, 0)),
+        _ => desk(cx, |d| d.windows.place(h)).map(|(_, i)| (i.l, i.t)),
+    };
+    let (Some(a), Some(b)) = (zero(cx.n(0)), zero(cx.n(1))) else {
+        cx.m.error(BAD_WINDOW);
+        return 0;
+    };
+    let (dx, dy) = (a.0 - b.0, a.1 - b.1);
+    for k in 0..cx.n(3) {
+        let at = cx.n(2) + 8 * k;
+        let [x, y] = cx.words::<2>(at).map(u32::cast_signed);
+        cx.put(at, &[x + dx, y + dy].map(i32::cast_unsigned));
+    }
+    u64::from(pair(dx, dy))
+}
+
+/// `GetClassNameW`: a window, where to, how much room.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+fn name_of_class(cx: &Cx<'_>) -> u64 {
+    let name = desk(cx, |d| {
+        let w = d.windows.get(cx.n(0))?;
+        d.classes.get(usize::from(w.class)).map(|c| c.name.clone())
+    });
+    let Some(name) = name else {
+        cx.m.error(BAD_WINDOW);
+        return 0;
+    };
+    cx.put_wide(cx.n(1), cx.n(2) as usize, &name) as u64
+}
+
+/// `RegisterWindowMessageW`: a number for a name, the same for the same
+/// one whatever its letters' size, from 0xC000 on.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+fn message_named(cx: &Cx<'_>) -> u64 {
+    let name = class_name(cx, cx.n(0));
+    if name.is_empty() {
+        return 0;
+    }
+    desk(cx, |d| {
+        let at = d.named.iter().position(|n| *n == name);
+        let at = at.unwrap_or_else(|| {
+            d.named.push(name);
+            d.named.len() - 1
+        });
+        0xC000 + (at as u64 & 0x3FFF)
+    })
+}
+
 /// `RegisterHotKey`: a window, its number, what with, the key.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn hot_key(cx: &Cx<'_>) -> u64 {
     let h = Hot {
         window: cx.n(0),
@@ -964,6 +1392,7 @@ fn hot_key(cx: &Cx<'_>) -> u64 {
     1
 }
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn no_hot_key(cx: &Cx<'_>) -> u64 {
     let (window, id) = (cx.n(0), cx.n(1));
     desk(cx, |d| {
@@ -974,6 +1403,7 @@ fn no_hot_key(cx: &Cx<'_>) -> u64 {
 }
 
 /// `SetTimer`: a window, a number, how often, a function.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn set_timer(cx: &Cx<'_>) -> u64 {
     let [window, id, every, call] = cx.words::<4>(cx.at(0));
     let (time, me) = (now(cx), cx.m.thread());
@@ -985,12 +1415,14 @@ fn set_timer(cx: &Cx<'_>) -> u64 {
     })
 }
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn kill_timer(cx: &Cx<'_>) -> u64 {
     let me = cx.m.thread();
     desk(cx, |d| u64::from(d.queue(me).kill_timer(cx.n(0), cx.n(1))))
 }
 
 /// `FindWindowW`: a class, a name; either may be null.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn find(cx: &Cx<'_>) -> u64 {
     let (class, name) = (cx.n(0), cx.n(1));
     let (c, n) = (class_name(cx, class), cx.wide(name));
@@ -1008,6 +1440,7 @@ fn find(cx: &Cx<'_>) -> u64 {
 }
 
 /// `ClientToScreen` and `ScreenToClient`: a window, a point.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn to_screen(cx: &Cx<'_>, back: bool) -> u64 {
     let Some((_, i)) = desk(cx, |d| d.windows.place(cx.n(0))) else {
         return 0;
@@ -1019,6 +1452,7 @@ fn to_screen(cx: &Cx<'_>, back: bool) -> u64 {
 }
 
 /// `SystemParametersInfoW`: which, a word, where to.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn parameters(cx: &Cx<'_>) -> u64 {
     const WORK_AREA: u32 = 48;
     const PLATFORM: u32 = 257;
@@ -1044,8 +1478,14 @@ fn parameters(cx: &Cx<'_>) -> u64 {
 }
 
 /// `EnableWindow`: whether it was off.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn enable(cx: &Cx<'_>) -> u64 {
-    let (h, on) = (cx.n(0), cx.n(1) != 0);
+    u64::from(turn(cx, cx.n(0), cx.n(1) != 0))
+}
+
+/// Window `h` switched on or off: whether it was off.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+pub fn turn(cx: &Cx<'_>, h: u32, on: bool) -> bool {
     let was = desk(cx, |d| {
         let w = d.windows.get_mut(h)?;
         let off = w.style & WS_DISABLED != 0;
@@ -1055,11 +1495,12 @@ fn enable(cx: &Cx<'_>) -> u64 {
     if was == Some(on) {
         send(cx, h, WM_ENABLE, u32::from(on), 0);
     }
-    u64::from(was == Some(true))
+    was == Some(true)
 }
 
 /// `GetWindow`: a window, which: first, last, next, one before, its owner,
 /// its first inside.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn beside(cx: &Cx<'_>) -> u64 {
     let (h, which) = (cx.n(0), cx.n(1));
     desk(cx, |d| {
@@ -1091,7 +1532,7 @@ const fn pretended(_: &Cx<'_>) -> u64 {
     0xCE00_0030
 }
 
-library!(Dll::Coredll, LIST, FUNS, 0, {
+library!(small Dll::Coredll, LIST, FUNS, 0, {
     "RegisterClassW" => register,
     "UnregisterClassW" => |c| {
         let name = class_name(c, c.n(0));
@@ -1099,6 +1540,19 @@ library!(Dll::Coredll, LIST, FUNS, 0, {
         desk(c, |d| d.classes.iter_mut().find(|k| k.name == name).map(|k| k.name = alloc::vec![0]))
             .map_or(0, |()| 1)
     },
+    "GetClassInfoW" => class_info,
+    "SetScrollInfo" => |c| scroll_info(c, true),
+    "GetScrollInfo" => |c| scroll_info(c, false),
+    "SetScrollPos" => |c| {
+        let mut was = 0;
+        scroll(c, c.n(1), |s| was = core::mem::replace(&mut s[3], c.i(2)));
+        int(was)
+    },
+    "SetScrollRange" => |c| {
+        scroll(c, c.n(1), |s| (s[0], s[1]) = (c.i(2), c.i(3)));
+        1
+    },
+    "ScrollWindowEx" => scroll_window,
     "CreateWindowExW" => create,
     "DestroyWindow" => |c| u64::from(destroy(c, c.n(0))),
     "ShowWindow" => |c| u64::from(show(c, c.n(0), c.n(1) != 0)),
@@ -1129,6 +1583,7 @@ library!(Dll::Coredll, LIST, FUNS, 0, {
     "DispatchMessageW" => dispatch,
     "SendMessageW" => |c| u64::from(send(c, c.n(0), c.n(1), c.n(2), c.n(3))),
     "PostMessageW" => |c| u64::from(post(c, c.n(0), c.n(1), c.n(2), c.n(3))),
+    "PostThreadMessageW" => post_thread,
     "SendNotifyMessageW" => |c| u64::from(post(c, c.n(0), c.n(1), c.n(2), c.n(3))),
     "PostQuitMessage" => |c| {
         let me = c.m.thread();
@@ -1138,6 +1593,16 @@ library!(Dll::Coredll, LIST, FUNS, 0, {
     "BeginPaint" => begin_paint,
     "EndPaint" => end_paint,
     "InvalidateRect" => invalidate,
+    // (a window, a region: all of it is painted again, whether to wipe it)
+    "InvalidateRgn" => |c| {
+        desk(c, |d| d.windows.invalidate(c.n(0), None, c.n(2) != 0));
+        1
+    },
+    "RedrawWindow" => redraw,
+    "BeginDeferWindowPos" => |_| 1,
+    "DeferWindowPos" => place_one,
+    "EndDeferWindowPos" => |_| 1,
+    "MsgWaitForMultipleObjectsEx" => wait_or_message,
     "ValidateRect" => |c| {
         let part = rect(c, c.n(1));
         desk(c, |d| d.windows.validate(c.n(0), part));
@@ -1157,7 +1622,7 @@ library!(Dll::Coredll, LIST, FUNS, 0, {
     "IsWindowVisible" => |c| u64::from(desk(c, |d| d.windows.is_shown(c.n(0)))),
     "IsWindowEnabled" => |c| u64::from(desk(c, |d| d.windows.get(c.n(0)).is_some_and(|w| w.style & WS_DISABLED == 0))),
     "EnableWindow" => enable,
-    "GetParent" => |c| u64::from(desk(c, |d| d.windows.get(c.n(0)).map_or(0, |w| w.parent))),
+    "GetParent" => |c| u64::from(desk(c, |d| d.windows.get(c.n(0)).map_or(0, |w| if w.parent == 0 { w.owner } else { w.parent }))),
     "GetWindow" => beside,
     "GetDlgItem" => |c| u64::from(desk(c, |d| {
         let is = |&h: &u32| d.windows.get(h).is_some_and(|w| w.id == c.n(1));
@@ -1172,6 +1637,16 @@ library!(Dll::Coredll, LIST, FUNS, 0, {
     "GetFocus" => |c| u64::from(desk(c, |d| d.focus)),
     "GetActiveWindow" => |c| u64::from(desk(c, |d| d.active)),
     "SetActiveWindow" => |c| { let was = desk(c, |d| d.active); activate(c, c.n(0)); u64::from(was) },
+    // (which thread made it, and at `lpdwProcessId` whose program it is)
+    "GetWindowThreadProcessId" => |c| {
+        let Some(w) = desk(c, |d| d.windows.get(c.n(0)).copied()) else {
+            return 0;
+        };
+        if c.n(1) != 0 {
+            c.put(c.n(1), &[super::clock::PROGRAM]);
+        }
+        c.m.number_of(w.thread.into()).unwrap_or(0).into()
+    },
     "GetForegroundWindow" => |c| u64::from(desk(c, |d| d.active)),
     // (the low bit is Pocket PC's way of saying "bring it up", not its window's)
     "SetForegroundWindow" => |c| { show(c, c.n(0) & !1, true); activate(c, c.n(0) & !1); 1 },
@@ -1184,6 +1659,13 @@ library!(Dll::Coredll, LIST, FUNS, 0, {
     "UnregisterHotKey" => no_hot_key,
     // (the four buttons and the rest are the program's from its start)
     "UnregisterFunc1" => yes,
+    "AllKeys" => yes,
+    "keybd_event" => press,
+    "mouse_event" => point,
+    "MapWindowPoints" => map_points,
+    "GetClassNameW" => name_of_class,
+    "RegisterWindowMessageW" => message_named,
+    "IsChild" => |c| u64::from(c.n(0) != c.n(1) && c.n(0) != 0 && desk(c, |d| d.windows.is_in(c.n(1), c.n(0)))),
     "SetTimer" => set_timer,
     "KillTimer" => kill_timer,
     "GetSystemMetrics" => metric,
@@ -1196,7 +1678,11 @@ library!(Dll::Coredll, LIST, FUNS, 0, {
     "GetMessagePos" => |c| { let (x, y) = desk(c, |d| d.pen.0); u64::from(pair(x, y)) },
     "SetCursorPos" => yes,
     "SetCursor" => nothing,
-    "ShowCursor" => nothing,
+    // (programs ask until it says the pointer is hidden, or there)
+    "ShowCursor" => |c| desk(c, |d| {
+        d.pointer += if c.n(0) == 0 { -1 } else { 1 };
+        u64::from(d.pointer.cast_unsigned())
+    }),
     "ClipCursor" => yes,
     "LoadCursorW" => pretended,
     "LoadIconW" => pretended,
@@ -1268,6 +1754,68 @@ mod tests {
             p.core("DispatchMessageW", &[m]);
         }
         p.word(m + 8)
+    }
+
+    /// A thread that asked a window that closes is answered, not left to
+    /// wait for ever (a loading screen another thread ends).
+    #[test]
+    fn a_scroll_bar_stands_within_itself_and_a_class_is_told() {
+        let (p, _) = program();
+        let h = open(&p, WS_VISIBLE, [0, 0, 50, 50], 0);
+        let at = p.room(28);
+        p.write_words(at, &[28, 7, 0, 99, 10, 95, 0]);
+        assert_eq!(p.core("SetScrollInfo", &[h, 1, at, 1]), 90);
+        assert_eq!(p.core("SetScrollPos", &[h, 1, 20, 1]), 90);
+        p.write_words(at, &[28, 0x17, 0, 0, 0, 0, 0]);
+        assert_eq!(p.core("GetScrollInfo", &[h, 1, at]), 1);
+        assert_eq!(Cx::new(&p, 0).words::<5>(at + 8), [0, 99, 10, 20, 20]);
+        assert_eq!(p.core("ScrollWindowEx", &[h, 0, 5, 0, 0, 0, 0, 4]), 2);
+        let to = p.room(40);
+        assert_eq!(p.core("GetClassInfoW", &[1, p.wide("POOL"), to]), 1);
+        assert_eq!(p.word(to + 4), PROC);
+        assert_eq!(p.core("GetClassInfoW", &[1, p.wide("none"), to]), 0);
+    }
+
+    #[test]
+    fn a_part_to_be_painted_is_all_that_is_drawn_on() {
+        let (p, _) = program();
+        let h = open(&p, WS_VISIBLE, [0, 0, 50, 50], 0);
+        p.core("UpdateWindow", &[h]);
+        let rect = |r: [u32; 4]| {
+            let at = p.room(16);
+            p.write_words(at, &r);
+            at
+        };
+        let dc = p.core("GetDC", &[h]);
+        let blue = p.core("CreateSolidBrush", &[0x00FF_0000]);
+        for r in [[2, 2, 8, 8], [30, 30, 40, 40]] {
+            p.core("FillRect", &[dc, rect(r), blue]);
+        }
+        // the program draws all of itself again, asked for one corner
+        p.core("InvalidateRect", &[h, rect([0, 0, 10, 10]), 1]);
+        p.core("UpdateWindow", &[h]);
+        assert_eq!(p.core("GetPixel", &[dc, 5, 5]), 0xFF);
+        assert_eq!(p.core("GetPixel", &[dc, 35, 35]), 0x00FF_0000);
+    }
+
+    #[test]
+    fn a_window_that_closes_answers_who_waits_for_it() {
+        let (p, _) = program();
+        let h = open(&p, WS_VISIBLE, [0, 0, 50, 50], 0);
+        for (window, state) in [(h, 0), (h, 1), (h + 1000, 0)] {
+            let ask = Sent {
+                from: 1,
+                to: 0,
+                what: [window, WM_ACTIVATE, 1, 0],
+                state,
+                answer: 0,
+            };
+            super::super::Machine::desk(&p).sent.push(ask);
+        }
+        p.core("DestroyWindow", &[h]);
+        let sent = &super::super::Machine::desk(&p).sent;
+        let states: Vec<_> = sent.iter().map(|s| s.state).collect();
+        assert_eq!(states, [2, 2, 0]);
     }
 
     #[test]
@@ -1447,5 +1995,29 @@ mod tests {
         );
         assert_eq!(p.core("FindWindowW", &[p.wide("pool"), 0]), h);
         assert_eq!(p.core("IsWindowVisible", &[h]), 0);
+    }
+
+    #[test]
+    fn one_that_never_says_it_painted_is_still_seen_and_rests() {
+        let mut p = program().0;
+        p.script = Box::new(|p, _, [h, m, w, l]| {
+            if m == WM_PAINT {
+                // (drawn on, and never said to be painted)
+                let dc = p.core("GetDC", &[h]);
+                p.core("SetPixel", &[dc, 3, 3, 0xFF]);
+                p.core("ReleaseDC", &[h, dc]);
+                return 0;
+            }
+            p.core("DefWindowProcW", &[h, m, w, l])
+        });
+        let h = open(&p, WS_VISIBLE, [0, 0, 240, 320], 0);
+        let m = p.room(28);
+        p.shown.borrow_mut().clear();
+        for _ in 0..5 {
+            assert_eq!(p.core("GetMessageW", &[m, 0, 0, 0]), 1);
+            assert_eq!((p.word(m), p.word(m + 4)), (h, WM_PAINT));
+            p.core("DispatchMessageW", &[m]);
+        }
+        assert!(p.shown.borrow().len() >= 3, "{:?}", p.shown.borrow());
     }
 }

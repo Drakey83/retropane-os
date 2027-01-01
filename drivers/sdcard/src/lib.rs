@@ -100,6 +100,9 @@ pub trait SdHost {
         let _ = (cmd, buf);
         Err(HostError::Data)
     }
+    /// Whether the reads from here on leave the caller nothing to do while
+    /// their data comes: a host that can may then let the processor rest.
+    fn resting(&mut self, _on: bool) {}
     /// [`read_blocks`](Self:read_blocks), running `wait` while the host
     /// waits for the data (a host that moves it by DMA); by default it
     /// just reads.
@@ -295,6 +298,17 @@ pub const fn au_bytes(status: &[u8; 64]) -> Option<u32> {
     }
 }
 
+/// 32 KiB, the most Dell's driver sends in one write command: the ceiling
+/// under test ([`SdCard::runs_of`]), not in force until it is shown to hold.
+/// Longer runs are within the specification, but a 32 GB card answered
+/// "kept" to 64 KiB commands and then gave the old data back, in every round
+/// where longer commands had just written the same place; the two rounds
+/// with no command over 32 KiB lost nothing (X51v, 2026-12-28,
+/// sdcause-35916edc-0002, R1344).
+pub const LONGEST_RUN: u32 = 64;
+/// No ceiling: 32 MiB, longer than any buffer here.
+pub const ANY_RUN: u32 = 1 << 16;
+
 /// Clock during identification.
 pub const INIT_HZ: u32 = 400_000;
 /// Clock for data transfer (default speed).
@@ -331,6 +345,10 @@ pub struct SdCard<H> {
     /// The card takes ACMD23 (pre-erase before a multi-block write); off
     /// for good the first time it refuses.
     pre_erase: bool,
+    /// The card refused ACMD23: never announced to again.
+    refuses_announce: bool,
+    /// The most blocks one write command brings.
+    longest: u32,
     high_capacity: bool,
     wide: bool,
     /// Capacity in 512-byte blocks, from the CSD register.
@@ -388,6 +406,8 @@ impl<H: SdHost> SdCard<H> {
                 host,
                 rca,
                 pre_erase: true,
+                refuses_announce: false,
+                longest: ANY_RUN,
                 high_capacity,
                 wide,
                 blocks,
@@ -425,6 +445,8 @@ impl<H: SdHost> SdCard<H> {
             host,
             rca: id.rca,
             pre_erase: false,
+            refuses_announce: false,
+            longest: ANY_RUN,
             high_capacity: id.high_capacity,
             wide: id.wide,
             blocks: id.blocks,
@@ -815,7 +837,10 @@ impl<H: SdHost> SdCard<H> {
     #[inline(never)]
     #[optimize(size)]
     pub fn read_many(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), Error> {
-        self.read_many_while(lba, buf, &mut || {})
+        self.host.resting(true);
+        let r = self.read_many_while(lba, buf, &mut || {});
+        self.host.resting(false);
+        r
     }
 
     /// [`read_many`](Self:read_many), running `wait` while the host waits
@@ -1084,22 +1109,15 @@ impl<H: SdHost> SdCard<H> {
         assert_eq!(buf.len() % BLOCK, 0, "not a whole number of blocks");
         self.may_write(lba, buf.len() / BLOCK)?;
         if buf.len() > BLOCK && self.host.can_write_multiple() {
-            self.announce_write((buf.len() / BLOCK) as u32);
-            let sent = self.send_run(lba, buf);
-            // A run the DMA failed at goes once more by the FIFO, and so
-            // does every one after it: the same blocks to the same place,
-            // so what the first try left there is written over.
-            // So does, by whichever way, a run the card refused a block of.
-            let refused = matches!(
-                sent,
-                Err(Error::Host(HostError::Crc) | Error::CardStatus(_))
-            );
-            if matches!(sent, Err(Error::Host(_))) && self.host.stop_write_dma() || refused {
-                self.recover();
-                self.announce_write((buf.len() / BLOCK) as u32);
-                return self.send_run(lba, buf);
+            // (each run settled before the next, the last left to the caller)
+            let most = self.longest as usize;
+            for (i, part) in buf.chunks(most * BLOCK).enumerate() {
+                if i > 0 {
+                    self.settle()?;
+                }
+                self.send_one_run(lba + (i * most) as u32, part)?;
             }
-            return sent;
+            return Ok(());
         }
         // (one block: sent as `send` does, never the waiting `write`)
         if let ([block], _) = buf.as_chunks::<BLOCK>() {
@@ -1109,6 +1127,28 @@ impl<H: SdHost> SdCard<H> {
             self.write(lba + i as u32, block)?;
         }
         Ok(())
+    }
+
+    /// One run, once more where the way it went or the card failed it.
+    #[inline(never)]
+    #[optimize(size)]
+    fn send_one_run(&mut self, lba: u32, buf: &[u8]) -> Result<(), Error> {
+        self.announce_write((buf.len() / BLOCK) as u32);
+        let sent = self.send_run(lba, buf);
+        // A run the DMA failed at goes once more by the FIFO, and so
+        // does every one after it: the same blocks to the same place,
+        // so what the first try left there is written over.
+        // So does, by whichever way, a run the card refused a block of.
+        let refused = matches!(
+            sent,
+            Err(Error::Host(HostError::Crc) | Error::CardStatus(_))
+        );
+        if matches!(sent, Err(Error::Host(_))) && self.host.stop_write_dma() || refused {
+            self.recover();
+            self.announce_write((buf.len() / BLOCK) as u32);
+            return self.send_run(lba, buf);
+        }
+        sent
     }
 
     /// One CMD25 for the whole of `buf` and the CMD12 that ends it.
@@ -1156,8 +1196,124 @@ impl<H: SdHost> SdCard<H> {
                 .is_ok_and(|r| check(r[0]).is_ok());
         if !taken {
             self.pre_erase = false;
+            self.refuses_announce = true;
             let _ = self.host.command(Command::new(13, rca, Response::R1));
         }
+    }
+
+    /// Announces writes (ACMD23) or not; says what it was (the card test:
+    /// is the announcement what spoils a block later?).
+    #[optimize(size)]
+    pub fn set_pre_erase(&mut self, on: bool) -> bool {
+        core::mem::replace(&mut self.pre_erase, on)
+    }
+
+    /// How many blocks of the last write the card says it kept (ACMD22,
+    /// SEND_NUM_WR_BLOCKS): after a run that was all taken, the run's
+    /// length. A question for the tests (R1344): no write asks it.
+    ///
+    /// # Errors
+    /// The host's or the card's; the card is brought back to where it takes
+    /// commands.
+    #[inline(never)]
+    #[optimize(size)]
+    pub fn kept(&mut self) -> Result<u32, Error> {
+        let rca = u32::from(self.rca) << 16;
+        let mut n = [0u8; 4];
+        let r = self
+            .host
+            .command(Command::new(55, rca, Response::R1))
+            .and_then(|_| {
+                self.host
+                    .read_short(Command::new(22, 0, Response::R1), &mut n)
+            });
+        match r.map_err(Error::from).and_then(check) {
+            Ok(()) => Ok(u32::from_be_bytes(n)),
+            Err(e) => {
+                self.recover();
+                Err(e)
+            }
+        }
+    }
+
+    /// The card's own number (CID: maker, product, revision, serial, date),
+    /// as its four words. It answers only while no card is selected, so it
+    /// is let go for the question and taken again. A question for the tests
+    /// (R1344); after an error the card may be left let go: no more writes.
+    ///
+    /// # Errors
+    /// The host's or the card's.
+    #[inline(never)]
+    #[optimize(size)]
+    pub fn cid(&mut self) -> Result<[u32; 4], Error> {
+        self.settle()?;
+        let rca = u32::from(self.rca) << 16;
+        self.host.command(Command::new(7, 0, Response::None))?;
+        let id = self.host.command(Command::new(10, rca, Response::R2));
+        self.host.command(Command::new(7, rca, Response::R1b))?;
+        self.wait_ready()?;
+        Ok(id?)
+    }
+
+    /// Lets the card go and takes it again (CMD7), as another card's turn on
+    /// the bus would. A cure to try (R1344).
+    ///
+    /// # Errors
+    /// The host's or the card's: it wasn't ready again in time.
+    #[optimize(size)]
+    pub fn reselect(&mut self) -> Result<(), Error> {
+        self.settle()?;
+        let rca = u32::from(self.rca) << 16;
+        self.host.command(Command::new(7, 0, Response::None))?;
+        self.host.command(Command::new(7, rca, Response::R1b))?;
+        self.wait_ready()
+    }
+
+    /// Erases `blocks` blocks from `lba` (CMD32, CMD33, CMD38): what they
+    /// held is gone, and they read as all zeros or all ones until written.
+    /// A cure to try before writing over a place (R1344).
+    ///
+    /// # Errors
+    /// Off the card, a card set read-only, or the host's or the card's.
+    #[optimize(size)]
+    pub fn erase(&mut self, lba: u32, blocks: u32) -> Result<(), Error> {
+        if blocks == 0 {
+            return Ok(());
+        }
+        self.may_write(lba, blocks as usize)?;
+        self.settle()?;
+        for (index, arg) in [
+            (32, self.address(lba)),
+            (33, self.address(lba + blocks - 1)),
+        ] {
+            check(self.host.command(Command::new(index, arg, Response::R1))?[0])?;
+        }
+        check(self.host.command(Command::new(38, 0, Response::R1b))?[0])?;
+        self.wait_ready()
+    }
+
+    /// Whether the next runs are announced (ACMD23) or not. For the tests
+    /// (R1344): Dell's driver never does.
+    #[optimize(size)]
+    pub const fn announce(&mut self, on: bool) {
+        self.pre_erase = on && !self.refuses_announce;
+    }
+
+    /// The most blocks one write command may bring from now on
+    /// ([`LONGEST_RUN`], [`ANY_RUN`]); a longer write goes in several.
+    #[optimize(size)]
+    pub const fn runs_of(&mut self, blocks: u32) {
+        self.longest = if blocks == 0 { 1 } else { blocks };
+    }
+
+    /// The card's status word as it stands (CMD13), whatever it says.
+    ///
+    /// # Errors
+    /// The host's: no answer.
+    #[optimize(size)]
+    pub fn status(&mut self) -> Result<u32, Error> {
+        let rca = u32::from(self.rca) << 16;
+        Ok(self.host.command(Command::new(13, rca, Response::R1))?[0])
     }
 
     /// Whether the card takes ACMD23 (pre-erase), as far as known.
@@ -1328,6 +1484,8 @@ mod tests {
         still_sending: bool,
         /// CMD13 polls still reporting "programming" after a write.
         busy_polls: u32,
+        /// What ACMD22 answers (`None`: nothing).
+        kept: Option<u32>,
         /// Refuses ACMD23 (no answer, illegal command reported next).
         no_acmd23: bool,
         /// Raises OUT_OF_RANGE reading the last block, reported in the
@@ -1380,6 +1538,7 @@ mod tests {
                 illegal_pending: false,
                 still_sending: false,
                 busy_polls: 0,
+                kept: None,
                 no_acmd23: false,
                 end_out_of_range: false,
                 oor_pending: false,
@@ -1444,6 +1603,16 @@ mod tests {
         fn set_clock(&mut self, hz: u32) {
             self.clocks.push(hz);
         }
+        /// ACMD22 alone: the blocks of the last run it kept.
+        fn read_short(&mut self, c: Command, buf: &mut [u8]) -> Result<u32, HostError> {
+            self.log.push((c.index, c.arg));
+            let app = core::mem::take(&mut self.expect_app);
+            let Some(n) = self.kept.filter(|_| app && c.index == 22) else {
+                return Err(HostError::Timeout);
+            };
+            buf.copy_from_slice(&n.to_be_bytes());
+            Ok(0x920)
+        }
         fn clock(&mut self) -> Option<(u32, u32)> {
             self.now_us.map(|t| (t, 1_000_000))
         }
@@ -1496,8 +1665,9 @@ mod tests {
                         OCR_BUSY | ccs | OCR_VOLTAGES
                     }
                 }
-                (2, _) => 0x0353_4453, // CID word
-                (3, _) => 0xBEEF_0500, // RCA 0xBEEF
+                (2, _) => 0x0353_4453,  // CID word
+                (3, _) => 0xBEEF_0500,  // RCA 0xBEEF
+                (10, _) => 0x0353_4453, // the CID again
                 (7, _) | (16, _) => 0x0700,
                 (13, _) => {
                     if self.busy_polls > 0 {
@@ -1515,6 +1685,11 @@ mod tests {
                 }
                 (12, _) if core::mem::take(&mut self.refused) => 0x0B00 | 1 << 19,
                 (12, _) => 0x0B00,
+                (32 | 33, false) => 0x0900,
+                (38, false) => {
+                    self.busy_polls = 3;
+                    0x0900
+                }
                 _ => return Err(HostError::Timeout),
             };
             let illegal = if core::mem::take(&mut self.illegal_pending) {
@@ -1667,6 +1842,48 @@ mod tests {
         }
     }
 
+    /// The card let go, asked its number and taken again before anything
+    /// else; and runs that are not announced.
+    #[test]
+    fn the_cards_number_and_runs_unannounced() {
+        let mut fake = FakeCard::new(true, true);
+        fake.capable = true;
+        let mut card = SdCard::init(fake).unwrap();
+        assert_eq!(card.cid().unwrap()[0], 0x0353_4453);
+        let log = &card.host().log;
+        let n = log.iter().rposition(|l| l.0 == 10).unwrap();
+        assert_eq!(log[n - 1], (7, 0));
+        assert_eq!(log[n + 1], (7, 0xBEEF_0000));
+        let two = vec![0x5Au8; 2 * BLOCK];
+        for (on, asked) in [(false, 0), (true, 1)] {
+            card.announce(on);
+            card.host_mut().log.clear();
+            card.write_many(2, &two).unwrap();
+            assert_eq!(card.host().log.iter().filter(|l| l.0 == 23).count(), asked);
+        }
+        assert_eq!(card.status().unwrap() >> 9 & 0xF, 4);
+    }
+
+    /// The card says how many blocks it kept, high byte first; one that
+    /// doesn't answer is stopped and takes commands again.
+    #[test]
+    fn the_card_is_asked_how_many_blocks_it_kept() {
+        let mut fake = FakeCard::new(true, true);
+        fake.capable = true;
+        let mut card = SdCard::init(fake).unwrap();
+        let two = vec![0x5Au8; 2 * BLOCK];
+        card.write_many(2, &two).unwrap();
+        card.host_mut().kept = Some(0x0102);
+        assert_eq!(card.kept(), Ok(0x0102));
+        assert_eq!(card.host().log.last(), Some(&(22, 0)));
+        card.host_mut().kept = None;
+        assert!(card.kept().is_err());
+        let log = &card.host().log;
+        let asked = log.iter().rposition(|l| l.0 == 22).unwrap();
+        assert_eq!(log[asked + 1].0, 12, "stopped after no answer");
+        card.write_many(2, &two).unwrap();
+    }
+
     #[test]
     fn writes_go_through_cmd24_or_cmd25_and_read_back() {
         let mut fake = FakeCard::new(true, true);
@@ -1758,6 +1975,63 @@ mod tests {
             let mut back = vec![0; blocks * BLOCK];
             card.read_many(2, &mut back).unwrap();
             assert_eq!(back, run);
+        }
+    }
+
+    /// No command over the ceiling, whatever its caller hands over: each
+    /// announced and settled on its own, the last left unsettled, all of it
+    /// in its place.
+    #[test]
+    fn a_long_write_goes_in_runs_of_the_most_allowed() {
+        let mut fake = FakeCard::new(true, true);
+        fake.capable = true;
+        let mut card = SdCard::init(fake).unwrap();
+        card.runs_of(3);
+        let data: Vec<u8> = (0..7 * BLOCK).map(|i| (i / BLOCK) as u8 + 1).collect();
+        let from = card.host().log.len();
+        card.send_many(1, &data).unwrap();
+        let log = &card.host().log[from..];
+        let runs: Vec<u32> = log.iter().filter(|c| c.0 == 25).map(|c| c.1).collect();
+        assert_eq!(runs, [1, 4, 7]);
+        let told: Vec<u32> = log.iter().filter(|c| c.0 == 23).map(|c| c.1).collect();
+        assert_eq!(told, [3, 3, 1]);
+        assert_eq!(log.last().unwrap().0, 12, "the last isn't waited for");
+        card.settle().unwrap();
+        let mut back = vec![0; 7 * BLOCK];
+        card.read_many(1, &mut back).unwrap();
+        assert_eq!(back, data);
+        // (32 KiB, the length the losing card kept)
+        assert_eq!(LONGEST_RUN as usize * BLOCK, 32 << 10);
+    }
+
+    /// The two cures to try: the range erased is the one asked for and no
+    /// more, never off the card or on one set read-only, and both wait
+    /// until the card is ready.
+    #[test]
+    fn a_range_is_erased_exactly_and_the_card_let_go_and_taken_again() {
+        for sdhc in [true, false] {
+            let mut card = SdCard::init(FakeCard::new(true, sdhc)).unwrap();
+            let from = card.host().log.len();
+            card.erase(2, 3).unwrap();
+            let unit = if sdhc { 1 } else { BLOCK as u32 };
+            assert_eq!(
+                card.host().log[from + 1..from + 4],
+                [(32, 2 * unit), (33, 4 * unit), (38, 0)],
+                "after a look that the card is ready"
+            );
+            assert_eq!(card.host().log.last().unwrap().0, 13, "waited for");
+            let from = card.host().log.len();
+            card.erase(2, 0).unwrap();
+            let past = card.blocks();
+            assert!(card.erase(past - 1, 2).is_err());
+            card.set_read_only(true);
+            assert!(card.erase(2, 1).is_err());
+            assert_eq!(card.host().log.len(), from, "nothing sent");
+            card.reselect().unwrap();
+            let rca = u32::from(card.rca()) << 16;
+            let log = &card.host().log[from..];
+            assert_eq!(log[1..3], [(7, 0), (7, rca)]);
+            assert_eq!(log.last().unwrap().0, 13, "waited for");
         }
     }
 

@@ -4,6 +4,8 @@
 neither in the emulator nor on the X51v.** Nothing sleeps the X51v without the
 ready by name.
 
+**The lighter rest, standby, has its own plan:** [standby-os.md](standby-os.md).
+
 **The code is on the branch `claude/battery-sleep`, out of kit 22** (Claude's
 call): `hal/pxa27x/src/sleep.rs`, the run `images/power/src/asleep.rs` and
 its emulator check. Four values in it are Dell's with nothing yet to beat
@@ -65,6 +67,8 @@ until the user presses reset.
   alarm wake this board, with no bootloader and no clock change? Its last line
   must count 4 in standby: 0 means the chip only idled, and nothing was
   shown (so in the emulator, which has no standby). A only if it woke by itself.
+  It lowers the voltage first (ADR-0031, "The way into standby"), so it needs his
+  yes for that by name; its first trip goes without the standby and must PASS.
 - **A. `rp-power` with `RP_POWER_SLEEP`,** about a minute and the load. Two
   sleeps; the user presses power once. It answers whether the bootloader
   comes back to us. If it doesn't, Windows Mobile starts or the reset button

@@ -16,6 +16,7 @@ pub mod atomics;
 pub mod backtrace;
 pub mod buscheck;
 pub mod clocks;
+pub mod codewalk;
 #[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
 pub mod cpu;
 #[cfg(all(target_arch = "arm", target_os = "none", feature = "user"))]
@@ -30,6 +31,7 @@ pub mod dma;
 pub mod dma;
 pub mod dma_map;
 pub mod dmachain;
+pub mod dmaqueue;
 pub mod dmaring;
 pub mod elapsed;
 #[cfg(all(target_arch = "arm", target_os = "none"))]
@@ -55,6 +57,7 @@ pub mod rtc;
 #[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
 pub mod shared;
 pub mod soc;
+pub mod spirun;
 pub mod sram_map;
 pub mod standby;
 #[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
@@ -132,6 +135,24 @@ impl RegisterBus for Mmio {
         let reg = self.reg(offset);
         // SAFETY: as in `read32`.
         unsafe { reg.write_volatile(value) }
+    }
+
+    /// The window looked at once for them all, and a load and a store a
+    /// word (ARM code whatever its crate is: a Thumb caller's loop made a
+    /// call a word, 7% of an old game's time on the X51v, 2026-12-29).
+    #[inline(never)]
+    #[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+    fn write_run(&mut self, offset: usize, values: &[u32]) {
+        let Some(last) = values.len().checked_sub(1) else {
+            return;
+        };
+        let _ = self.reg(offset + 4 * last);
+        let first = self.reg(offset);
+        for (k, &v) in values.iter().enumerate() {
+            // SAFETY: as in `read32`: the last of them, and so each before
+            // it, is inside the window.
+            unsafe { first.wrapping_add(k).write_volatile(v) }
+        }
     }
 }
 

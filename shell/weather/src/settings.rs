@@ -401,6 +401,9 @@ pub struct Settings {
     pub living_sky: bool,
     /// Its clouds the small ones it had first, not the large (R1274).
     pub small_clouds: bool,
+    /// Left alone it keeps moving while Today is on the screen, and doesn't
+    /// slow to a stand (R659).
+    pub sky_keeps: bool,
     /// Auto's schedule (look sheet item 8, B, the pick 2026-12-01): by the
     /// sun at the place shown (false), or at set times (true,
     /// [`Self::light_from`] to [`Self::dark_from`]).
@@ -443,6 +446,7 @@ impl Settings {
         appearance: Appearance::Auto,
         living_sky: true,
         small_clouds: false,
+        sky_keeps: false,
         set_times: false,
         light_from: LIGHT_FROM,
         dark_from: DARK_FROM,

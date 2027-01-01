@@ -1,0 +1,11 @@
+[package]
+name = "rp-last-scene"
+description = "A game's last frame made its picture for the Games page: the one way for a port and for an old Windows Mobile program"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

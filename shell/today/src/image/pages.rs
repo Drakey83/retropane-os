@@ -2617,6 +2617,10 @@ pub(super) fn plane_pass(
         // CPU as TEST was pressed, the chime cut up). Each waits for
         // the chime's end, a second at most.
         let hs_due = sound::bt(|bt| bt.is_some_and(|b| b.hs.is_some()));
+        // So does a film playing (R1253): on the X51v (2026-12-31) page 0
+        // made again and Today composed ahead took 1.0 of its 20 s of CPU,
+        // its pictures late. Its pause or its end lets them go on.
+        let film = film::playing();
         // (A list on the screen has its rows drawn first, R813: its frame
         // is in `frame`, which every job here writes over. Home's pages
         // ahead before one drag and Today before the next had left Music's
@@ -2625,6 +2629,7 @@ pub(super) fn plane_pass(
             && !ls.dials_due
             && !ls.rows_cold
             && !hs_due
+            && !film
             && commit.is_none()
             && now_ms.saturating_sub(ls.input_ms) >= HANDS_OFF_MS
             && !shell.animating()
@@ -2774,6 +2779,7 @@ pub(super) fn plane_pass(
         if ls.ahead_for != Some(ahead_key)
             && !ls.rows_cold
             && !sound::bt(|bt| bt.is_some_and(|b| b.hs.is_some()))
+            && !film
             && now_ms.saturating_sub(ls.away_quiet_since) >= 1000
             && commit.is_none()
             && !ls.revealing

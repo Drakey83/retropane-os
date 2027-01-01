@@ -3,7 +3,7 @@
 
 #![allow(missing_docs, reason = "GL's own names")]
 
-use rp_drv_mbx3d::{TSP_BLEND, TSP_PLAIN, depth, factor};
+use rp_drv_mbx3d::{TSP_BLEND, TSP_PLAIN, depth, factor, tex};
 
 pub const TRIANGLES: u32 = 4;
 pub const TRIANGLE_STRIP: u32 = 5;
@@ -99,9 +99,16 @@ pub const OUT_OF_MEMORY: u32 = 0x505;
 /// words 16 times theirs the nearest of all).
 pub const STATE: u32 = 0x1000_0057;
 pub const FIXED_STATE: u32 = 0x8000_0010;
+/// The TSP word's count of textures a corner has a place in, bits 19-17: the
+/// chip takes a corner as five words and two for each. Said to be none, it
+/// reads every corner after the first from the wrong word (Heretic's first
+/// run on the X51v, 2026-12-29: noise, and a second a frame). Our model of
+/// the chip goes by the state block's mask and drew it right all the same.
+pub const TSP_PLACES: u32 = 7 << 17;
+const TSP_ONE: u32 = 1 << 17;
 /// A state block with a second texture's three words after the first's, and
-/// what its TSP word has more: the corners have two places, `u1` and `v1`
-/// last (Half-Life's world and its light in one pass, on the X51v).
+/// its TSP word's: the corners have two places, `u1` and `v1` last
+/// (Half-Life's world and its light in one pass, on the X51v).
 pub const STATE2: u32 = 0x1000_005F;
 pub const TSP_TWO: u32 = 1 << 16 | 2 << 17;
 pub const STRIP: u32 = 0x4002_0000;
@@ -110,7 +117,7 @@ pub const FAN: u32 = 0x5002_0000;
 pub const CORNER: usize = 7;
 
 /// The TSP word less what the state picks: Half-Life's world's.
-const TSP: u32 = 0x0020_0000 | TSP_PLAIN;
+const TSP: u32 = 0x0020_0000 | TSP_ONE | TSP_PLAIN;
 /// The alpha test's own kind of object (R321).
 const TSP_PUNCH: u32 = 1 << 14;
 
@@ -180,6 +187,84 @@ pub const fn blend_factor(f: u32) -> Option<u32> {
         0x305 => factor::INV_DST_ALPHA,
         _ => return None,
     })
+}
+
+/// How a texture's alpha may be: none, all or nothing, anything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Texels {
+    Solid,
+    Holed,
+    Soft,
+}
+
+impl Texels {
+    /// By whether it has alpha, and its TEX0's format.
+    #[must_use]
+    pub const fn of(alpha: bool, tex0: u32) -> Self {
+        match (alpha, tex0 >> tex::FORMAT_SHIFT & 31) {
+            (false, _) => Self::Solid,
+            (true, tex::ARGB1555) => Self::Holed,
+            _ => Self::Soft,
+        }
+    }
+}
+
+/// Whether alpha `a` passes comparison `by` against `least`.
+#[must_use]
+pub const fn passes((by, least): (u32, u32), a: u32) -> bool {
+    match by {
+        0 => false,
+        1 => a < least,
+        2 => a == least,
+        3 => a <= least,
+        4 => a > least,
+        5 => a != least,
+        6 => a >= least,
+        _ => true,
+    }
+}
+
+/// An alpha test, a blending's two factors, a depth test and its writing.
+pub type Kind = (Option<(u32, u32)>, Option<(u32, u32)>, (u32, bool));
+
+/// What a shape is drawn with, never tested and blended both; `None`: no
+/// pixel of it passes. `even`: its corners' alpha, where all have the same.
+///
+/// Iterate: Dell's driver hands the 2700G a shape that is tested and blended
+/// as both kinds in one (TSP bits 14 and 13). On the X51v that hangs the
+/// render: of a lost frame's 3,959 shapes the 222 of that kind alone hang
+/// it, and it draws without them (run heretic-quiet-0002, twice each way, in
+/// two frames). Ours asks first whether the test can say no: with no alpha
+/// in the texels it is answered here, once, and the shape is the quicker
+/// kind too. Texels that are all or nothing are tested alone, which is the
+/// same picture. Soft ones are blended alone, and claim no depth, so that
+/// their clear parts hide nothing: where the test would have cut a faint
+/// edge off, it is drawn as faint as it is.
+#[must_use]
+pub const fn one_kind(
+    test: Option<(u32, u32)>,
+    blend: Option<(u32, u32)>,
+    z: (u32, bool),
+    texels: Texels,
+    even: Option<u32>,
+) -> Option<Kind> {
+    let Some(t) = test else {
+        return Some((None, blend, z));
+    };
+    if let (Texels::Solid, Some(a)) = (texels, even) {
+        return if passes(t, a) {
+            Some((None, blend, z))
+        } else {
+            None
+        };
+    }
+    match (blend, texels, even) {
+        (None, ..)
+        | (Some((factor::SRC_ALPHA, factor::INV_SRC_ALPHA)), Texels::Holed, Some(255)) => {
+            Some((test, None, z))
+        }
+        _ => Some((None, blend, (z.0, false))),
+    }
 }
 
 /// The TSP word: `blend` its two factors, `z` its comparison and whether

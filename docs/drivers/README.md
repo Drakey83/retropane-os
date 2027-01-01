@@ -5,7 +5,8 @@ needed an `Iterate:` line of 60 characters, and nothing asked for a
 measurement. This folder is the measurement.
 
 One file a driver, `<part>.toml`. The page made from them all is
-[docs/design/device-rule0.md](../design/device-rule0.md).
+[docs/design/device-rule0.md](../design/device-rule0.md). What each chip could give and our share of it:
+[CEILINGS.md](CEILINGS.md).
 
 ```
 python tools/remind/drivers.py          the count, and each driver's state

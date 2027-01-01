@@ -131,6 +131,8 @@ pub mod tint {
     pub const CALCULATOR: Argb = theme(0xFFD6_A270);
     /// Weather (the shell's own app): the sky.
     pub const WEATHER: Argb = theme(0xFF7A_ADD3);
+    /// File Explorer: its glass folders' teal.
+    pub const FILES: Argb = CONTACTS;
 }
 
 /// Every accent's light-look twins, (dark look, fill, text): its hue and
@@ -2148,6 +2150,83 @@ pub fn paint_disc(px: &mut [Argb], size: u16, fill: Argb, ring: Option<Argb>) {
     paint_disc_as(px, size, fill, ring, true);
 }
 
+/// Where a native game's sunrise rises (R1459, F of the choices): behind an
+/// icon of 24, 32 or 48, or over a card's lower edge.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Rise {
+    /// Behind a list's icon.
+    Icon24,
+    /// Behind a middling one.
+    Icon32,
+    /// Behind the desktop's.
+    Icon48,
+    /// Under a game's card.
+    Card,
+}
+
+impl Rise {
+    /// Half its width, its rows above the horizon and below it.
+    const fn reach(self) -> (i32, i32, i32) {
+        match self {
+            Self::Icon24 => (16, 5, 6),
+            Self::Icon32 => (22, 7, 8),
+            Self::Icon48 => (32, 10, 12),
+            Self::Card => (72, 20, 14),
+        }
+    }
+}
+
+/// The light a game made for RetroPane has under it, and an old program's
+/// has not: no words, no badge. Its middle at `x`, its horizon at `y`; drawn
+/// before an icon (it rises from behind it), after a card.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+pub fn sunrise(f: &mut Frame, cx: &Ctx, k: Rise, x: u16, y: i32) {
+    let Some(pic) = cx.pics.and_then(|p| cx.shapes.sunrise(p, k)) else {
+        return;
+    };
+    let (half, up, _) = k.reach();
+    let x = x.checked_sub(half as u16);
+    if let (Some(x), Ok(y)) = (x, i16::try_from(y - up)) {
+        f.push(Cmd::Pic { x, y, pic });
+    }
+}
+
+/// The startup globe's light: blue, white at its heart, gone at every edge.
+/// In whole numbers, `(1 - d^2)^2` each way, which is as soft as a true
+/// glow's and is nothing where the picture ends, so no edge can show.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+pub(crate) fn paint_sunrise(pics: &Pics, k: Rise) -> Option<Pic> {
+    const BLUE: u32 = 0x26_80FF;
+    const HEART: u32 = 0xEC_F6FF;
+    // of 256: how strong at `d` of `reach`
+    const fn soft(d: i32, reach: i32) -> u32 {
+        if d >= reach || d <= -reach {
+            return 0;
+        }
+        let u = (256 - d * d * 256 / (reach * reach)) as u32;
+        (u * u) >> 8
+    }
+    let (half, up, down) = k.reach();
+    let p = pics.alloc(2 * half as u16, (up + down) as u16)?;
+    pics.write(p, |px| {
+        for (row, y) in px.chunks_exact_mut(2 * half as usize).zip(-up..) {
+            let tall = if y < 0 { up } else { down };
+            for (o, x) in row.iter_mut().zip(-half..) {
+                // (the heart: a third as wide, a quarter as tall)
+                let glow = (soft(x, half) * soft(y, tall) * 217) >> 16;
+                let heart = (soft(x * 5, half * 2) * soft(y * 4, tall) * 230) >> 16;
+                let a = glow + heart - glow * heart / 255;
+                let tint = (heart * 255).checked_div(a).unwrap_or(0);
+                let c = mix(BLUE, HEART, tint.min(255) as u8);
+                *o = if a == 0 { 0 } else { a << 24 | c & 0xFF_FFFF };
+            }
+        }
+    });
+    Some(p)
+}
+
 /// A flat disc, no highlight: the rounded corners of a flat shape (a
 /// sheet of paper, a bar) are quarters of one (the orb's gloss showed as
 /// an arc in every corner, 2026-11-14).
@@ -2506,6 +2585,37 @@ mod pager_tests {
             }
         }
         assert_eq!(pages(0, 8), 1, "an empty list is one page");
+    }
+}
+
+#[cfg(test)]
+mod sunrise_tests {
+    extern crate std;
+    use super::*;
+
+    /// A light with an edge would be a box behind the icon.
+    #[test]
+    fn a_sunrise_is_nothing_at_every_edge_and_whitest_at_its_heart() {
+        let words = std::vec![0; Pics::words(&PIC_CLASSES)].into_boxed_slice();
+        let pics = Pics::new(std::boxed::Box::leak(words), &PIC_CLASSES);
+        for k in [Rise::Icon24, Rise::Icon32, Rise::Icon48, Rise::Card] {
+            let p = paint_sunrise(&pics, k).unwrap();
+            let px: std::vec::Vec<u32> = pics.read(p, <[u32]>::to_vec).unwrap();
+            let (w, up) = (usize::from(p.w), k.reach().1 as usize);
+            let a = |x: usize, y: usize| px[y * w + x] >> 24;
+            for x in 0..w {
+                assert!(a(x, 0) <= 2 && a(x, usize::from(p.h) - 1) <= 24, "{k:?}");
+            }
+            for y in 0..usize::from(p.h) {
+                assert!(a(0, y) <= 2 && a(w - 1, y) <= 6, "{k:?} {}", a(w - 1, y));
+            }
+            let heart = px[up * w + w / 2];
+            assert!(
+                heart >> 24 > 225 && heart & 0xFF_0000 > 0xC0_0000,
+                "{heart:x}"
+            );
+            assert_eq!(a(w / 2 - 5, up), a(w / 2 + 5, up), "as wide each way");
+        }
     }
 }
 

@@ -10,6 +10,11 @@
 //! the *same* place later, after every other free place has been used too.
 //! The process's own number is in it, so a window's handle means one window
 //! across every old program running.
+//!
+//! The places are made sixteen at a time, as they are needed: a game has one
+//! window, and room for 128 was 13 KB of every old program's memory.
+
+use alloc::vec::Vec;
 
 /// Bits of a place's age.
 const AGE_BITS: u32 = 9;
@@ -59,7 +64,7 @@ struct Place<T> {
 pub struct Table<T, const N: usize> {
     process: u8,
     closes: u32,
-    places: [Place<T>; N],
+    places: Vec<Place<T>>,
 }
 
 impl<T, const N: usize> Table<T, N> {
@@ -73,13 +78,7 @@ impl<T, const N: usize> Table<T, N> {
         Self {
             process,
             closes: 0,
-            places: [const {
-                Place {
-                    age: 1,
-                    freed: 0,
-                    object: None,
-                }
-            }; N],
+            places: Vec::new(),
         }
     }
 
@@ -88,6 +87,15 @@ impl<T, const N: usize> Table<T, N> {
     /// # Errors
     /// `object`: every place is taken.
     pub fn open(&mut self, object: T) -> Result<Handle, T> {
+        const EACH: usize = 16;
+        if self.places.iter().all(|p| p.object.is_some()) {
+            let more = (self.places.len() + EACH).min(N);
+            self.places.resize_with(more, || Place {
+                age: 1,
+                freed: 0,
+                object: None,
+            });
+        }
         let free = self
             .places
             .iter()

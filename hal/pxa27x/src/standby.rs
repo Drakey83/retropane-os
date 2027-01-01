@@ -3,10 +3,12 @@
 //! manager's ends it. The core goes on at the next instruction, unlike
 //! sleep, which comes back through reset.
 //!
-//! **Not yet run on the X51v, and never unattended:** Windows Mobile uses
-//! only idle, sleep and deep sleep there (docs/hw/clocks.md), so nothing
-//! has shown this board waking from standby. If it doesn't, only the reset
-//! button brings it back.
+//! **Never unattended yet:** Windows Mobile uses only idle, sleep and deep
+//! sleep (docs/hw/clocks.md). On the X51v (2026-12-28) the chip stood by
+//! (`PSSR` STS) and went on at the next instruction with everything kept, but
+//! by the reset button after 34 s, not by its alarm
+//! (`rtc::Alarm::set_ahead`). The 2700G's picture stops with it: the panel
+//! must be off before.
 //!
 //! `PRER`, `PFER` and `PKWR` are written, never read: they are three of the
 //! eleven registers whose reads came before every hang of quality audit
@@ -141,8 +143,9 @@ pub const fn fit(khz: u32, code: u32, asleep: u32) -> Result<(), Refused> {
 pub struct Woke {
     /// Seconds of the real-time clock from the entry to the wake.
     pub seconds: u32,
-    /// Ticks of the 3.25 MHz timer over the same time: near none if the
-    /// chip was in standby, as many as the seconds if it only idled.
+    /// Ticks of the 3.25 MHz timer over the same time, as they subtract:
+    /// whether it stood still or began again in standby is not known, so it
+    /// proves nothing by itself (`PSSR` STS says whether the chip stood by).
     pub ticks: u32,
     /// `PEDR` at the wake: the pins whose edge ended it.
     pub edges: u32,
@@ -150,6 +153,11 @@ pub struct Woke {
     pub pssr: u32,
     /// The alarm had matched.
     pub by_alarm: bool,
+    /// `RCNR`, `RTAR`, `RTSR`, `OSCR`, `RCSR` and `PWER` last thing before.
+    pub before: [u32; 6],
+    /// The same first thing after, with what was pending (`ICIP`) for `PWER`.
+    /// `RTSR` without ALE, or a bit in `RCSR`: a reset cleared it, not us.
+    pub after: [u32; 6],
 }
 
 /// The voltage's code in the pins' levels, as Dell's table writes it:
@@ -167,6 +175,10 @@ mod dev {
     use crate::devmap::va;
     use crate::soc::{intc_reg, irq};
     use crate::{clocks, rt, rtc};
+
+    /// Why the chip last started: read under Windows Mobile and by our probe
+    /// on the X51v (0 both times), not one of C126's registers.
+    const RCSR: usize = 0x40F0_0030;
 
     fn rd(a: usize) -> u32 {
         // SAFETY: a power-manager register in the peripheral window both
@@ -210,6 +222,26 @@ mod dev {
         rd(0x40F0_0020 + 4 * (word & 3))
     }
 
+    /// The outputs of a word whose level now isn't the one of `asleep`, its
+    /// `PGSR`: the plain ones, then those of an alternate function.
+    #[must_use]
+    pub fn pins_moving(word: usize, asleep: u32) -> [u32; 2] {
+        let w = word & 3;
+        let far = |near: usize, last: usize| 0x40E0_0000 + if w == 3 { last } else { near + 4 * w };
+        let other = [0, 1].map(|half| rd(0x40E0_0054 + 8 * w + 4 * half));
+        let plain = (0..32).fold(0, |m, p| {
+            m | u32::from(other[p / 16] >> (2 * (p % 16)) & 3 == 0) << p
+        });
+        let moving = rd(far(0x0C, 0x10C)) & (rd(far(0, 0x100)) ^ asleep);
+        [moving & plain, moving & !plain]
+    }
+
+    /// `PGSR0` or `PGSR1` written: `rp_hal_x51v::lowstandby` alone, which
+    /// changes the core voltage's three bits and nothing else (ADR-0031).
+    pub fn put_pins_asleep(word: usize, value: u32) {
+        wr(0x40F0_0020 + 4 * (word & 1), value);
+    }
+
     /// The pins' levels, `GPLR0` and `GPLR1`.
     fn levels() -> [u32; 4] {
         [rd(0x40E0_0000), rd(0x40E0_0004), 0, 0]
@@ -245,10 +277,9 @@ mod dev {
         Wake::by_alarm(found, button).write();
         wr(PEDR, u32::MAX);
 
-        let (s0, t0) = (rtc::seconds(), rt::ticks());
-        let at = s0.wrapping_add(seconds);
-        alarm.set(at);
-        if !alarm.set_for(at) || rd(PWER) & PWER_RTC == 0 {
+        let from = alarm.set_ahead(seconds);
+        let s0 = from.unwrap_or(0);
+        if from.is_none() || !alarm.set_for(s0.wrapping_add(seconds)) || rd(PWER) & PWER_RTC == 0 {
             found.write();
             alarm.give_back();
             intc.0.write32(intc_reg::ICMR, masks[0]);
@@ -256,15 +287,28 @@ mod dev {
             rt::irq_restore(was);
             return Err(Refused::Alarm);
         }
+        let [rcnr, rtar, rtsr] = alarm.seen();
+        let before = [rcnr, rtar, rtsr, rt::ticks(), rd(RCSR), rd(PWER)];
         halt();
         let pssr = rd(PSSR);
         wr(PSSR, PSSR_WOKE);
+        let [rcnr, rtar, rtsr] = alarm.seen();
+        let after = [
+            rcnr,
+            rtar,
+            rtsr,
+            rt::ticks(),
+            rd(RCSR),
+            intc.0.read32(intc_reg::ICIP),
+        ];
         let woke = Woke {
-            seconds: rtc::seconds().wrapping_sub(s0),
-            ticks: rt::ticks().wrapping_sub(t0),
+            seconds: rcnr.wrapping_sub(s0),
+            ticks: after[3].wrapping_sub(before[3]),
             edges: rd(PEDR),
             pssr,
-            by_alarm: alarm.matched(),
+            by_alarm: rtsr & rtc::AL != 0,
+            before,
+            after,
         };
 
         wr(PEDR, u32::MAX);
@@ -297,7 +341,7 @@ mod dev {
 }
 
 #[cfg(all(target_arch = "arm", target_os = "none", not(feature = "user")))]
-pub use dev::{enter, pins_asleep};
+pub use dev::{enter, pins_asleep, pins_moving, put_pins_asleep};
 
 #[cfg(test)]
 mod tests {

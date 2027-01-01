@@ -543,32 +543,67 @@ His decisions 24 and 25, passed on by the coordinating session. Not built.
   - *made cheaper, 2026-12-27* (R1252; the X51v's first figure was 28.9 ms a
     picture, not the 16 worked out): FFmpeg's plain code, and ours until now,
     has a multiply for every tap of every pixel. Now two pixels go through
-    every step in one register, all sums fitting a half word by a number added
-    first, which also makes the clamp one look for both
-    (`lib/wmv9/src/motion.rs`); the filter's two ways run one after the other,
-    as together they ran out of registers; two pixels rule most edges out
-    before the smoothing reads eight; a turned film is turned 16 pixels at a
-    time. The X51v's own code counted in the emulator on the first 21 pictures
-    of a 320 x 240 film: 6.20 to 4.87 million instructions a picture, turning
-    it 1.00 to 0.53. The same pixels to the bit. *Not known:* the time on the
-    X51v. *Next:* the processor's media unit does eight pixels a step; the OS
-    never turns it on for programs (R1253); **The largest is 396 macroblocks
-    (352 x 288).** Worked out, not measured on the X51v: 16 ms a picture at
-    320 x 240, so about 40 % of the CPU at 24 a second; 640 x 480 would take
-    four times that, more than there is, and is refused with why. The line
-    moves with the first run that times it (R1241). **Shown, on the PC only:**
-    74 generated films, all the tools the format has that Windows' encoder can
-    be made to use, the same as Windows' own decoder to the bit; the same
-    pixels through the player and its wall. *Not shown:* anything on the X51v,
-    its speed above all. *Patents:* some on this format hadn't run out in
-    December 2026. This is for the Axim; publishing it is a decision not made,
-    so it is in commits of its own that can be left out.
-- **B7. What the chip can't draw of Windows Media Video 7 and 8 the CPU does, B6's
-  way** (2026-12-27; Claude's call). Windows' own encoder turns the format's smoothing
-  on for every film of 320 x 240 or less, so these are the ordinary ones. **What
-  others do.** FFmpeg smooths them by H.263's filter, which isn't the format's: 0.6 to
-  2.6 levels off Windows' picture on average, film by film. **Ours is Windows' own**,
-  found by holding each step against its decoder:
+    every step in one register, all sums fitting a half word by a number
+    added first, which also makes the clamp one look for both
+    (`lib/wmv9/src/motion.rs`); the filter's two ways run one after the
+    other, as together they ran out of registers; two pixels rule most edges
+    out before the smoothing reads eight; a turned film is turned 16 pixels at
+    a time. The X51v's own code counted in the emulator on the first 21
+    pictures of a 320 x 240 film: 6.20 to 4.87 million instructions a
+    picture, turning it 1.00 to 0.53. The same pixels to the bit. *Not
+    known:* the time on the X51v. *Next:* the processor's media unit does
+    eight pixels a step; the OS never turns it on for programs (R1253); *done 2026-12-31, see below*;
+  - *by the media unit, 2026-12-31* (R1253; the X51v's own counters: 47 % of the
+    thread's time work, 35 % waiting on results, 12 % on instructions): the
+    filters between pixels, the means and the adding of the differences take
+    eight pixels a step and go straight into the picture (`hal/simd/src/film.rs`);
+    the transforms go four rows at a time in 16 bits (`block.rs`) and the
+    edges four pixels at a time (`edge.rs`). The whole test film's pictures are
+    the same to the bit, and 10,152 made-up blocks, 60,000 transforms and 30,000
+    edges. The decoder by itself, the X51v's code counted on the PC: 5.23 to
+    3.07 million instructions a picture, memory writes past the cache halved.
+    Which edges to smooth is told by two words a block. The way through the wall
+    copies whole words, both ways (it stored a program's bytes one at a time). The shell
+    lends the unit for each call (ADR-0010 rule 3), and the program uses it only
+    after it has done a few blocks right. *Not known:* the time on the X51v;
+  - *against the processor's limit, not Dell's figure, 2026-12-31 (later)* (R1253). The decoder was
+    right first and then only trimmed; a timing model of the X51v's processor (issue and result
+    latencies, branch table, both caches, the write buffer, the bus) now says where each clock goes,
+    and the design follows it:
+    every picture is drawn and smoothed in a band of a row and a half, and its finished lines go to
+    the kept picture once, a cache line at a burst;
+    the lines the next macroblock most likely wants are asked for while its words are read, four at a
+    time; macroblocks where nothing moved or is coded are passed over by the smoothing at one look;
+    a coefficient is one load, not three.
+    The band pays only where it stays near: the program tells the shell which of its memory it is
+    busiest in (the band, its state, the stack), and the kernel moves up to 48 KB of those pages onto
+    the processor's own memory under it (`room_near`, 54 ns a line against 238); its code gains
+    nothing there (in the model), so it stays. Built, not yet run.
+    A picture is handed over once, not in 56 pieces each copied twice: the decoder turns its rows
+    straight into a frame of its own, the shell gives the DMA channel that memory's bus addresses,
+    and the next picture is made while the channel sends this one (some 3.3 ms, the 2700G's pace).
+    The two frames (245 KB at 320 x 240) lie in a room beside the program's, opened with the film's
+    first such picture and gone with the film; with no memory to spare it goes in pieces as before.
+    A picture is shown only once it is there. In the model, the first 240 pictures of the test film,
+    working memory on the chip: 6.8 ms a picture. *Not known:* any of it on the X51v;
+  **The largest is 396 macroblocks (352 x 288).** Worked out, not measured on
+  the X51v: 16 ms a picture at 320 x 240, so about 40 % of the CPU at 24 a
+  second; 640 x 480 would take four times that, more than there is, and is
+  refused with why. The line moves with the first run that times it (R1241).
+  **Shown, on the PC only:** 74 generated films, all the tools the format
+  has that Windows' encoder can be made to use, the same as Windows' own
+  decoder to the bit; the same pixels through the player and its wall. *Not
+  shown:* anything on the X51v, its speed above all.
+  *Patents:* some on this format hadn't run out in December 2026. This is for
+  the owner's own Axim; publishing it is a decision not made, so it is in
+  commits of its own that can be left out.
+- **B7. What the chip can't draw of Windows Media Video 7 and 8 the CPU
+  does, B6's way** (2026-12-27; Claude's call, the owner's delegation
+  2026-11-30). Windows' own encoder turns the format's smoothing on for
+  every film of 320 x 240 or less, so these are the ordinary ones.
+  **What others do.** FFmpeg smooths them by H.263's filter, which isn't the
+  format's: 0.6 to 2.6 levels off Windows' picture on average, film by film. **Ours is
+  Windows' own**, found by holding each step against its decoder:
   - *films with smoothing*: every picture in cached RAM lent from the end of
     the read-ahead ring, the edges between all 8 x 8 blocks smoothed (never
     those within one), a line at a time, half a macroblock behind the

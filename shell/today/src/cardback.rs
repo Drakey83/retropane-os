@@ -30,6 +30,29 @@ pub struct Was {
     pub blocks: u32,
 }
 
+/// Whether the user is told that the card in the slot is failing (R1438),
+/// `rescued`: its reads that failed whole and then gave their blocks one by
+/// one, since it was started; `told`: how many when it was last said.
+///
+/// Rule 0. Windows Mobile says nothing and hands back what it gets; a PC
+/// tests the whole card, minutes of it, when asked. Ours costs nothing: a
+/// weak place shows itself as the user's own files are read, and a card
+/// pulled out can't be taken for one, as nothing is rescued from it. One
+/// place may be a fluke, so two are waited for; then each two more say it
+/// again, never every read.
+#[must_use]
+pub const fn failing(rescued: u32, told: &mut u32) -> bool {
+    // (fewer than before: another card, or the same one started again)
+    if rescued < *told {
+        *told = 0;
+    }
+    let says = rescued >= *told + 2;
+    if says {
+        *told = rescued;
+    }
+    says
+}
+
 /// The bits of a sector's number that say which card it is on.
 const VISIT: u32 = 30;
 /// The most sectors a visitor may have for its numbers to fit (512 GB).
@@ -160,6 +183,20 @@ mod tests {
     fn check(c: &mut Ram, was: Option<Was>, a: u32, log: u32) -> Result<(), &'static str> {
         let now = seen(c, START, 9);
         same(c, (was, now), &[("RPSYS/A.RPS", a)], (log, LOGS))
+    }
+
+    /// R1438: said at the second weak place, then only as more are found;
+    /// a card started afresh is judged afresh.
+    #[test]
+    fn a_failing_card_is_said_once_for_every_two_weak_places() {
+        let mut told = 0;
+        let said: std::vec::Vec<_> = [0, 1, 1, 2, 2, 3, 4, 4, 0, 1, 2]
+            .map(|n| super::failing(n, &mut told))
+            .to_vec();
+        let on = [3, 6, 10];
+        for (k, s) in said.iter().enumerate() {
+            assert_eq!(*s, on.contains(&k), "look {k}");
+        }
     }
 
     #[test]

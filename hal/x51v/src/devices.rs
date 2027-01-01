@@ -142,6 +142,14 @@ impl MbxCopies {
         }
     }
 
+    /// Where the `len` bytes at `at` are on the bus, as a DMA channel needs
+    /// it; `None` where they don't all lie in the memory.
+    #[must_use]
+    pub fn bus(&self, at: usize, len: usize) -> Option<u32> {
+        let end = at.checked_add(len)?;
+        (end <= MBX_VRAM_SIZE as usize).then(|| rp_hal_pxa27x::devmap::pa(self.base + at) as u32)
+    }
+
     /// `words` from `at` on, looked at once; nothing where they don't all
     /// lie in the memory.
     pub fn write_all(&mut self, at: usize, words: &[u32]) {
@@ -330,6 +338,25 @@ pub fn take_cpld() -> Option<(Mmio, &'static mut [u32; CPLD_TABLE_WORDS])> {
     // memory-map.md), identity-mapped, word-aligned; the flag makes this
     // the only reference in this program. Programs run one at a time, and
     // the loader cleans the D-cache before starting the next one.
+    let table = unsafe { &mut *(CPLD_TABLE as *mut [u32; CPLD_TABLE_WORDS]) };
+    Some((regs, table))
+}
+
+/// The CPLD and its table for a crash path only, once [`take_cpld`] has
+/// handed them out: a way out that must put back what the owner switched (the
+/// panel's supplies), like [`emergency_mbx`]. `None` if no one took it.
+#[must_use]
+pub fn emergency_cpld() -> Option<(Mmio, &'static mut [u32; CPLD_TABLE_WORDS])> {
+    // SAFETY: a plain read of the flag; single core.
+    if !unsafe { core::ptr::addr_of!(CPLD_TAKEN).read() } {
+        return None;
+    }
+    let base = NonNull::new(va(region("cs4_cpld")?.base as usize) as *mut u32)?;
+    // SAFETY: the window and the table `take_cpld` gives, aliasing the
+    // owner's: acceptable only because the paths that use this never return
+    // to the owner (fault and panic handlers).
+    let regs = unsafe { Mmio::new(base, 0x20) };
+    // SAFETY: as above.
     let table = unsafe { &mut *(CPLD_TABLE as *mut [u32; CPLD_TABLE_WORDS]) };
     Some((regs, table))
 }

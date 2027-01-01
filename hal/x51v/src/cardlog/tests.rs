@@ -140,6 +140,46 @@ fn text(run: &Run) -> &str {
     core::str::from_utf8(&run.stream).unwrap()
 }
 
+/// Lines gathered while the voltage is low (`cardsink::gather`): one that says
+/// something is wrong waits for nothing, and no more than `GATHER` waits.
+#[test]
+fn gathered_lines_wait_but_never_a_bad_one_or_too_many() {
+    let mut run = Run::new();
+    let mut s = Run::state([true, true]);
+    run.log(&mut s, b"volts: down\n");
+    let (at, line) = (s.synced as usize, b"power: a line of the minute's\n");
+    assert_eq!(at, run.stream.len());
+    let mut waits = 0;
+    while gathers_on(&s, line, run.stream.len() + line.len()) {
+        run.stream.extend_from_slice(line);
+        waits += 1;
+    }
+    assert!(waits > 100 && run.stream.len() - at < GATHER);
+    assert_eq!(run.joined(&s).len(), at, "none of them written yet");
+    assert!(!gathers_on(&s, b"still: BAD the memory", at + 21));
+    // the one that ends it takes all that waited along, whole
+    run.log(&mut s, line);
+    assert_eq!(run.joined(&s), run.stream);
+}
+
+/// The card's owner (the OS's worker) holds back with them, but not what a line
+/// that ended the gathering owes the card, though the next rest gathers again.
+#[test]
+fn the_cards_owner_waits_too_until_a_line_is_owed() {
+    let mut run = Run::new();
+    let mut s = Run::state([true, true]);
+    run.log(&mut s, b"volts: down\n");
+    assert!(all_wait(&s, true, 0) && !all_wait(&s, false, 0));
+    run.stream
+        .extend_from_slice(b"power: a line of the minute's\n");
+    assert!(all_wait(&s, true, 0));
+    run.stream.extend_from_slice(b"still: BAD the memory\n");
+    let owed = run.stream.len() as u32;
+    assert!(!all_wait(&s, true, owed));
+    run.log(&mut s, b"the next\n");
+    assert!(s.synced >= owed && all_wait(&s, true, owed));
+}
+
 #[test]
 fn every_line_is_on_the_sd_card_as_logged() {
     let mut run = Run::new();
@@ -903,4 +943,27 @@ fn the_owner_of_the_sd_card_writes_the_log_after_both_were_taken() {
     let joined = run.joined(&s);
     let shown = std::string::String::from_utf8_lossy(&joined).into_owned();
     assert!(shown.contains("held back 9\n"), "{shown}");
+}
+
+/// A sector the card kept its old words in is named by the log's own sums,
+/// though every line of it reads well.
+#[test]
+fn a_sector_that_kept_its_old_words_is_named() {
+    let mut log: Vec<u8> = (0..60)
+        .flat_map(|i| format!("  ok  step {i}: the voltage up again\n").into_bytes())
+        .collect();
+    let len = log.len();
+    let mut line = std::string::String::new();
+    write_sums(&log, &mut line).unwrap();
+    log.extend_from_slice(line.as_bytes());
+    log.extend_from_slice(b"RetroPane battery states (R659)\n");
+    let lost = |log: &[u8]| judge_sums(log).map(|(n, l)| (n, l.collect::<Vec<_>>()));
+    assert_eq!(lost(&log), Some((len.div_ceil(SECTOR), vec![])));
+    let mut old = log.clone();
+    old[2 * SECTOR + 40] ^= 1;
+    assert_eq!(lost(&old), Some((len.div_ceil(SECTOR), vec![2])));
+    assert_eq!(lost(&log[..len]), None, "no line of sums");
+    assert_eq!(lost(&log[..len + 60]), None, "the line itself cut");
+    // (the check value every CRC-16 of this kind has)
+    assert_eq!(sum(b"123456789"), 0x29B1);
 }

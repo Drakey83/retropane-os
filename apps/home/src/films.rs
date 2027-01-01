@@ -938,6 +938,7 @@ pub(super) fn glazed(c: Argb, (x, y): (u16, u16), (w, h): (u16, u16), foot: u16)
 
 /// `c` at a pixel of a picture with corners `round` round: the rim along
 /// the curve, nothing outside it, its edge a pixel wide.
+#[inline(never)]
 pub(super) fn cornered(c: Argb, (x, y): (u16, u16), (w, h): (u16, u16), round: u16) -> Argb {
     // How far into the corner, in sixteenths.
     let from = |v: u16, of: u16| {

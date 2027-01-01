@@ -108,6 +108,42 @@ pub fn ask(op: u32, a: u32, b: u32, c: u32) -> u32 {
     super::arch::syscall(super::SYS_APP, op, a, b, c)
 }
 
+/// Memory beside a program's own, lent by the shell for as long as this is
+/// held: what only some of its work wants, no larger than that work needs.
+#[cfg(target_os = "none")]
+pub struct Space {
+    op: u32,
+    at: u32,
+    len: usize,
+}
+
+#[cfg(target_os = "none")]
+impl Space {
+    /// `len` bytes, zeroed, by request `op` (its first word the bytes, 0 to
+    /// give them back; its answer their address, on a page); `None` where
+    /// there are none to spare. One at a time.
+    #[must_use]
+    pub fn new(op: u32, len: usize) -> Option<Self> {
+        let at = ask(op, len as u32, 0, 0);
+        (len > 0 && at != 0 && at.is_multiple_of(4096)).then_some(Self { op, at, len })
+    }
+
+    /// Them.
+    pub fn bytes(&mut self) -> &mut [u8] {
+        // SAFETY: the shell opened `len` bytes there to this program alone,
+        // zeroed, until they are given back, which only the drop does; this
+        // is their one owner (`Space::new` makes one an answer).
+        unsafe { core::slice::from_raw_parts_mut(self.at as usize as *mut u8, self.len) }
+    }
+}
+
+#[cfg(target_os = "none")]
+impl Drop for Space {
+    fn drop(&mut self) {
+        let _ = ask(self.op, 0, 0, 0);
+    }
+}
+
 /// A value a program changes in place from one thread at a time (its
 /// calls come from one thread, one after another): [`AppCell::with`]
 /// refuses a second hold while one is out (a re-entry), never shares.
@@ -197,6 +233,9 @@ impl<const W: usize> Default for AppArena<W> {
 // piece, 8-aligned (larger alignments refused), as long as asked, no other
 // live block's until `give` has it back.
 unsafe impl<const W: usize> core::alloc::GlobalAlloc for AppArena<W> {
+    // (one copy of each: put in line at every place that asks or gives back
+    // they were 14 KB of the secure connections' program)
+    #[inline(never)]
     unsafe fn alloc(&self, l: core::alloc::Layout) -> *mut u8 {
         if l.align() > 8 {
             return core::ptr::null_mut();
@@ -209,6 +248,7 @@ unsafe impl<const W: usize> core::alloc::GlobalAlloc for AppArena<W> {
         .unwrap_or(core::ptr::null_mut())
     }
 
+    #[inline(never)]
     unsafe fn dealloc(&self, p: *mut u8, _: core::alloc::Layout) {
         let _ = self.with(|h| {
             let base = h.words().as_ptr() as usize;

@@ -40,6 +40,27 @@ pub(crate) unsafe extern "C" fn call(f: usize, a: u32, b: u32, c: u32, d: u32) -
     )
 }
 
+/// The same for one that takes seven: `a`, `b`, then five noughts, three of
+/// them on the stack, where `Install_Exit`'s last are.
+#[unsafe(naked)]
+#[instruction_set(arm::a32)]
+pub(crate) unsafe extern "C" fn call_with_noughts(f: usize, a: u32, b: u32) -> u32 {
+    core::arch::naked_asm!(
+        "stmdb sp!, {{r4, lr}}",
+        "mov r4, r0",
+        "mov r0, r1",
+        "mov r1, r2",
+        "mov r2, #0",
+        "mov r3, #0",
+        "mov r12, #0",
+        "stmdb sp!, {{r2, r3, r12}}",
+        "mov lr, pc", // (the instruction after the next)
+        "bx r4",
+        "add sp, sp, #12",
+        "ldmia sp!, {{r4, pc}}",
+    )
+}
+
 /// The compiler's own 64-bit divides, in front of which the linker puts
 /// these (`--wrap`, the host's `build.rs`): an old program's stack is aligned
 /// to 4 bytes, so ours below it too, and the library's divide stores its

@@ -48,6 +48,9 @@ const MODEL_PIECES: [(&str, &str, &str); 2] = [
     ),
 ];
 
+/// The model's reader of one texel.
+const TEXEL: &str = "static uint32_t m3_texel(";
+
 /// The fork's checkout (`RETROPANE_QEMU_SRC`, else beside this one).
 fn fork(root: &Path) -> PathBuf {
     std::env::var_os("RETROPANE_QEMU_SRC")
@@ -78,6 +81,15 @@ fn model_pieces(root: &Path, dir: &Path) -> Result<(), String> {
     for (file, start, end) in MODEL_PIECES {
         let piece = model_piece(&text, start, end)
             .ok_or_else(|| format!("{MODEL_FILE} at {tag}: no piece from {start:?} to {end:?}"))?;
+        // (the model draws a packed picture as one colour a block: its reader
+        // goes on for the other kinds, behind mbx_pc.c's own)
+        let piece = match file {
+            "mbx_3d.inc" if piece.matches(TEXEL).count() == 1 => {
+                piece.replacen(TEXEL, "static uint32_t m3_texel_plain(", 1)
+            }
+            "mbx_3d.inc" => return Err(format!("{MODEL_FILE} at {tag}: not one {TEXEL:?}")),
+            _ => piece.to_owned(),
+        };
         let at = dir.join(file);
         std::fs::write(
             &at,
@@ -206,22 +218,40 @@ pub fn build(root: &Path) -> Result<(), String> {
             &dlls.join(format!("{part}.dll")),
         )?;
     }
+    model(root, &tc, &libc, &out)?;
+    eprintln!("    xash-pc: the game's DLLs are in {}", dlls.display());
+    Ok(())
+}
+
+/// The 2700G's model alone (`cargo xtask xash-pc --model`): seconds, where
+/// the game's own parts take minutes and an old game's video needs none.
+///
+/// # Errors
+/// A download failed, or it did not compile.
+pub fn build_model(root: &Path) -> Result<(), String> {
+    let tc = cc::toolchain(root)?;
+    let libc = cc::libc_for(root, &tc, &cc::PC)?;
+    model(root, &tc, &libc, &out_dir(root))
+}
+
+/// The model as a library, into `out`'s `dll`.
+fn model(root: &Path, tc: &cc::Toolchain, libc: &cc::Libc, out: &Path) -> Result<(), String> {
     // The 2700G model: the fork's tile accelerator and 3D core.
+    let dlls = out.join("dll");
+    std::fs::create_dir_all(&dlls).map_err(|e| format!("{}: {e}", dlls.display()))?;
     let mdir = out.join("mbx");
     std::fs::create_dir_all(&mdir).map_err(|e| format!("{}: {e}", mdir.display()))?;
     model_pieces(root, &mdir)?;
     let inc = format!("-I{}", mdir.display());
     let mbx = c_file(
         root,
-        &tc,
-        &libc,
+        tc,
+        libc,
         &mdir,
         &root.join("ports/xash/pc/mbx_pc.c"),
         &[&inc],
     )?;
-    link_dll(&tc, &libc, &[mbx], &dlls.join("rp-2700g.dll"))?;
-    eprintln!("    xash-pc: the game's DLLs are in {}", dlls.display());
-    Ok(())
+    link_dll(tc, libc, &[mbx], &dlls.join("rp-2700g.dll"))
 }
 
 /// The parts linked inside the engine, the names the engine asks for

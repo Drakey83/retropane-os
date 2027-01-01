@@ -12,7 +12,7 @@
 //! - in a picture whose first block is intra, all edges before the blocks of
 //!   one-vector macroblocks are smoothed.
 
-use crate::{Kind, Macroblock, Mv, Prediction, Size};
+use crate::{Macroblock, Prediction, Size};
 
 /// Smooths the edge between two intra blocks: `at` is the first place past
 /// it, `across` the step over it, `along` the step to the next of its 8.
@@ -41,7 +41,7 @@ pub fn over(v: &mut [i16; 4], k: usize) {
 }
 
 /// One line over an edge; whether the edge is one to smooth.
-#[inline(always)]
+#[inline(never)]
 fn line(v: &mut [u8], p: usize, across: usize, quant: i32) -> bool {
     // Most edges are none: two pixels say so.
     let from = p - 4 * across;
@@ -79,8 +79,12 @@ fn line(v: &mut [u8], p: usize, across: usize, quant: i32) -> bool {
 /// edges between rows of 8 x 8 blocks, those of 8 x 4s inside them, then
 /// the same between columns.
 pub fn edge(v: &mut [u8], at: usize, across: usize, along: usize, length: usize, quant: u8) {
+    let (most, step) = (quant, across.max(along));
     let quant = i32::from(quant);
     for four in (0..length).step_by(4) {
+        if rp_hal_simd::edge::edge(v, at + four * along, step, along == 1, most) {
+            continue;
+        }
         // The third line speaks for its four.
         if line(v, at + (four + 2) * along, across, quant) {
             for k in [0, 1, 3] {
@@ -90,32 +94,39 @@ pub fn edge(v: &mut [u8], at: usize, across: usize, along: usize, length: usize,
     }
 }
 
-/// What choosing the edges to smooth needs of a macroblock.
+/// What choosing the edges to smooth needs of a macroblock, two words a
+/// block: every edge asks for two blocks', 3,600 a picture of 320 x 240.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Edges {
     /// As the macroblock's.
     pub intra: u8,
-    /// As its.
-    pub parts: [u8; 6],
-    /// As its.
-    pub sizes: [Size; 6],
-    /// Its blocks that may have an edge inside, all others none.
-    pub inside: u8,
-    /// Whether it has four vectors.
-    pub four: bool,
-    /// Its blocks' vectors, the chroma ones' last.
-    pub vectors: [Mv; 5],
+    /// Its blocks' vectors, both halves in one.
+    vectors: [u32; 6],
+    /// What else is told of each: bits 0-3 the parts coded (bit 3 the first,
+    /// then across, then down), [`INTRA`], [`FOUR`], and the edges inside,
+    /// from [`ROWS`] and from [`COLUMNS`] on, as [`inner`] says them.
+    told: [u16; 6],
+    /// One vector for all, nothing coded: no edge inside it is smoothed, and
+    /// none to another such with the same vector ([`still`]).
+    quiet: bool,
 }
+
+/// An intra block.
+const INTRA: u16 = 1 << 4;
+/// Its macroblock has four vectors.
+const FOUR: u16 = 1 << 5;
+/// The first of the two bits of the edge between rows 3 and 4.
+const ROWS: u16 = 6;
+/// Of that between columns 3 and 4.
+const COLUMNS: u16 = 8;
 
 impl Edges {
     /// None at all.
     pub const NONE: Self = Self {
         intra: 0,
-        parts: [0; 6],
-        sizes: [Size::Whole; 6],
-        inside: 0,
-        four: false,
-        vectors: [Mv { x: 0, y: 0 }; 5],
+        vectors: [0; 6],
+        told: [0; 6],
+        quiet: false,
     };
 
     /// Those of `mb`. Only a P picture's are ever asked for.
@@ -125,67 +136,87 @@ impl Edges {
             Prediction::Past(v) => v,
             _ => crate::Vectors::default(),
         };
+        Self::new(mb.intra, mb.parts, mb.sizes, &v)
+    }
+
+    /// Those of a macroblock whose blocks are so.
+    #[must_use]
+    pub fn new(intra: u8, parts: [u8; 6], sizes: [Size; 6], v: &crate::Vectors) -> Self {
         let [a, b, c, d] = v.luma;
+        let vectors = [a, b, c, d, v.chroma, v.chroma]
+            .map(|v| u32::from(v.x as u16) | u32::from(v.y as u16) << 16);
+        let quiet = intra == 0 && parts == [0; 6] && a == b && b == c && c == d;
+        if quiet {
+            return Self {
+                intra,
+                vectors,
+                told: [if v.four { FOUR } else { 0 }; 6],
+                quiet,
+            };
+        }
+        let told = core::array::from_fn(|n| {
+            let is = if intra >> n & 1 != 0 { INTRA } else { 0 } | if v.four { FOUR } else { 0 };
+            let p = u16::from(parts[n]);
+            let two = |first: u16, second: u16| {
+                u16::from(p & first != 0) | u16::from(p & second != 0) << 1
+            };
+            is | match sizes[n] {
+                _ if p == 0 => 0,
+                Size::Whole => p,
+                Size::Wide => p | two(10, 5) << ROWS,
+                Size::Tall => p | two(12, 3) << COLUMNS,
+                // (its outer edges are smoothed whole)
+                Size::Quarters => 15 | two(10, 5) << ROWS | two(12, 3) << COLUMNS,
+            }
+        });
         Self {
-            intra: mb.intra,
-            parts: mb.parts,
-            sizes: mb.sizes,
-            inside: (0..6).fold(0, |all, n| {
-                all | u8::from(mb.parts[n] != 0 && mb.sizes[n] != Size::Whole) << n
-            }),
-            four: v.four,
-            vectors: [a, b, c, d, v.chroma],
+            intra,
+            vectors,
+            told,
+            quiet,
         }
     }
 }
 
+/// Whether no edge between `a` and `b` (or inside it, the two the same) is
+/// smoothed, in a picture whose first block isn't intra: told at once for
+/// most of a film, where each edge was asked for (7,000 a picture).
+#[must_use]
+#[inline(always)]
+pub fn still(a: &Edges, b: &Edges) -> bool {
+    a.quiet && b.quiet && a.vectors[0] == b.vectors[0] && a.vectors[4] == b.vectors[4]
+}
+
 /// The parts smoothed (bit 0 the first four pixels, bit 1 the others) of the
 /// edge between block `n` of `a` and block `m` of `b`: `b`'s is the one
-/// below (`below`) or to the right. `first` is the picture's first
-/// macroblock.
+/// below (`below`) or to the right. `all`: every one is, unless `b` has four
+/// vectors (the picture's first block is intra); a picture not a P has all
+/// smoothed, without asking.
 #[must_use]
-pub fn outer(
-    kind: Kind,
-    first: &Edges,
-    (a, n): (&Edges, usize),
-    (b, m): (&Edges, usize),
-    below: bool,
-) -> u8 {
-    if kind != Kind::P
-        || a.intra >> n & 1 != 0
-        || b.intra >> m & 1 != 0
-        || a.vectors[n.min(4)] != b.vectors[m.min(4)]
-        || first.intra & 1 != 0 && !b.four
-    {
+#[inline]
+pub fn outer(all: bool, (a, n): (&Edges, usize), (b, m): (&Edges, usize), below: bool) -> u8 {
+    let (p, q) = (a.told[n], b.told[m]);
+    if (p | q) & INTRA != 0 || a.vectors[n] != b.vectors[m] || all && q & FOUR == 0 {
         return 3;
     }
-    let marks = |e: &Edges, n: usize| match (e.parts[n], e.sizes[n]) {
-        (1.., Size::Quarters) => 15,
-        (parts, _) => parts,
-    };
-    let n = if !below && n == 2 { 1 } else { n };
-    // Bit 3 the first part, then across, then down.
-    let (p, q) = (marks(a, n), marks(b, m));
-    if below {
-        let v = p | q >> 2;
-        v >> 1 & 1 | (v & 1) << 1
+    let v = if below {
+        (p | (q & 15) >> 2) << 1
     } else {
-        let v = p | q >> 1;
-        v >> 2 & 1 | (v & 1) << 1
-    }
+        let p = if n == 2 { a.told[1] } else { p };
+        p | (q & 15) >> 1
+    };
+    // The first part is the higher bit of the two.
+    (v >> 2 & 1 | if below { v & 2 } else { v << 1 & 2 }) as u8
 }
 
 /// The same of the edge inside block `n` of `e`: between its rows 3 and 4
 /// (`below`), or columns.
 #[must_use]
-pub fn inner(kind: Kind, e: &Edges, n: usize, below: bool) -> u8 {
-    if kind != Kind::P || e.intra >> n & 1 != 0 {
+#[inline]
+pub fn inner(e: &Edges, n: usize, below: bool) -> u8 {
+    let told = e.told[n];
+    if told & INTRA != 0 {
         return 0;
     }
-    let p = e.parts[n];
-    match (e.sizes[n], below) {
-        (Size::Quarters | Size::Wide, true) => u8::from(p & 10 != 0) | u8::from(p & 5 != 0) << 1,
-        (Size::Quarters | Size::Tall, false) => u8::from(p & 12 != 0) | u8::from(p & 3 != 0) << 1,
-        _ => 0,
-    }
+    (told >> if below { ROWS } else { COLUMNS } & 3) as u8
 }

@@ -15,6 +15,7 @@ unit = "s"
 better = "lower"
 noise = 5
 test = "the same devices discoverable, Bluetooth Manager against ours, three searches each (R678)"
+note = "Dell's, 2026-12-28, by a tap on a bar: 48.8, 1.0, 6.1, 6.9 s (docs/reports/runs/2026-12-28-wmgroup.md). Not run again: ours is taken and set beside these"
 
 [[measure]]
 id = "connect"
@@ -23,6 +24,7 @@ unit = "s"
 better = "lower"
 noise = 5
 test = "an A50 headset paired before, five connects each"
+note = "Dell's, 2026-12-28, by a tap on a bar: 0.6, 0.6, 1.5, 9.1 s (docs/reports/runs/2026-12-28-wmgroup.md). Not run again"
 
 [[measure]]
 id = "range"
@@ -39,6 +41,7 @@ unit = "skips"
 better = "lower"
 noise = 0
 test = "the A50 at the same place, Wi-Fi joined on both"
+note = "Dell's, 2026-12-28: about one skip every half second through the whole song, by ear, not counted (docs/reports/runs/2026-12-28-wmgroup.md). Not run again"
 
 [[measure]]
 id = "idle-current"

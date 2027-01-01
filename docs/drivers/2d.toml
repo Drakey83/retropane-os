@@ -37,6 +37,14 @@ log = "local/rp-drivers-os-20261228.txt"
 whole_os = true
 quote = "group: 2D fill: 2064000 ns a screen, 20 of them, into the picture at 0x0"
 
+[[measure.ours]]
+value = 2064200
+date = "2026-12-31"
+run = "docs/reports/runs/2026-12-31-handsoff.md"
+log = "local/rp-handsoff-20261231.txt"
+whole_os = true
+quote = "group: 2D fill: 2064200 ns a screen, 20 of them, into the picture at 0x0"
+
 [[measure]]
 id = "copy"
 what = "Copying a whole off-screen picture to the screen, finished"
@@ -67,3 +75,11 @@ run = "docs/reports/runs/2026-12-28-drivers-os-1.md"
 log = "local/rp-drivers-os-20261228.txt"
 whole_os = true
 quote = "group: 2D copy: 3339400 ns a screen, 20 of them, into the picture at 0x0"
+
+[[measure.ours]]
+value = 3335800
+date = "2026-12-31"
+run = "docs/reports/runs/2026-12-31-handsoff.md"
+log = "local/rp-handsoff-20261231.txt"
+whole_os = true
+quote = "group: 2D copy: 3335800 ns a screen, 20 of them, into the picture at 0x0"

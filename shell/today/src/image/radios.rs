@@ -104,7 +104,7 @@ pub(super) struct Bt {
 /// sealed bonds and TI's set-up script, through the image's card and
 /// its read scratch, never a second owner of the controller. With another
 /// card in the slot there are none: no key is written to it or taken from it.
-pub(super) struct OsFiles<'a>(&'a mut Option<(Card, u32)>);
+pub(super) struct OsFiles<'a>(pub(super) &'a mut Option<(Card, u32)>);
 
 impl<'a> OsFiles<'a> {
     /// `card`'s own.
@@ -209,6 +209,10 @@ pub(super) fn bt_start(
     }
     // raised from the loop, Today already on the screen
     let _ = (gpio, cpld);
+    // (the battery run measures without radios, whatever was on before)
+    if draws::ON {
+        return Some(b);
+    }
     // switched off by hand: it stays off over a restart (R1284)
     let mut kept = [0u8; 2];
     let read = bonds::Keep::read(&mut files, btswitch::PATH, &mut kept);
@@ -1455,6 +1459,7 @@ pub(super) fn bt_pass(
             a @ (Action::OpenProgram(_)
             | Action::Changed(_)
             | Action::Game(_)
+            | Action::OldGame(_)
             | Action::Recorder(_)) => out.act = Some(a),
             Action::Redraw => out.redraw = true,
             _ => {}
@@ -1555,6 +1560,11 @@ pub(super) fn bt_pass(
         );
         b.deferred = Some(rp_app::radio::Ask::Connect(0x80 + slot));
     }
+    if b.deferred.is_none()
+        && let Some(on) = draws::bluetooth(b.port.is_some())
+    {
+        b.deferred = Some(rp_app::radio::Ask::Power(on));
+    }
     // the ask kept from the last pass, its answer on the screen now
     if let Some(a) = b.deferred
         && bt_risen(b, a, gpio, cpld.as_deref_mut(), card)
@@ -1643,7 +1653,7 @@ pub(super) fn wifi_pass(
             "wi-fi: switched {} by the owner, kept {ok}",
             if on { "on" } else { "off" }
         );
-    } else if still && crate::oswifi::restore_due(now_ms) {
+    } else if still && !draws::ON && crate::oswifi::restore_due(now_ms) {
         let mut b = [0u8; 2];
         let kept = rp_bt::bonds::Keep::read(&mut OsFiles(card), crate::oswifi::ON_PATH, &mut b);
         if kept == Some(1) && b[0] == 1 && !crate::oswifi::is_on() {
@@ -1834,6 +1844,7 @@ pub(super) fn radios_pass(
     now_ms: u64,
 ) -> bool {
     let radios = radios_now(w, b);
+    draws::radios_are(radios.wifi, radios.bt);
     let was = shell.radios();
     let redraw = shell.set_radios(radios);
     shell.set_radio_pc(crate::osradio::pc_name());
@@ -1893,6 +1904,16 @@ pub(super) fn radios_pass(
             c.shadow(0x1A),
             c.shadow(0x1C)
         );
+        // (the pass that saw the press to the one that saw the radio's power)
+        if let Some(at) = shell.wireless_done() {
+            let _ = rp_logln!(
+                RunLog,
+                "radios: BENCH wireless_button {} ms from the button's press to wifi {} bt {}",
+                now_ms.wrapping_sub(u64::from(at)) as u32,
+                !matches!(radios.wifi, rp_app::radio::WifiNow::Off),
+                !matches!(radios.bt, rp_app::radio::BtNow::Off)
+            );
+        }
     }
     redraw
 }
@@ -2080,6 +2101,16 @@ pub(super) fn bt_input_pass(
             let t0 = rt::ticks();
             let screen = shell.screen().name();
             let got = bt_pass(b, shell, gpio, c, card, now_ms as u32);
+            // (File Explorer's door has its key as soon as there are random
+            // numbers, once a start: ADR-0045 rule 3)
+            if let Some(rng) = b.rng.as_mut()
+                && files::keyless()
+            {
+                let mut key = [0; 32];
+                rng.fill(&mut key);
+                files::give_key(key, now_ms as u32);
+                shell.cards_moved();
+            }
             let us = rt::ticks().wrapping_sub(t0) / 13 * 4;
             radio_us.0 = radio_us.0.saturating_add(us);
             radio_us.2 = radio_us.2.max(us);

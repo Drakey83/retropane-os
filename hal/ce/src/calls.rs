@@ -16,6 +16,7 @@ use rp_hal_user::{
 };
 use rp_heap::Heap;
 
+use crate::cpp;
 use crate::edge::{arm, call};
 use crate::faults::{is_bad_code, is_bad_read, is_bad_write};
 use crate::files;
@@ -25,7 +26,7 @@ use crate::libraries::{
 };
 use crate::pages::fresh;
 use crate::print as pr;
-use crate::regions::Regions;
+use crate::regions::{PAGE, Page, Regions, STEP};
 use crate::strings::{self as st, Token};
 use crate::text;
 use crate::threads::{self as th, Each, PLACES, Shared};
@@ -76,6 +77,18 @@ fn heap<R>(f: impl FnOnce(&mut Heap<'static>) -> R) -> R {
     })
 }
 
+/// The program's block whose end was written past, if one was: where it is
+/// and how long. For the emulator's log.
+pub(crate) fn spoiled() -> Option<(u32, u32)> {
+    let (at, n) = heap(|h| h.spoiled())?;
+    Some((place(at) as usize as u32, 8 * n as u32))
+}
+
+/// The heap's bytes nobody has.
+pub(crate) fn room() -> u32 {
+    heap(|h| 8 * h.words().len() - h.held().0) as u32
+}
+
 /// A block's address by its word in the heap, and back.
 fn place(word: usize) -> *mut c_void {
     (LARGE_SECTIONS as usize + 8 * word) as *mut c_void
@@ -110,16 +123,17 @@ unsafe extern "C" fn calloc(n: usize, each: usize) -> *mut c_void {
 
 /// How many bytes the block at word `w` has.
 fn held(w: usize) -> usize {
-    heap(|h| {
-        w.checked_sub(1)
-            .and_then(|i| h.words().get(i))
-            .map_or(0, |&head| (head >> 1) as usize * 8)
-    })
+    heap(|h| h.length(w)).map_or(0, |n| n * 8)
 }
 
 /// `LocalSize`.
 extern "C" fn local_size(p: *mut c_void) -> usize {
     word(p).map_or(0, held)
+}
+
+/// `HeapSize`: a heap, flags, a block.
+extern "C" fn heap_size(_heap: u32, _flags: u32, p: *mut c_void) -> usize {
+    word(p).map_or(usize::MAX, held)
 }
 
 unsafe extern "C" fn realloc(p: *mut c_void, n: usize) -> *mut c_void {
@@ -269,22 +283,6 @@ unsafe extern "C" fn wcstok(s: *mut u16, marks: *const u16) -> *mut u16 {
     unsafe { TOKENS.mine().1.next(s, marks) }
 }
 
-/// `Sleep`: `INFINITE` for ever; the kernel sleeps a second at most a call.
-extern "C" fn sleep_ms(ms: u32) {
-    const INFINITE: u32 = !0;
-    let mut left = ms;
-    loop {
-        let n = left.min(1_000);
-        let _ = sleep(n * (HZ / 1_000));
-        if ms != INFINITE {
-            left -= n;
-            if left == 0 {
-                return;
-            }
-        }
-    }
-}
-
 extern "C" fn get_last_error() -> u32 {
     ERRORS.mine().get()
 }
@@ -328,9 +326,14 @@ extern "C" fn flush_code(_: u32, at: u32, len: u32) -> u32 {
     u32::from(fresh(at, len))
 }
 
-/// Says how long the program's pages are, before it starts.
+/// Says how long the program's pages are, its libraries' with them.
 pub(crate) fn pages_are(len: u32) {
     with(|s| s.pages = len);
+}
+
+/// What [`pages_are`] was told last.
+pub(crate) fn pages() -> u32 {
+    with(|s| s.pages)
 }
 
 /// `TerminateProcess`: its own only, the one there is.
@@ -355,24 +358,36 @@ const BAD_PARAMETER: u32 = 87;
 #[optimize(size)]
 extern "C" fn virtual_alloc(at: usize, len: usize, kind: u32, _rights: u32) -> usize {
     const COMMIT: u32 = 0x1000;
+    const RESERVE: u32 = 0x2000;
     let commit = kind & COMMIT != 0;
     if at != 0 {
-        // (a region at a place it names can't be had, as documented it may)
         let given = commit.then(|| REGIONS.with(|r| r.give(at, len, true)));
-        return given.flatten().unwrap_or_else(|| {
-            set_last_error(BAD_PARAMETER);
-            0
-        });
+        if let Some(at) = given.flatten() {
+            return at;
+        }
+        if kind & RESERVE != 0 {
+            return at_that_place(at, len, commit);
+        }
+        set_last_error(BAD_PARAMETER);
+        return 0;
     }
     let Some(need) = Regions::need(len) else {
         set_last_error(BAD_PARAMETER);
         return 0;
     };
+    let place = REGIONS.with(|r| heap(|h| r.place(h, LARGE_SECTIONS as usize, len, !commit)));
+    if let Some(at) = place {
+        let made = at_that_place(at, len, commit);
+        if made != 0 {
+            return made;
+        }
+    }
+    // (none at a multiple of 64 KB: any page's start)
     let block = malloc(need).cast::<u8>();
     let base = REGIONS.with(|r| {
         // SAFETY: a block of that many bytes, freed only as the region is.
         let base = (!block.is_null())
-            .then(|| unsafe { r.add(block, len) })
+            .then(|| unsafe { r.add(block, None, len) })
             .flatten()?;
         if commit {
             r.give(base, len, true)?;
@@ -386,6 +401,132 @@ extern "C" fn virtual_alloc(at: usize, len: usize, kind: u32, _rights: u32) -> u
     })
 }
 
+/// A region's block given back, or cut to the `left` bytes that are others'.
+#[optimize(size)]
+fn let_go(block: usize, left: usize) {
+    let block = block as *mut c_void;
+    if left == 0 {
+        free(block);
+    } else if let Some(w) = word(block) {
+        heap(|h| h.resize(w, left / 8));
+    }
+}
+
+/// A region where the program wants it, if it is free there.
+#[inline(never)]
+#[optimize(size)]
+fn at_that_place(at: usize, len: usize, commit: bool) -> usize {
+    /// `ERROR_INVALID_ADDRESS`: not there; it may ask for another place.
+    const NOT_THERE: u32 = 487;
+    let base = at & !(STEP - 1);
+    let all = len.saturating_add(at - base);
+    let made = REGIONS.with(|r| {
+        let block = heap(|h| r.at(h, LARGE_SECTIONS as usize, base, all))?;
+        // SAFETY: the block just taken or grown holds them, cut or given
+        // back only as the region is.
+        let made = unsafe { r.add(block as *mut u8, Some(base), all) };
+        if made.is_none() {
+            // (no room to list it)
+            let_go(block, base.saturating_sub(block));
+        } else if commit {
+            r.give(at, len, true);
+        }
+        made
+    });
+    made.unwrap_or_else(|| {
+        set_last_error(NOT_THERE);
+        0
+    })
+}
+
+/// `GlobalMemoryStatus`: the X51v's 64 MB, and of it what is really free. A
+/// game picks its textures by this, or a file on the card for what it is told
+/// has no room: too little said makes it slow, too much makes it fail.
+#[optimize(size)]
+unsafe extern "C" fn memory_status(to: *mut [u32; 8]) {
+    const ALL: u32 = 64 << 20;
+    /// A program's own addresses, as Windows CE has them.
+    const SLOT: u32 = 32 << 20;
+    let free = room();
+    let used = 100 - free.min(ALL) / (ALL / 100);
+    let v = [32, used, ALL, free, 0, 0, SLOT, free.min(SLOT)];
+    // SAFETY: the program's own memory.
+    unsafe { to.write_unaligned(v) };
+}
+
+/// `VirtualQuery`: what is at an address, and for how long.
+#[optimize(size)]
+unsafe extern "C" fn virtual_query(at: usize, to: *mut [u32; 7], len: usize) -> usize {
+    const LEN: usize = 28;
+    /// `PAGE_EXECUTE_READWRITE`, `MEM_PRIVATE`, `MEM_IMAGE`.
+    const ALL: u32 = 0x40;
+    const PRIVATE: u32 = 0x2_0000;
+    const IMAGE: u32 = 0x100_0000;
+    /// `MEM_COMMIT`, `MEM_RESERVE`, `MEM_FREE`.
+    const GIVEN: u32 = 0x1000;
+    const KEPT: u32 = 0x2000;
+    const FREE: u32 = 0x1_0000;
+    /// Past the last address a program may have.
+    const TOP: usize = 0x8000_0000;
+    /// Threads' stacks: the first's, below it the others'.
+    const SLOT: usize = rp_hal_user::STACKS_TOP as usize;
+    const MAIN: usize = SLOT - rp_hal_user::STACK_SPAN as usize;
+    const EACH: usize = rp_hal_user::SMALL_STACK as usize;
+    const STACKS: usize = MAIN - (rp_hal_user::PROGRAM_THREADS as usize - 1) * EACH;
+    if to.is_null() || len < LEN || at >= TOP {
+        set_last_error(BAD_PARAMETER);
+        return 0;
+    }
+    let at = at & !(PAGE - 1);
+    let own = rp_hal_user::PROGRAM_VA as usize;
+    let end = own + pages() as usize;
+    let heap_at = LARGE_SECTIONS as usize;
+    // (whose, how long, in use, its own)
+    let (whose, long, how, what) = if at < own {
+        (0, own - at, FREE, 0)
+    } else if at < end {
+        (own, end - at, GIVEN, IMAGE)
+    } else if at < STACKS {
+        (end, STACKS - at, KEPT, PRIVATE)
+    } else if at < SLOT {
+        // (its bottom is where a program looks how much stack it has left)
+        let (from, to) = if at < MAIN {
+            (at / EACH * EACH, at / EACH * EACH + EACH)
+        } else {
+            (MAIN, SLOT)
+        };
+        (from, to - at, GIVEN, PRIVATE)
+    } else if at < heap_at {
+        (SLOT, heap_at - at, KEPT, PRIVATE)
+    } else {
+        let page = REGIONS.with(|r| {
+            heap(|h| {
+                if at < heap_at + 8 * h.words().len() {
+                    r.page(h, heap_at, at)
+                } else {
+                    Page::End
+                }
+            })
+        });
+        match page {
+            Page::Given(whose, n) => (whose, n, GIVEN, PRIVATE),
+            Page::Kept(whose, n) => (whose, n, KEPT, PRIVATE),
+            Page::Free(n) => (0, n, FREE, 0),
+            Page::End => (at, TOP - at, GIVEN, PRIVATE),
+        }
+    };
+    let now = match how {
+        FREE => 1,
+        KEPT => 0,
+        _ => ALL,
+    };
+    let first = if how == FREE { 0 } else { ALL };
+    let v = [at as u32, whose as u32, first, long as u32, how, now, what];
+    // SAFETY: the program's own memory, of the length it says.
+    unsafe { to.write_unaligned(v) };
+    LEN
+}
+
 #[optimize(size)]
 extern "C" fn virtual_free(at: usize, len: usize, kind: u32) -> c_int {
     const DECOMMIT: u32 = 0x4000;
@@ -395,7 +536,9 @@ extern "C" fn virtual_free(at: usize, len: usize, kind: u32) -> c_int {
         // (its size must be 0: the whole region)
         RELEASE if len == 0 => {
             let block = REGIONS.with(|r| r.free(at));
-            free(block.unwrap_or_default().cast());
+            if let Some((block, left)) = block {
+                let_go(block as usize, left);
+            }
             block.is_some()
         }
         _ => false,
@@ -432,7 +575,7 @@ unsafe extern "C" fn local_time(to: *mut [u16; 8]) {
 
 /// Where a function is, as the program calls it: ARM code ([`arm!`]).
 #[derive(Clone, Copy)]
-pub struct At(*const ());
+pub struct At(pub(crate) *const ());
 // SAFETY: the address of code, which nothing changes.
 unsafe impl Sync for At {}
 
@@ -449,10 +592,16 @@ impl At {
     }
 }
 
+/// `mmtimer`'s that need a thread, by name.
+pub const MMTIMER: [(&str, At); 2] = [
+    ("timeSetEvent", At(arm!(crate::timers::time_set_event))),
+    ("timeKillEvent", At(arm!(crate::timers::time_kill_event))),
+];
+
 /// `coredll`'s functions here, by name. A constant, for the table above
 /// this crate to be made from while building (`personality/ce/host`): the
 /// names never reach the device.
-pub const COREDLL: [(&str, At); 156] = [
+pub const COREDLL: [(&str, At); 189] = [
     ("CreateFileW", At(arm!(files::create_file))),
     ("ReadFile", At(arm!(files::read_file))),
     ("WriteFile", At(arm!(files::write_file))),
@@ -465,9 +614,17 @@ pub const COREDLL: [(&str, At); 156] = [
     ("FindClose", At(arm!(files::find_close))),
     ("fopen", At(arm!(files::fopen))),
     ("_wfopen", At(arm!(files::wfopen))),
+    ("_wfreopen", At(arm!(files::wfreopen))),
+    ("_getstdfilex", At(arm!(files::standard))),
+    ("_fileno", At(arm!(files::file_number))),
+    ("CopyFileW", At(arm!(files::copy_file))),
+    ("SetFileAttributesW", At(arm!(files::set_attributes))),
+    ("GetFileInformationByHandle", At(arm!(files::about_handle))),
+    ("GetCommandLineW", At(arm!(crate::pages::command_line))),
     ("fclose", At(arm!(files::fclose))),
     ("fread", At(arm!(files::fread))),
     ("fgetc", At(arm!(files::fgetc))),
+    ("ungetc", At(arm!(files::ungetc))),
     ("fwrite", At(arm!(files::fwrite))),
     ("fputs", At(arm!(files::fputs))),
     ("fputc", At(arm!(files::fputc))),
@@ -494,6 +651,7 @@ pub const COREDLL: [(&str, At); 156] = [
     ("IsBadReadPtr", At(arm!(is_bad_read))),
     ("IsBadWritePtr", At(arm!(is_bad_write))),
     ("sprintf", At(pr::rp_ce_sprintf as *const ())),
+    ("_gcvt", At(arm!(pr::gcvt))),
     ("vsprintf", At(pr::rp_ce_vsprintf as *const ())),
     ("_snprintf", At(pr::rp_ce_snprintf as *const ())),
     ("_vsnprintf", At(pr::rp_ce_vsnprintf as *const ())),
@@ -509,6 +667,8 @@ pub const COREDLL: [(&str, At); 156] = [
     ("vprintf", At(pr::rp_ce_vprintf as *const ())),
     ("VirtualAlloc", At(arm!(virtual_alloc))),
     ("VirtualFree", At(arm!(virtual_free))),
+    ("GlobalMemoryStatus", At(arm!(memory_status))),
+    ("VirtualQuery", At(arm!(virtual_query))),
     ("VirtualCopy", At(arm!(virtual_copy))),
     ("GetLocalTime", At(arm!(local_time))),
     ("malloc", At(arm!(malloc))),
@@ -517,6 +677,8 @@ pub const COREDLL: [(&str, At); 156] = [
     ("realloc", At(arm!(realloc))),
     ("LocalAlloc", At(arm!(local_alloc))),
     ("LocalSize", At(arm!(local_size))),
+    ("_msize", At(arm!(local_size))),
+    ("HeapSize", At(arm!(heap_size))),
     ("LocalFree", At(arm!(local_free))),
     ("memcpy", At(arm!(st::mem_move))),
     ("memmove", At(arm!(st::mem_move))),
@@ -574,7 +736,7 @@ pub const COREDLL: [(&str, At); 156] = [
     ("rand", At(arm!(rand))),
     ("srand", At(arm!(srand))),
     ("GetTickCount", At(arm!(get_tick_count))),
-    ("Sleep", At(arm!(sleep_ms))),
+    ("Sleep", At(arm!(th::sleep_ms))),
     ("GetLastError", At(arm!(get_last_error))),
     ("SetLastError", At(arm!(set_last_error))),
     ("InitializeCriticalSection", At(arm!(th::section_clear))),
@@ -585,11 +747,13 @@ pub const COREDLL: [(&str, At); 156] = [
     ("CreateThread", At(arm!(th::create_thread))),
     ("ExitThread", At(arm!(th::exit_thread))),
     ("ResumeThread", At(arm!(th::resume))),
+    ("SuspendThread", At(arm!(th::suspend))),
     ("GetExitCodeThread", At(arm!(th::exit_code))),
     ("SetThreadPriority", At(arm!(th::set_priority))),
     ("GetThreadPriority", At(arm!(th::priority))),
     ("CloseHandle", At(arm!(th::close_handle))),
     ("CreateEventW", At(arm!(th::create_event))),
+    ("OpenEventW", At(arm!(th::open_event))),
     ("EventModify", At(arm!(th::event_modify))),
     ("CreateMutexW", At(arm!(th::create_mutex))),
     ("ReleaseMutex", At(arm!(th::release_mutex))),
@@ -602,6 +766,37 @@ pub const COREDLL: [(&str, At); 156] = [
     ("_fcloseall", At(arm!(nothing))),
     ("_fpreset", At(arm!(nothing))),
     ("FlushInstructionCache", At(arm!(flush_code))),
+    ("RaiseException", At(crate::raise::rp_ce_raise as *const ())),
+    (
+        "__CxxThrowException",
+        At(crate::raise::rp_ce_throw as *const ()),
+    ),
+    (
+        "??_7exception@std@@6B@",
+        At((&raw const cpp::EXCEPTION).cast()),
+    ),
+    ("??_7type_info@@6B@", At((&raw const cpp::TYPE).cast())),
+    ("??0exception@std@@QAA@XZ", At(arm!(cpp::exception_new))),
+    ("??0exception@std@@QAA@PBD@Z", At(arm!(cpp::exception_says))),
+    (
+        "??0exception@std@@QAA@ABV01@@Z",
+        At(arm!(cpp::exception_copy)),
+    ),
+    (
+        "??4exception@std@@QAAAAV01@ABV01@@Z",
+        At(arm!(cpp::exception_copy)),
+    ),
+    ("??1exception@std@@UAA@XZ", At(arm!(cpp::exception_over))),
+    (
+        "?what@exception@std@@UBAPBDXZ",
+        At(arm!(cpp::exception_what)),
+    ),
+    ("??8type_info@@QBAHABV0@@Z", At(arm!(cpp::type_same))),
+    ("??9type_info@@QBAHABV0@@Z", At(arm!(cpp::type_other))),
+    ("?name@type_info@@QBAPBDXZ", At(arm!(cpp::type_name))),
+    ("?raw_name@type_info@@QBAPBDXZ", At(arm!(cpp::type_name))),
+    ("__RTtypeid", At(arm!(cpp::type_of))),
+    ("__RTDynamicCast", At(arm!(cpp::cast))),
     ("setjmp", At(crate::ways::rp_ce_setjmp as *const ())),
     ("longjmp", At(crate::ways::rp_ce_longjmp as *const ())),
     ("CreateFileForMappingW", At(arm!(files::create_file))),
@@ -609,4 +804,6 @@ pub const COREDLL: [(&str, At); 156] = [
     ("MapViewOfFile", At(arm!(files::map_view))),
     ("FlushViewOfFile", At(arm!(files::flush_view))),
     ("UnmapViewOfFile", At(arm!(files::unmap_view))),
+    ("fwprintf", At(pr::rp_ce_fwprintf as *const ())),
+    ("vfwprintf", At(pr::rp_ce_vfwprintf as *const ())),
 ];

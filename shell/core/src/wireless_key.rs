@@ -48,6 +48,14 @@ pub(crate) struct Card {
     /// The radio service has said something since the card came up (shown
     /// on it in place of the notice under the soft keys).
     pub said: bool,
+    /// The last press asked Wi-Fi on. If it is off again with the card
+    /// still up it couldn't start (no firmware on the card, a low battery),
+    /// and the next press goes on round the cycle instead of asking again:
+    /// Bluetooth was out of the button's reach there.
+    pub tried: bool,
+    /// When the button was last pressed, until the radios have done it (the
+    /// run log's time from the press, against Dell's; `radio-button.off`).
+    pub pressed: Option<u32>,
 }
 
 /// What the next press does, in words.
@@ -125,18 +133,37 @@ impl Shell {
         // From what the last press asked while the radios catch up (a
         // radio takes up to a second to switch: quick presses go on round
         // the cycle, never repeat a step)
-        let now = self.wl_want.unwrap_or_else(|| self.radios_on());
-        let p = press(now);
+        let now = self.wl_state();
+        let p = self.wl_next();
         let want = if p.wifi { (p.on, now.1) } else { (now.0, p.on) };
         self.wl_want = Some(want);
+        self.wl_card.pressed = Some(self.now);
         self.queue_radio(if p.wifi {
             Ask::WifiPower(p.on)
         } else {
             Ask::Power(p.on)
         });
         self.wl_card.said = false;
+        self.wl_card.tried = p.wifi && p.on;
         self.wl_show(SHOWN_MS);
         Action::Redraw
+    }
+
+    /// The time of the button's press the radios have now done, given once.
+    pub fn wireless_done(&mut self) -> Option<u32> {
+        self.wl_card.pressed.take()
+    }
+
+    /// What the next press does.
+    fn wl_next(&self) -> Press {
+        let now = self.wl_state();
+        if now == (false, false) && self.wl_card.tried {
+            return Press {
+                wifi: false,
+                on: true,
+            };
+        }
+        press(now)
     }
 
     /// The radios as the cycle has them: what was last asked until the
@@ -169,6 +196,8 @@ impl Shell {
         if now.wrapping_sub(until) < 1 << 31 {
             self.wl_card = Card::default();
             self.wl_first = None;
+            // (a radio that never came: what was asked is over with the card)
+            self.wl_want = None;
             self.dirty(CARD);
             return true;
         }
@@ -278,7 +307,7 @@ impl Shell {
         // left; else what the radios are doing.
         let waiting = self.wl_waiting(self.now);
         let words: &[u8] = if !self.wl_card.said {
-            next_words(press(self.wl_state()))
+            next_words(self.wl_next())
         } else if self.wl_card.said {
             self.radio_said()
         } else {

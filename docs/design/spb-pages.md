@@ -417,6 +417,11 @@ page on the ring like any other, holding:
   port goes rather than hiding the space.
 - **Classic**: Windows Mobile 5's Start → Programs → Games folder window,
   at stylus scale, the focused game's facts in a line at its foot.
+- **A game made for RetroPane** has the startup globe's light rising from
+  under the middle of its card or icon (R1459, picked 2026-12-30: F of
+  eight); a program run by the compatibility layer has none. No word and no
+  badge says it. Wherever a game stands, Classic too, draws it with
+  `rp_app::kit::sunrise`.
 
 **Widgets only where they make sense** (2026-12-04). SPB offered nearly
 everything as a widget; ours offers a widget only for something with live,

@@ -12,8 +12,7 @@ unit = "mA"
 better = "lower"
 noise = 5
 test = "rp-wmstates and rp-power: 30 s a state on battery, the last 15 readings (the battery session's run, R659)"
-not_same_test = "ours is the bare test program resting at 624 MHz, theirs all of Windows Mobile. The light is now the same: 196 mA at 137 of 216 counts against our 306 (153 mA was at 103)"
-note = "ours as logged, on a scale 2.13 times too low: really 592 mA. Newer, by the right scale: 306 mA (rp-power, 2026-12-25), the light at 137 of 216 where Windows Mobile's 153 was at 103. Not a way out: ours with its light off, 165 mA, is already over 153, and still-dark is behind. Missing: the whole OS, still, at its 80% and 70% (276 and 212 of 432 counts)"
+note = "197 against 196, level, not better, both all white with the light at 137 of 216. 197 is the measuring build with every saving on, none of them in a kit; one of its nine readings, 230, had the clock up. The home screen as it is, dark, drew 212 in the same run. That run was cooler than the one before and its base read 6 lower, so Windows Mobile has to be read in the same visit. With nothing saved the whole OS draws 380. The 278 of 2026-12-09 is on a scale 2.13 times too low: really 592"
 
 [[measure.dell]]
 value = 158
@@ -43,6 +42,34 @@ run = "docs/reports/runs/2026-12-09-power-1.md"
 log = "local/runs/os-0014/power-1.txt"
 quote = "idle, asleep, backlight 80%: (278, 278, 280, 36)"
 
+[[measure.ours]]
+value = 254
+date = "2026-12-27"
+run = "docs/reports/runs/2026-12-27-draws.md"
+log = "local/cardlog/draws-20261227-2340-read.txt"
+quote = "draw: state 7 read: 254 mA (250 to 257, 10 readings)"
+
+[[measure.ours]]
+value = 234
+date = "2026-12-28"
+run = "docs/reports/runs/2026-12-28-draws2.md"
+log = "local/cardlog/draws2-0001-read.txt"
+quote = "draw: state 5 read: 234 mA (222 to 278, 10 readings)"
+
+[[measure.ours]]
+value = 217
+date = "2026-12-28"
+run = "docs/reports/runs/2026-12-28-draws3.md"
+log = "local/cardlog/draws3-0001-read.txt"
+quote = "draw: state 10 read: 217 mA (214 to 246, 10 readings)"
+
+[[measure.ours]]
+value = 197
+date = "2026-12-28"
+run = "docs/reports/runs/2026-12-28-draws7.md"
+log = "local/cardlog/draws7-0001-read.txt"
+quote = "draw: state 9 read: 197 mA (189 to 230, 9 readings)"
+
 [[measure]]
 id = "still-dark"
 what = "The whole device still, the light's driver and both radios off"
@@ -50,7 +77,7 @@ unit = "mA"
 better = "lower"
 noise = 5
 test = "on battery, nothing running, the meter read for 15 to 30 s: rp-wmstates' backlight-off; rp-power's state with Wi-Fi, Bluetooth and the light's driver off"
-note = "ours is the bare test program, the whole OS can only draw more and has not been read in this state. Windows Mobile rests at 104 MHz and a lower voltage, ours at 624; the least rp-power has reached is 119 mA, at 208 MHz and Dell's voltage for it"
+note = "47 against 47, level, both all white. 47 is the whole OS in the measuring build with every saving on, none in a kit; the clock face as it is read 59 at its lowest with the same savings; with nothing saved it draws 197. The panel's supplies off too it reads 29, and 28 with the memory on the 2700G's chip asleep, against Windows Mobile's 30 (2026-12-28). Cooler than the run before: the same base read 6 lower"
 
 [[measure.dell]]
 value = 47
@@ -65,6 +92,41 @@ date = "2026-12-25"
 run = "docs/reports/runs/2026-12-26-wmrest-2.md"
 log = "local/rp-power-volts-20261225.txt"
 quote = "state 6: Bluetooth off (4081 mV) 165 mA (164 to 166)"
+
+[[measure.ours]]
+value = 83
+date = "2026-12-27"
+run = "docs/reports/runs/2026-12-27-draws.md"
+log = "local/cardlog/draws-20261227-2340-read.txt"
+quote = "draw: state 6 read: 83 mA (78 to 123, 10 readings)"
+
+[[measure.ours]]
+value = 78
+date = "2026-12-28"
+run = "docs/reports/runs/2026-12-28-draws2.md"
+log = "local/cardlog/draws2-0001-read.txt"
+quote = "draw: state 6 read: 78 mA (71 to 126, 10 readings)"
+
+[[measure.ours]]
+value = 55
+date = "2026-12-28"
+run = "docs/reports/runs/2026-12-28-draws3.md"
+log = "local/cardlog/draws3-0001-read.txt"
+quote = "draw: state 5 read: 55 mA (55 to 55, 10 readings)"
+
+[[measure.ours]]
+value = 55
+date = "2026-12-28"
+run = "docs/reports/runs/2026-12-28-draws3.md"
+log = "local/cardlog/draws3-0001-read.txt"
+quote = "draw: state 4 read: 55 mA (55 to 55, 10 readings)"
+
+[[measure.ours]]
+value = 47
+date = "2026-12-28"
+run = "docs/reports/runs/2026-12-28-draws7.md"
+log = "local/cardlog/draws7-0001-read.txt"
+quote = "draw: state 8 read: 47 mA (47 to 47, 9 readings)"
 
 [[measure]]
 id = "gauge-error"

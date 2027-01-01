@@ -311,6 +311,12 @@ impl Decoder {
         }
     }
 
+    /// Whether every picture is made here, none by the chip.
+    #[must_use]
+    pub const fn makes_all(&self) -> bool {
+        matches!(self.which, Which::Nine)
+    }
+
     /// Bytes [`Self::picture`] needs of its caller for this film: none for
     /// one the chip draws.
     #[must_use]
@@ -323,6 +329,28 @@ impl Decoder {
             Which::Jpeg => self.jpeg.room(),
             _ => 0,
         }
+    }
+
+    /// The memory a picture of this film is made with, `work` its own part of
+    /// what the player was lent: each part's address and bytes, the busiest
+    /// first, for a shell that has nearer memory for some of it. Nothing for
+    /// a film the chip draws.
+    #[must_use]
+    #[cfg_attr(target_os = "none", optimize(size))]
+    pub fn busiest(&self, work: &[u8]) -> [(usize, usize); 3] {
+        fn of<T>(part: &T) -> (usize, usize) {
+            (core::ptr::from_ref(part).addr(), size_of::<T>())
+        }
+        if !matches!(self.which, Which::Nine) {
+            return [(0, 0); 3];
+        }
+        let (cols, rows) = self.nine.stream().size();
+        let band = work.get(rp_wmv9::paint::band(cols, rows)).unwrap_or(&[]);
+        [
+            (band.as_ptr().addr(), band.len()),
+            of(&self.nine),
+            of(&self.canvas),
+        ]
     }
 
     /// `found` parsed out of the `data` it was found in, to `painter`;
@@ -358,7 +386,10 @@ impl Decoder {
                             self.ms.picture(&[], p, to)
                         })
                     }
-                    Ok(report) => Ok((report, Fed::default())),
+                    Ok(report) => {
+                        painter.hand_over(frames)?;
+                        Ok((report, Fed::default()))
+                    }
                     Err(_) => Err(rows.fault.unwrap_or(Fault::NoFrame)),
                 }
             }
@@ -404,6 +435,7 @@ impl Decoder {
             Err(e) => Err(e),
         };
         let report = made.map_err(|_| rows.fault.unwrap_or(Fault::NoFrame))?;
+        painter.hand_over(frames)?;
         Ok((report, Fed::default()))
     }
 }

@@ -102,6 +102,25 @@ pub const POWER_DOWN: [Step; 10] = [
     Step::Reset(true),
 ];
 
+/// The reset let go low once the power-down is over (R659, ADR-0031): held
+/// high into a chip without its supply it feeds it. In a kit once its
+/// start has allowed it (`rp_hal_x51v::savings`).
+///
+/// Rule 0: Dell leaves the line low through the whole power-down, a chip half
+/// powered free to run; here it is held through it and let go at the end.
+pub const LINE_LOW: bool = rp_hal_x51v::savings::built(rp_hal_x51v::savings::LINES, LINE_FORCED);
+/// Asked for by its own switch, whatever the card says of the last start.
+pub const LINE_FORCED: bool = option_env!("RP_LINES_LOW").is_some();
+
+/// Whether all the chip's supplies are off (`0x02`'s bit is none: the
+/// power-down sets it), so its reset may be let go.
+#[must_use]
+pub fn unpowered(shadow: impl Fn(usize) -> u16) -> bool {
+    POWER_BITS[1..]
+        .iter()
+        .all(|&(reg, bit)| shadow(reg) & bit == 0)
+}
+
 /// Whether the chip is powered and running as Windows Mobile left it: all
 /// five power bits set (`shadow` reads the CPLD's) and the reset line low.
 #[must_use]

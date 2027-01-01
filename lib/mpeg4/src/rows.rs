@@ -81,8 +81,24 @@ impl<'a> Now<'a> {
     ///
     /// # Errors
     /// `out`'s.
-    #[cfg_attr(target_os = "none", optimize(size))]
     pub fn finished(&mut self, out: &mut dyn Out, row: usize, last: bool) -> Result<(), Stopped> {
+        self.finished_kept(out, None, row, last)
+    }
+
+    /// [`Self::finished`], a band's lines put in `keep` too, the whole
+    /// picture others are built on: drawn and smoothed in the cache, written
+    /// to memory once, in order.
+    ///
+    /// # Errors
+    /// `out`'s.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    pub fn finished_kept(
+        &mut self,
+        out: &mut dyn Out,
+        mut keep: Option<&mut [u8]>,
+        row: usize,
+        last: bool,
+    ) -> Result<(), Stopped> {
         for plane in 0..3 {
             let one = if plane == 0 { 16 } else { 8 };
             let from = (row * one).saturating_sub(8);
@@ -90,11 +106,17 @@ impl<'a> Now<'a> {
             let to = if last { end } else { end - 8 };
             let (a, b) = (self.place(plane, 0, from), self.place(plane, 0, to));
             if to > from {
+                if let Some(keep) = &mut keep {
+                    // (the planes one after another, as `whole` has them)
+                    let start = keep.len() / 6 * [0, 4, 5][plane];
+                    let at = start + from * self.wide(plane);
+                    rp_hal_simd::lines::copy(&mut keep[at..], &self.pixels[a..b]);
+                }
                 out.rows(plane, from, self.wide(plane), &self.pixels[a..b])?;
             }
             if self.band && !last {
                 let end = self.place(plane, 0, end);
-                self.pixels.copy_within(b..end, self.at[plane]);
+                rp_hal_simd::lines::down(self.pixels, b, end, self.at[plane]);
             }
         }
         Ok(())

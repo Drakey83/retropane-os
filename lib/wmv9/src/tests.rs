@@ -82,6 +82,32 @@ fn every_code_is_found() {
     }
 }
 
+/// The coefficients' books, by the one load that tells a short code whole.
+#[test]
+fn every_coefficient_is_found_at_once() {
+    for (set, w) in WORDS_AT.windows(2).enumerate() {
+        let mut look = [0; 512];
+        quick(&mut look, set);
+        let mut at = 0u64;
+        for k in usize::from(w[0])..usize::from(w[1]) {
+            let n = u32::from(WORDS_BITS[k]);
+            for rest in [0, (1u64 << (32 - n)) - 1] {
+                let first = (at + rest) as u32;
+                let data = first.to_be_bytes();
+                let mut b = Bits::new(&data);
+                let e = Decoder::word(&mut b, usize::from(w[0]), &look);
+                assert!(matches!(e, Ok(e) if e == WORDS[k]));
+                assert_eq!(b.at(), n as usize);
+                let fast = look[(first >> 23) as usize];
+                let short = n <= 9 && WORDS[k] & 63 != 0;
+                assert_eq!(fast & SLOW == 0, short, "{set} {k}");
+                assert!(!short || fast == u32::from(WORDS[k]) | n << 16);
+            }
+            at += 1 << (32 - n);
+        }
+    }
+}
+
 #[test]
 fn one_coefficient_alone_is_a_shortcut() {
     for v in (-2000..2000).step_by(7) {
@@ -122,18 +148,20 @@ fn a_smooth_edge_stays() {
 #[test]
 fn the_edges_are_the_ones_windows_smooths() {
     use filter::{Edges, inner, outer};
-    let still = Edges::default();
-    let of = |n: usize, size, parts| {
-        let mut e = still;
-        (e.parts[n], e.sizes[n]) = (parts, size);
-        e
+    let made = |intra, n: usize, size, coded, four| {
+        let (mut parts, mut sizes) = ([0; 6], [Size::Whole; 6]);
+        (parts[n], sizes[n]) = (coded, size);
+        let v = Vectors {
+            four,
+            ..Vectors::default()
+        };
+        Edges::new(intra, parts, sizes, &v)
     };
-    let p = |a: &Edges, n, b: &Edges, m, below| outer(Kind::P, &still, (a, n), (b, m), below);
-    // Nothing coded and the same vector: none, but in I and B pictures.
+    let still = made(0, 0, Size::Whole, 0, false);
+    let of = |n, size, parts| made(0, n, size, parts, false);
+    let p = |a: &Edges, n, b: &Edges, m, below| outer(false, (a, n), (b, m), below);
+    // Nothing coded and the same vector: none.
     assert_eq!(p(&still, 0, &still, 1, false), 0);
-    for kind in [Kind::I, Kind::B] {
-        assert_eq!(outer(kind, &still, (&still, 0), (&still, 1), false), 3);
-    }
     // Halves by what touches the edge; quarters whole, inside by part.
     let tall = of(0, Size::Tall, 10);
     assert_eq!(
@@ -148,13 +176,8 @@ fn the_edges_are_the_ones_windows_smooths() {
         ),
         (3, 3)
     );
-    assert_eq!(
-        (
-            inner(Kind::P, &quarter, 0, true),
-            inner(Kind::P, &tall, 0, true)
-        ),
-        (1, 0)
-    );
+    assert_eq!((inner(&quarter, 0, true), inner(&tall, 0, true)), (1, 0));
+    assert_eq!((inner(&quarter, 0, false), inner(&tall, 0, false)), (1, 3));
     // Blocks 2 | 3 go by block 1's marks, not block 2's.
     let (one, two) = (of(1, Size::Whole, 15), of(2, Size::Whole, 15));
     assert_eq!(
@@ -162,15 +185,13 @@ fn the_edges_are_the_ones_windows_smooths() {
         (3, 0)
     );
     // The picture's first block intra: all but before four vectors.
-    let (first, four) = (
-        Edges { intra: 1, ..still },
-        Edges {
-            four: true,
-            ..still
-        },
-    );
-    assert_eq!(outer(Kind::P, &first, (&four, 0), (&still, 0), true), 3);
-    assert_eq!(outer(Kind::P, &first, (&still, 0), (&four, 0), true), 0);
+    let four = made(0, 0, Size::Whole, 0, true);
+    assert_eq!(outer(true, (&four, 0), (&still, 0), true), 3);
+    assert_eq!(outer(true, (&still, 0), (&four, 0), true), 0);
+    // An intra block's edges all, and none inside it.
+    let intra = made(1, 0, Size::Quarters, 15, false);
+    assert_eq!(p(&intra, 0, &still, 1, false), 3);
+    assert_eq!(inner(&intra, 0, true), 0);
 }
 
 #[test]

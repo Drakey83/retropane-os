@@ -126,7 +126,7 @@ pub mod ahead;
 pub mod askcache;
 // The music player, its own crate (R787a): its modules by their old names.
 pub use rp_player::{
-    cardfiles, cardread, coverart, gamesigns, live, music, programs, queue, songcache, stream,
+    cardfiles, cardread, coverart, gamesigns, live, music, programs, queue, sent, songcache, stream,
 };
 pub mod btswitch;
 pub mod bustiming;
@@ -136,6 +136,7 @@ pub mod claimed;
 pub mod clock;
 pub mod fonts;
 pub mod ontime;
+pub mod savings;
 
 // Every shipped font within the engine's glyph tables: a font longer than
 // `rp_mbx_render::GLYPHS` is refused by the GPU renderer and its text drawn
@@ -155,14 +156,19 @@ const _: () = {
         k += 1;
     }
 };
+pub mod colors8;
 pub mod dayload;
 pub mod draws;
 pub mod facecard;
 pub mod fcard;
+pub mod filedoor;
+pub mod fileedit;
 pub mod gameicon;
 pub mod globe;
+pub mod installs;
 pub mod kept;
 pub mod keytrack;
+pub mod lift;
 pub mod link;
 pub mod listram;
 pub mod logpace;

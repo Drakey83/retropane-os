@@ -517,6 +517,62 @@ fn a_still_screen_rests_on_screen_0_and_the_next_frames_are_right() {
 }
 
 #[test]
+fn a_still_screen_rests_with_a_whole_drawing_still_owed() {
+    // One frame drawn since everything was told to be drawn anew, or none,
+    // and nothing more to draw: screen 1 shown, the other not known.
+    let (mut r, mem) = gpu();
+    let mut cpu = Reference::new();
+    let mut f = Frame::new();
+    let mut from_1 = [0; 2];
+    for k in 0..12u16 {
+        scene(&mut f, k);
+        f.damage(Rect::new(0, 0, W, H));
+        let after = usize::from(k % 3 == 2);
+        if after == 0 {
+            r.invalidate_all();
+        }
+        r.draw(&f);
+        assert!(r.poll());
+        if after == 1 {
+            r.invalidate_all();
+        }
+        let want = cpu.draw(&f);
+        let before = shown(&mut r, &mem);
+        same(&before, &want, 2).unwrap_or_else(|e| panic!("frame {k}: {e}"));
+        from_1[after] += u32::from(r.front() != r.screens()[0]);
+        assert!(
+            (0..100).any(|_| r.rest_on_screen_0()),
+            "frame {k} never rested"
+        );
+        assert_eq!(
+            shown(&mut r, &mem),
+            before,
+            "frame {k}: the picture changed"
+        );
+        // (the next one comes out right, a small change alone where the
+        // rest isn't to be drawn anew)
+        scene(&mut f, k + 20);
+        f.damage(if after == 1 {
+            Rect::new(0, 0, W, H)
+        } else {
+            Rect::new(0, 50, 300, 140)
+        });
+        r.draw(&f);
+        assert!(r.poll());
+        same(&shown(&mut r, &mem), &cpu.draw(&f), 2)
+            .unwrap_or_else(|e| panic!("after frame {k}: {e}"));
+        if k % 4 == 1 {
+            r.draw(&f);
+            assert!(r.poll());
+        }
+    }
+    assert!(
+        from_1.iter().all(|&n| n > 0),
+        "never from screen 1: {from_1:?}"
+    );
+}
+
+#[test]
 fn many_translucent_fills_wrap_the_row_ring() {
     let (mut r, mem) = gpu();
     let mut cpu = Reference::new();

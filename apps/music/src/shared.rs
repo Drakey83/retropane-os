@@ -785,6 +785,14 @@ impl Air {
                 if !wifi {
                     self.net = None;
                 }
+                // (the radio off holds no device, and nobody says so of
+                // each: Music went on naming a headset that was gone, and
+                // Games a controller)
+                if !bt {
+                    for d in self.devs.iter_mut().flatten() {
+                        d.2 = false;
+                    }
+                }
             }
             radio::Note::WifiJoined { name, len, .. } => self.net = Some((name, len.min(32))),
             radio::Note::WifiLeft => self.net = None,

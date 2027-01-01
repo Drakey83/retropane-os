@@ -108,7 +108,7 @@ pub fn receive_from(
             }
             // an old program's, beside the recording itself (R1351)
             let old = format!("{game}.rpop");
-            if dir.join(&old).exists() {
+            if on_card(&dir, &old)?.is_some() {
                 copy_checked(&dir.join(&old), &to.join(&old))?;
             }
             // R624: the game's inputs' tape, beside the runner
@@ -130,12 +130,80 @@ pub fn receive_from(
         received.push('\n');
         std::fs::write(&book, &received).map_err(|e| format!("{}: {e}", book.display()))?;
     }
+    late_tapes(&dir, to)?;
     eprintln!(
         "legacysync: {} recording(s) on the card, {new} new, received into {}",
         found.len(),
         to.display()
     );
     Ok(new)
+}
+
+/// `name`'s size in the card's folder `dir`, `None` if it isn't there.
+///
+/// # Errors
+/// The card can't say: gone, or not answering. "Not there" is only believed
+/// of a folder that can still be read (the owner's recording of 2026-12-30
+/// came with none of its seven games: the card was asked while it changed
+/// hands, a failed look was taken for "no such file", and the video was made
+/// and booked without them).
+fn on_card(dir: &std::path::Path, name: &str) -> Result<Option<u64>, String> {
+    match std::fs::metadata(dir.join(name)) {
+        Ok(m) => Ok(Some(m.len())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let mut there = std::fs::read_dir(dir)
+                .map_err(|e| format!("the card went away: {}: {e}", dir.display()))?;
+            match there.next() {
+                Some(Ok(_)) => Ok(None),
+                _ => Err(format!("the card went away: {} is empty", dir.display())),
+            }
+        }
+        Err(e) => Err(format!("{}: {e}", dir.join(name).display())),
+    }
+}
+
+/// The recording an old program's tape is of: `rec-20261230-101935b.rpop` is
+/// the second game in `Screen Recording 2026-12-30 101935`.
+fn tape_of(name: &str) -> Option<String> {
+    let t = name.strip_prefix("rec-")?.strip_suffix(".rpop")?;
+    let t = t.trim_end_matches(|c: char| c.is_ascii_lowercase());
+    let (day, time) = t.split_once('-')?;
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    (day.len() == 8 && time.len() == 6 && digits(day) && digits(time)).then(|| {
+        format!(
+            "Screen Recording {}-{}-{} {time}",
+            &day[..4],
+            &day[4..6],
+            &day[6..]
+        )
+    })
+}
+
+/// The tapes on the card (`dir`) that a recording already in `to` came
+/// without: received, and that recording made a video again, with its games.
+/// (A recording no longer in `to` was thrown away: nothing of it comes.)
+fn late_tapes(dir: &std::path::Path, to: &std::path::Path) -> Result<(), String> {
+    let mut again: Vec<String> = Vec::new();
+    for e in std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+        let e = e.map_err(|e| e.to_string())?;
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some(of) = tape_of(&name) else { continue };
+        let size = e.metadata().map_err(|e| e.to_string())?.len();
+        let here = std::fs::metadata(to.join(&name)).map_or(0, |m| m.len());
+        if size == 0 || size == here || !to.join(format!("{of}.rpcap")).exists() {
+            continue;
+        }
+        eprintln!("legacysync: receiving {name} ({} KB), late", size / 1024);
+        copy_checked(&e.path(), &to.join(&name))?;
+        let _ = std::fs::remove_file(to.join(format!("{name}.part")));
+        if !again.contains(&of) {
+            again.push(of);
+        }
+    }
+    if again.is_empty() {
+        return Ok(());
+    }
+    render_again(to, None, Some(&again), &mut |_, _| true).map(|_| ())
 }
 
 /// `rpcap` (its bytes `bytes`, its games `games`, `demos` of their demo
@@ -611,6 +679,15 @@ impl Incoming {
         if book.lines().any(|l| l == format!("{size} {name}")) {
             return size;
         }
+        // (an old program's tape the cable brought is in no book; one whose
+        // recording was thrown away here isn't wanted)
+        if let Some(of) = tape_of(name)
+            && (std::fs::metadata(self.to.join(name)).is_ok_and(|m| m.len() == u64::from(size))
+                || (book.lines().any(|l| l.ends_with(&format!(" {of}.rpcap")))
+                    && !self.to.join(format!("{of}.rpcap")).exists()))
+        {
+            return size;
+        }
         std::fs::metadata(self.to.join(format!("{name}.part")))
             .map_or(0, |m| u32::try_from(m.len()).unwrap_or(0).min(size))
     }
@@ -693,10 +770,26 @@ impl Incoming {
             size / 1024
         );
         // (a game's demo and tape come before their recording: kept)
+        // (a tape that comes after its recording: its video made again)
+        let done = std::sync::Arc::clone(&self.done);
         if !name.to_ascii_lowercase().ends_with(".rpcap") {
+            if let Some(of) = tape_of(&name)
+                && self.to.join(format!("{of}.rpcap")).exists()
+            {
+                let to = self.to.clone();
+                std::thread::spawn(move || {
+                    let made =
+                        render_again(&to, None, Some(std::slice::from_ref(&of)), &mut |_, _| true);
+                    if let Err(e) = &made {
+                        eprintln!("legacysync: {e}");
+                    }
+                    if let Ok(mut d) = done.lock() {
+                        d.push((format!("{of}.rpcap"), made.is_ok()));
+                    }
+                });
+            }
             return Some(size);
         }
-        let done = std::sync::Arc::clone(&self.done);
         std::thread::spawn(move || {
             let made = std::fs::read(&rpcap)
                 .map_err(|e| e.to_string())
@@ -1651,6 +1744,7 @@ pub fn game_video_pc(
                 frames: frames.len(),
                 frame: Box::new(move |k| game::unpack_frame(&frames[k])),
                 sound,
+                timed: false,
             })
         },
         &songs,
@@ -2082,6 +2176,51 @@ mod tests {
             std::thread::yield_now();
             let _ = std::fs::metadata(&dir);
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_tape_names_its_recording() {
+        let of = |n| super::tape_of(n);
+        let rec = Some("Screen Recording 2026-12-30 101935".to_owned());
+        assert_eq!(of("rec-20261230-101935.rpop"), rec);
+        assert_eq!(of("rec-20261230-101935g.rpop"), rec);
+        assert_eq!(of("rec-20261230-101935.dem"), None);
+        assert_eq!(of("rec-1.rpop"), None);
+    }
+
+    /// The card not answering is never "no such file".
+    #[test]
+    fn a_card_that_went_away_is_not_a_missing_tape() {
+        let dir = std::env::temp_dir().join(format!("rp-gone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(super::on_card(&dir, "a.rpop").is_err(), "no card");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(super::on_card(&dir, "a.rpop").is_err(), "nothing readable");
+        std::fs::write(dir.join("b.rpcap"), b"123").unwrap();
+        assert_eq!(super::on_card(&dir, "a.rpop"), Ok(None));
+        assert_eq!(super::on_card(&dir, "b.rpcap"), Ok(Some(3)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The cable's copy of a tape isn't sent for again, nor one of a
+    /// recording thrown away here.
+    #[test]
+    fn a_tape_here_or_not_wanted_is_not_sent_again() {
+        let dir = std::env::temp_dir().join(format!("rp-tapes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut inc = super::Incoming::new(dir.clone());
+        let tape = "rec-20261230-101935b.rpop";
+        assert_eq!(inc.offered(tape, 5), Some(0));
+        std::fs::write(dir.join(tape), b"12345").unwrap();
+        assert_eq!(inc.offered(tape, 5), Some(5));
+        assert_eq!(inc.offered(tape, 6), Some(0), "another of the name");
+        let book = "9 Screen Recording 2026-12-30 101935.rpcap\n";
+        std::fs::write(dir.join(super::RECEIVED), book).unwrap();
+        assert_eq!(inc.offered(tape, 6), Some(6), "its recording thrown away");
+        std::fs::write(dir.join(&book[2..book.len() - 1]), b"123456789").unwrap();
+        assert_eq!(inc.offered(tape, 6), Some(0), "its recording is here");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

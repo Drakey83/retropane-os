@@ -3,12 +3,23 @@
  * rp-power measures (R659: battery life at least as good as Windows
  * Mobile's, state by state), on battery, untouched:
  *
- *   1. idle: the screen on and still, the backlight as Windows Mobile has
- *      it, this program in Sleep (Windows Mobile's kernel idles the core);
- *   2. busy: the same with this program spinning;
- *   3. the backlight off (SetPowerRequirement on BKL1: at D4), idle;
- *   4. the backlight full (D0), idle;
- *   5. as found again.
+ *   1. idle, the light at Windows Mobile's own most on battery (137 of 216
+ *      counts on this X51v), a white window, this program in Sleep;
+ *   2. the same with the window black, not white;
+ *   3. the backlight off (SetPowerRequirement on BKL1: at D4), white;
+ *   4. the same with the window black;
+ *   5. the whole screen off, as Windows Mobile's own time-out does it: the
+ *      panel without its supplies, the 2700G in its deepest rest;
+ *   6. the first again.
+ *
+ * The brightness is set to the most by Dell's own AximSDK.dll and put back
+ * at the end, as rp-wmwake does: until 2026-12-28 it was read as found, 103
+ * counts one day and 137 another, beside our 137. The busy step is gone
+ * (its figure is known, 498 to 503 mA, and it warms what follows).
+ *
+ * One start, no hands, under 4 minutes: the one Windows Mobile run beside
+ * RetroPane's one in the same visit (RP_DRAW_RUN with RP_DRAW_SHORT,
+ * docs/design/slow-at-rest.md).
  *
  * Each state 30 s, the battery's current (GetSystemPowerStatusEx2, the
  * figure Windows Mobile's own gauge gives) read every second; per state
@@ -78,6 +89,10 @@ static GetPowerEx2 get_power;
 static HWND win;
 static wchar_t status[256] = L"rp-wmstates: starting";
 static volatile unsigned long spin_sink;
+/* The window black, not white: a dark picture draws up to 13 mA more on this
+ * panel (RetroPane's third battery run, 2026-12-28), and every figure of this
+ * program before that day was read on white. */
+static int dark;
 
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
@@ -86,6 +101,11 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
         RECT r;
         HDC dc = BeginPaint(h, &ps);
         GetClientRect(h, &r);
+        if (dark) {
+            FillRect(dc, &r, (HBRUSH)GetStockObject(BLACK_BRUSH));
+            SetTextColor(dc, RGB(255, 255, 255));
+            SetBkMode(dc, TRANSPARENT);
+        }
         r.left += 8; r.top += 8; r.right -= 8;
         DrawTextW(dc, status, -1, &r, DT_WORDBREAK);
         EndPaint(h, &ps);
@@ -246,6 +266,115 @@ static void registers(const char *name)
     }
 }
 
+/* A run of registers, offsets into a mapped page. */
+static void list(const char *name, const char *what, volatile unsigned long *at,
+                 const unsigned short *off, int n)
+{
+    char line[400];
+    int i, k = 0;
+    if (!at)
+        return;
+    for (i = 0; i < n && k < 380; i++)
+        k += sprintf(line + k, " %03x=%08lx", off[i], at[off[i] / 4]);
+    out("%s: %s%s", name, what, line);
+}
+
+#define LIST(name, what, at, off) list(name, what, at, off, sizeof off / sizeof off[0])
+
+/* With the light off only: everything not yet read in Windows Mobile's
+ * lowest state (docs/hw/battery.md, "What is missing"). Reads alone. The
+ * 2700G's blocks from 0x2000 on are left out: reading them at its idle froze
+ * this X51v three times (2026-10-23). */
+static void registers_at_rest(const char *name)
+{
+    static const unsigned short osc[] = {0x08};
+    static const unsigned short mem[] = {0x00, 0x04, 0x08, 0x0C, 0x10, 0x14, 0x1C, 0x40, 0x58};
+    /* PSSR, PWER, PCFR, RCSR: what our loader reads at every start and no
+     * more. Every program of ours that read PRER, PFER, PSLR or PKWR hung the
+     * X51v soon after (quality audit C126). */
+    static const unsigned short pwr[] = {0x04, 0x0C, 0x1C, 0x30};
+    static const unsigned short dir[] = {0x0C, 0x10, 0x14, 0x10C};
+    static const unsigned short alt[] = {0x54, 0x58, 0x5C, 0x60, 0x64, 0x68, 0x6C, 0x70};
+    static const unsigned short sys[] = {0x00, 0x14, 0x18, 0x24, 0x2C, 0x30, 0x34, 0x38, 0x3C, 0x40,
+                                         0x44, 0x48, 0x4C, 0x50, 0x54, 0x58, 0x5C, 0x60, 0x64, 0x68};
+    static const unsigned short lm[] = {0x04, 0x08, 0x0C, 0x10, 0x14, 0x18, 0x1C};
+    LIST(name, "oscillators", clk, osc);
+    LIST(name, "memory", map_page(0x48000000UL), mem);
+    LIST(name, "power", map_page(0x40F00000UL), pwr);
+    LIST(name, "pins' direction", gpio, dir);
+    LIST(name, "pins' use", gpio, alt);
+    LIST(name, "2700G system", map_page(0x0FFE0000UL), sys);
+    LIST(name, "2700G memory", map_page(0x0FFE1000UL), lm);
+}
+
+/* The power manager's state as it is now: a screen-off step that some other
+ * program lit again is seen in the log, not taken for a figure. */
+static void say_system_state(const char *name)
+{
+    typedef DWORD (WINAPI *GetState)(LPWSTR, DWORD, PDWORD);
+    HMODULE core = LoadLibraryW(L"coredll.dll");
+    GetState get = core ? (GetState)GetProcAddressW(core, L"GetSystemPowerState") : NULL;
+    wchar_t w[64];
+    char s[64];
+    DWORD flags = 0;
+    memset(w, 0, sizeof w);
+    if (!get || get(w, 64, &flags) != 0) {
+        out("%s: the system's power state could not be read", name);
+        return;
+    }
+    memset(s, 0, sizeof s);
+    WideCharToMultiByte(CP_ACP, 0, w, -1, s, sizeof s - 1, NULL, NULL);
+    out("%s: the system's power state \"%s\", flags %08lx", name, s, flags);
+}
+
+/* The screen's power, as Windows Mobile's own "screen off" sets it
+ * (docs/hw/clocks.md): 1 on, 4 off, by the display driver's usual escape
+ * (SETPOWERMANAGEMENT, a VIDEO_POWER_MANAGEMENT). With it off the panel has no
+ * supply and the 2700G is in its deepest rest, so no register of its is read. */
+static void screen(DWORD level)
+{
+    DWORD v[3];
+    HDC dc = GetDC(NULL);
+    int r;
+    v[0] = sizeof v;
+    v[1] = 1;
+    v[2] = level;
+    r = ExtEscape(dc, 6147, sizeof v, (LPCSTR)v, 0, NULL);
+    ReleaseDC(NULL, dc);
+    out("# the screen's power to %lu: the driver said %d", level, r);
+}
+
+typedef DWORD (*Sdk)(DWORD *); /* Dell's own, in the ROM; 0 is well */
+static DWORD light_had = 99; /* the level to put back; 99: none */
+
+static Sdk light_call(const wchar_t *name)
+{
+    HMODULE sdk = LoadLibraryW(L"AximSDK.dll");
+    return sdk ? (Sdk)GetProcAddressW(sdk, name) : NULL;
+}
+
+/* The light on battery to the most Windows Mobile gives it. */
+static void light_most(void)
+{
+    Sdk most = light_call(L"GetBrightnessMaxLevel"), get = light_call(L"GetBatteryBrightness");
+    Sdk set = light_call(L"SetBatteryBrightness");
+    DWORD had = 0, top = 0;
+    if (!most || !get || !set || most(&top) || get(&had) || top < 1 || top > 50 || had > top) {
+        out("# light: its level isn't known, so it is left as found");
+        return;
+    }
+    light_had = had;
+    out("# light: level %lu of 0 to %lu as found; the most asked for, said %lx", had, top, set(&top));
+}
+
+static void light_back(void)
+{
+    Sdk set = light_call(L"SetBatteryBrightness");
+    if (light_had == 99 || !set)
+        return;
+    out("# light: back to level %lu, said %lx", light_had, set(&light_had));
+}
+
 /* Between two readings (why not 1,000: the top of this file). */
 #define STEP_MS 1040
 
@@ -255,14 +384,15 @@ static void registers(const char *name)
  * (the X51v's run, 2026-12-09), so the first 15 s are left out. The idle
  * timer is reset each second: without it Windows Mobile's battery
  * timeout put the device to sleep mid-run. */
-static void state(const char *name, int busy)
+static void state(const char *name, int busy, int at_rest)
 {
     long r[30], sum = 0, lo = 0x7FFFFFFF, hi = -0x7FFFFFFF;
     int i, n = 0;
     speeds_n = 0;
     for (i = 0; i < 30; i++) {
         DWORD t0 = GetTickCount();
-        SystemIdleTimerReset();
+        if (at_rest != 2) /* (it may light a screen that is off) */
+            SystemIdleTimerReset();
         pump();
         if (busy) {
             while (GetTickCount() - t0 < STEP_MS)
@@ -282,6 +412,9 @@ static void state(const char *name, int busy)
         n++;
     }
     registers(name);
+    if (at_rest == 1)
+        registers_at_rest(name);
+    say_system_state(name);
     say_speeds(name);
     out("STATE %s: mean %ld mA, low %ld, high %ld (last %d readings)", name, sum / n, lo, hi, n);
     flush_log();
@@ -354,25 +487,33 @@ int WINAPI WinMain(HINSTANCE h, HINSTANCE p, LPWSTR cmd, int show_)
     /* the backlight held on as found while it runs (its timer would turn
      * it off mid-state) */
     req = set_req ? set_req(L"BKL1:", 1 /* D1: on, as found */, 1, NULL, 0) : NULL;
-    show(L"rp-wmstates: step 1 of 5: idle, as found (30 s)" ALONE);
-    state("idle", 0);
-    show(L"rp-wmstates: step 2 of 5: busy, the processor flat out (30 s)" ALONE);
-    state("busy", 1);
+    light_most();
+    show(L"rp-wmstates: step 1 of 6: full light, white (30 s)" ALONE);
+    state("full-white", 0, 0);
+    dark = 1;
+    show(L"rp-wmstates: step 2 of 6: full light, black (30 s)" ALONE);
+    state("full-black", 0, 0);
+    dark = 0;
     if (set_req) {
         HANDLE off;
         if (req && release_req) release_req(req);
         off = set_req(L"BKL1:", 4 /* D4: off */, 1, NULL, 0);
-        show(L"rp-wmstates: step 3 of 5: the backlight off (30 s)" ALONE);
-        state("backlight-off", 0);
+        show(L"rp-wmstates: step 3 of 6: the light off (30 s)" ALONE);
+        state("backlight-off", 0, 1);
+        dark = 1;
+        show(L"rp-wmstates: step 4 of 6: the light off, black (30 s)" ALONE);
+        state("backlight-off-black", 0, 0);
+        dark = 0;
+        show(L"rp-wmstates: step 5 of 6: the screen off (30 s)" ALONE);
+        screen(4);
+        state("screen-off", 0, 2);
+        screen(1);
         if (off && release_req) release_req(off);
-        req = set_req(L"BKL1:", 0 /* D0: full */, 1, NULL, 0);
-        show(L"rp-wmstates: step 4 of 5: the backlight full (30 s)" ALONE);
-        state("backlight-full", 0);
-        if (req && release_req) release_req(req);
         req = set_req(L"BKL1:", 1, 1, NULL, 0);
     }
-    show(L"rp-wmstates: step 5 of 5: as found again (30 s)" ALONE);
-    state("idle-again", 0);
+    show(L"rp-wmstates: step 6 of 6: full light again (30 s)" ALONE);
+    state("full-white-again", 0, 0);
+    light_back();
     if (req && release_req) release_req(req);
     out("# done");
     flush_log();

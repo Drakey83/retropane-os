@@ -10,12 +10,15 @@
 
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use rp_drv_mbx_display::dark;
 use rp_drv_mbx_display::memsleep::{self, Refused};
 use rp_hal_api::RegisterBus as _;
+use rp_hal_x51v::savings;
 
-/// Built in only when asked for, and only with the crash path that wakes the
-/// chip ([`CLOCK_TOP`]'s).
-pub(super) const ON: bool = option_env!("RP_STILL_SLEEP").is_some() && CLOCK_TOP;
+/// Asked for by its own switch, whatever the card says of the last start.
+const FORCED: bool = option_env!("RP_STILL_SLEEP").is_some();
+/// Built in only with the crash path that wakes the chip ([`CLOCK_TOP`]'s).
+pub(super) const ON: bool = savings::built(savings::CHIP, FORCED) && CLOCK_TOP;
 /// The check's build (`RP_STILL_SLEEP=2`): the chip's window closed to the
 /// processor while it sleeps, and its memory summed before and after.
 ///
@@ -25,6 +28,19 @@ pub(super) const ON: bool = option_env!("RP_STILL_SLEEP").is_some() && CLOCK_TOP
 /// a `BAD` line that says where.
 const CHECK: bool = ON
     && matches!(option_env!("RP_STILL_SLEEP"), Some(v) if v.len() == 1 && v.as_bytes()[0] == b'2');
+/// What else rests while the chip's memory sleeps, in the OS itself
+/// (`RP_STILL_DEEPER=1`: its 2D and 3D cores; `2`, and a kit: its core PLL
+/// too; `0`: neither). A PLL that once does not lock again is left alone ([`draws::extra`]).
+pub(super) const DEEPER: u8 = match option_env!("RP_STILL_DEEPER") {
+    Some(v) if ON && v.len() == 1 && v.as_bytes()[0] == b'1' => rp_today::draws::CORES,
+    Some(v) if ON && v.len() == 1 && v.as_bytes()[0] == b'2' => {
+        rp_today::draws::CORES | rp_today::draws::PLL
+    }
+    None if ON && savings::KIT & savings::CHIP != 0 => {
+        rp_today::draws::CORES | rp_today::draws::PLL
+    }
+    _ => 0,
+};
 /// The shown picture's bytes (480 x 640, RGB565).
 const PICTURE: usize = 480 * 640 * 2;
 /// The memory that sleeps is summed a piece of this size each time (all of
@@ -44,7 +60,13 @@ fn sum(mem: &Vram, at: usize, bytes: usize) -> u32 {
 /// The shortest sleep worth it: both ways are a small part of it.
 const LEAST: u32 = 50 * TICKS_MS;
 /// A word in the log at most this often.
-const SAY: u32 = if CHECK { 2_000 } else { 60_000 } * TICKS_MS;
+const SAY: u32 = 60_000 * TICKS_MS;
+/// The check's own pace, for [`QUICK_FOR`] after a frame: its pages are looked
+/// at for 8 s. Never on a screen at rest: each word is a card write, and one
+/// every 2 s kept the voltage up through every rest it was to be seen low in
+/// (2026-12-28: 15 ms of a minute's clock).
+const QUICK: u32 = 2_000 * TICKS_MS;
+const QUICK_FOR: u32 = 6_500 * TICKS_MS;
 /// After a sleep or a way back that failed, the chip stays awake for good:
 /// a fault is for the log, never for the owner to feel.
 static GIVEN_UP: rt::Global<bool> = rt::Global::new(false);
@@ -85,13 +107,15 @@ pub(super) fn asleep<R>(
     ticks: u32,
     wait: impl FnOnce() -> R,
 ) -> R {
-    if !still || ticks < LEAST || GIVEN_UP.with(|g| *g) {
+    let may = still && savings::on(savings::CHIP, FORCED);
+    if !may || ticks < LEAST || GIVEN_UP.with(|g| *g) {
         return wait();
     }
     // The film's thread has its own handle on the chip and uses it with a
     // film open; the plane is lent to it from before that until after.
     if gfx.plane_lent() {
         TALLY.with(|t| t.overlay += 1);
+        say_tally();
         return wait();
     }
     let front = gfx.two_d().front();
@@ -109,6 +133,7 @@ pub(super) fn asleep<R>(
             );
         }
         TALLY.with(|t| t.picture += 1);
+        say_tally();
         return wait();
     }
     let (engine, mem) = gfx.two_d().parts();
@@ -132,7 +157,26 @@ pub(super) fn asleep<R>(
     let touch = || {
         let _ = core::hint::black_box(rp_vram_map::LocalMem::load(mem, memsleep::ON_DIE_END));
     };
-    let chip = match memsleep::sleep(regs, MBX_VRAM_SIZE as usize, touch, slow, rt::delay_us) {
+    // The panel dark: the memory the picture is in sleeps too, first, while
+    // the display's registers can still be written (R1400).
+    let on_die = if draws::chip_off() {
+        dark::hide(regs, rt::delay_us);
+        match dark::nap(regs, LAGS.with(|l| *l), rt::delay_us) {
+            Ok(n) => Some(n),
+            Err(why) => {
+                let _ = rp_logln!(RunLog, "still: BAD the memory on the chip: {why:?}");
+                return wait();
+            }
+        }
+    } else {
+        None
+    };
+    let t_die = rt::ticks();
+    let slept = match &on_die {
+        Some(n) => memsleep::sleep_dark(regs, n, touch, slow, rt::delay_us),
+        None => memsleep::sleep(regs, MBX_VRAM_SIZE as usize, touch, slow, rt::delay_us),
+    };
+    let mut chip = match slept {
         Ok(chip) => chip,
         Err(why) => {
             ASLEEP.with(|a| *a = (0, 0, 0));
@@ -141,32 +185,84 @@ pub(super) fn asleep<R>(
                 Refused::Overlay => TALLY.with(|t| t.overlay += 1),
                 Refused::Status(s) => give_up("would not sleep", s),
             }
+            on_die_up(on_die, regs, t_die);
             return wait();
         }
     };
     let down = chip.took;
     let t1 = rt::ticks();
-    let fenced = CHECK && rp_hal_pxa27x::diag::close_2700g(true);
-    // (`emu-still`'s proof that the fence bites: a touch on purpose)
-    // (the fault's line gives the code's address, not the memory's: said
-    // before it, so every other image's crash path stays as small)
-    if fenced && option_env!("RP_STILL_TOUCH").is_some() {
-        let _ = rp_logln!(
-            RunLog,
-            "still: the touch on purpose, at {:#x}",
-            memsleep::ON_DIE_END
-        );
-        let _ = core::hint::black_box(rp_vram_map::LocalMem::load(mem, memsleep::ON_DIE_END));
-        let _ = rp_logln!(RunLog, "still: BAD the touch on purpose was not stopped");
-    }
-    let r = wait();
-    if fenced {
-        rp_hal_pxa27x::diag::close_2700g(false);
-    }
+    // The two more (R659, [`DEEPER`] or the measuring run's state): the PLL nothing runs from now, then the
+    // cores. A crash meanwhile finds the slow clock and the slow bus to go on
+    // with, never a clock that is off.
+    let extra = draws::extra();
+    let pll = if extra & rp_today::draws::PLL != 0 {
+        let pll = chip.pll_off(rt::delay_us).map(|(was, stat)| {
+            draws::pll_stat(stat);
+            was
+        });
+        if pll.is_some() {
+            ASLEEP.with(|a| *a = (rp_hal_pxa27x::diag::msc1(), 1, was.2));
+        }
+        pll
+    } else {
+        None
+    };
+    let cores = extra & rp_today::draws::CORES != 0;
+    draws::napped(
+        if pll.is_some() {
+            rp_today::draws::PLL
+        } else {
+            0
+        } | if cores { rp_today::draws::CORES } else { 0 },
+    );
+    let (r, fenced) = {
+        let stopped = cores.then(|| chip.stop_cores());
+        // Closed for the wait alone: the PLL and the cores are turned through the
+        // same window, by us, on either side of it.
+        let fenced = CHECK && rp_hal_pxa27x::diag::close_2700g(true);
+        // (`emu-still`'s proof that the fence bites: a touch on purpose)
+        // (the fault's line gives the code's address, not the memory's: said
+        // before it, so every other image's crash path stays as small)
+        if fenced && option_env!("RP_STILL_TOUCH").is_some() {
+            let _ = rp_logln!(
+                RunLog,
+                "still: the touch on purpose, at {:#x}",
+                memsleep::ON_DIE_END
+            );
+            let _ = core::hint::black_box(rp_vram_map::LocalMem::load(mem, memsleep::ON_DIE_END));
+            let _ = rp_logln!(RunLog, "still: BAD the touch on purpose was not stopped");
+        }
+        let done = wait();
+        if fenced {
+            rp_hal_pxa27x::diag::close_2700g(false);
+        }
+        if let Some(stopped) = stopped {
+            stopped.resume();
+        }
+        (done, fenced)
+    };
+    let locked = pll.is_none_or(|p| match chip.pll_on(p, rt::delay_us) {
+        Some(us) => {
+            draws::locked(us);
+            true
+        }
+        None => false,
+    });
     let t2 = rt::ticks();
-    let up = chip.wake(|| rp_hal_pxa27x::diag::put_msc1(msc1), rt::delay_us);
+    let up = chip.wake(
+        || {
+            if locked {
+                rp_hal_pxa27x::diag::put_msc1(msc1);
+            }
+        },
+        rt::delay_us,
+    );
+    if !locked {
+        draws::never_locked();
+    }
     ASLEEP.with(|a| *a = (0, 0, 0));
     let t3 = rt::ticks();
+    on_die_up(on_die, regs, t_die);
     match up {
         Ok(up) => {
             draws::slept(t2.wrapping_sub(t1));
@@ -206,6 +302,32 @@ pub(super) fn asleep<R>(
     r
 }
 
+/// The status of the memory on the chip is known to lag ([`dark::Nap::wake`]).
+static LAGS: rt::Global<bool> = rt::Global::new(false);
+
+/// The memory on the chip awake again, the local memory being so.
+fn on_die_up(nap: Option<dark::Nap>, regs: &mut rp_hal_pxa27x::Mmio, from: u32) {
+    let Some(nap) = nap else { return };
+    let known = LAGS.with(|l| *l);
+    let woke = nap.wake(regs, known, rt::delay_us);
+    draws::slept_on_die(rt::ticks().wrapping_sub(from));
+    match woke {
+        Ok(w) if w.fetched && !known => {
+            LAGS.with(|l| *l = true);
+            let _ = rp_logln!(
+                RunLog,
+                "still: the memory on the chip was awake, its status only said so once the picture was fetched ({} writes made again)",
+                w.lost
+            );
+        }
+        Ok(_) => {}
+        Err(s) => give_up(
+            "on the chip did not say it woke, nor with the picture fetched",
+            s,
+        ),
+    }
+}
+
 #[cold]
 #[inline(never)]
 fn give_up(what: &str, s: memsleep::Stuck) {
@@ -219,13 +341,22 @@ fn give_up(what: &str, s: memsleep::Stuck) {
 }
 
 fn tally(asleep: u32, ways: u32, lost: u32) {
-    let now = rt::ticks();
-    let said = TALLY.with(|t| {
+    TALLY.with(|t| {
         t.naps += 1;
         t.asleep = t.asleep.wrapping_add(asleep);
         t.ways = t.ways.max(ways);
         t.lost += lost;
-        if now.wrapping_sub(t.since) < SAY || draws::quiet() {
+    });
+    say_tally();
+}
+
+/// The tally in the log when it is due, after a refusal too: said by the
+/// sleeps alone, a chip kept awake said nothing (2026-12-30).
+fn say_tally() {
+    let now = rt::ticks();
+    let said = TALLY.with(|t| {
+        let quick = CHECK && now.wrapping_sub(FRAME_AT.with(|f| *f)) < QUICK_FOR;
+        if now.wrapping_sub(t.since) < if quick { QUICK } else { SAY } || draws::quiet() {
             return None;
         }
         t.since = now;

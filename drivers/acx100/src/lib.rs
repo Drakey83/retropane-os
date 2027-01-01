@@ -440,9 +440,25 @@ pub struct Rings {
 }
 
 /// Each transmit descriptor's share of the transmit area (two
-/// [`BLOCK`]s): the area is `tx_n * TX_BLOCK` bytes from the pool's end,
-/// shared by every send through a [`TxArea`].
+/// [`BLOCK`]s), as far as [`TX_MOST`]: the area lies at the pool's end
+/// ([`tx_blocks`]), shared by every send through a [`TxArea`].
 pub const TX_BLOCK: u32 = 0x200;
+/// The most blocks the transmit area takes: two full frames, six blocks
+/// each, one on the air and one behind it.
+///
+/// Rule 0. The chip's 63 blocks are shared by both ways, and a frame that
+/// finds none free on its way in is lost. Two blocks a descriptor made the
+/// area 16, which holds the same two full frames as 12; the four over are a
+/// twelfth more room for what comes in (docs/hw/acx100.md "What the chip
+/// can hold of a download").
+pub const TX_MOST: u32 = 12;
+
+/// The transmit area of `tx_n` sends, in [`BLOCK`]s.
+#[must_use]
+pub const fn tx_blocks(tx_n: u16) -> u32 {
+    let n = tx_n as u32 * TX_BLOCK / BLOCK;
+    if n > TX_MOST { TX_MOST } else { n }
+}
 
 /// The chip addresses blocks in 32-byte units: a link word holds
 /// `address >> 5` ([`link`]), and the firmware's send path gives the radio's
@@ -462,7 +478,7 @@ pub const BLOCK_ALIGN: u32 = 0x20;
 /// understood (R652, wifistart-36..66).
 #[must_use]
 pub const fn tx_area_start(pool_end: u32, tx_n: u16) -> u32 {
-    (pool_end - tx_n as u32 * TX_BLOCK) & !(BLOCK_ALIGN - 1)
+    (pool_end - tx_blocks(tx_n) * BLOCK) & !(BLOCK_ALIGN - 1)
 }
 
 /// The transmit side as the host keeps it (R627; acx100.md "Sending"):
@@ -501,7 +517,7 @@ impl TxArea {
     #[must_use]
     pub fn new(rings: &Rings) -> Self {
         let tx_n = rings.tx_n.min(TX_WANT);
-        let blocks = (u32::from(tx_n) * TX_BLOCK / BLOCK) as u16;
+        let blocks = tx_blocks(tx_n) as u16;
         Self {
             tx: rings.tx,
             tx_n,
@@ -554,15 +570,17 @@ pub const TX_STRIDE: u32 = 0x30;
 pub const RX_STRIDE: u32 = 0x34;
 /// The pool's records after the rings (`FUN_024feeb0`: two of 8 bytes).
 pub const POOL_RECORDS: u32 = 0x10;
-/// Receive descriptors wanted (rule 0, wireless.md): 32, a burst of ~35 ms
-/// at 802.11b's 11 Mbit/s full-size frames served late; a descriptor is 52
-/// bytes of the chip's queue area, its buffer the firmware's pool's, so
-/// depth costs almost nothing. Windows Mobile reads its count from the
-/// registry (`NumACXRxDescriptors`).
-pub const RX_WANT: u16 = 32;
-/// Transmit descriptors wanted: 16 (the host sends far less than it
-/// receives; `NumACXTxDescriptors` in Windows Mobile).
-pub const TX_WANT: u16 = 16;
+/// Receive descriptors wanted: 16, 832 bytes of the memory the frames
+/// themselves lie in. A full frame takes six blocks of the pool, so it holds
+/// eight of them and 16 slots are never what runs out; 32, wanted until
+/// 2026-12-31, never fitted the X51v's chip (it was laid out with 16, the
+/// wish halved) and would cost a whole frame's room. Windows Mobile reads
+/// its count from the registry (`NumACXRxDescriptors`).
+pub const RX_WANT: u16 = 16;
+/// Transmit descriptors wanted: 8, as the X51v's chip was always laid out
+/// ([`TX_MOST`] blocks are what bounds a send; `NumACXTxDescriptors` in
+/// Windows Mobile).
+pub const TX_WANT: u16 = 8;
 
 impl Rings {
     /// The rings from `queue_start` with the pool after them to
@@ -576,7 +594,7 @@ impl Rings {
         loop {
             let size = u32::from(tx_n) * TX_STRIDE + u32::from(rx_n) * RX_STRIDE + POOL_RECORDS;
             let pool = (queue_start.checked_add(size)? + 0xFF) & !0xFF;
-            if pool < pool_end && u32::from(tx_n) * TX_BLOCK * 2 <= pool_end - pool {
+            if pool < pool_end && tx_blocks(tx_n) * BLOCK * 2 <= pool_end - pool {
                 let tx = queue_start;
                 let rx = tx + u32::from(tx_n) * TX_STRIDE;
                 return Some(Self {
@@ -605,7 +623,7 @@ impl Rings {
         loop {
             let need = u32::from(tx_n) * TX_STRIDE + u32::from(rx_n) * RX_STRIDE + POOL_RECORDS;
             // the transmit blocks take at most half the pool, from its end
-            if need <= room && u32::from(tx_n) * TX_BLOCK * 2 <= pool {
+            if need <= room && tx_blocks(tx_n) * BLOCK * 2 <= pool {
                 let tx = map.queue_start;
                 let rx = tx + u32::from(tx_n) * TX_STRIDE;
                 return Some(Self {
@@ -925,6 +943,31 @@ impl<B: RegisterBus> Window<B> {
         self.gated = on;
         self.rx_work = true;
         self.tx_work = true;
+    }
+
+    /// The interrupt line's reasons looked at by a thread woken for it: a
+    /// finished send's bit taken for [`Self::tx_done`]'s next look, the
+    /// firmware's message taken, and whether the receive ring has more to
+    /// give now.
+    ///
+    /// The line falls once and stays low while any wanted bit is set, so
+    /// one left standing (a send's, which another thread serves) would be
+    /// the last fall ever seen: every bit is taken here or by the look this
+    /// asks for. A firmware that restarted itself keeps its bit for
+    /// [`Self::restarted`]; its rings are gone, so nothing is read.
+    pub fn line_more(&mut self, pause: &mut dyn FnMut()) -> bool {
+        let s = self.read(reg::IRQ_STATUS);
+        if s == GONE || s & IRQ_FW_READY != 0 {
+            return false;
+        }
+        if s & IRQ_TX_DONE != 0 {
+            self.write(reg::IRQ_ACK, IRQ_TX_DONE);
+            self.tx_work = true;
+        }
+        if s & IRQ_INFO != 0 {
+            let _ = self.info_take(pause);
+        }
+        self.rx_work || s & IRQ_RX != 0
     }
 
     /// How often the gates opened on their bits (receive, send) and on

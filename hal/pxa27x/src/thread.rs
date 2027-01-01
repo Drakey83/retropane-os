@@ -170,6 +170,16 @@ pub fn reclaim(i: usize) -> Option<&'static mut [u32]> {
 /// stack has lost its guard word (it overflowed: stop here, before a
 /// neighbour's saved context is used).
 pub fn switch(from: usize, to: usize) {
+    assert_switch(from, to);
+    let masked = crate::rt::Masked::now();
+    switch_checked(from, to);
+    // Back in `from`'s context: restore its interrupt state.
+    masked.done();
+}
+
+/// The two are threads, not the same, and neither stack ran over.
+#[inline(always)]
+fn assert_switch(from: usize, to: usize) {
     assert!(
         from < MAX_THREADS && to < MAX_THREADS && from != to,
         "bad switch"
@@ -184,8 +194,21 @@ pub fn switch(from: usize, to: usize) {
             panic!("kernel stack overflowed (switching {way} slot {slot}, {words} words)");
         }
     }
-    let was = crate::rt::irqs_enabled_now();
-    crate::rt::irq_disable();
+}
+
+/// [`switch`] for a caller that has masked IRQs already, and keeps them so
+/// after it: the CPU's state neither asked nor written again.
+///
+/// # Panics
+/// As [`switch`].
+pub fn switch_masked(_: &crate::rt::Masked, from: usize, to: usize) {
+    assert_switch(from, to);
+    switch_checked(from, to);
+}
+
+/// The switch itself: the two checked, IRQs masked.
+#[inline(always)]
+fn switch_checked(from: usize, to: usize) {
     // Media-unit access follows its owner (lazy iWMMXt switching).
     crate::iwmmxt::on_switch(to);
     // A guarded call is its thread's (R847): `from`'s kept, `to`'s back.
@@ -198,9 +221,5 @@ pub fn switch(from: usize, to: usize) {
     // Every thread runs in SVC mode with its own stack.
     unsafe {
         rp_switch(addr_of_mut!(SPS[from]), addr_of_mut!(SPS[to]));
-    }
-    // Back in `from`'s context: restore its interrupt state.
-    if was {
-        crate::rt::irq_enable();
     }
 }

@@ -304,6 +304,19 @@ impl Cabinet {
         }
     }
 
+    /// [`Self::files`] from where another stood ([`Files::place`]).
+    pub fn files_from<'s, S: Source>(
+        &self,
+        src: &'s mut S,
+        (next, at): (u16, u64),
+    ) -> Files<'s, S> {
+        Files {
+            next,
+            at,
+            ..self.files(src)
+        }
+    }
+
     /// Streams folder `index`'s uncompressed bytes to `sink` as
     /// `(offset in the folder, bytes)`, in order, one data block at a time.
     /// Each block's checksum (when non-zero) and declared sizes are checked
@@ -318,58 +331,29 @@ impl Cabinet {
     where
         F: FnMut(u64, &[u8]) -> Result<Flow, Error>,
     {
-        let folder = self.folder(src, index)?;
-        let mut at = u64::from(folder.data_offset);
-        let mut produced: u64 = 0;
-        // MSZIP history: window[..hist] holds the last up-to-32 KiB of output.
-        let mut hist = 0usize;
-        for _ in 0..folder.blocks {
-            let mut h = [0u8; 8];
-            read_in(src, self.size, at, &mut h)?;
-            let csum = u32_at(&h, 0);
-            let packed = usize::from(u16_at(&h, 4));
-            let unpacked = usize::from(u16_at(&h, 6));
-            if packed > MAX_BLOCK_IN || unpacked > MAX_BLOCK || unpacked == 0 {
-                return Err(Error::Corrupt);
-            }
-            at += 8 + u64::from(self.data_reserve);
-            let data = &mut scratch.block[..packed];
-            read_in(src, self.size, at, data)?;
-            at += packed as u64;
-            if csum != 0 && checksum(&h[4..8], checksum(data, 0)) != csum {
-                return Err(Error::Checksum);
-            }
-            let out: &[u8] = match folder.compression {
-                Compression::None => {
-                    if packed != unpacked {
-                        return Err(Error::Corrupt);
-                    }
-                    &scratch.block[..packed]
-                }
-                Compression::MsZip => {
-                    if packed < 2 || &data[..2] != b"CK" {
-                        return Err(Error::Corrupt);
-                    }
-                    let n = inflate::inflate(&data[2..], &mut scratch.window, hist, unpacked)?;
-                    if n != unpacked {
-                        return Err(Error::Corrupt);
-                    }
-                    let out = &scratch.window[hist..hist + n];
-                    hist += n;
-                    out
-                }
-            };
-            let flow = sink(produced, out)?;
-            produced += out.len() as u64;
-            if folder.compression == Compression::MsZip && hist > MAX_BLOCK {
-                scratch.window.copy_within(hist - MAX_BLOCK..hist, 0);
-                hist = MAX_BLOCK;
-            }
-            if flow == Flow::Stop {
+        let mut all = self.unpack(src, index)?;
+        while let Some((at, out)) = all.next(src, scratch)? {
+            if sink(at, out)? == Flow::Stop {
                 break;
             }
         }
         Ok(())
+    }
+
+    /// Folder `index` to be unpacked a block at a time ([`Unpack::next`]).
+    ///
+    /// # Errors
+    /// As [`Self::folder`].
+    pub fn unpack<S: Source>(&self, src: &mut S, index: u16) -> Result<Unpack, Error> {
+        let folder = self.folder(src, index)?;
+        Ok(Unpack {
+            at: u64::from(folder.data_offset),
+            folder,
+            size: self.size,
+            reserve: self.data_reserve,
+            hist: 0,
+            produced: 0,
+        })
     }
 
     /// Streams one file's bytes to `sink` as `(offset in the file, bytes)`.
@@ -424,6 +408,83 @@ pub enum Flow {
     Stop,
 }
 
+/// A folder's way through, for one whose bytes come a piece at a time: a
+/// block that can't be read yet ([`Error::Io`] from the source) changes
+/// nothing, and is asked for again.
+#[derive(Clone, Copy, Debug)]
+pub struct Unpack {
+    folder: Folder,
+    size: u32,
+    reserve: u8,
+    at: u64,
+    /// MSZIP history: `window[..hist]` holds the last up-to-32 KiB of output.
+    hist: usize,
+    produced: u64,
+}
+
+impl Unpack {
+    /// The next block's bytes and where in the folder they lie; `None` at
+    /// its end. Its checksum (when non-zero) and declared sizes are checked
+    /// before its bytes are given.
+    ///
+    /// # Errors
+    /// The source's; a block that isn't as it says.
+    pub fn next<'s, S: Source>(
+        &mut self,
+        src: &mut S,
+        scratch: &'s mut Scratch,
+    ) -> Result<Option<(u64, &'s [u8])>, Error> {
+        if self.folder.blocks == 0 {
+            return Ok(None);
+        }
+        if self.hist > MAX_BLOCK {
+            scratch
+                .window
+                .copy_within(self.hist - MAX_BLOCK..self.hist, 0);
+            self.hist = MAX_BLOCK;
+        }
+        let mut h = [0u8; 8];
+        read_in(src, self.size, self.at, &mut h)?;
+        let csum = u32_at(&h, 0);
+        let packed = usize::from(u16_at(&h, 4));
+        let unpacked = usize::from(u16_at(&h, 6));
+        if packed > MAX_BLOCK_IN || unpacked > MAX_BLOCK || unpacked == 0 {
+            return Err(Error::Corrupt);
+        }
+        let at = self.at + 8 + u64::from(self.reserve);
+        let data = &mut scratch.block[..packed];
+        read_in(src, self.size, at, data)?;
+        if csum != 0 && checksum(&h[4..8], checksum(data, 0)) != csum {
+            return Err(Error::Checksum);
+        }
+        let out: &[u8] = match self.folder.compression {
+            Compression::None => {
+                if packed != unpacked {
+                    return Err(Error::Corrupt);
+                }
+                &scratch.block[..packed]
+            }
+            Compression::MsZip => {
+                if packed < 2 || &data[..2] != b"CK" {
+                    return Err(Error::Corrupt);
+                }
+                let n = inflate::inflate(&data[2..], &mut scratch.window, self.hist, unpacked)?;
+                if n != unpacked {
+                    return Err(Error::Corrupt);
+                }
+                let from = self.hist;
+                self.hist += n;
+                &scratch.window[from..from + n]
+            }
+        };
+        let from = self.produced;
+        self.at = at + packed as u64;
+        self.produced += out.len() as u64;
+        self.folder.blocks -= 1;
+        Ok(Some((from, out)))
+    }
+}
+
 /// Working memory for extraction: one compressed block and the MSZIP
 /// window (32 KiB of history + one 32 KiB block). ~102 KiB; the caller
 /// decides where it lives.
@@ -459,6 +520,12 @@ pub struct Files<'s, S: Source> {
 }
 
 impl<S: Source> Files<'_, S> {
+    /// Where it stands, to go on from ([`Cabinet::files_from`]).
+    #[must_use]
+    pub const fn place(&self) -> (u16, u64) {
+        (self.next, self.at)
+    }
+
     fn read_one(&mut self) -> Result<File, Error> {
         let mut e = [0u8; 16];
         read_in(self.src, self.cab.size, self.at, &mut e)?;

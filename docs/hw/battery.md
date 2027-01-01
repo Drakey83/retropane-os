@@ -207,14 +207,16 @@ and Bluetooth off, nothing running):
 | Busy, the light at 103 of 216 | 495 mA | 624 MHz, `111` in 29 of 30 |
 | Waking from sleep, the clock's alarm to lit and drawn | 498 ms, the middle of 5 (497 to 537) | |
 
+- **All of these on a white screen:** both programs lay a white window over all but the top bar. A picture's color is worth up to 13 mA on this panel (draws3), so a dark one of ours is not the same state.
 - **It rests at 104 MHz, not 208.** Its speed goes down in steps while
-  nothing happens; older dumps caught it on the way. We have no mA of ours at
-  104 MHz with `000`: that is the biggest difference left that we know of
-  against our 119 (208 MHz, code `100`). What it is worth is not known
-  until it is measured.
+  nothing happens; older dumps caught it on the way. Ours at the same speed
+  and voltage since: below.
 - Its board's USB power was off (`0x1C` bit 3).
-- Ours has no whole-OS figure in any of these states yet. `rp-power` is the
-  bare test program: 165 mA with the light off at 624 MHz.
+- **Ours, the whole OS, every saving on, on a white picture (draws7,
+  2026-12-28, one run): 197 lit at 137 of 216, 47 with the light off, 29 with the
+  panel off.** Level with it, no win: the figures are of different days, and the
+  noise is 5. None of the savings is on in a kit yet. On our own dark pictures:
+  212 lit, 59 with the light off.
 
 **The 50 mA before it was one reading** of a gauge that holds its figure
 for about ten seconds (another read 12), so the longer run above replaces it. How the first was taken, for the comparison:
@@ -324,6 +326,97 @@ radios off changed nothing. This is the bare test program, not the OS.
   took "no figure" for "dock's power". The 314 mA read right after is on
   battery. The test now names the refusal, tries five times, and otherwise
   measures the state with the memory awake and says so.
+
+### Every register, the light off (2026-12-27)
+
+Windows Mobile's from `rp-wm-states`, `rp-wm-wake` and `rp-wmprobe-2`; ours
+from the two `rp-power` runs and the OS's logs. "Lit dump": read with Windows
+Mobile idle but lit, at 208 MHz, one step above its lowest state.
+
+| Registers | Windows Mobile | Ours | Worth |
+|---|---|---|---|
+| `CCCR` / `CCSR` | `00000108` / `30000108` (104 MHz) | `02000310` (624); the standby clock turbo off (208) | measured to 208 only: 5 mA |
+| Voltage pins | `000` | `111` | measured to `100` only: 37 mA |
+| `CKEN` | `00D91AA3` | `01D95FE3` bare, `01D95F63` the OS (22.1) | 2 mA for five clocks |
+| `OSCC` | `0F` (lit dump) | `0F` | none |
+| `MDCNFG`, `MDREFR` at 208 | `0ACB2BCC`, `201EE030` (lit dump) | the same | none |
+| `MDREFR` at 104 | `0014E018` by Dell's table (code) | the same by ours, never run | inside the 104 MHz figure |
+| `MSC1` (the 2700G's bus) | `7DF47FF1` | `24842481` | none by itself |
+| `PCFR`, `PMCR`, `PSSR` | `5031`, 0, 0 (lit dump) | loaded from the same start, not logged | only counts in sleep |
+| Output pins' levels | `05344FE6 01FF4002 50F1C000 01E9EFC0` | the same but the voltage's three | none |
+| Board `02 10 16 18 1A` | `00FD 1000 0003 0004 0006` | the same | none |
+| Board `1E` | `0000` | `0003` | none: the gauge's input switch |
+| Board `12`, `14` | `000F`, `0008` | not in the OS's log lines | sound's and slots': 0 to 1 mA measured with them off |
+| Board `1C` | `0004` | `000C` or `000E` | bit 3, USB power: **not measured** |
+| 2700G `LMPWR` `SDCLK` `SYSCLKSRC` | 1, 0, 1 (lit dump) | 0, 1, 2 | 25 mA |
+| 2700G `COREPLL` | `BB1`, 99.67 MHz, still locked at rest | 149.50 MHz in the OS | at 99.67 none; the step to 149.50 **not measured** |
+| 2700G `MBXCLK`, `M24CLK` | 5, 2 (lit dump) | 5, 2 | 2 mA with both stopped |
+| 2700G `LCD_CONFIG`, `ODFBPWR`, `DISPPLL` | the same | the same | none |
+
+**So nothing readable is left that could be the whole of the missing 20 to
+35 mA**: what remains is the 104 MHz step's true worth, USB power, and the
+card. **What is missing, exactly:**
+
+1. Windows Mobile at 104 MHz with the light off: `MDREFR`, `MDCNFG`,
+   `MSC0`-`MSC2`, `OSCC`, `PWER`, `PCFR`, the pins' directions and uses, and
+   the 2700G's system and memory blocks. All were read lit only, or never.
+   `rp-wmstates` reads them now in its light-off state (reads alone; built, not
+   run). `PRER`, `PFER`, `PSLR`, `PKWR` and the like stay unread on purpose:
+   runs that read them hung this X51v (quality audit C126); they count only in
+   sleep, and Dell's values are in its suspend code.
+2. The 2700G's display block (from `0x2000`) in that state: reading it there
+   froze this X51v three times, so it is not asked for.
+3. The sound chip's registers in Windows Mobile: they can't be read back (the
+   chip only takes writes) and Dell's driver keeps the copy to itself. Its
+   supply is off in both, so nothing is expected there.
+4. Ours, the whole OS at rest: never read. `RP_DRAW_RUN` writes the PXA270's
+   after each state now.
+
+### How Dell puts each part to rest while it is on (code, 2026-12-27)
+
+A finding; ours beside it.
+
+| Part | Dell's | Where | Ours, better |
+|---|---|---|---|
+| Processor, idle | `PWRMODE` 1 until the next timer, 30 s at most; no clock change there | `nk.exe` `0x8c249360` | the same mode; the clock and voltage go down before the wait, not after it |
+| Clock and voltage | a sample every 250 ms, one step down after four quiet ones: over 5 s from 624 to 104 | `battdrvr.dll` `0x23de5cc` | the shell knows it is still: straight down, and no sampling |
+| 2700G's memory | a thread, 10 s after the last use | `ddi_2700g.dll` `0x0211D964`, `0x02120244` | with every wait of the loop of 50 ms and more |
+| 2700G's core clock source | left locked and running, the cores on the display's | `COREPLL` and `PLLSTAT` at rest | stopped too: open, below |
+| Light and its driver | off together | `Backlight.dll` | the same |
+| Board's USB power | off with the cable out | `0x1C` bit 3 | off with the PC gone: open |
+| `PowerStateManager.dll` | nothing of this: it holds the Axim awake for a headset | its strings | none |
+
+**One idea from this, not built:** the 2700G's core clock source stays on in
+Dell's resting state though nothing uses it. Stopping it (`COREPLL` 0, the
+value Dell's own code writes when it fails to lock) is worth an unknown few
+mA; locking again costs up to some milliseconds a wake, so it only fits the
+long waits the OS has now. It is a clock change: the owner's yes first.
+
+### The home screen's 431 mA (kit 22.1 on the X51v, 2026-12-27)
+
+`today-0303`: off the dock, both radios off, nothing playing, the home screen
+still. 436, 441, 426 and 422 mA with the light at 90%; 242 to 235 with the
+clock face at 5% light and 208 MHz.
+
+| What | mA | Known by |
+|---|---|---|
+| The light, about 175 of 216 | ~190 | worked out: Windows Mobile's 1.03 to 1.09 mA a count |
+| The bare test program's floor, light and driver off | 165 | measured |
+| The light's driver | 24 | measured |
+| **The OS's own waste** | **~50** | what is left |
+
+- The loop woke 23 to 29 times a second and was at work 8 to 10% of the time.
+  Two in three were its own look at things without an interrupt, every 50 ms;
+  the rest mostly pings to a PC that was not there.
+- **The controller went on saying "a PC is here" for the whole run** (its
+  configuration and the port's DTR outlive the cable). The low voltage waits
+  for no PC on the port, so on an Axim that had been docked it would never
+  have come on. Now the PC's own millisecond count decides (`link::Cable`).
+- The look is 250 ms once nothing has happened for 2 s with no radio, song or
+  PC. The live weather rests after about a minute.
+- **Expected: 10 to 25 mA less (estimate).** The part of each pass that takes
+  the time is not known: every battery reading now has a line with the loop's
+  time by its parts.
 
 **The pack is worn:** from about 90% to 15% it gave ~140 mAh in 13
 minutes (today-0094) and ~120 in 8 (today-0024), where a new standard
@@ -567,6 +660,27 @@ CPU governor, the backup cell's charger. Still open:
 - every fact above proven on the X51v by a watched run: the charger's
   pins as the dock's power goes in and out, the backup cell's reading
   with the pack out, the governor's speeds against the meter.
+
+## The pins' levels in standby (D, code, 2026-12-27)
+
+The three core voltage pins hold their `PGSR` levels in a low-power mode. Who
+sets them in Dell's system, looked for in all 547 of its program files (the
+register's address, its mapped forms and the ways it can be built):
+
+| Register | Written by Dell | The voltage's pins in it |
+|---|---|---|
+| `PGSR0` (`0x40F00020`) | **nowhere found** | GPIO3, GPIO4 |
+| `PGSR1` (`0x40F00024`) | the kernel's sleep, `0x8c2496a0`: bits 11 and 4 alone | GPIO38 (bit 6): never touched |
+| `PGSR3` (`0x40F0002C`) | the same: bits 21 and 22 | none |
+
+So they stay as the reset or the bootloader left them: 0 after a reset by
+Intel's manual, which is code `000`, 1,050 mV. Dell's kernel is at that code
+before it sleeps (clocks.md). The X51v agrees (2026-12-28): `PGSR0` `01300004`
+and `PGSR1` `00CF0002`, code `000`. What Intel's datasheet (280002) and design guide
+(280001-002) ask of standby's voltage is in clocks.md section 3.
+
+**Ours** (`rp_hal_x51v::lowstandby`, one standby on the X51v 2026-12-28, proposed): standby from
+208 MHz at `100`, 1,163 mV, the pins' levels asleep made the same code first.
 
 ## The kernel's own charging, while the device sleeps (D, code, 2026-12-25)
 

@@ -15,7 +15,7 @@
 
 use rp_hal_api::RegisterBus;
 
-use crate::{Plane, clock, layers, reg};
+use crate::{Plane, clock, dark, layers, reg};
 
 /// The local memory's clock: 1 on, 0 off.
 pub const SDCLK: usize = 0x058;
@@ -87,7 +87,7 @@ pub struct Took {
 }
 
 /// `value` written until it reads back; the writes lost before that.
-fn hold<B: RegisterBus>(
+pub(crate) fn hold<B: RegisterBus>(
     bus: &mut B,
     reg: usize,
     value: u32,
@@ -139,7 +139,7 @@ pub fn sleep<'a, B: RegisterBus>(
     vram_size: usize,
     touch: impl FnOnce(),
     slow_bus: impl FnOnce(),
-    mut delay_us: impl FnMut(u32),
+    delay_us: impl FnMut(u32),
 ) -> Result<Asleep<'a, B>, Refused> {
     let picture = Plane::decode(
         bus.read32(reg::GSCTRL),
@@ -154,6 +154,30 @@ pub fn sleep<'a, B: RegisterBus>(
     if (bus.read32(layers::reg::VSCADR) | bus.read32(layers::reg::HCCTRL)) & FETCHES != 0 {
         return Err(Refused::Overlay);
     }
+    down(bus, touch, slow_bus, delay_us)
+}
+
+/// [`sleep`] with nothing shown: the memory on the chip napping, `_dark` its
+/// proof, says no plane is fetched from anywhere.
+///
+/// # Errors
+/// [`Refused::Status`], with everything as found.
+pub fn sleep_dark<'a, B: RegisterBus>(
+    bus: &'a mut B,
+    _dark: &dark::Nap,
+    touch: impl FnOnce(),
+    slow_bus: impl FnOnce(),
+    delay_us: impl FnMut(u32),
+) -> Result<Asleep<'a, B>, Refused> {
+    down(bus, touch, slow_bus, delay_us)
+}
+
+fn down<'a, B: RegisterBus>(
+    bus: &'a mut B,
+    touch: impl FnOnce(),
+    slow_bus: impl FnOnce(),
+    mut delay_us: impl FnMut(u32),
+) -> Result<Asleep<'a, B>, Refused> {
     let (source, sdclk) = (bus.read32(clock::SYSCLKSRC), bus.read32(SDCLK));
     touch();
     let mut rewrites = hold(bus, LMPWR, 1, &mut delay_us);
@@ -181,6 +205,22 @@ impl<B: RegisterBus> Asleep<'_, B> {
     /// is dropped.
     pub fn stop_cores(&mut self) -> clock::Stopped<'_, B> {
         clock::stop_whole(self.bus)
+    }
+
+    /// The core PLL off for this sleep ([`clock::pll_off`]).
+    pub fn pll_off(&mut self, delay_us: impl FnMut(u32)) -> Option<(u32, u32)> {
+        clock::pll_off(self.bus, delay_us)
+    }
+
+    /// The core PLL locked again at `pll`, before [`Self::wake`]. `None`: it
+    /// never locked, and the wake leaves the system clock on the display's
+    /// PLL, slow but running; the processor's bus has to stay slow with it.
+    pub fn pll_on(&mut self, pll: u32, delay_us: impl FnMut(u32)) -> Option<u32> {
+        let us = clock::pll_on(self.bus, pll, delay_us);
+        if us.is_none() {
+            self.source = FROM_DISPLAY_PLL;
+        }
+        us
     }
 
     /// The memory awake again, the way back: its clock, out of

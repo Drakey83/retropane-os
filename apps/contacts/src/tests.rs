@@ -3097,3 +3097,32 @@ fn an_extra_number_s_label_by_the_dpad() {
     c.event(Event::Key(Key::Right), &cx);
     assert_eq!(c.view, View::Edit(EditField::Extra(0)));
 }
+
+/// ADR-0045 rule 7: File Explorer's file alone on the import's page, and
+/// nobody added till it is tapped.
+#[test]
+fn a_file_handed_over_waits_on_the_import_page() {
+    let pim = store();
+    let cx = ctx(pim);
+    let mut c = Contacts::new();
+    assert!(c.reopen(rp_app::INTENT_FILE));
+    draw(&mut c, &cx);
+    let ask = c.card_ask().expect("the handed file asked");
+    assert_eq!(
+        (ask.what, ask.arg.get()),
+        (&b"CARDFILES"[..], &b"vcf handed"[..])
+    );
+    c.net_answer(true, b"255|people.vcf\n", &cx);
+    assert!(c.net_ask().is_none(), "the PC isn't asked");
+    draw(&mut c, &cx);
+    assert_eq!(pim.borrow().as_ref().unwrap().all(Kind::Contact).count(), 0);
+    let row = c.io_row_for_test(0).expect("one row");
+    tap_rect(&mut c, &cx, row);
+    let ask = c.card_ask().expect("the file asked");
+    assert_eq!(
+        (ask.what, ask.arg.get()),
+        (&b"CARDFILE"[..], &b"255 vcf"[..])
+    );
+    c.net_answer(true, &vcf(), &cx);
+    assert!(pim.borrow().as_ref().unwrap().all(Kind::Contact).count() > 0);
+}

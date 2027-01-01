@@ -145,4 +145,9 @@ a cloud look solid.
   has 33 ms.
 - **Off or small:** Weather > Settings > Living sky has Large, Small (the first
   clouds) and Off. Settings kept from before read as Large.
+- **Left alone** (R659): the row under it, Sky left alone, has Stops (as it
+  comes: from 50 s after the last touch it slows to a stand) and Moves (it goes
+  on while Today is on the screen). On the battery the standby clock comes up
+  over either after its minute, and nothing of the sky moves under it. Settings
+  kept from before read as Stops, and an older image leaves the choice unread.
 - **Motion and rest** are the sky's own, unchanged (above).

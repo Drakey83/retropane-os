@@ -14,6 +14,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
+use rp_draw::Rect;
 use rp_shell::Calibration;
 use rp_shell::{Action, Input, Screen, Shell, Target};
 
@@ -889,6 +890,134 @@ pub fn film_recording(root: &Path, set: Option<&[u8]>, out: &str) -> Result<Vec<
     Ok(said)
 }
 
+/// The ring's Games page walked with no one at the X51v (`cargo xtask
+/// games-replay`): opened from Today's Games key, three games tapped among
+/// the small ones, every game shown and scrolled slowly and flicked, one
+/// tapped there; Today, and the page again by a swipe. Then the loader. Its
+/// log has every page's time and every movement's frames.
+pub fn games_recording(root: &Path, out: &str) -> Result<(), String> {
+    let mut shell = Shell::new(rp_today::shell_fonts(), crate::emu::today_icons(), true);
+    shell.give_pics(crate::emu::preview_pics());
+    shell.use_programs(true);
+    crate::emu::empty_organiser(&mut shell);
+    shell.start_tools(false);
+    let mut f = rp_draw::Frame::new();
+    shell.frame(&mut f);
+    let mut s = Script {
+        shell,
+        cal: Calibration::X51V_DEFAULT,
+        text: String::from(
+            "# the Games page (cargo xtask games-replay): made from the layout, not recorded\n",
+        ),
+        at_ms: 14_000, // the cards' games found first
+        taps: 0,
+        clock: 0,
+    };
+    let (foot, all, first) = ((80, 620), (410, 528), (88, 180));
+    for round in 0..2 {
+        if round == 0 {
+            s.record_drag((422, 559), (422, 559), 0, 0);
+        } else {
+            s.record_drag((410, 300), (70, 300), 12, 4_000);
+        }
+        for (k, x) in [66, 148, 230].into_iter().enumerate() {
+            let wait = if k == 0 { 5_000 } else { 2_500 };
+            s.record_drag((x, 528), (x, 528), 0, wait);
+        }
+        s.record_drag(all, all, 0, 2_500);
+        for (from, to, n) in [
+            (480, 200, 90),
+            (200, 480, 90),
+            (480, 200, 10),
+            (200, 480, 10),
+        ] {
+            s.record_drag((240, from), (240, to), n, 2_500);
+        }
+        s.record_drag(first, first, 0, 2_500);
+        s.record_drag(foot, foot, 0, 3_000);
+    }
+    s.tap(Target::Start, 4_000);
+    let last = Shell::menu_entries(true, false) - 1;
+    if s.tap(Target::Menu(last), 1_500) != Action::BackToLoader {
+        return Err("games-replay: the Start menu's last entry isn't Back to loader".into());
+    }
+    let out = root.join(out);
+    std::fs::write(&out, &s.text).map_err(|e| format!("{}: {e}", out.display()))
+}
+
+/// File Explorer changing a card and the Installer putting a program on it,
+/// by themselves on the X51v (`cargo xtask files-replay`): in the folder
+/// `0 RP test` that [`crate::emu::files_test_folder`] lays out, one folder
+/// copied, one made, the copy moved into it, the first deleted after its
+/// question, then the installer in it run. Then the loader; what the card
+/// holds is read over USB.
+pub fn files_recording(root: &Path, out: &str) -> Result<(), String> {
+    use crate::emu::{files_box as tick, files_place, files_row as row, files_tool as tool};
+    let mut shell = Shell::new(rp_today::shell_fonts(), crate::emu::today_icons(), true);
+    shell.give_pics(crate::emu::preview_pics());
+    shell.use_programs(true);
+    crate::emu::empty_organiser(&mut shell);
+    shell.start_tools(false);
+    let mut f = rp_draw::Frame::new();
+    shell.frame(&mut f);
+    let mut s = Script {
+        shell,
+        cal: Calibration::X51V_DEFAULT,
+        text: String::from(
+            "# File Explorer and the Installer (cargo xtask files-replay): made from the layout, not recorded\n",
+        ),
+        at_ms: 14_000,
+        taps: 0,
+        clock: 0,
+    };
+    let back = Rect::new(0, rp_today::H as u16 - 40, 160, 40);
+    let menu = Shell::menu_entry(Shell::menu_row("File Explorer"));
+    let deletes = rp_shell::delete_ask::key(0);
+    let steps = [
+        (rp_shell::START, 0),
+        (menu, 1_500),
+        (files_place(1), 5_000),
+        (row(0), 4_000),
+        // `1 from` copied into `2 to`
+        (tick(0), 3_000),
+        (tool(5, 0), 2_000),
+        (row(1), 2_000),
+        (tool(2, 0), 3_000),
+        // `as` made: a, s, DONE
+        (back, 45_000),
+        (tool(5, 4), 3_000),
+        (Rect::new(30, 500, 10, 16), 3_000),
+        (Rect::new(78, 500, 10, 16), 1_500),
+        (Rect::new(410, 566, 20, 16), 1_500),
+        // the copy moved into it
+        (row(1), 5_000),
+        (tick(0), 3_000),
+        (tool(5, 1), 2_000),
+        (back, 2_000),
+        (row(2), 3_000),
+        (tool(2, 0), 3_000),
+        // the first one deleted, after its question
+        (back, 30_000),
+        (tick(0), 3_000),
+        (tool(5, 3), 2_000),
+        (deletes, 6_000),
+        // the installer, third now: opened, and its one key
+        (row(2), 20_000),
+        (rp_app_install::GO, 8_000),
+        (rp_shell::START, 60_000),
+        (
+            Shell::menu_entry(Shell::menu_entries(true, false) - 1),
+            2_000,
+        ),
+    ];
+    for (r, wait) in steps {
+        let at = (r.x + r.w / 2, r.y + r.h / 2);
+        s.record_drag(at, at, 0, wait);
+    }
+    let out = root.join(out);
+    std::fs::write(&out, &s.text).map_err(|e| format!("{}: {e}", out.display()))
+}
+
 /// Today judging its own refreshes (`cargo xtask tear-replay`, R610; the
 /// build's `RP_TODAY_TEAR`): its first tap waits while the image changes
 /// Today's look back and forth by itself, then programs are opened from
@@ -986,6 +1115,10 @@ pub const STROKE: &str = "# stroke";
 pub const MOTION_RECORDING: &str = "target/motion-taps.txt";
 /// R1111's film replay's recording (`cargo xtask film-replay`).
 pub const FILM_RECORDING: &str = "target/film-taps.txt";
+/// The Games page's recording (`cargo xtask games-replay`).
+pub const GAMES_RECORDING: &str = "target/games-taps.txt";
+/// The one [`files_recording`] writes.
+pub const FILES_RECORDING: &str = "target/files-taps.txt";
 /// R914/R922's fix replay's recording (`cargo xtask fix-replay`).
 pub const FIX_RECORDING: &str = "target/fix-taps.txt";
 

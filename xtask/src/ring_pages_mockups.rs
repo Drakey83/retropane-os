@@ -268,12 +268,38 @@ fn answer_as(s: &mut rp_shell::Shell, player: &[u8], ms: u32) {
                 drop(on);
                 s.card_answer(true, &vec![b'1'; n]);
             }
+            // (several at once, as the image answers: how many it speaks of, a
+            // bit for each there is, two bytes more, then their pixels)
             b"CARDGAMEICON" => {
-                let n = std::str::from_utf8(&words).ok();
-                let n = n.and_then(|w| usize::from_str_radix(w, 16).ok());
-                match n.and_then(|n| his_icon(n.checked_sub(16)?)) {
-                    Some(icon) => s.card_answer(true, &icon),
-                    None => s.card_answer(false, b"no icon of its own"),
+                let text = String::from_utf8_lossy(&words).into_owned();
+                let mut answer = vec![0u8; 4];
+                for (k, w) in text.split_whitespace().enumerate() {
+                    answer[0] += 1;
+                    let n = usize::from_str_radix(w, 16).ok();
+                    if let Some(icon) = n.and_then(|n| his_icon(n.checked_sub(16)?)) {
+                        answer[1] |= 1 << k;
+                        answer.extend_from_slice(&icon);
+                    }
+                }
+                s.card_answer(true, &answer);
+            }
+            // an old game's last scene as an emulator run left it
+            // (local/preview-games, none in the repository)
+            b"CARDGAMESCENE" => {
+                let text = String::from_utf8_lossy(&words).into_owned();
+                let w: Vec<&str> = text.split(' ').collect();
+                let n = w.first().and_then(|w| u32::from_str_radix(w, 16).ok());
+                let num = |k: usize| w.get(k).and_then(|w| w.parse::<usize>().ok()).unwrap_or(0);
+                let file = format!("local/preview-games/s{:x}.565", n.unwrap_or(0));
+                match std::fs::read(crate::workspace_root().join(file))
+                    .ok()
+                    .and_then(|b| b.get(num(1)..num(1) + num(2)).map(<[u8]>::to_vec))
+                {
+                    Some(mut piece) => {
+                        piece.push(1);
+                        s.card_answer(true, &piece);
+                    }
+                    None => s.card_answer(false, b"no such picture"),
                 }
             }
             // the games' pictures (local/preview-games, none in the
@@ -584,6 +610,30 @@ fn picker_mocks(all: &mut Vec<Mock>) {
             "R1236, D: every game found on both cards, each with its own icon, none marked",
         ),
         (
+            "games-scenes",
+            false,
+            false,
+            "R682, D: the games played have their last scene, in the large place and at the foot",
+        ),
+        (
+            "games-scenes-all",
+            false,
+            false,
+            "R682, D: every game, its last scene where it was played, its icon where not",
+        ),
+        (
+            "games-scenes-find",
+            false,
+            false,
+            "R682, D: a letter leaves the matches, glided to their places",
+        ),
+        (
+            "games-scenes-picked",
+            false,
+            false,
+            "R682, D: one tapped among all is the large one, with Play",
+        ),
+        (
             "games-message",
             false,
             false,
@@ -623,15 +673,28 @@ fn picker_mocks(all: &mut Vec<Mock>) {
                     let page = rp_app::INTENT_PAGE + rp_app_home::GAMES;
                     let mut p = Pages::opened(System::DEFAULT, page);
                     // (Quake 3 and Pocket Doom; pick D: every one of them)
-                    let d = matches!(key, "games-alike" | "games-all" | "games-message");
+                    let d = matches!(key, "games-alike" | "games-all" | "games-message")
+                        || key.starts_with("games-scenes");
                     let some: &[usize] = if d { &[0, 1, 2, 3, 4, 5, 6] } else { &[3, 0] };
                     for &n in some {
                         p.with_added(n as u32 + 16, HIS[n].2, HIS[n].0.as_bytes());
                     }
                     if d || menu {
-                        p.with_played(0);
+                        p.with_played(0, 1);
                     }
-                    if d && key != "games-alike" {
+                    if key.starts_with("games-scenes") {
+                        let first = rp_app::system::GAMES.len() as u8;
+                        let now = TODAY as u32 * 1440;
+                        for (k, at) in [
+                            (0, now + 60),
+                            (1, now - 1440),
+                            (2, now - 4 * 1440),
+                            (3, now - 9 * 1440),
+                        ] {
+                            p.with_played(first + k, at);
+                        }
+                    }
+                    if d && !matches!(key, "games-alike" | "games-scenes") {
                         p.with_all();
                     }
                     if menu {
@@ -652,6 +715,25 @@ fn picker_mocks(all: &mut Vec<Mock>) {
                     answer_as(s, &player, 35_000);
                     answer_as(s, &player, 50_000);
                     NO_GAMES.store(false, std::sync::atomic::Ordering::Relaxed);
+                    let tap = |s: &mut rp_shell::Shell, (x, y): (u16, u16), ms: u32| {
+                        s.frame(&mut rp_draw::Frame::new());
+                        s.input(rp_shell::Input::PenDown { x, y });
+                        s.input(rp_shell::Input::PenUp { x, y });
+                        for k in 0..60 {
+                            s.tick(ms + k * 20);
+                            s.frame(&mut rp_draw::Frame::new());
+                        }
+                    };
+                    if key == "games-scenes-picked" {
+                        tap(s, (240, 160), 52_000);
+                        answer_as(s, &player, 60_000);
+                    }
+                    if key == "games-scenes-find" {
+                        tap(s, (400, 620), 52_000);
+                        // (the D of its keyboard)
+                        tap(s, (133, 509), 54_000);
+                        answer_as(s, &player, 60_000);
+                    }
                     if key == "games-message" {
                         // Quake 3 tapped, second row, in the middle
                         let (x, y) = (240, 276);

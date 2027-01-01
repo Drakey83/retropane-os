@@ -1,0 +1,26 @@
+[package]
+name = "rp-app-install"
+description = "The Installer (R1452, ADR-0043 rule 11): an old program's .cab put on the SD card; an app program (rp-app)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rp-app = { path = "../api" }
+rp-hal-mem = { path = "../../hal/mem" }
+rp-cab = { path = "../../personality/ce/cab" }
+rp-ce-setup = { path = "../../personality/ce/setup" }
+
+# The program's runtime (entry, panic) only in the device build.
+[target.'cfg(target_os = "none")'.dependencies]
+rp-hal-user = { path = "../../hal/user", features = ["app"] }
+
+[dev-dependencies]
+# Every frame a test draws is checked for translucent fills over what it
+# drew (R755).
+rp-draw = { path = "../../drivers/draw", features = ["audit"] }
+
+[lints]
+workspace = true

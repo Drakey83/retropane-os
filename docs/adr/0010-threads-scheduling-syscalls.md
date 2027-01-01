@@ -74,10 +74,24 @@ Constraints and facts that shape the design:
    thread that hasn't used it; its first iWMMXt instruction traps, and only
    then is state saved and restored. Context-switch time is a tracked
    benchmark (target: well under 2 µs on device).
+
+   > **Amended (2026-12-31, R1335):** a wake need not be a call. One old
+   > program's thread that wakes another and then waits took two ways into
+   > the kernel; it may now leave the wake as a word in a page of its own
+   > (`WAKES_VA`), and the kernel takes it up at that thread's next way in,
+   > before any other thread of the program runs. Only a thread that has
+   > just done so by calls may, only for whom it woke, and only while that
+   > one is no more urgent; the timer looks a wake slice (1 ms) later, so the
+   > woken thread waits no longer than after a call, and a thread found to
+   > work on instead goes back to calls. What the page holds is a place
+   > number, checked: at worst the program wakes one of its own threads.
 4. **A non-preemptive kernel with per-thread kernel stacks.** Kernel code runs
    to completion or until it blocks; the first-level interrupt handler only
    marks threads ready (ADR-0007), and rescheduling happens on the way back
-   to user mode. No locks inside the kernel on one core. Each thread has a
+   to user mode, asked with interrupts off and left off until the program
+   runs (2026-12-29: they were let in between, so a wake that came just then
+   waited for the program's next call, for good in one that makes none). No
+   locks inside the kernel on one core. Each thread has a
    4 KiB kernel stack (one frame, with an unmapped guard page) so it can block
    in a page fault or a wait; measured stack depth decides if 2 KiB will do.
 5. **User faults run in the thread's context.** An abort from user mode saves
@@ -169,6 +183,13 @@ Constraints and facts that shape the design:
   new thread's. 8 shared state slots (~1.2 KiB), not 128 (`USER iWMMXt lazy
   switch OK`, mutation-checked). `wCSSF`/`wCASF` are write-1-to-clear, so
   restored as far as the hardware allows.
+- **The unit lent for a call (rule 3, 2026-12-31):** the shell's kernel has no
+  lazy switching; `iwmmxt::lent` gives the unit to the running thread for the
+  length of one call (the film program's). With a single user nothing is saved
+  or loaded and nothing traps: a switch away shuts the unit, one back opens it,
+  and any other thread's media instruction faults as before. The borrower may
+  not count on its registers from one call to the next. Under Game Mode's lazy
+  switching it does nothing, and the lazy way serves.
 - **Interrupts as waitable objects (rule 7):** `rt::set_signal_hook` gets
   each claimed line that fires (after the first-level handler masked it);
   the kernel sets the event its interrupt-service thread waits on, and the

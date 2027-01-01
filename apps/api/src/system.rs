@@ -43,6 +43,10 @@ pub enum Place {
     /// The game port `n` of [`GAMES`], in Game Mode
     /// (docs/design/game-mode.md).
     Game(u8),
+    /// A Windows Mobile program on a card, by its number in the cards' list
+    /// (`rp_player::programs`), run by the compatibility layer in Game Mode
+    /// (ADR-0043).
+    OldGame(u32),
     /// The ring's page `n` beside Today (0 Games..= 6 System,
     /// docs/design/spb-pages.md SPB-7f): the pages program opened on it.
     Page(u8),
@@ -82,6 +86,9 @@ pub enum Place {
     Lock(u8),
     /// Weather on its Radar page (the desktop's Radar widget, R1146).
     WeatherRadar,
+    /// App program `n` of [`APPS`] with the file File Explorer's door handed
+    /// over for it (ADR-0045 rule 7, [`crate::INTENT_FILE`]).
+    Handed(u8),
 }
 
 /// [`Place::Lock`]: a new PIN chosen (or the PIN changed).
@@ -192,7 +199,7 @@ pub const fn start_from_kept(kept: u16) -> u16 {
 /// The app programs a [`Place::App`] names, in the Start menu's order:
 /// the shell's table of card files keeps this order
 /// (`rp_today::program::PROGRAMS`, checked by a test there).
-pub const APPS: [&str; 11] = [
+pub const APPS: [&str; 13] = [
     "Calendar",
     "Contacts",
     "Tasks",
@@ -213,6 +220,11 @@ pub const APPS: [&str; 11] = [
     // The PC and what syncs with it (R940): opened from Settings'
     // CONNECTIONS.
     "LegacySync",
+    // The cards' folders and files (R1352, ADR-0045).
+    "File Explorer",
+    // An old program's own installer put on the card (R1452, ADR-0043
+    // rule 11): opened by a `.cab` in File Explorer, never a Start menu row.
+    "Installer",
 ];
 
 /// [`APPS`]' index of the ring's pages program.
@@ -221,10 +233,29 @@ pub const PAGES: u8 = 6;
 pub const WIRELESS: u8 = 7;
 /// [`APPS`]' index of the full-screen Music app.
 pub const MUSIC: u8 = 8;
+/// [`APPS`]' index of Calendar.
+pub const CALENDAR: u8 = 0;
+/// [`APPS`]' index of Contacts.
+pub const CONTACTS: u8 = 1;
+/// [`APPS`]' index of Notes.
+pub const NOTES: u8 = 3;
 /// [`APPS`]' index of Videos.
 pub const VIDEOS: u8 = 9;
 /// [`APPS`]' index of LegacySync's app.
 pub const LEGACYSYNC: u8 = 10;
+/// [`APPS`]' index of File Explorer.
+pub const FILES: u8 = 11;
+/// [`APPS`]' index of the Installer.
+pub const INSTALLER: u8 = 12;
+/// [`Place::Handed`] of a file whose icon is on the desktop and that isn't
+/// where it was: the shell says so.
+pub const GONE: u8 = 0xFE;
+/// The apps a file can be handed to ([`Place::Handed`]): Calendar, Contacts,
+/// Notes, Music, Videos, the Installer.
+pub const TAKES_FILE: [u8; 6] = [CALENDAR, CONTACTS, NOTES, MUSIC, VIDEOS, INSTALLER];
+/// Those of them that read it for themselves ([`crate::INTENT_FILE`]); the
+/// others play it from their own lists, and open as they always do.
+pub const READS_FILE: [u8; 4] = [CALENDAR, CONTACTS, NOTES, INSTALLER];
 
 /// The ring's pages after Today, in its order (the pages program's titles;
 /// `Place::Page(n)` opens `RING_PAGES[n]`, the carousel's card `n + 1`).
@@ -358,6 +389,19 @@ pub const GAME_FOLDERS: [&str; 1] = ["valve"];
 /// minutes since 1970, four bytes each, 0 never (the Games card's order,
 /// R682; the OS writes it as a game starts, whoever asked).
 pub const GAMES_PLAYED: &[u8] = b"Games played";
+/// The record of when each Windows Mobile game was started last: its number
+/// in the cards' list and minutes since 1970, four bytes each, the last
+/// played first; the OS writes it as one starts.
+pub const OLD_GAMES_PLAYED: &[u8] = b"Old games played";
+/// The record of where games, Half-Life too, show their frame rate: one byte
+/// (the Games page's menu; R1443), [`FPS_RIGHT`], [`FPS_LEFT`] or 0, nowhere.
+pub const OLD_GAMES_FPS: &[u8] = b"Frame rate shown";
+/// [`OLD_GAMES_FPS`]: at the picture's top right.
+pub const FPS_RIGHT: u8 = 1;
+/// [`OLD_GAMES_FPS`]: at its top left.
+pub const FPS_LEFT: u8 = 2;
+/// How many games [`OLD_GAMES_PLAYED`] holds.
+pub const OLD_GAMES_KEPT: usize = 44;
 
 /// The desktop icon packs' slot (Classic's `ICONS`) each of [`GAMES`]
 /// shows: the shell fills it with the game's own icon from the game's

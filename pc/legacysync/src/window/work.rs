@@ -1002,9 +1002,13 @@ fn drop_list(dir: &Path, shown: &[Video], names: &[String], files: &[String]) ->
             .and_then(|s| s.split_once(' '))
         {
             let id = format!("rec-{}-{time}", day.replace('-', ""));
-            out.push(format!("{id}.dem"));
-            out.push(format!("{id}.rpin"));
-            out.push(format!("{id}.rpop"));
+            // (each game after the first has a letter more: `b`, `c`, ...)
+            let games = core::iter::once(String::new()).chain(('b'..='z').map(String::from));
+            for game in games {
+                for end in ["dem", "rpin", "rpop"] {
+                    out.push(format!("{id}{game}.{end}"));
+                }
+            }
         }
     }
     out.sort();
@@ -1080,6 +1084,7 @@ mod tests {
             "rec-20261212-145008.dem".into(),
             "rec-20261212-145008.rpin".into(),
             "rec-20261212-145008.rpop".into(),
+            "rec-20261212-145008b.rpop".into(),
             format!("{t}.mp4"),
             format!("{t}.rpcap"),
             format!("{t} with game.avi"),
@@ -1100,6 +1105,7 @@ mod tests {
             "rec-20261212-145008.dem".into(),
             "rec-20261212-145008.rpin".into(),
             "rec-20261212-145008.rpop".into(),
+            "rec-20261212-145008b.rpop".into(),
             format!("{t}.mp4"),
         ]
         .iter()

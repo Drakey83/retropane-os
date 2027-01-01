@@ -80,6 +80,32 @@ impl Alarm {
         Self::wr(RTSR, rtsr_for(Self::rd(RTSR), true));
     }
 
+    /// The alarm `seconds` after a turn of the counter, returned once that
+    /// turn has come: at least a second after the alarm was written, so it has
+    /// long reached the clock's own 32 kHz side before that side is the only
+    /// one left running. The second it counts from; `None` if the counter
+    /// stands still. (X51v, 2026-12-28: an alarm 3 s ahead, written
+    /// microseconds before a standby, had not matched 34 s later. Dell's
+    /// kernel never sets one less than 10 s ahead of his sleep.)
+    pub fn set_ahead(&mut self, ahead: u32) -> Option<u32> {
+        let from = seconds().wrapping_add(2);
+        self.set(from.wrapping_add(ahead));
+        let t0 = crate::rt::ticks();
+        while (seconds().wrapping_sub(from) as i32) < 0 {
+            if crate::rt::ticks().wrapping_sub(t0) > 3 * crate::rt::TICK_HZ {
+                return None;
+            }
+        }
+        Some(from)
+    }
+
+    /// The counter, the alarm's second and the status, as they read now.
+    #[must_use]
+    pub fn seen(&self) -> [u32; 3] {
+        let (rtar, rtsr) = self.raw();
+        [seconds(), rtar, rtsr]
+    }
+
     /// The alarm off and its match cleared, its second left.
     pub fn off(&mut self) {
         Self::wr(RTSR, rtsr_for(Self::rd(RTSR), false));

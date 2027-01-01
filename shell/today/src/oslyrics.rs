@@ -10,6 +10,8 @@ use rp_player::cardfiles::{Kept, lyrics_kept, lyrics_key};
 use rp_shell::Shell;
 use rp_today::lyricload::{Did, Loader, Stands, With};
 
+/// What it is lent ([`crate::lent`]).
+pub const LENT: usize = crate::lent::needs::<Loader>();
 static L: Lent<Loader> = Lent::new();
 static LINKS: rt::Global<Option<u32>> = rt::Global::new(None);
 /// The day's number, as the last pass had it.
@@ -71,6 +73,12 @@ pub fn wanted(
             // looked for again the next time)
             Stands::Held => {
                 return crate::osradio::with_body(|room| l.held(room, out)).ok_or("away");
+            }
+            // (said once, so that the player waits longer; asked anew, every
+            // answer was `looking` and the next ask a second on, for ever)
+            Stands::Away => {
+                l.let_go();
+                return Err("away");
             }
             _ => {}
         }

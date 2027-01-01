@@ -39,6 +39,7 @@ pub mod desktop;
 pub mod glass;
 pub use glass::NO_SHADES;
 mod bar_mix;
+pub mod delete_ask;
 mod headset_note;
 pub mod hwkeys;
 #[cfg(not(target_os = "none"))]
@@ -508,6 +509,9 @@ pub fn dial_color(c: Argb, m: &[u8; 256]) -> Argb {
 
 /// The fill colour a program's corner pictures are painted in, per light
 /// style (a function, not a closure: `rp_app::Shapes` keeps a plain `fn`).
+/// The record of what Half-Life was last told of its frame rate: one byte.
+const PORT_FPS_TOLD: &[u8] = b"Frame rate told";
+
 const LIGHT_FILLS: [fn(Argb) -> Argb; 5] = [
     |c| look_color(c, false, LightStyle::Grey),
     |c| look_color(c, false, LightStyle::Frosted),
@@ -768,6 +772,9 @@ pub enum Action {
     /// (docs/design/game-mode.md): the caller hands the device over and
     /// restores the shell after.
     Game(u8),
+    /// Run a Windows Mobile program, by its number in the cards' list, in
+    /// Game Mode (ADR-0043).
+    OldGame(u32),
     /// The align screen finished: map touches with this from now on.
     Calibrated(Calibration),
     /// The test image's wallpaper comparison: show the wallpaper dithered
@@ -1346,6 +1353,11 @@ pub struct Shell {
     /// on, the user its pictures are asked under, and the programs left
     /// and kept as they were (by number, with their day).
     open_n: Option<(u8, i32)>,
+    /// The question before files are deleted.
+    del: delete_ask::DeleteAsk,
+    /// Questions refused as not the open app's to ask, not yet told
+    /// ([`Self::strays`]).
+    strays: u16,
     prog_owner: u8,
     /// Its page drawn since [`Self::paced`] was last told.
     prog_drew: core::cell::Cell<bool>,
@@ -1430,6 +1442,12 @@ pub struct Shell {
     came_from: Option<(u8, u8)>,
     /// When the open program's motion wants its next step (ms).
     prog_anim: Option<u32>,
+    /// A place the open program's answer from the card or the network opens
+    /// (a file handed to its app), or that it closes: done at the next tick,
+    /// which can tell the caller.
+    prog_owed: Option<rp_app::Reply>,
+    /// What the desktop's late answer opens: a file whose icon was tapped.
+    desk_owed: Option<rp_app::system::Place>,
     /// An app opening out of Today: when it began (ms) and the rectangle
     /// its window grows from ([`Self::prog_window`]).
     prog_open: Option<(u32, Rect, u32)>,
@@ -1552,6 +1570,8 @@ pub struct Shell {
     battery_hot: bool,
     /// The standby screen (R136), when up.
     standby: Option<standby::Standby>,
+    /// The panel shows the standby face in its 8 colors ([`Shell::set_eight`]).
+    eight: bool,
     /// The light put out by hand ([`Shell::toggle_light`]).
     light_off: bool,
     /// Standby allowed ([`Shell::allow_standby`]).
@@ -1561,6 +1581,8 @@ pub struct Shell {
     standby_sky: core::cell::Cell<Option<(Pic, u8)>>,
     /// When the last input came (ms), for standby's idle time.
     last_input: u32,
+    /// A game has just ended ([`Shell::back_from_game`]).
+    played: bool,
     /// R784: the lock up (or a PIN being set), the PIN's record as kept
     /// (read from the organiser's store once), and the salt's pool: every
     /// press and touch's time and place stirred into SHA-256 (a salt needs
@@ -2006,6 +2028,8 @@ macro_rules! shell_start {
             program: core::cell::RefCell::new(None),
             behind: None,
             open_n: None,
+            del: delete_ask::DeleteAsk::default(),
+            strays: 0,
             prog_owner: PROGRAM_PICS,
             prog_drew: core::cell::Cell::new(false),
             warm: [const { None }; warm::WARM],
@@ -2042,6 +2066,8 @@ macro_rules! shell_start {
             returning: false,
             came_from: None,
             prog_anim: None,
+            prog_owed: None,
+            desk_owed: None,
             prog_open: None,
             prog_step: None,
             layers: false,
@@ -2122,10 +2148,12 @@ macro_rules! shell_start {
             align: None,
             aligned: None,
             standby: None,
+            eight: false,
             light_off: false,
             standby_ok: true,
             standby_sky: core::cell::Cell::new(None),
             last_input: 0,
+            played: false,
             lock: None,
             lock_pics: core::cell::Cell::new(None),
             lock_rec: core::cell::Cell::new(None),
@@ -2601,6 +2629,14 @@ impl Shell {
     #[must_use]
     pub fn notice(&self) -> Option<&'static str> {
         self.notice.map(|(n, _)| n)
+    }
+
+    /// Whether a notice's time runs, so its end must be looked for. Not
+    /// behind the clock face, lit or dark: it waits there for the wake
+    /// (R1182), and nothing of it needs a look until then (R1502).
+    #[must_use]
+    pub fn notice_runs(&self) -> bool {
+        self.notice.is_some() && self.standby.is_none()
     }
 
     fn dirty(&mut self, r: Rect) {
@@ -3185,6 +3221,16 @@ impl Shell {
         self.redraw_all();
     }
 
+    /// A game ended, its last scene kept: the program open under it carries
+    /// on as one opened again does, and asks anew what may have changed.
+    pub fn game_ended(&mut self) {
+        if let Some(p) = self.program.borrow_mut().as_mut() {
+            // (a plain opening: no program has a reason to say no)
+            let _ = self.owning(|| rp_app::Program::reopen(p, 0));
+        }
+        self.redraw_all();
+    }
+
     /// Marks `r` to be drawn: the device changed what lies under it (the
     /// radar's wallpaper bands switched to another frame, R184 step 2).
     pub fn redraw(&mut self, r: Rect) {
@@ -3766,7 +3812,11 @@ impl Shell {
 
     fn tick_inner(&mut self, now_ms: u32) -> Action {
         self.now = now_ms;
+        if core::mem::take(&mut self.played) {
+            self.last_input = now_ms;
+        }
         self.rec_tick(now_ms);
+        self.delete_tick(now_ms);
         self.volume_keep();
         // A ringing alarm is seen, lit and heard until it is answered: no
         // clock face, dimmed light, lock or ring of pages in its way, and
@@ -3870,6 +3920,18 @@ impl Shell {
                     .is_some_and(rp_app::desktop::Home::quick))
         {
             self.prog_anim = Some(now_ms);
+        }
+        // What the program's late answer opens.
+        if self.screen == Screen::Program
+            && let Some(r) = self.prog_owed.take()
+        {
+            return self.program_done(r);
+        }
+        if let Some(p) = self.desk_owed.take()
+            && (self.desk_home() || self.desk_start)
+        {
+            self.set_desk_start(false);
+            return self.open_place(p);
         }
         // A program's motion: its next step when due.
         if let Some(due) = self.prog_anim
@@ -4536,7 +4598,7 @@ impl Shell {
     }
 
     /// The softkey bar with labels `(l, r)`.
-    fn softkey_bar(&self, f: &mut Frame, (l, r): (&'static str, &'static str)) {
+    fn softkey_bar(&self, f: &mut Frame, (l, r): (&str, &str)) {
         let ui = self.fonts.ui;
         let mix = self.bar_mix();
         let old = mix.is_some_and(bar_mix::Mix::old);
@@ -5023,6 +5085,7 @@ impl Shell {
         self.leave_program();
         self.open_n = n.map(|n| (n, self.today_days()));
         self.came_from = self.came_from.filter(|&(to, _)| Some(to) == n);
+        self.prog_owed = None;
         if let Some(n) = n {
             self.recent.used(n);
         }
@@ -5377,8 +5440,7 @@ impl Shell {
     /// asked for it.
     pub fn game_starts(&mut self, n: u8) {
         use rp_app::system::{GAMES, GAMES_PLAYED};
-        let now = self.program_now();
-        let at = now.day.unsigned_abs() * 1440 + u32::from(now.minute);
+        let at = self.last_of_all();
         let mut b = [0u8; GAMES.len() * 4];
         let Some(store) = self.pim().filter(|s| s.loaded()) else {
             return;
@@ -5388,6 +5450,86 @@ impl Shell {
             *g = at.to_le_bytes();
             let _ = rp_app::menu::save_to(store, GAMES_PLAYED, &b);
         }
+    }
+
+    /// Where a game about to start shows its frame rate (`OLD_GAMES_FPS`):
+    /// what the Games page's menu was last told; never told, at the right if
+    /// the card's file `says`, kept from then on so the menu says the same.
+    pub fn old_game_fps(&mut self, says: bool) -> u8 {
+        use rp_app::system::{FPS_RIGHT, OLD_GAMES_FPS};
+        let Some(store) = self.pim().filter(|s| s.loaded()) else {
+            return u8::from(says) * FPS_RIGHT;
+        };
+        let mut b = [0];
+        if rp_app::menu::load_from(store, OLD_GAMES_FPS, &mut b) {
+            return b[0];
+        }
+        if says {
+            let _ = rp_app::menu::save_to(store, OLD_GAMES_FPS, &[FPS_RIGHT]);
+        }
+        u8::from(says) * FPS_RIGHT
+    }
+
+    /// What Half-Life is to be told of its frame rate as it starts, if the
+    /// menu's choice (`says` as [`Self::old_game_fps`]'s) is not what it was
+    /// told last: told once, so its own menu's box stands after that.
+    pub fn port_fps_news(&mut self, says: bool) -> Option<u8> {
+        let shown = self.old_game_fps(says);
+        let store = self.pim().filter(|s| s.loaded())?;
+        let mut b = [0];
+        rp_app::menu::load_from(store, PORT_FPS_TOLD, &mut b);
+        // (never told and not wanted: its own box is as he left it)
+        (shown != b[0]).then_some(shown)
+    }
+
+    /// Half-Life was told `shown`.
+    pub fn port_fps_told(&mut self, shown: u8) {
+        if let Some(store) = self.pim().filter(|s| s.loaded()) {
+            let _ = rp_app::menu::save_to(store, PORT_FPS_TOLD, &[shown]);
+        }
+    }
+
+    /// Windows Mobile game `number` is about to start: when, kept for the
+    /// Games card as [`Self::game_starts`] keeps a port's, the last first.
+    pub fn old_game_starts(&mut self, number: u32) {
+        use rp_app::system::{OLD_GAMES_KEPT, OLD_GAMES_PLAYED};
+        let at = self.last_of_all();
+        let mut b = [0u8; OLD_GAMES_KEPT * 8];
+        let Some(store) = self.pim().filter(|s| s.loaded()) else {
+            return;
+        };
+        let _ = rp_app::menu::load_from(store, OLD_GAMES_PLAYED, &mut b);
+        let all = b.as_chunks_mut::<8>().0;
+        let of = |e: &[u8; 8]| e[..4] == number.to_le_bytes();
+        let k = all.iter().position(of).unwrap_or(OLD_GAMES_KEPT - 1);
+        all[..=k].rotate_right(1);
+        all[0][..4].copy_from_slice(&number.to_le_bytes());
+        all[0][4..].copy_from_slice(&at.to_le_bytes());
+        let _ = rp_app::menu::save_to(store, OLD_GAMES_PLAYED, &b);
+    }
+
+    /// The minute a game starts now, later than any game's before it: two
+    /// begun in one minute, or a clock set back, and the Games page named the
+    /// wrong one as the last (the X51v, 2026-12-30).
+    fn last_of_all(&mut self) -> u32 {
+        use rp_app::system::{GAMES, GAMES_PLAYED, OLD_GAMES_KEPT, OLD_GAMES_PLAYED};
+        let now = self.program_now();
+        let at = now.day.unsigned_abs() * 1440 + u32::from(now.minute);
+        let Some(store) = self.pim().filter(|s| s.loaded()) else {
+            return at;
+        };
+        let mut old = [0u8; OLD_GAMES_KEPT * 8];
+        let _ = rp_app::menu::load_from(store, OLD_GAMES_PLAYED, &mut old);
+        let mut ports = [0u8; GAMES.len() * 4];
+        let _ = rp_app::menu::load_from(store, GAMES_PLAYED, &mut ports);
+        let old = old
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|e| [e[4], e[5], e[6], e[7]]);
+        let all = old.chain(ports.as_chunks::<4>().0.iter().copied());
+        all.map(u32::from_le_bytes)
+            .fold(at, |at, had| at.max(had.saturating_add(1)))
     }
 
     fn program_now(&self) -> rp_app::Now {
@@ -5554,6 +5696,13 @@ impl Shell {
     /// The answer to the open program's network question.
     pub(crate) fn program_net(&mut self, ok: bool, body: &[u8]) {
         let reply = self.program_net_reply(ok, body);
+        if matches!(reply, rp_app::Reply::Open(_) | rp_app::Reply::Close) {
+            // (dropped here till 2026-12-30: a file tapped in File Explorer
+            // was handed to its app, and that app never opened)
+            self.prog_owed = Some(reply);
+            self.prog_anim = Some(self.now);
+            return;
+        }
         if matches!(reply, rp_app::Reply::Animate | rp_app::Reply::Wait) {
             // Motion an answer started (the Music deck's record out of its
             // sleeve as a song begins): its next step a frame later, as
@@ -5746,6 +5895,10 @@ impl Shell {
             .borrow_mut()
             .as_mut()
             .and_then(|p| p.card_ask());
+        // (whose question it is: File Explorer's door and the file it hands
+        // over answer the open app they are for, no page and no desktop:
+        // ADR-0045 rules 1 and 7)
+        let app = self.open_n.map(|(n, _)| n).filter(|_| ask.is_some());
         // The page behind Today's (R504), when no app is open.
         let ask = match ask {
             Some(a) => Some(a),
@@ -5774,7 +5927,21 @@ impl Shell {
             what: ask.what,
             arg: ask.arg.sane(),
         };
-        let len = if ask.what == b"CARDPUT" {
+        let may = if matches!(ask.what, rp_app::door::ASK | rp_app::door::EDIT) {
+            app == Some(rp_app::system::FILES)
+        } else if ask.what == rp_app::install::ASK {
+            app == Some(rp_app::system::INSTALLER)
+        } else if rp_app::door::handed_ask(ask.what, ask.arg.get()).is_some() {
+            app.is_some_and(|n| rp_app::system::READS_FILE.contains(&n))
+        } else {
+            true
+        };
+        if !may {
+            self.strays = self.strays.saturating_add(1);
+            self.card_answer(false, b"not this app's to ask");
+            return None;
+        }
+        let len = if matches!(ask.what, b"CARDPUT" | rp_app::install::ASK) {
             ask.arg
                 .get()
                 .split(|&c| c == b' ')
@@ -5785,6 +5952,25 @@ impl Shell {
             0
         };
         Some((ask.what, ask.arg, len))
+    }
+
+    /// The day since 1970 and the minute of it, as a program is told them.
+    #[must_use]
+    pub fn now_parts(&self) -> (i32, u16) {
+        let now = self.program_now();
+        (now.day, now.minute)
+    }
+
+    /// How many questions were refused since the last look, as another app's
+    /// to ask (ADR-0045 rule 1): for the log.
+    pub fn strays(&mut self) -> u16 {
+        core::mem::take(&mut self.strays)
+    }
+
+    /// The open app's number ([`rp_app::system::APPS`]).
+    #[must_use]
+    pub fn open_app(&self) -> Option<u8> {
+        self.open_n.map(|(n, _)| n)
     }
 
     /// R1049: the open program's word for the music player, taken
@@ -5889,6 +6075,11 @@ impl Shell {
         // `cargo xtask motion-cost`), a week strip's 448 x 62 slide
         // included. With no lists kept, a restatement is the whole screen
         // as before.
+        self.program_done(reply)
+    }
+
+    /// Does what the open program answered.
+    fn program_done(&mut self, reply: rp_app::Reply) -> Action {
         match reply {
             rp_app::Reply::Nothing => Action::Nothing,
             rp_app::Reply::Redraw => {
@@ -6504,6 +6695,12 @@ impl Shell {
         // reminder's banner.
         if !self.menu_open
             && let Some(a) = self.rec_banner_input(e)
+        {
+            return a;
+        }
+        // The question before files are deleted, over the app that asked.
+        if !self.menu_open
+            && let Some(a) = self.delete_input(e)
         {
             return a;
         }
@@ -7663,6 +7860,7 @@ impl Shell {
             rp_app::system::MUSIC => Some(tint::CONTACTS),
             rp_app::system::VIDEOS => Some(tint::NOTES),
             rp_app::system::LEGACYSYNC => Some(rp_app::kit::IDENTITY[2]),
+            rp_app::system::FILES | rp_app::system::INSTALLER => Some(tint::FILES),
             n => APP_TINTS.get(usize::from(n)).copied(),
         };
         if let Some(n) = self.switcher().and_then(|s| s.front_app()) {
@@ -8243,6 +8441,7 @@ impl Shell {
             || self.reminder_shown()
             || self.wl_card_up()
             || self.rec_banner_up()
+            || self.delete_up()
             || self.headset_note_up()
     }
 
@@ -8260,6 +8459,7 @@ impl Shell {
             return;
         }
         let ui = self.fonts.ui;
+        self.delete_scene(f);
         self.banner_scene(f);
         self.headset_note_scene(f);
         self.rec_banner(f);
@@ -8493,7 +8693,7 @@ const BATTERY_WARNINGS: [(u8, &str); 2] = [
 /// Every notice the shell shows: each must fit the notice's area between
 /// the softkeys in the real font (rp-today's test; 2026-10-30: two
 /// settings notices ran past it and were left on screen).
-pub const NOTICES: [&str; 48] = [
+pub const NOTICES: [&str; 49] = [
     "40 at most",
     "64 at most",
     "Again: wireless off",
@@ -8504,6 +8704,7 @@ pub const NOTICES: [&str; 48] = [
     "Battery low: dock it",
     "Battery almost empty",
     "SD card out",
+    "SD card is failing",
     "SD card locked",
     "Restart to use card",
     "CF card out",

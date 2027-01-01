@@ -83,79 +83,137 @@ is missing goes down only at rest (worked out from two runs, not measured).
 **The whole OS** adds its own wakes on top: the clock's once a second, the pen
 thread's look, the network's. No reading of it still with the light off exists.
 
-## The visit that measures the whole OS (`RP_DRAW_RUN`, written 2026-12-26)
+## The floor, part by part (2026-12-27)
+
+On battery, light and radios off, everything that can sleep asleep.
+
+| Part, at its lowest | mA | Mark |
+|---|---|---|
+| Our best single reading (208 MHz, its voltage) | 119 | measured |
+| less the 2700G's memory asleep | -25 | measured, at the higher voltage |
+| less its cores stopped | -2 | measured, the same |
+| less 104 MHz at Dell's voltage | -10 to -25 | estimate |
+| less the board's USB power | 0 to -15 | guess, never measured |
+| **Floor awake** | **52 to 82** | worked out |
+| Windows Mobile's floor | 47 (78 and 90 in two other runs) | measured |
+| less the 2700G's core clock source stopped | a few | guess |
+| less the processor in standby between wakes | -15 to -35 | estimate: the processor's supply at 104 MHz is worked out as 18 to 36 |
+| **Floor in standby** | **about 20 to 60** | worked out |
+
+So matching Windows Mobile needs 104 MHz with everything else; clearly
+beating it needs the standby step, which Dell never takes. Each lies behind
+the owner's yes. Lit, the light is most of the draw and is the same lamp in
+both: there ours wins only by the rest of the board.
+
+## The visit that measures the whole OS (`RP_DRAW_RUN`, written 2026-12-26, run 2026-12-27)
 
 One build, off in every kit (`shell/today/src/draws.rs` the order,
-`image/draws.rs` the switches). The states with the light off stand under the
-standby clock, 3 and 4 on the page that was up. Each settles 15 s and is read
-for 24 s, every 2 s, with nothing written to the card meanwhile. **Not run yet, neither in the emulator nor on
-the X51v.**
+`image/draws.rs` the switches). Each state settles 20 s and is read for 24,
+every 2 s, with nothing written to the card meanwhile.
+
+**Run on the X51v on 2026-12-27** (`draws`, log
+`local/cardlog/draws-20261227-2340-read.txt`, both radios off, out of the dock;
+the emulator checks not run first). True mA, the mean of 10 readings; in
+brackets the mean without the highest one, which in most states looks like the
+gauge still holding the state before (not proven):
+
+| # | mA | What it adds | Windows Mobile |
+|---|---|---|---|
+| 1 | no figure: one reading (206) | | |
+| 2 | 380 (378) | the home screen lit, nothing saved | 196 |
+| 3 | 147 (146) | the 2700G's memory asleep: 50 less than state 8 | |
+| 4 | 149 (146) | the USB power off: nothing | |
+| 5 | 115 (113) | 208 MHz at 1,163 mV: 34 less | |
+| 6 | **83 (79)** | 104 MHz at 1,050 mV: 32 less | **47** |
+| 7 | **254 (254)** | the home screen lit, all but 104 MHz: 126 less than state 2 | **196** |
+| 8 | 197 (197) | light off, nothing saved | |
+| 9 | **49 (44)** | state 6 and the panel's supplies off: 34 less | **30** |
+| 10 | no figure: the 2700G's memory never slept | see docs/hw/2700g.md | |
+
+**Not met.** Like for like, light off is 83 against 47 and the home screen 254
+against 196, and with the screen off 49 against 30 (`rp-wmstates` the same
+night). Its gauge took about 20 s to settle there, so ours, read from 15 s on,
+may stand a little too high. The panel came back by itself with the
+picture right. Since then the first state asks for its next reading itself, and
+a state settles 20 s, not 15.
+
+Rule 0: the first plan had each saving alone and then all of them, nine
+states, the cable in for one of them. This one adds one saving at a time, so
+each difference is one part's and the last figure is a measurement, not a
+sum; and it is one trip out of the dock.
 
 | # | State | Answers |
 |---|---|---|
-| 1 | light off, the USB cable in, the dock's power out | what our own cable costs |
-| 2 | light off, out of the dock | against Windows Mobile's 47 |
-| 3 | light at 137 of 216 | against its 196 |
-| 4 | light at 103 of 216 | against its 153 |
-| 5 | light off, Dell's voltage for 208 MHz | that saving alone |
-| 6 | light off, the 2700G's memory asleep | that one alone |
-| 7 | light off, the board's USB power off | never measured |
-| 8 | all three | whether they add up |
-| 9 | as 2 | whether anything drifted |
+| 1 | light off, nothing saved | the whole OS, never read |
+| 2 | the home screen, light at 137 of 216, nothing saved | against Windows Mobile's 196 |
+| 3 | light off, the 2700G's memory asleep | that part, at the OS's 149.50 MHz |
+| 4 | and the board's USB power off | never measured |
+| 5 | and 208 MHz at Dell's voltage for it | the first time beside the two above |
+| 6 | and 104 MHz at Dell's voltage for it | **against Windows Mobile's 47** |
+| 7 | the home screen, light at 137, all but 104 MHz | against 196 |
+| 8 | as 1 | whether anything drifted |
+| 9 | as 6, and the panel's supplies off | against Windows Mobile's own screen off (`rp-wmstates` step 4) |
+| 10 | and the 2700G's memory on its chip asleep | that part |
 
-Beside each figure the log says how many readings found the pins at `100` and
-the clock at 208 MHz, and how long the 2700G slept: a saving that never came on
-is `BAD`, not a zero.
+9 and 10 are last because the panel's way back has never been seen on the
+X51v: by then every other figure is on the card.
 
-**How it begins and ends.** `draws::start(with_low_volts, now_ms)`, called by the
-group test's program; `draws::over()` says it is done. `with_low_volts` is false
-unless the decision was yes to the lower core voltage by name: then 5 is passed
-by, 8 has the other two only and says so, and nothing in the build lowers the
-voltage at any time, also not under a standby clock that comes up elsewhere.
-`over` always comes: after the last state, at the dock's power, at 3,550 mV, or
-after 3 minutes' wait for the power or the cable; 12 minutes at the very most. A
-state that failed is `BAD` in the log and the run goes on.
+Beside each figure the log says how many readings found the pins and the clock
+as asked and how long the 2700G slept: a saving that never came on is `BAD`,
+not a zero. After each state come the PXA270's registers and the loop's time by
+its parts.
 
-**After a crash.** The OS's crash path raises the voltage and wakes the 2700G's
-memory (`clock_put_back`); the loader's start puts the light's driver, the
-light and `0x1C` bit 3 back as they were at its first start (`board.rs`). Read
-in the code, not tried with this run.
+**What it changes, each needing the owner's yes by name** (`draws::Allowed`;
+a state not allowed is passed by, and nothing in the build does it):
 
-**Board bits it writes:** `0x1C` bit 3 (off with the cable in on this X51v on
-2026-10-11, no harm; udc.md) and the light's driver. **No 104 MHz:** that needs
-its own yes. **The SD card's power is not in it:** the OS has files open on it;
-it belongs in the bare test program (`rp-power`), not written yet.
+| Change | Yes so far |
+|---|---|
+| 208 MHz at Dell's 1,163 mV under the standby clock (5) | the standby clock: 2026-12-25; the run itself waits |
+| 208 MHz at that voltage with the home screen lit (7) | this run, the owner there (2026-12-27); not a kit |
+| 104 MHz at Dell's 1,050 mV under the standby clock (6) | the same; not a kit |
+| The board's USB power off, `0x1C` bit 3 (4 to 7) | the same; not a kit |
+| The 2700G's memory asleep (3 to 7) | ran in `rp-power`; the run waits |
+| The panel's supplies off and on in Dell's order, `0x12` bits 0 to 3 and `0x14` bit 3 (9, 10) | the same; not a kit |
+| The 2700G's memory on its chip asleep, `ODFBPWR` 2 (10) | the same; not a kit |
 
-**The steps** (about 7 minutes, the hands twice; Wi-Fi and Bluetooth off first):
+No charger change, no standby, no sleep, no speed over 624 MHz.
 
-1. The Axim in the dock. Pull the dock's POWER cable out; leave the
-   USB cable. The screen goes dark.
-2. Under a minute later the light comes full on: lift the Axim out of the
-   dock and lay it down. Don't touch the screen.
-3. It goes dark and lights up by itself, on and off. After about 6 minutes the
-   light is back to the setting and stays: put it in the dock, the power cable
-   in.
+**How it ends.** After the last state, at the dock's power, at 3,550 mV, or
+after 3 minutes' wait for the power or the cable; 13 minutes at the very most.
+A state that failed is `BAD` in the log and the run goes on. With 104 MHz in it
+the build is one the owner watches (`RP_OWNER_PRESENT`). rp-today never puts the
+safety reset off, so a freeze ends by itself. A crash raises the voltage
+and wakes the 2700G's memory first (`clock_put_back`); the loader's start puts
+the light and `0x1C` bit 3 back (`board.rs`).
 
-## Where the other ~46 mA can be
+**His steps** (about 8 minutes; the build keeps both radios off):
 
-Ranked; none is proven.
+1. Twenty seconds after the home screen is up, lift the Axim out of the dock and lay it down. Don't touch it. If the light
+   comes full on, the cable is still in: lift it off.
+2. The screen goes dark and lights up by itself, three times; the third time it
+   stays (it may be the dim clock): into the dock.
+   Dark for more than four minutes on end: press reset.
 
-1. **104 MHz at a lower voltage again.** Dell's speed control steps down one
-   speed after four samples of 250 ms with the processor mostly idle, as far
-   as 104 MHz (1,050 mV by the label) when no radio or serial port is in use
-   and the LED driver isn't at work (`battdrvr` `0x23de5cc`, code). The light
-   plays no part in it. **Settled 2026-12-26: it is where Windows Mobile
-   rests**, 104 MHz with the code `000` in 25 of 30 readings at its 47 mA.
-   Our own 104 MHz point once drew ~30 mA less than turbo off, at the full
-   voltage (`power-0002`, x 2.13), where 208 by the PLL gives 5. So perhaps
-   10 to 25 mA (estimate). Ours at `000` is still to be measured; it needs
-   approval, since the yes so far covers only 208 MHz at its own voltage.
-2. **The board's USB power** (CPLD `0x1C` bit 3): on in ours, off in Windows
-   Mobile with no cable. Not measured; in the next normal run. It was off in the 47 mA
-   run (`0x1C` read 0004).
-3. **The SD card and its slot:** never turned off in our runs (the log is on
-   it). Not measured. A card's own idle draw differs from card to card.
-4. ~~The 50 itself.~~ Measured again 2026-12-26: 47, held for 16 readings.
+Before it, in Windows Mobile, `rp-wmstates` once more (about 3 minutes, out of
+the dock): the same X51v on the same day, and the registers of its lowest state
+never read (docs/hw/battery.md, "What is missing").
+
+## Where the rest is (after the run of 2026-12-27)
+
+Light off 83 against 47: 36 mA. Home screen lit 254 against 196: 58 mA.
+Biggest first; every figure in this table is an **estimate** but the first.
+
+| Part | Light off | Lit | How it can be settled |
+|---|---|---|---|
+| 104 MHz at its voltage (already in the 83) | 0 | about 32 (**measured** with the light off) | state 7 with it; not built for a lit screen beyond the test |
+| The processor waiting in idle, its clocks on: standby instead | 15 to 35 | the same at most | written, never run (ADR-0031, "The way into standby") |
+| The 2700G's PLL at 149.50 MHz, locked while it sleeps; Dell's rests at 99.67 | not measured | not measured | the PLL off at rest: a step of its own |
+| The 2700G's memory on the chip | not measured | nothing: the picture is in it | its fixed wake (docs/hw/2700g.md) |
+| The card | not measured | not measured | the same card in both, so probably no difference |
+| The home screen's own wakes | nothing | a few | `emu-wakes` after `025420710` |
+
+- **The board's USB power is ruled out:** 0 (147 with it on, 149 off).
+- These don't add up to a promise: light off, the known parts may not reach 47.
 
 **Ruled out as the big part:** sound, infrared, the CompactFlash slot, the
 radios (0 to 1 mA each), the extra clocks and turbo (2 each), the 2700G's
@@ -320,6 +378,14 @@ before the fix, counted in the emulator: 9 to 10 loop wakes a second with the
 screen on and still, docked 33 to 43; every one of 12 presses read at once.
 Expected after it: 4. What it saves on the X51v isn't measured.
 
+**The third one (2026-12-28).** With those two at rest `emu-wakes` still failed
+its 80 percent rule by a hair (9,996 of 12,500 ms, 5 wakes a second): the film's
+thread looked every 200 ms with no film open. It now waits with no timer, and
+the loop's pass wakes it when it finds a film open. Counted after it in the
+emulator, a pass: 4 wakes a second on a still screen and with the light off, no
+sleep of either cut short, 12 of 12 presses seen by their interrupt. Not
+measured on the X51v.
+
 **Off the dock no question is ever out, so the ping's fix saves nothing
 there.** Every build now logs, with each battery reading, the loop's
 wakes a second and the three that asked most
@@ -400,3 +466,188 @@ from standby. It is measured attended, on its own yes.
 
 **Order:** the voltage on the standby screen; the graphics memory's sleep;
 the same two for any still screen with the light on; 104 MHz; standby.
+
+**Its registers beside ours, both at 104 MHz with the light off** (Windows
+Mobile's `backlight-off`, our state 9; both logs of 2026-12-27). What differs,
+the only candidates readable:
+
+| Register | Windows Mobile | Ours | |
+|---|---|---|---|
+| `CKEN` | `00D91AA2` | `01D95F63` | ours keeps seven more clocks on: bits 0, 6, 7, 8, 10, 14, 24. Five of the kind were worth 2 mA |
+| `MDREFR` | `0014E018` | `2014E018` | bit 29 |
+| `MSC0`, `MSC1` | `12821898`, `7DF47FF1` | `128238D8`, `24842481` | ours put the bus back for the reading |
+| Pins' direction, 0 to 31 | `F3FB861C` | `D3FB861C` | GPIO29, the sound's data in: his is an output, ours floats if nothing holds it |
+| Pins' levels, 0 to 31 | `05344BE6` | `81344BE6` | GPIO26 (likely the touch chip's data) low, GPIO31 (the sound's frame) high in ours |
+| Pins' levels, 64 to 95 | `50F1C000` | `52F1C000` | GPIO89 high in ours: the Wi-Fi chip's reset held with its supply off |
+| Pins' levels, 96 to 118 | `01E9EFC0` | `0181EFC1` | GPIO96 (a headset's microphone) high; 115, 117, 118 low in ours (the panel's own maybe, off in state 9) |
+| 2700G `COREPLL` | `BB1`, 99.67 MHz | 149.50 MHz | never measured |
+
+**The two to settle first, read in Dell's code (2026-12-28):**
+
+| Line | Dell, the chip off | Ours, the chip off |
+|---|---|---|
+| Sound's I2S lines (GPIO28, 29, 30, 31, 113) | all five plain outputs held **low** (`wavedev.dll` `0x02464458`, state 4, called on its power-down `0x024649C4`) | left with the I2S controller: 28 and 31 read high in some states and low in others (28 in state 3, 31 in 2 and 9), 29 an input with nobody driving it. Only GPIO117 and 118 are held low (`pins_down`) |
+| The Wi-Fi chip's reset (GPIO89) | left as it was running, **low** (cpld.md "Wi-Fi power-down"; low in every Windows Mobile dump looked at) | held **high** into a chip with no supply (AxDroid's order, `POWER_DOWN`) |
+
+A line held high into a chip without its supply can feed it through its own
+inputs, all the time. **Suspected: neither is measured.** Proposed: both as
+Dell's, but done by the driver's own power-down in both cases, and at the start
+too, since a radio never turned on since the reset is held high as well. Written
+first for the measuring run, one state each, so each has its own figure. It
+moves pins on the X51v, so it waits for the owner's yes by name.
+
+**The seven clocks:** a few mA at most (five of the kind measured 2), so they
+come after the two above and the 2700G's PLL.
+
+**Measured again 2026-12-28** (`docs/reports/runs/2026-12-28-draws3.md`), every
+part on its own: screen off 30 against 30, light off 55 against 48, the home
+screen 217 against 196. With the light off a white picture is worth 13, the two
+chips' lines 2 at most. The clocks' and the cores' states followed the white one
+with the panel still white in the first and just back in the second: no figure. Next: those with the picture
+put back first, all together, and `PLLSTAT` read while the 2700G's PLL is off.
+
+**Measured 2026-12-28** (`docs/reports/runs/2026-12-28-draws2.md`): 104 MHz on
+the lit home screen saves 30 mA (264 to 234, his 196). Light off 78 (48). Screen
+off with these lines low 39 (30), at most 10 less than without them; no gain
+seen from them with the panel on. Still open from it, in this order:
+
+(After the second run; both answered.) The card was held by the search for
+films, one folder a wake; it now goes on until done. The memory on the 2700G's
+chip did wake: only its status lagged (docs/hw/2700g.md).
+
+**Measured 2026-12-28, the fourth run** (`docs/reports/runs/2026-12-28-draws7.md`):
+every part together, white against white: lit 197 (196), light off 47 (47 to 48),
+screen off 28 (30). Level, no win: the room was cooler and the base itself read 6
+lower than in the third run. The 2700G's PLL does stop (`PLLSTAT` bit 2 clear).
+A dark picture costs 12 with the light off and 15 lit. Next: Windows Mobile and
+ours in one visit. Windows Mobile: `rp-wmstates`, six steps, its light set to
+the most (137 of 216) by itself and put back, white and black. Ours:
+`RP_DRAW_SHORT` with the measuring build's switches, the same five pictures
+with every part on. What raises the clock at rest: each line of the log is a
+card write, and a write holds the voltage up 2 s; `RP_LOG_GATHER` keeps the
+lines together while it is low.
+
+**From level to ahead: what is left in the figures** (draws7, by subtraction;
+the expected gains are estimates, not measured):
+
+| Piece | In | mA | What could take it down | Expected |
+|---|---|---|---|---|
+| The light at 137 of 216 | lit | 150 (197 less 47) | the same light for less: how its supply behaves at other PWM frequencies has never been read on this unit. A dimmer light is no win, it is another state | not known |
+| The panel up, white | lit, light off | 18 (47 less 29) | fewer pictures a second while nothing moves | 1 |
+| A dark picture on top | the home screen, the clock page | 12 light off, 15 lit | lighter colors on battery, the owner's look to pick; the same slower refresh | up to 12 and 15, only with a white picture |
+| The clock and voltage up for the card's log | real use at rest, not the settled figures above | about 4 as a mean: up 28 s of 287, some 40 more while up | `RP_LOG_GATHER` | most of the 4; the run's own lines are part of it, so less in daily use |
+| Everything else, the screen off | all | 28 | processor standby (its share of the 28 is not known); the RAM's refresh by its temperature, never looked at here | not known |
+
+**Why the refresh is worth only 1, and what may be worth more (2026-12-28, the
+panel's data sheet LCP-04006A, pages 10 to 13; nothing run).** The panel is
+rated for 55 to 61.3 pictures a second in its full resolution, so 60 can fall to
+55 and no further inside the rating. Its own supplies take 44 mW as a rule and
+95 at most, 12 to 30 mA at the battery with the converters' loss: the 18 and the
+30 measured for a white and a dark picture lie in it. Of that, 27 and 55 mW are
+the 5 V its gray levels' amplifiers run on. **The 8-color mode needs no gray
+levels, so 8 to 17 mA is the most it can take off, and likely less:** the data
+sheet gives no figure for it. The search is two words and a meter reading beside
+each (`RP_EIGHT_COLORS`, R136, ADR-0031), on the owner's yes. First run
+on the X51v (2026-12-28 09:30): both words sent, the panel off and on after
+each, the run whole; whether the picture changed was not seen, and the meter
+read one part of four, so it says nothing of the mode or its saving. Two
+more the same morning, the meter read every 2 s: 615 mA before and 595 after
+"all low", 610 and 620 around "all high", with a headset being called in some
+parts and not in others; then the two words in turn, twelve times ten seconds:
+**656 against 652 mA and the same picture under both (filmed). Register 5 does
+not reach the mode.** What is left: whether `CO` is tied on the board, register
+0's half resolution with timing of its own, and a darker picture, which is
+already measured. The half
+resolution runs its lines at half the rate and would need new timing in the
+2700G with it: a thing for later, if the first is found.
+
+So at the same picture and light, only the refresh has a figure behind it, and
+it is 1: a clear lead lit has to come from the light's supply or the dark
+picture. The light is read first, docked runs can't show it. In daily use the
+lead is larger already where Windows Mobile keeps its light on and ours goes to
+the clock page, but that is a different state and never counted as the win.
+
+**That run as it was built, 2026-12-28** (`RP_DRAW_RUN` of 00a184eac,
+`rp-draws7`, SHA-256 `8be1d83196830fd5…`; no earlier image is to be loaded;
+eleven states, about 9 minutes; needs the owner and his yes by name): the lines
+low; the three clocks alone; the cores alone; every part; the panel off; the lit
+home screen with every part; the base again; the dark white picture; the lit
+white one; the panel off again; last, the memory on the 2700G's chip asleep too.
+That memory is last because it was worth 2 mA at most and its waking is the
+least proven part. `PLLSTAT` is read while the 2700G's PLL is off. Docked and
+alone first: the same order with nothing switched that needs him
+(`RP_DRAW_DRY`, ADR-0031).
+
+**In the emulator (2026-12-28, `emu-draws` on 00a184eac, a pass):** all eleven states in order, each
+with its own savings on, the panel down and up again, the dark picture back after
+each white one. Not shown there: the memory on the 2700G's chip asleep (its
+status is not modelled as the chip's, and the X51v showed it in the
+third run) and whether the 2700G's PLL stops (its `PLLSTAT` is a fixed answer).
+
+**The lit screen's 21 mA, a guess to test:** the panel draws more for a black
+picture than for a white one (13 mA with the light off), and our home screen is
+mostly dark. State 9 against state 6 answers it, and state 6 less state 4 is
+what the light itself costs (Windows Mobile: 196 less 48). Dell's lit picture
+was not logged, so the two systems' pictures are not known to be alike.
+
+**Windows Mobile was measured with a white screen (found 2026-12-28, read in
+our own two programs):** `rp-wmstates` (its 47, 48 and 30) and `rp-wmwake` (its
+196) each lay a white window over all but the top bar. Ours were read on a dark
+clock face and a dark home screen. So the pairs above are not one state:
+
+| | Ours | Windows Mobile | Behind by |
+|---|---|---|---|
+| Light off, both white (measured) | 55 | 48 | 7 |
+| Lit, ours dark, his white (measured) | 217 | 196 | 21 |
+| Lit, both white (**worked out:** 217 less the 13 seen with the light off) | about 204 | 196 | about 8 |
+
+If that holds, the lit screen has no gap of its own: the light costs about the
+same in both, and the same 7 or 8 is missing lit and dark. It would then be in
+what runs behind the picture (three clocks, the 2700G's cores, its PLL), which
+states 8 and 9 of the next run read on white, all together. This excuses
+nothing: a dark picture is what our OS shows, so its cost is ours to beat too.
+What Windows Mobile draws on a dark picture is not known (R1432).
+
+**The panel's rate:** ours runs at 60.26 Hz, Dell's at 56.37 (docs/hw/2700g.md,
+P17). What the panel spends on a picture should go with its rate, so a still
+screen at 58.31 Hz, inside the panel's rating, may save about 1 mA (**estimate,**
+3 percent of the 28 the supplies are worth). Not built.
+
+**None of its figures can be had in the dock:** the gauge reads the battery's
+current, and there the dock feeds the device. In the dock a run can only show
+that the order holds and every part comes back.
+
+## What a yes for daily use of the low voltages needs (written 2026-12-27)
+
+No kit has them. The yes so far was for one run, the owner there.
+
+| | 208 MHz at 1,163 mV | 104 MHz at 1,050 mV |
+|---|---|---|
+| Run in the whole OS on the X51v | about 80 s, one evening | about 100 s, the same evening |
+| Errors seen | none | none |
+| Heat then | 38 C at the battery, 36 at the touch chip | the same |
+| Cold, a hot day, a low battery | never | never |
+| Other X51v units | one unit only | one unit only |
+| Where the voltage comes from | Dell's own table for that speed | the same; Windows Mobile rests there |
+
+- **The margin is Dell's, not ours:** each point is the pair every X51v runs in
+  Windows Mobile. The voltages are his labels; the rail has never been measured.
+- **What is ours and new** is when it changes and what else runs meanwhile: the
+  2700G at 149.50 MHz, our memory timing, the card and the sound raising it.
+- **A failure would look like** a freeze or a restart by itself as the clock
+  comes up or goes away, or, worse, a wrong byte written to the card without a
+  word. So the test has to read back what it writes, not only stay up.
+- **Before the question is put:** the emulator's checks (`emu-volts` whole,
+  `emu-power`), then a run of an hour at each point with a memory pattern and a
+  card file checked every minute, and 100 changes up and down with a touch
+  after each. Then one warm run and one below 20% battery.
+
+## The next visit, one plan (written 2026-12-27; needs the owner)
+
+1. ~~Windows Mobile's own screen-off level.~~ Done 2026-12-27: 30 mA.
+2. **Done 2026-12-28.** RetroPane, about 6 minutes: `RP_DRAW_RUN` with eight states:
+   light off at 104 MHz as state 6 was, then the sound's lines low, then the
+   Wi-Fi reset low, the home screen at 208 and at 104 MHz, the first again, the
+   panel off, and the memory on the chip with its wake made right. PC tests and
+   the build only; no emulator run of this order. It needs a yes by name.
+3. RetroPane, an hour at each low point as above, if he says yes to it.

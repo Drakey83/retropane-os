@@ -24,7 +24,7 @@ mod x51v {
     use rp_drv_pxa_i2s::PxaI2s;
     use rp_drv_wm8750::{Gate, Gated, Output};
     use rp_hal_pxa27x::{Mmio, rt};
-    use rp_hal_x51v::devices;
+    use rp_hal_x51v::{devices, savings};
 
     /// The headphone jack (high = plugged in, with the codec powered).
     pub const JACK: u8 = 83;
@@ -46,6 +46,19 @@ mod x51v {
         (31, 1, true),
         (113, 1, true),
     ];
+    /// The I2S lines held low while the codec has no supply (R659, ADR-0031):
+    /// a line high into a chip without one feeds it through its own inputs.
+    /// In a kit once its start has allowed it (`rp_hal_x51v::savings`).
+    ///
+    /// Rule 0: Dell's driver does so only with the sound shut down whole, its
+    /// controller stopped; ours at every rest of the codec, the I2S
+    /// controller running on inside, so a wake is as quick as before.
+    pub const LINES_LOW: bool = savings::built(savings::LINES, LINES_FORCED);
+    const LINES_FORCED: bool = option_env!("RP_LINES_LOW").is_some();
+
+    fn lines_may() -> bool {
+        LINES_LOW && savings::on(savings::LINES, LINES_FORCED)
+    }
     /// OS timer ticks per millisecond (3.25 MHz).
     pub const TICK_MS: u32 = 3_250;
 
@@ -77,11 +90,33 @@ mod x51v {
                 g.watch_edges(JACK, true, true);
                 let _ = g.take_edge(JACK);
             }
-            Self {
+            let mut a = Self {
                 gpio,
                 cpld,
                 powered_at: 0,
                 amp_on_at: 0,
+            };
+            // (a codec not powered since the reset has them as they were)
+            a.lines_low();
+            a
+        }
+
+        /// [`LINES_LOW`], only with the codec's supply off by the board's own
+        /// bit: never against its output.
+        pub fn lines_low(&mut self) {
+            if !lines_may()
+                || self
+                    .cpld
+                    .as_ref()
+                    .is_none_or(|c| c.shadow(CODEC_POWER.0) & CODEC_POWER.1 != 0)
+            {
+                return;
+            }
+            let mut g = self.gpio.borrow_mut();
+            for (pin, ..) in I2S_PINS {
+                g.write(pin, false);
+                g.set_function(pin, 0);
+                g.make_output(pin, false);
             }
         }
 
@@ -98,10 +133,20 @@ mod x51v {
 
     impl Board for X51vAudio<'_> {
         fn codec_power(&mut self, on: bool) {
+            if lines_may() && on {
+                // the codec's own output let go before it can drive it
+                let mut g = self.gpio.borrow_mut();
+                for (pin, _, output) in I2S_PINS {
+                    if !output {
+                        g.make_input(pin);
+                    }
+                }
+            }
             self.bit(CODEC_POWER, on);
             if on {
                 self.powered_at = rt::ticks();
             }
+            self.lines_low();
             let _ = writeln!(devices::RunLog, "board: codec power {}", onoff(on));
         }
         fn speaker_amp(&mut self, on: bool) {
@@ -214,7 +259,8 @@ mod x51v {
     pub fn put_back(cpld: Option<BoardCpld>, found: Option<(u16, u16)>) {
         if let (Some(mut c), Some((r14, r1c))) = (cpld, found) {
             for ((reg, bit), was) in [(SPEAKER_AMP, r14), (CODEC_POWER, r1c)] {
-                if was & bit != 0 {
+                // (its lines are held low: the codec stays without its supply)
+                if was & bit != 0 && !(lines_may() && (reg, bit) == CODEC_POWER) {
                     c.set(reg, bit);
                 } else {
                     c.clear(reg, bit);

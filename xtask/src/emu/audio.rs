@@ -1592,6 +1592,110 @@ pub fn boot_loader_today_sound(root: &Path) -> Result<(), String> {
     }
 }
 
+/// `emu-today-sound cost` (R1339): the build that counts what a song costs
+/// the processor (`RP_SOUND_COST`), run through with a plain song: its three
+/// stretches and its figure told, none of them `BAD`. The emulator's figure
+/// is no figure of the X51v's; the song goes to `target/hands-off/` for the
+/// card, the same bytes.
+///
+/// Iterate: a textbook check of a timing test holds its number to a range,
+/// which on an emulator means nothing; ours holds it to having happened as
+/// it says, silence silent and the song sounding.
+pub fn boot_loader_sound_cost(root: &Path) -> Result<(), String> {
+    let name = "sound cost";
+    if !has_usb_model(root) {
+        return Err(format!("{name}: this emulator has no USB controller model"));
+    }
+    let loader = raw_image(root, "rp-loader")?;
+    let image = variant_image(root, "rp-today", ("RP_SOUND_COST", "1"))?;
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let frame = rp_loadproto::frame(&payload);
+    let release = crate::arm_release(root);
+    let sd = super::today::today_card(root, &release)?.ok_or(format!("{name}: no card image"))?;
+    // (10 s of it are played; 40 s left the check's 8 MB card no room)
+    let song = plain_wav(16);
+    let keep = root.join("target/hands-off");
+    std::fs::create_dir_all(&keep)
+        .and_then(|()| std::fs::write(keep.join("rp-cost.wav"), &song))
+        .map_err(|e| format!("{name}: {e}"))?;
+    super::loader::card_put(&sd, "Music/Sound test/rp-cost.wav", &song, name)?;
+    let pe = release.join("rp-decode.pe");
+    let decoders = std::fs::read(&pe).map_err(|e| format!("{name}: {}: {e}", pe.display()))?;
+    for (part, data) in super::apps::card_parts(crate::usb::DECODERS, &decoders) {
+        super::loader::card_put(&sd, &part, &data, name)?;
+    }
+    let mut args: Vec<String> = usb_args(2).into();
+    args.extend(["-icount".into(), "shift=0,sleep=off".into()]);
+    let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    let log = std::cell::RefCell::new(String::new());
+    let check = || -> Result<(), String> {
+        let mut s = usb_connect(2)?;
+        usb_read_until(&mut s, "RPLOAD1 READY", 10)?;
+        s.write_all(&frame).map_err(|e| e.to_string())?;
+        usb_read_line(&mut s, "RPL OK sha256 ", 240)?;
+        *log.borrow_mut() = usb_read_until(&mut s, "RPL END", 800)?;
+        Ok(())
+    };
+    boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: Some(&sd),
+            steps: &[],
+            extra: &extra,
+            input: None,
+            during: Some(&check),
+            then: None,
+            timeout: Duration::from_secs(1500),
+        },
+    )?;
+    let log = log.into_inner();
+    let kept = scratch(root, "sound-cost.log")?;
+    let _ = std::fs::write(&kept, &log);
+    let said: Vec<&str> = log.lines().filter(|l| l.contains("sound cost:")).collect();
+    let figure = log.lines().find(|l| l.contains("BENCH sound_cpu_whole"));
+    let three = [": silence: ", ": the song: ", ": silence again: "];
+    if let Some(l) = said.iter().find(|l| l.contains("BAD")) {
+        return Err(format!("{name}: {l}: {said:?}"));
+    }
+    match figure {
+        Some(f) if three.iter().all(|w| said.iter().any(|l| l.contains(w))) => {
+            eprintln!("    {name} OK: {said:?}; {f}");
+            Ok(())
+        }
+        _ => Err(format!(
+            "{name}: not all of it told: {said:?} ({})",
+            kept.display()
+        )),
+    }
+}
+
+/// `secs` of a plain 44.1 kHz stereo song: the chirp left, half as loud
+/// right.
+fn plain_wav(secs: u32) -> Vec<u8> {
+    let x = chirp_samples(secs as usize * 44_100);
+    let bytes = (x.len() * 4) as u32;
+    let mut out = b"RIFF".to_vec();
+    out.extend((36 + bytes).to_le_bytes());
+    out.extend(b"WAVEfmt ");
+    out.extend(16u32.to_le_bytes());
+    out.extend(1u16.to_le_bytes());
+    out.extend(2u16.to_le_bytes());
+    out.extend(44_100u32.to_le_bytes());
+    out.extend((44_100u32 * 4).to_le_bytes());
+    out.extend(4u16.to_le_bytes());
+    out.extend(16u16.to_le_bytes());
+    out.extend(b"data");
+    out.extend(bytes.to_le_bytes());
+    for s in x {
+        out.extend(s.to_le_bytes());
+        out.extend((s / 2).to_le_bytes());
+    }
+    out
+}
+
 /// R779 M1b-3: [`boot_loader_today_sound`] to a Bluetooth headset. The
 /// image pairs the emulator's headset by itself (the radio on, a search,
 /// the fixed PINs), streams the chirp to it and holds its loop 2 s; with

@@ -41,6 +41,9 @@ pub const IMAGES: &[&str] = &[
     "rp-app-videos",
     // The PC and what syncs with it (R940).
     "rp-app-legacysync",
+    // The cards' folders and files (R1352).
+    "rp-app-files",
+    "rp-app-install",
     // Run 2's touch and button test (R1151): put in Calculator's place on
     // the card for one run, never on a kit.
     "rp-drivertest",
@@ -330,6 +333,12 @@ pub fn package_at(elf: &[u8], base: u32) -> Result<Vec<u8>, String> {
         len += build::reloc_block(&mut rel[len..], page, &offsets).map_err(|e| e.name())?;
     }
     rel.truncate(len);
+    // An image at the large region's start always runs there
+    // (`target::game`'s `load_image`): its table was never read, and stood
+    // in the program's memory, 8 KB of the old programs' runner's 512.
+    if base == rp_kernel_mm::layout::LARGE_BASE {
+        rel.clear();
+    }
     let mut specs: Vec<SectionSpec<'_>> = kept
         .iter()
         .map(|&(i, bytes, vsize, rva, flags)| SectionSpec {
@@ -377,13 +386,23 @@ pub fn package_at(elf: &[u8], base: u32) -> Result<Vec<u8>, String> {
 /// 12 KB), Calendar from 260 (0.8 KB that crossed a page), Tasks from 236
 /// (it lists 255 tasks, R689: 13.4 KB of its own store; its code is 0.3 KB
 /// more). Classic down from 332 with the Game, Radar and Radio widgets in:
-/// 380 as it was built, 252 built for size as the other pages are.
+/// 380 as it was built, 252 built for size as the other pages are. Home from
+/// 484 (2026-12-29): every game on the Games page has its own picture, a
+/// tapped one is large at once and the tiles glide (R682): 19 KB, 13 once its
+/// pixel work was shared; the RAM is only taken while a page is up.
+/// The old programs' runner is not raised here: its 496 and [`MAY_GROW`] are
+/// the owner's 512 KB (`size::OLD_PROGRAMS`, 2026-12-28), his to change.
 const TAKES: &[(&str, usize)] = &[
     ("rp-app-calculator", 120),
     ("rp-app-calendar", 280),
     ("rp-app-classic", 252),
     ("rp-app-contacts", 296),
-    ("rp-app-home", 484),
+    // (6,144 rows of open folders kept, so that none is read twice, 300 KB;
+    // the search's folders and finds, 160; both gone as it closes. The
+    // design holds it to 1 MB: files-rule0)
+    ("rp-app-files", 760),
+    ("rp-app-install", 440),
+    ("rp-app-home", 500),
     ("rp-app-legacysync", 108),
     ("rp-app-music", 512),
     ("rp-app-notes", 288),
@@ -394,7 +413,9 @@ const TAKES: &[(&str, usize)] = &[
     ("rp-ce", 496),
     ("rp-decode", 616),
     ("rp-display-host", 8),
-    ("rp-drivertest", 56),
+    // (from 56 on 2026-12-30: the 26 rounds that look for a way of writing SD
+    // cards that loses nothing, R1344; a test, its RAM taken only while open)
+    ("rp-drivertest", 60),
     ("rp-film-program", 904),
     ("rp-game-probe", 20),
     ("rp-tls-program", 524),
@@ -402,6 +423,20 @@ const TAKES: &[(&str, usize)] = &[
 
 /// How much an app may grow past its [`TAKES`] before the build stops.
 const MAY_GROW: usize = 16;
+
+/// What the emulator's own build of `rp-ce` (`RP_CE_MODEL`, never in a kit)
+/// may take past the X51v's: the names of Windows Mobile's functions, for
+/// its log, the pictures' unpacking (its constants are 72 KB more on
+/// 2026-12-28) and the last calls kept to be told when a program ends (16 KB,
+/// 2026-12-29: 628 KB laid out against the X51v's 532 that day). 104 since
+/// 2026-12-30, with 130 functions' names more: 630,784 bytes laid out against
+/// the X51v's 524,288 from the same source. The X51v's build carries none of
+/// it and is held to its own [`TAKES`].
+pub fn for_the_model(name: &str) -> usize {
+    let on = ["RP_CE_MODEL", "RP_CE_TELL"];
+    let on = name == "rp-ce" && on.iter().any(|v| std::env::var_os(v).is_some());
+    if on { 104 * 1024 } else { 0 }
+}
 
 /// Whether app `name` takes no more memory open (`len` bytes) than it may.
 ///
@@ -455,7 +490,7 @@ pub fn package_all(release: &Path) -> Result<(), String> {
             &mut |p, fill| memory.get_mut(p).map(fill).is_some(),
         )
         .map_err(|why| format!("{name}.pe doesn't load in an app's own memory ({why:?})"))?;
-        past.extend(grown(name, placed.len).err());
+        past.extend(grown(name, placed.len.saturating_sub(for_the_model(name))).err());
         let pages = placed.len / 4096;
         let out = release.join(format!("{name}.pe"));
         // R1036, R1041 (2026-12-24; the kit's stage and load each compiled
@@ -492,7 +527,15 @@ mod tests {
     #[ignore = "a look at one built program (RP_ELF)"]
     fn one_programs_file() {
         let elf = std::fs::read(std::env::var_os("RP_ELF").expect("RP_ELF")).unwrap();
-        println!("file: {} bytes", package_at(&elf, BASE).unwrap().len());
+        // (`RP_NAME` its name, `RP_PE` where to put the file: one program made
+        // again for a device run without the image's minutes)
+        let name = std::env::var("RP_NAME").unwrap_or_default();
+        let mut pe = package_at(&elf, base(&name)).unwrap();
+        say_host(&name, &mut pe);
+        println!("file: {} bytes", pe.len());
+        if let Some(to) = std::env::var_os("RP_PE") {
+            std::fs::write(to, &pe).unwrap();
+        }
     }
 
     /// R1189: every program is held to the memory in [`TAKES`].

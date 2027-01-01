@@ -687,6 +687,29 @@ fn stepped_up_is_the_same_and_holds_nobody() {
     }
 }
 
+/// Slept as long as it says and no longer, a sound starts as soon as the
+/// codec and the amplifier allow: no look wasted, none late.
+#[test]
+fn a_caller_told_when_the_next_step_is_due_loses_no_time() {
+    for (plugged, looks, most_ms) in [(false, 3, 85), (true, 2, 79)] {
+        let w = world(plugged);
+        let mut a = audio(&w);
+        assert_eq!(a.step_in(), None, "nothing begun");
+        let t0 = w.borrow().us;
+        let mut n = 0;
+        while a.up_step().unwrap().is_none() {
+            n += 1;
+            let ms = a.step_in().expect("on its way");
+            w.borrow_mut().us += u64::from(ms) * 1_000;
+            assert_eq!(a.step_in(), Some(0));
+        }
+        assert_eq!(n + 1, looks, "plugged {plugged}");
+        let took = (w.borrow().us - t0) / 1_000;
+        assert!(took <= most_ms, "plugged {plugged}: {took} ms");
+        assert_eq!(a.step_in(), None, "up");
+    }
+}
+
 /// The restart guard is waited out between steps too.
 #[test]
 fn a_step_inside_the_guard_switches_nothing_on() {

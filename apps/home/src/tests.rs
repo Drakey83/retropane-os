@@ -252,7 +252,11 @@ fn an_opening_names_its_page_and_anything_else_is_games() {
     }
     assert_eq!(Pages::opened(System::DEFAULT, 0).page(), GAMES);
     assert_eq!(
-        Pages::opened(System::DEFAULT, rp_app::INTENT_EMPTY + 11).page(),
+        Pages::opened(
+            System::DEFAULT,
+            rp_app::INTENT_EMPTY + rp_app::system::APPS.len() as u8
+        )
+        .page(),
         GAMES
     );
 }
@@ -1474,13 +1478,23 @@ fn ten_games_are_last_played_first_found_by_a_letter_and_started() {
     assert!(p.keyboard().is_none());
     key(&mut p, Key::SoftRight);
     assert!(p.keyboard().is_some());
-    assert_eq!(p.event(Event::Char('Q'), &ctx(0)), Reply::Redraw);
+    assert_eq!(p.event(Event::Char('Q'), &ctx(0)), Reply::Animate);
     let t = texts(&draw(&mut p));
     assert!(t.contains(&b"2 found".to_vec()), "{t:?}");
     assert!(!t.contains(&b"DOOM".to_vec()), "{t:?}");
-    assert_eq!(tap_on(&mut p, Hit::Game(7)), Reply::Open(Place::Game(7)));
-    // (back from it, the page is as it was left)
-    assert_eq!(p.softkeys().0, "Back");
+    // a tapped one is the large one, and Play starts that very game
+    assert_eq!(tap_on(&mut p, Hit::Game(7)), Reply::Animate);
+    assert!(land(&mut p) > 4);
+    assert_eq!(p.softkeys(), ("Today", "Applications"));
+    let t = texts(&draw(&mut p));
+    assert!(t.contains(&b"Quake, played last month".to_vec()) || t.contains(&b"Quake".to_vec()));
+    assert_eq!(p.shelf.hero(), Some(7));
+    // the one that was large is first among the four at the foot
+    assert_eq!(p.shelf.four()[0], Some(1));
+    assert_eq!(tap_on(&mut p, Hit::Play), Reply::Open(Place::Game(7)));
+    // (come back to later, it is the one played last again)
+    p.shelf.come();
+    assert_eq!(p.shelf.hero(), Some(1));
 }
 
 /// Every key of the Games card and every game by the D-pad, in both its
@@ -1521,6 +1535,191 @@ fn the_games_card_is_the_d_pads_too() {
     assert_eq!((p.page(), p.softkeys().0), (GAMES, "Today"));
 }
 
+/// The frame counter's switch: in a Windows Mobile game's menu, not a port's,
+/// kept, and the row then says the other word.
+#[test]
+fn the_frame_rate_is_switched_in_a_games_menu() {
+    let mem = vec![0u8; rp_pim::store::MEMORY].leak();
+    let mut store = rp_pim::store::Store::new(mem);
+    store.load_start(None);
+    let pim: &'static Pim = Box::leak(Box::new(core::cell::RefCell::new(Some(store))));
+    let cx = ctx_full(0, None, Some(pim));
+    NEW.replace((false, his().iter().map(|p| p.0).collect()));
+    let mut p = on(GAMES);
+    p.shelf.come();
+    cards(&mut p, &cx, 1, &his());
+    tap_on(&mut p, Hit::AllGames);
+    land(&mut p);
+    let of = |p: &Pages, n: &[u8]| (0..8).find(|&g| p.shelf.name(g) == n).unwrap();
+    let port = of(&p, b"Half-Life");
+    let old = of(&p, b"Quake 3");
+    let row = rp_app::menu::Menu::row(2, 1);
+    for (game, on, now, next) in [
+        (old, 1, "off", "right"),
+        (port, 2, "right", "left"),
+        (old, 0, "left", "off"),
+    ] {
+        p.games_menu_of(game, false);
+        assert!(has(
+            &texts(&draw_in(&mut p, &cx)),
+            &std::format!("Frame rate: {now}")
+        ));
+        let (x, y) = (row.x + 20, row.y + 20);
+        p.event(Event::PenDown { x, y }, &cx);
+        p.event(Event::PenUp { x, y }, &cx);
+        let mut b = [9];
+        assert!(rp_app::menu::load(
+            &cx,
+            rp_app::system::OLD_GAMES_FPS,
+            &mut b
+        ));
+        assert_eq!(b, [on]);
+        // (the menu is still there, saying what it is now)
+        assert!(has(
+            &texts(&draw_in(&mut p, &cx)),
+            &std::format!("Frame rate: {next}")
+        ));
+        p.game_menu.event(Event::Key(Key::SoftLeft));
+    }
+    NEW.take();
+}
+
+/// The Games page with as many games as it shows, each with its name and
+/// its picture, stays far inside the frame's room at every place of its
+/// list, the menu up or not (games5 on the X51v: 18 names' strips filled it,
+/// and the rest of the page wasn't drawn).
+#[test]
+fn a_page_full_of_games_is_drawn_whole() {
+    let mem = vec![0u8; rp_pim::store::MEMORY].leak();
+    let mut store = rp_pim::store::Store::new(mem);
+    store.load_start(None);
+    let pim: &'static Pim = Box::leak(Box::new(core::cell::RefCell::new(Some(store))));
+    let cx = ctx_full(0, Some(pics()), Some(pim));
+    let many: Vec<_> = (0..24u32)
+        .map(|n| (0x6000 + n, (n % 2) as u8, std::format!("Game number {n}")))
+        .collect();
+    NEW.replace((false, many.iter().map(|p| p.0).collect()));
+    let mut p = on(GAMES);
+    p.shelf.come();
+    cards(&mut p, &cx, 1, &many);
+    p.shelf.played_at(0, 5);
+    let mut b = [0u8; rp_app::system::OLD_GAMES_KEPT * 8];
+    for (e, g) in b.as_chunks_mut::<8>().0.iter_mut().zip(&many) {
+        e[..4].copy_from_slice(&g.0.to_le_bytes());
+        e[4..].copy_from_slice(&29_000_000u32.to_le_bytes());
+    }
+    rp_app::menu::save(&cx, rp_app::system::OLD_GAMES_PLAYED, &b);
+    p.shelf.come();
+    let mut worst = (0, "");
+    let mut look = |p: &mut Pages, at| {
+        SCENES.set(true);
+        cards(p, &cx, 1, &many);
+        SCENES.set(false);
+        let f = draw_in(p, &cx);
+        let n = f.cmds().count();
+        assert!(!f.overflowed(), "{at}");
+        if n > worst.0 {
+            worst = (n, at);
+        }
+    };
+    look(&mut p, "the large one");
+    tap_on(&mut p, Hit::AllGames);
+    land(&mut p);
+    look(&mut p, "all");
+    for _ in 0..8 {
+        key(&mut p, Key::Down);
+        look(&mut p, "all, scrolled");
+    }
+    p.games_menu_of(0, false);
+    look(&mut p, "all, a menu up");
+    // (the shell's own 40 before it, and some spare; 271 as names were drawn)
+    assert!(worst.0 <= rp_draw::MAX_CMDS - 40 - 24, "{worst:?}");
+    NEW.take();
+}
+
+/// A game on both cards is one tile, the copy played last; a folder's name
+/// run together is shown as words.
+#[test]
+fn a_game_on_both_cards_is_shown_once_by_a_good_name() {
+    let mut p = on(GAMES);
+    for (n, card, t) in [
+        (0x51, 0, "HereticGLES"),
+        (0x52, 1, "HereticGLES"),
+        (0x53, 1, "Warcraft2"),
+        (0x54, 1, "WOLF3D"),
+        (0x55, 0, "thps2"),
+        (0x56, 0, "Quake 3"),
+    ] {
+        p.shelf
+            .add_for_test(super::games::Shelf::a_prog(n, card, t.as_bytes()));
+    }
+    let names: Vec<_> = p
+        .shelf
+        .shown_for_test()
+        .map(|n| std::string::String::from_utf8(n.to_vec()).unwrap())
+        .collect();
+    let told = |w: &str| names.iter().filter(|n| *n == w).count();
+    for w in ["Heretic GLES", "Warcraft 2", "WOLF3D", "thps2", "Quake 3"] {
+        assert_eq!(told(w), 1, "{w}: {names:?}");
+    }
+}
+
+/// The page back from a game has every picture it had: only the game just
+/// played is read again (games5 on the X51v: each small one was read up to 20
+/// times, all of them after every game).
+#[test]
+fn the_pictures_stay_through_a_game() {
+    let mem = vec![0u8; rp_pim::store::MEMORY].leak();
+    let mut store = rp_pim::store::Store::new(mem);
+    store.load_start(None);
+    let pim: &'static Pim = Box::leak(Box::new(core::cell::RefCell::new(Some(store))));
+    let cx = ctx_full(0, Some(pics()), Some(pim));
+    let many: Vec<_> = (0..8u32)
+        .map(|n| (0x7000 + n, 0, std::format!("Game number {n}")))
+        .collect();
+    NEW.replace((false, many.iter().map(|p| p.0).collect()));
+    let started = |last: u32| {
+        let mut b = [0u8; rp_app::system::OLD_GAMES_KEPT * 8];
+        for (e, g) in b.as_chunks_mut::<8>().0.iter_mut().zip(&many) {
+            let when = 29_000_000 + u32::from(g.0 == last);
+            e[..4].copy_from_slice(&g.0.to_le_bytes());
+            e[4..].copy_from_slice(&when.to_le_bytes());
+        }
+        rp_app::menu::save(&cx, rp_app::system::OLD_GAMES_PLAYED, &b);
+    };
+    rp_app::menu::save(&cx, rp_app::system::GAMES_PLAYED, &5u32.to_le_bytes());
+    started(0);
+    let mut p = on(GAMES);
+    SCENES.set(true);
+    let reads = |p: &mut Pages| {
+        READS.set(0);
+        cards(p, &cx, 1, &many);
+        READS.get()
+    };
+    p.shelf.come();
+    reads(&mut p);
+    p.shelf.come();
+    tap_on(&mut p, Hit::AllGames);
+    land(&mut p);
+    reads(&mut p);
+    let back = |p: &mut Pages| {
+        p.shelf.come();
+        reads(p) + {
+            tap_on(p, Hit::AllGames);
+            land(p);
+            reads(p)
+        }
+    };
+    let none = back(&mut p);
+    started(0x7003);
+    let one = back(&mut p);
+    SCENES.set(false);
+    NEW.take();
+    assert_eq!(none, 0, "nothing played: nothing read");
+    // (its small one, and the large one's five pieces)
+    assert!((1..=6).contains(&one), "{one} pieces for one game played");
+}
+
 /// R682: a game's picture is asked for once, in pieces, and one the card
 /// hasn't is not asked for again.
 #[test]
@@ -1539,11 +1738,17 @@ fn a_games_picture_is_read_once() {
         }
         let words = std::string::String::from_utf8(a.arg.get().to_vec()).unwrap();
         let w: std::vec::Vec<usize> = words.split(' ').map(|w| w.parse().unwrap()).collect();
+        assert!(
+            p.shelf.fed && p.quick(),
+            "the next piece is asked for a frame later"
+        );
         p.net_answer(true, &file[w[1]..w[1] + w[2]], &cx);
         bytes += w[2];
     }
-    // (the large one: the small one after it in the file is for older kits)
-    assert_eq!(bytes, 448 * 280 * 2);
+    p.card_ask();
+    assert!(!p.shelf.fed, "all here: at rest");
+    // (the large one, and one game's small one at the foot)
+    assert_eq!(bytes, super::GAME_PICTURE_BYTES);
     let f = draw_in(&mut p, &cx);
     let middle = f.cmds().filter(|c| matches!(c, Cmd::Pic16 { .. })).count();
     let sides = f
@@ -1558,7 +1763,67 @@ fn a_games_picture_is_read_once() {
         p.net_answer(false, b"", &cx);
         draw(&mut p);
     }
-    assert_eq!(asks, 1, "only the large one's, once");
+    assert_eq!(asks, 5, "the large one's and the foot's four, once each");
+}
+
+/// A game with its small picture here is large in the frame it is tapped,
+/// never dark first; the card's rows then sharpen it, and a letter typed
+/// glides the tiles to their places, unless motion is off.
+#[test]
+fn a_tapped_game_is_large_at_once_and_a_letter_glides_the_rest() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = ten();
+    tap_on(&mut p, Hit::AllGames);
+    land(&mut p);
+    let file = vec![0x5A; super::GAME_PICTURE_BYTES];
+    let feed = |p: &mut Pages, most: usize| {
+        for _ in 0..most {
+            draw_in(p, &cx);
+            let Some(a) = p.card_ask() else { return };
+            let words = std::string::String::from_utf8(a.arg.get().to_vec()).unwrap();
+            let w: Vec<usize> = words.split(' ').filter_map(|w| w.parse().ok()).collect();
+            if a.what == b"CARDGAMEPIC" {
+                p.net_answer(true, &file[w[1]..w[1] + w[2]], &cx);
+            } else {
+                p.net_answer(false, b"", &cx);
+            }
+        }
+    };
+    feed(&mut p, 80);
+    let small = |f: &Frame| {
+        let mid = |c: &&Cmd| matches!(c, Cmd::Pic16 { pic, .. } if pic.h == 84);
+        f.cmds().filter(mid).count()
+    };
+    assert_eq!(small(&draw_in(&mut p, &cx)), 10, "a picture each");
+    tap_on(&mut p, Hit::Game(7));
+    let big = |f: &Frame| {
+        f.cmds()
+            .any(|c| matches!(c, Cmd::Pic16 { pic, .. } if pic.h == 280))
+    };
+    assert!(big(&draw_in(&mut p, &cx)), "large before the card is asked");
+    land(&mut p);
+    feed(&mut p, 3);
+    assert!(big(&draw_in(&mut p, &cx)), "and while it sharpens");
+    feed(&mut p, 20);
+    assert!(big(&draw_in(&mut p, &cx)));
+    assert!(p.card_ask().is_none(), "read once");
+    for still in [false, true] {
+        p.shelf.come();
+        tap_on(&mut p, Hit::AllGames);
+        land(&mut p);
+        if still {
+            p.sys.motion = rp_app::system::Motion::None;
+        }
+        key(&mut p, Key::SoftRight);
+        for n in 1..40 {
+            p.event(Event::Tick, &ctx(5_000 + n * 16));
+        }
+        let r = p.event(Event::Char('Q'), &ctx(6_000));
+        assert_eq!(r, if still { Reply::Redraw } else { Reply::Animate });
+        assert_eq!(p.shelf.quick(), !still);
+        p.event(Event::Tick, &ctx(6_400));
+        assert!(!p.shelf.quick(), "it lands");
+    }
 }
 
 /// The programs on two cards: number, card, title.
@@ -1570,6 +1835,10 @@ std::thread_local! {
     /// Whether they are still being told apart, and the games among them.
     static NEW: core::cell::RefCell<(bool, Vec<u32>)> =
         const { core::cell::RefCell::new((false, Vec::new())) };
+    /// Each game's last scene is on the card.
+    static SCENES: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    /// The scenes' pieces read so far.
+    static READS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
 /// Every question of the Games card answered, as the OS would with `progs`
@@ -1637,6 +1906,12 @@ fn cards(p: &mut Pages, cx: &Ctx, port: u8, progs: &Cards) -> Vec<Vec<u8>> {
                     writeln!(b, "{n:08x} {card} {title}|GAME.EXE").unwrap();
                 }
                 p.net_answer(true, b.as_bytes(), cx);
+            }
+            b"CARDGAMESCENE" if SCENES.get() => {
+                READS.set(READS.get() + 1);
+                let mut w = words.rsplit(' ');
+                let len: usize = w.next().unwrap().parse().unwrap();
+                p.net_answer(true, &vec![0x5A; len], cx);
             }
             _ => {
                 p.net_answer(false, b"", cx);
@@ -1798,7 +2073,7 @@ fn a_game_is_added_and_taken_off_and_looks_like_any_other() {
     assert_eq!(p.focus(), Some(Hit::Menu));
     key(&mut p, Key::Enter);
     let t = texts(&draw_in(&mut p, &cx));
-    assert!(has(&t, "Take Half-Life off") && has(&t, "Its files stay on the card"));
+    assert!(has(&t, "Hide Half-Life") && has(&t, "Add a game shows it again"));
     assert!(!has(&t, "About"));
     assert_eq!(p.event(Event::Key(Key::Enter), &cx), Reply::Redraw);
     let t = cards(&mut p, &cx, 1, &his());
@@ -1819,12 +2094,12 @@ fn a_game_is_added_and_taken_off_and_looks_like_any_other() {
         let later = ctx_full(super::music_app::HOLD_MS + 10, None, Some(pim));
         assert_eq!(p.event(Event::Tick, &later), Reply::Redraw);
         p.event(Event::PenUp { x, y }, &cx);
-        has(&texts(&draw_in(p, &cx)), "Take Quake 3 off")
+        has(&texts(&draw_in(p, &cx)), "Hide Quake 3")
     };
     assert!(hold(&mut p));
     p.event(Event::PenDown { x: 20, y: 560 }, &cx);
     p.event(Event::PenUp { x: 20, y: 560 }, &cx);
-    assert!(!has(&texts(&draw_in(&mut p, &cx)), "Take Quake 3 off"));
+    assert!(!has(&texts(&draw_in(&mut p, &cx)), "Hide Quake 3"));
     assert!(hold(&mut p));
     let row = rp_app::menu::Menu::row(1, 0);
     let (x, y) = (row.x + 20, row.y + 20);
@@ -1883,7 +2158,7 @@ fn the_games_on_the_cards_go_on_the_page_by_themselves() {
     let (mut p, _) = page(&progs);
     let all = [
         "Half-Life",
-        "HereticGLES",
+        "Heretic GLES",
         "Pocket Doom",
         "Pocket Doom 2",
         "Quake 3",
@@ -2021,8 +2296,9 @@ fn only_a_game_that_was_left_says_where_you_left_off() {
 }
 
 /// The pick D (2026-12-28): every game found is on the page, all alike,
-/// none marked; one that can't start says so in one message, by the stylus
-/// or the D-pad, and leaves the page as it was; nothing of it opens.
+/// alike, none marked; a port on the CF card, which can't start there, says
+/// so in one message, by the stylus or the D-pad, and leaves the page as it
+/// was; nothing of it opens.
 #[test]
 fn a_game_that_cant_start_says_so_only_when_tapped() {
     let mem = vec![0u8; rp_pim::store::MEMORY].leak();
@@ -2033,10 +2309,10 @@ fn a_game_that_cant_start_says_so_only_when_tapped() {
     NEW.replace((false, his().iter().map(|p| p.0).collect()));
     let mut p = on(GAMES);
     p.shelf.come();
-    cards(&mut p, &cx, 1, &his());
+    cards(&mut p, &cx, 2, &his());
     let mark = |t: &[Vec<u8>]| {
         let t = std::string::String::from_utf8_lossy(&t.concat()).to_lowercase();
-        ["can't", "yet.", "cf card", "not "]
+        ["can't", "yet.", "cf card", "ready to play"]
             .iter()
             .any(|w| t.contains(w))
     };
@@ -2045,25 +2321,40 @@ fn a_game_that_cant_start_says_so_only_when_tapped() {
             tap_on(&mut p, Hit::AllGames);
             land(&mut p);
         }
-        let before = cards(&mut p, &cx, 1, &his());
+        let before = cards(&mut p, &cx, 2, &his());
         assert!(!mark(&before), "{before:?}");
         // each looks as the next: a key and the icon on it
         let g = p.shelf.order[..8]
             .iter()
             .copied()
-            .find(|&g| p.shelf.name(g) == b"Quake 3")
+            .find(|&g| p.shelf.name(g) == b"Half-Life")
             .unwrap();
         if p.spot(Hit::Game(g)).is_none() {
             assert!(!all, "all of them are among all");
             continue;
         }
-        let words = "Quake 3 can't start on RetroPane yet.";
+        let words = "Half-Life can't start from the CF card yet.";
         for by_keys in [false, true] {
+            if all && p.shelf.scene != super::games::Scene::All {
+                tap_on(&mut p, Hit::AllGames);
+                land(&mut p);
+            }
+            if all || p.shelf.hero() != Some(g) {
+                if by_keys {
+                    p.s.fsel = Some(Hit::Game(g));
+                    assert_eq!(p.event(Event::Key(Key::Enter), &cx), Reply::Animate);
+                } else {
+                    assert_eq!(tap_on(&mut p, Hit::Game(g)), Reply::Animate);
+                }
+                land(&mut p);
+            }
+            let before = texts(&draw_in(&mut p, &cx));
+            assert!(!mark(&before), "{before:?}");
             if by_keys {
-                p.s.fsel = Some(Hit::Game(g));
+                p.s.fsel = Some(Hit::Play);
                 assert_eq!(p.event(Event::Key(Key::Enter), &cx), Reply::Redraw);
             } else {
-                assert_eq!(tap_on(&mut p, Hit::Game(g)), Reply::Redraw);
+                assert_eq!(tap_on(&mut p, Hit::Play), Reply::Redraw);
             }
             let t = texts(&draw_in(&mut p, &cx));
             assert!(has(&t, words) && has(&t, "OK"), "{t:?}");
@@ -2087,10 +2378,84 @@ fn a_game_that_cant_start_says_so_only_when_tapped() {
     let g = p.shelf.order[..8]
         .iter()
         .copied()
-        .find(|&g| p.shelf.name(g) == b"Quake 3");
-    tap_on(&mut p, Hit::Game(g.unwrap()));
+        .find(|&g| p.shelf.name(g) == b"Half-Life");
+    p.games_pick(g.unwrap());
+    assert!(p.shelf.says());
     p.shelf.cards_moved();
     assert!(!p.shelf.says());
+    NEW.take();
+}
+
+/// A Windows Mobile game starts by a tap or the D-pad's middle, from either
+/// card, by its number in the cards' list; once the OS has said when, it is
+/// the large one, and the picture asked for is its own last scene, by that
+/// number. Another taken off before it, it is still the same game.
+#[test]
+fn an_old_game_starts_and_its_last_scene_is_asked_for() {
+    use rp_app::system::{OLD_GAMES_KEPT, OLD_GAMES_PLAYED};
+    let mem = vec![0u8; rp_pim::store::MEMORY].leak();
+    let mut store = rp_pim::store::Store::new(mem);
+    store.load_start(None);
+    let pim: &'static Pim = Box::leak(Box::new(core::cell::RefCell::new(Some(store))));
+    let cx = ctx_full(0, Some(pics()), Some(pim));
+    NEW.replace((false, his().iter().map(|p| p.0).collect()));
+    let mut p = on(GAMES);
+    p.shelf.come();
+    cards(&mut p, &cx, 1, &his());
+    tap_on(&mut p, Hit::AllGames);
+    land(&mut p);
+    cards(&mut p, &cx, 1, &his());
+    let named = |p: &Pages, n: &[u8]| {
+        let mut all = p.shelf.order[..p.shelf.count()].iter().copied();
+        all.find(|&g| p.shelf.name(g) == n).unwrap()
+    };
+    for (name, number) in [(&b"Pocket Doom"[..], 0x1000), (b"Quake 3", 0x1003)] {
+        let g = named(&p, name);
+        assert_eq!(p.games_pick(g), Reply::Open(Place::OldGame(number)));
+        p.s.fsel = Some(Hit::Game(g));
+        assert_eq!(p.event(Event::Key(Key::Enter), &cx), Reply::Animate);
+        land(&mut p);
+        p.s.fsel = Some(Hit::Play);
+        let by_key = p.event(Event::Key(Key::Enter), &cx);
+        assert_eq!(by_key, Reply::Open(Place::OldGame(number)));
+        tap_on(&mut p, Hit::AllGames);
+        land(&mut p);
+    }
+    let mut b = [0u8; OLD_GAMES_KEPT * 8];
+    b[..4].copy_from_slice(&0x1003u32.to_le_bytes());
+    b[4..8].copy_from_slice(&29_000_000u32.to_le_bytes());
+    rp_app::menu::save(&cx, OLD_GAMES_PLAYED, &b);
+    for off in [false, true] {
+        if off {
+            let g = named(&p, b"Pocket Doom");
+            p.shelf.take_off(g, &cx);
+        }
+        p.shelf.come();
+        let mut scenes = 0;
+        for _ in 0..80 {
+            draw_in(&mut p, &cx);
+            let Some(a) = p.card_ask() else { break };
+            assert_ne!(a.what, b"CARDGAMEPIC", "a port's");
+            if a.what == b"CARDGAMESCENE" {
+                assert!(a.arg.get().starts_with(b"00001003 "), "{:?}", a.arg);
+                scenes += 1;
+                let len = a.arg.get().rsplit(|&c| c == b' ').next().unwrap();
+                let len: usize = core::str::from_utf8(len).unwrap().parse().unwrap();
+                p.net_answer(true, &vec![0x5A; len + 1], &cx);
+            } else {
+                p.net_answer(false, b"", &cx);
+            }
+        }
+        let hero = p.shelf.hero().unwrap();
+        assert_eq!(p.shelf.name(hero), b"Quake 3");
+        // (and its small one, once, for its place among the others)
+        assert!(scenes == 5 || scenes == 6, "{scenes} asks, off {off}");
+        assert!(has(&texts(&draw_in(&mut p, &cx)), "WHERE YOU LEFT OFF"));
+        assert_eq!(
+            tap_on(&mut p, Hit::Play),
+            Reply::Open(Place::OldGame(0x1003))
+        );
+    }
     NEW.take();
 }
 
@@ -2111,15 +2476,28 @@ fn a_long_list_reads_each_icon_once() {
     p.shelf.forget_faces(&cx);
     let icon = vec![0xA5; 48 * 48 * 4];
     let mut asked = Vec::new();
+    let (mut questions, mut none) = (0, 0);
     for down in [0, 700, 1400, 0] {
         for _ in 0..60 {
             draw_in(&mut p, &cx);
-            let Some(a) = p.shelf.ask_cards(down) else {
+            let Some(a) = p.shelf.ask_cards(down, 9_999) else {
                 break;
             };
             if a.what == b"CARDGAMEICON" {
-                asked.push(a.arg.get().to_vec());
-                p.net_answer(true, &icon, &cx);
+                // (every third question is out of time after two of them, and
+                // each answer's second program has no icon of its own)
+                questions += 1;
+                let all = a.arg.get().split(|&c| c == b' ').filter(|n| !n.is_empty());
+                let time = if questions % 3 == 0 { 2 } else { 5 };
+                let now: Vec<_> = all.take(time).map(<[u8]>::to_vec).collect();
+                let have = ((1u8 << now.len()) - 1) & !2;
+                let mut body = vec![now.len() as u8, have, 0, 0];
+                for _ in 0..have.count_ones() {
+                    body.extend(&icon);
+                }
+                none += usize::from(now.len() > 1);
+                asked.extend(now);
+                p.net_answer(true, &body, &cx);
             } else {
                 p.net_answer(false, b"", &cx);
             }
@@ -2129,7 +2507,36 @@ fn a_long_list_reads_each_icon_once() {
     asked.sort();
     asked.dedup();
     assert_eq!(asked.len(), 43, "each once");
-    assert_eq!(p.shelf.pictures(), 43, "and each kept");
+    assert_eq!(p.shelf.pictures(), 43 - none, "and each kept");
+    assert!(questions <= 12, "a handful a question: {questions}");
+    NEW.take();
+}
+
+/// R1459, his pick F: a game made for RetroPane has its light, an old
+/// program has none, and no word says which is which.
+#[test]
+fn only_a_native_game_has_a_sunrise_under_it() {
+    let cx = ctx_full(0, Some(pics()), None);
+    let mut p = on(GAMES);
+    p.shelf.come();
+    let old = [(0x4001, 0, "Quake 3".into()), (0x4002, 1, "thps2".into())];
+    NEW.replace((false, vec![0x4001, 0x4002]));
+    cards(&mut p, &cx, 1, &old);
+    tap_on(&mut p, Hit::AllGames);
+    land(&mut p);
+    let f = draw_in(&mut p, &cx);
+    let lights: Vec<_> = f
+        .cmds()
+        .filter_map(|c| match *c {
+            Cmd::Pic { x, y, pic } if (pic.w, pic.h) == (144, 34) => Some((x, y)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(p.shelf.count(), 3);
+    assert_eq!(lights.len(), 1, "{lights:?}");
+    let under = p.spot_of(Hit::Game(0)).unwrap();
+    assert_eq!(lights[0].0, under.x, "as wide as its card");
+    assert_eq!(i32::from(lights[0].1) + 20, i32::from(under.bottom()));
     NEW.take();
 }
 

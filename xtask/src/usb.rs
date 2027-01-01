@@ -812,6 +812,20 @@ fn show_card_log(
         },
         dest.display()
     );
+    if let Some((blocks, lost)) = rp_hal_x51v::cardlog::judge_sums(&joined) {
+        let lost: Vec<String> = lost.map(|i| (i * 512).to_string()).collect();
+        if lost.is_empty() {
+            eprintln!(
+                "    whole: each of its {blocks} blocks is what the run wrote, by its own sums"
+            );
+        } else {
+            eprintln!(
+                "    BAD: {} of its {blocks} blocks do not hold what the run wrote; they begin at bytes {}. What stands there may be an older run's",
+                lost.len(),
+                lost.join(", ")
+            );
+        }
+    }
     let missing = missing_close(&text, reset_after);
     LAST_CLOSED.store(missing.is_none(), std::sync::atomic::Ordering::Relaxed);
     if let Some(missing) = missing {
@@ -1864,6 +1878,8 @@ pub fn card_files(root: &Path) -> Result<Vec<CardFile>, String> {
         "rp-app-music",
         "rp-app-videos",
         "rp-app-legacysync",
+        "rp-app-files",
+        "rp-app-install",
     ]
     .iter()
     .zip(rp_today::program::PROGRAMS)

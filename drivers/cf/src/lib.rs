@@ -69,6 +69,11 @@ const CTL_NIEN: u8 = 0x02;
 /// Head register: LBA addressing, device 0.
 const HEAD_LBA: u8 = 0xE0;
 
+/// A build made with `RP_CF_READ_ONLY` set changes nothing on any CF card:
+/// every write and erase ends here, whoever asks (a test beside the owner's
+/// card, R1438).
+pub const READ_ONLY: bool = option_env!("RP_CF_READ_ONLY").is_some();
+
 const CMD_READ_SECTORS: u8 = 0x20;
 const CMD_WRITE_SECTORS: u8 = 0x30;
 /// CFA ERASE SECTORS (CF specification 6.2.1.4): sectors pre-erased, so a
@@ -261,6 +266,8 @@ pub struct CfCard<A, C, D = NoDma> {
     /// The card stopped answering (a wait ran out): every later transfer
     /// fails at once, so a dead card costs one timeout, not one per retry.
     dead: bool,
+    /// [`READ_ONLY`]: nothing is written or erased.
+    read_only: bool,
     /// The common memory's speed its CIS rates, ns (`None`: no rating).
     rated_ns: Option<u32>,
     /// Writes at another timing than reads ([`CfCard::write_at`]).
@@ -476,6 +483,7 @@ impl<A: RegisterBus8, C: RegisterBus8 + RegisterBus16 + RegisterBus> CfCard<A, C
             cache_off: false,
             last_error: 0,
             dead: false,
+            read_only: READ_ONLY,
             rated_ns: None,
             write_timing: None,
             quick: false,
@@ -521,6 +529,7 @@ impl<A: RegisterBus8, C: RegisterBus8 + RegisterBus16 + RegisterBus> CfCard<A, C
             cache_off: self.cache_off,
             last_error: self.last_error,
             dead: self.dead,
+            read_only: self.read_only,
             rated_ns: self.rated_ns,
             write_timing: self.write_timing,
             quick: self.quick,
@@ -571,6 +580,7 @@ impl<A: RegisterBus8, C: RegisterBus8 + RegisterBus16 + RegisterBus, D: WindowDm
             cache_off: false,
             last_error: 0,
             dead: false,
+            read_only: READ_ONLY,
             rated_ns: cis.rated_ns,
             write_timing: None,
             quick: false,
@@ -1095,6 +1105,9 @@ impl<A: RegisterBus8, C: RegisterBus8 + RegisterBus16 + RegisterBus, D: WindowDm
             return Err(BlockError::OutOfRange);
         }
         self.range(lba, count as usize * SECTOR)?;
+        if self.read_only {
+            return Err(BlockError::ReadOnly);
+        }
         if self.dead {
             return Err(BlockError::Device);
         }
@@ -1501,6 +1514,9 @@ impl<A: RegisterBus8, C: RegisterBus8 + RegisterBus16 + RegisterBus, D: WindowDm
         mark: &mut dyn FnMut(WritePhase),
     ) -> Result<(), BlockError> {
         self.range(lba, buf.len())?;
+        if self.read_only {
+            return Err(BlockError::ReadOnly);
+        }
         if self.dead {
             return Err(BlockError::Device);
         }

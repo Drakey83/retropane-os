@@ -89,6 +89,7 @@ pub(super) fn keys_pass(
                     a @ (Action::OpenProgram(_)
                     | Action::Changed(_)
                     | Action::Game(_)
+                    | Action::OldGame(_)
                     | Action::Recorder(_)) => *key_act = a,
                     Action::Redraw => *key_redraw = true,
                     _ => {}
@@ -101,6 +102,18 @@ pub(super) fn keys_pass(
             _ => {}
         }
     });
+}
+
+/// A step of a game's start on the cards before it is taken (R1505): a
+/// device that stops dead in it names the step after the reset. The run of
+/// 2026-12-31 stopped somewhere in this half second, and its log, written
+/// when the shell next had time, could not say where. A few ms each.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn game_step(what: &str) {
+    let _ = rp_logln!(RunLog, "game: start: {what}");
+    rp_hal_x51v::cardsink::flush();
+    rt::check_in();
 }
 
 /// What the pen's or a button's action does (open, back, a game, the
@@ -432,7 +445,59 @@ pub(super) fn act_pass(
             log_glass(shell);
             pending.get_or_insert(since);
         }
-        Action::Game(n) => {
+        Action::Game(_) | Action::OldGame(_) => {
+            // An old Windows Mobile program from the Games page, or a port.
+            let mut number = match *act {
+                Action::OldGame(number) => Some(number),
+                _ => None,
+            };
+            let mut named = [0u8; 264];
+            // (a test's way in: the runner in a port's file runs the program
+            // the card's file names)
+            let (mut by_file, mut wants) = ("", 0);
+            if rp_kernel_os::OLD_PROGRAMS
+                && let Some((path, w)) = old_named(card, &mut named)
+            {
+                use rp_today::oldfiles::{AS_ON_CF, AS_ON_SD};
+                (by_file, wants) = (path, w & !(AS_ON_CF | AS_ON_SD));
+                if number.is_none() && wants != w {
+                    let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+                    let row = rp_today::programs::Row {
+                        card: u8::from(w & AS_ON_CF != 0),
+                        port: false,
+                        dir: dir.as_bytes(),
+                        name: name.as_bytes(),
+                        copy: 0,
+                    };
+                    number = Some(row.number());
+                }
+            }
+            let of_page = number.and_then(|n| games::Old::of(n, card, ls.cf));
+            let no_game = of_page.as_ref().is_some_and(|o| o.no_game);
+            if of_page.is_some() {
+                use rp_kernel_gamemode::files::{FPS_AT_LEFT, SHOW_FPS};
+                let left = wants & FPS_AT_LEFT;
+                let at = shell.old_game_fps(wants & SHOW_FPS != 0);
+                wants = wants & !(SHOW_FPS | FPS_AT_LEFT)
+                    | match at {
+                        _ if no_game => 0,
+                        0 => 0,
+                        rp_app::system::FPS_LEFT => SHOW_FPS | FPS_AT_LEFT,
+                        _ => SHOW_FPS | left,
+                    };
+                let _ = rp_logln!(RunLog, "game: where its frame rate goes: {at}");
+            }
+            if number.is_some() {
+                let on = of_page
+                    .as_ref()
+                    .is_some_and(|o| o.card == 0 || ls.cf.is_some());
+                if !on || !rp_kernel_os::OLD_PROGRAMS {
+                    shell.tell("This game isn't on your cards");
+                    pending.get_or_insert(since);
+                    return false;
+                }
+            }
+            game_step("begins");
             shell.drop_behind();
             ls.warm.card = None;
             // Game Mode (os-build.md O4b): the game's file read, the
@@ -448,8 +513,19 @@ pub(super) fn act_pass(
                 stem,
                 large,
                 grants,
+                engine,
                 ..
-            } = games[usize::from(n).min(games.len() - 1)];
+            } = games[usize::from(match *act {
+                Action::Game(n) => n,
+                _ => 0,
+            })
+            .min(games.len() - 1)];
+            // (the runner of old programs has a port's rights, and its own
+            // name on the card)
+            let (name, stem) = match &of_page {
+                None => (name, stem),
+                Some(o) => (o.title(), rp_today::program::OLD_STEM),
+            };
             // The swap file first.
             // (programs come in from the card through it, R1189: what the
             // last one left would be frozen with the shell; zeros cost
@@ -477,6 +553,7 @@ pub(super) fn act_pass(
             if !rec_into_game(&mut *ls.recording, card, now_ms) {
                 rec_stop(&mut *ls.recording, card, shell, now_ms);
             }
+            game_step("its file read");
             let t0 = rt::ticks();
             // Into the megabytes the kernel keeps for games when
             // it has them (the runner's PE is past the shell's own
@@ -496,7 +573,11 @@ pub(super) fn act_pass(
             match read {
                 None => {
                     let _ = rp_logln!(RunLog, "game: {name}: no file on the card");
-                    shell.tell("This game isn't on the card");
+                    shell.tell(if number.is_some() {
+                        "The old games' runner isn't on the card"
+                    } else {
+                        "This game isn't on the card"
+                    });
                 }
                 Some((len, lent, old)) => {
                     if let Some(net) = ls.net.as_mut() {
@@ -504,13 +585,22 @@ pub(super) fn act_pass(
                         net.reset();
                         pccards::stop(net, card, ls.cf, false);
                     }
-                    shell.game_starts(n);
-                    games::tell_where(n, card);
+                    match (*act, &of_page) {
+                        (Action::Game(n), _) => {
+                            shell.game_starts(n);
+                            games::tell_where(n, card);
+                            let says = wants & rp_kernel_gamemode::files::SHOW_FPS != 0;
+                            games::tell_fps(shell, says, card);
+                        }
+                        (_, Some(o)) => shell.old_game_starts(o.number),
+                        _ => {}
+                    }
                     let read_us = rt::ticks().wrapping_sub(t0) / 13 * 4;
                     let _ = rp_logln!(
                         RunLog,
                         "game: {name} read in {read_us} us ({len} bytes); Game Mode in"
                     );
+                    game_step("the shell put away");
                     // The warm programs, their frozen pictures and the
                     // picture store's free room given to the game as zero
                     // pages (Game Mode frees those): kit os-0031 kept them
@@ -561,8 +651,16 @@ pub(super) fn act_pass(
                     // the kernel lent the room for that)
                     let (image, files) = if lent {
                         let files = if old {
+                            let (on, home) = match &of_page {
+                                Some(o) if o.card != 0 => (&mut *ls.cf, Some(&mut *card)),
+                                _ => (&mut *card, None),
+                            };
+                            let path = of_page.as_ref().map_or(by_file, games::Old::path);
                             old_program(
-                                card,
+                                on,
+                                home,
+                                (path, wants),
+                                len,
                                 ls.game_file,
                                 ls.prog_scratch,
                                 ((ls.clock_ms + now_ms as i64) / 1000) as u32,
@@ -575,14 +673,18 @@ pub(super) fn act_pass(
                         let file = &ls.game_file[..len];
                         (rp_kernel_os::GameImage::Bytes(file), None)
                     };
+                    game_step("the 2700G lent");
                     // The 2700G lent (os-build.md O4c-7): the
                     // display's registers kept, the screen shown
                     // copied into the page layer's scratch (idle in
                     // a game), so the way back shows it at once.
                     while matches!(gfx.poll(&mut ls.gclock), Step::Wait(_)) {}
-                    // the game's runner takes the chip at Windows
-                    // Mobile's clock, as its ladder and soaks did (R808)
-                    if CLOCK_TOP {
+                    // Half-Life's runner takes the chip at Windows
+                    // Mobile's clock, as its ladder and soaks did (R808).
+                    // The old programs' own runs it at the OS's: put down
+                    // and up again under a lit picture, the whole screen
+                    // shook before each of them (the X51v, 2026-12-30).
+                    if CLOCK_TOP && !old {
                         clock_wm(gfx, "for the game");
                     }
                     idle_slow(false);
@@ -665,6 +767,7 @@ pub(super) fn act_pass(
                             cf_timing: ls.cf.as_ref().and_then(|(c, _)| c.cf_timing()),
                         })
                     });
+                    game_step("the threads parked");
                     // M7b: a playing headset's stream handed to
                     // the game (the runner's sound goes there).
                     // R925: and a connected controller's record after it
@@ -717,27 +820,34 @@ pub(super) fn act_pass(
                     });
                     let handed_len = hs_len
                         + sound::bt(|bt| bt.map_or(0, |b| pad_to_game(b, &mut handed[hs_len..])));
+                    game_step("the radios handed over");
                     // R950: Wi-Fi off for the whole game (kit de482bca's
                     // game dropped 62% of its headset sound with Wi-Fi
                     // joined, 7% with it off, today-0165), on again after
-                    let wifi_back = ls.wifi.as_deref_mut().is_some_and(|w| {
-                        w.off_for_game(gpio, super::radios::cpld_of(audio, &mut ls.spare_cpld))
+                    let wifi_back = crate::oswifi::with(|w| {
+                        w.as_deref_mut().is_some_and(|w| {
+                            w.off_for_game(gpio, super::radios::cpld_of(audio, &mut ls.spare_cpld))
+                        })
                     });
                     // R945: the headset's game sound gets the air as the OS's
                     // music to it does (combo mode off, Wi-Fi taking only our
                     // network's frames): the game's frozen OS can't steer it,
                     // and with Wi-Fi joined and sharing, kit de482bca's game
                     // dropped 62% of its sound (today-0165, Wi-Fi off: 7%)
-                    if hs_len > 0
-                        && let Some(w) = ls.wifi.as_deref_mut()
-                    {
-                        w.bluetooth(false);
-                        w.trial_rx(true);
+                    if hs_len > 0 {
+                        crate::oswifi::with(|w| {
+                            if let Some(w) = w.as_deref_mut() {
+                                w.bluetooth(false);
+                                w.trial_rx(true);
+                            }
+                        });
                     }
+                    game_step("the USB host stopped");
                     // the USB host writes into the shell's RAM, frozen next
                     if USB_HOST {
                         usb_host_stop(&mut ls.usb, shell);
                     }
+                    game_step("the kernel's call");
                     // (the game checks in in the loop's place: R796)
                     rt::loop_watch_off();
                     let (outcome, costs) = rp_kernel_os::run_game(&mut rp_kernel_os::Game {
@@ -777,6 +887,7 @@ pub(super) fn act_pass(
                     while pen::next().is_some() {}
                     pen::forget_keys();
                     log_game(name, &outcome, &costs);
+                    shell.back_from_game();
                     swap_judged(&mut ls.swap_place, &costs);
                     rec_after_game(&mut *ls.recording, now_ms);
                     // The runner powered the codec and its link off as it
@@ -824,16 +935,29 @@ pub(super) fn act_pass(
                     ls.switches.after_game(now_ms, gpio);
                     // The brightness's backlight written again.
                     ls.backlight_on = 0;
+                    // (before the chip is: the program's last picture is in
+                    // its memory still)
+                    let ran = !matches!(outcome, rp_kernel_os::Outcome::Refused(_));
+                    // (one a test starts by its file is number 0)
+                    let number = number.or(old.then_some(0)).filter(|_| ran);
+                    let number = number.filter(|_| {
+                        let (e, mem) = gfx.two_d().parts();
+                        let before = cpu.scratch();
+                        let before = before.get(..rp_graphics::SHOWN_WORDS);
+                        games::take_scene(&mut e.regs, mem, before, old)
+                    });
                     // The 2700G back: the last screen shown at once,
                     // the display's registers put back, every copy
                     // in its memory made again when next needed.
                     let t0 = rt::ticks();
+                    chip_mended(gfx.two_d(), "after the game");
                     let px = cpu.scratch();
                     let regs = gfx.take_back(&chip, px.get(..rp_graphics::SHOWN_WORDS));
                     px.fill(0);
                     // the OS's clock again (the game's runner put Windows
                     // Mobile's back as it ended)
-                    if CLOCK_TOP {
+                    // (an old program's leaves it as it was: no second step)
+                    if CLOCK_TOP && !(old && clock_is_top(gfx)) {
                         clock_top(gfx, "after the game");
                     }
                     idle_slow(true);
@@ -877,8 +1001,40 @@ pub(super) fn act_pass(
                         "game: the 2700G back: {regs} display registers put back, the last screen shown, its copies made again from RAM in {} us",
                         rt::ticks().wrapping_sub(t0) / 13 * 4
                     );
+                    if let Some(number) = number {
+                        games::keep_scene(number, costs.held, card);
+                    }
+                    shell.game_ended();
                     if let rp_kernel_os::Outcome::Refused(_) = outcome {
-                        shell.tell("This game didn't start");
+                        shell.tell(if no_game {
+                            "This program didn't start"
+                        } else {
+                            "This game didn't start"
+                        });
+                    }
+                    // (a port without its engine ended at once and nothing
+                    // was said, 2026-12-30)
+                    let short = !old
+                        && matches!(outcome, rp_kernel_os::Outcome::Ended(r) if r[0] != 0)
+                        && card
+                            .as_mut()
+                            .is_some_and(|(c, start)| !rp_today::rec::taken(c, *start, engine));
+                    // (5 s of the OS timer: nobody quits a game so soon)
+                    let at_once = costs.game_ticks < 5 * 3_250_000;
+                    if short {
+                        shell.tell("This game's engine isn't on the card");
+                    } else if (number.is_some() || !old)
+                        && let Some(said) = match outcome {
+                            rp_kernel_os::Outcome::Ended(r) => {
+                                rp_today::oldfiles::why(r[0], no_game, at_once)
+                            }
+                            rp_kernel_os::Outcome::Fault { .. } => {
+                                rp_today::oldfiles::why(0xDEAD_0001, no_game, at_once)
+                            }
+                            _ => None,
+                        }
+                    {
+                        shell.tell(said);
                     }
                 }
             }

@@ -37,6 +37,14 @@ log = "local/rp-drivers-os-20261228.txt"
 whole_os = true
 quote = "group: 3D textured: 16183 us a frame (20 frames drawn and shown in 323676 us, the slowest 16580)"
 
+[[measure.ours]]
+value = 16586
+date = "2026-12-31"
+run = "docs/reports/runs/2026-12-31-handsoff.md"
+log = "local/rp-handsoff-20261231.txt"
+whole_os = true
+quote = "group: 3D textured: 16586 us a frame (20 frames drawn and shown in 331728 us, the slowest 18304)"
+
 [[measure]]
 id = "triangles"
 what = "2,000 shaded triangles, corners anywhere on the screen, cleared, drawn and shown"
@@ -68,7 +76,7 @@ unit = "us"
 better = "lower"
 noise = 5
 test = "as textured, the same corners: rp-wmtriangles' 2000 triangles of 16 pixels; rp-tabench built with RP_TABENCH_DIRECT, WM3D small triangles"
-note = "ours draws in 8,700 us and misses a refresh over the copy to the screen, so each frame takes two. Straight into the screen: 16,368 us at Half-Life's clock, where some pixels are wrong (R1220); at the OS's clock it is calculated at about 15,850 us, not run. The OS's service takes no loose triangles, so the drivers' test draws them itself between two of the service's frames (`shell/today/src/image/small3d.rs`, \"group: 3D small triangles\"), its picture held to the same one drawn off screen; not run on the X51v. Dell's is the calls' time, no picture checked"
+note = "drawn straight into the screen since 2026-12-28, between two of the frames of the OS's own service, which takes no loose triangles (`shell/today/src/image/small3d.rs`): 8,652 us to draw, then the wait for the screen's refresh, so one refresh a frame instead of two; its picture held to the same one drawn off screen, right in three rounds of three. Dell's is the calls' time, no picture checked"
 
 [[measure.dell]]
 value = 30583
@@ -83,6 +91,22 @@ date = "2026-12-26"
 run = "docs/reports/runs/2026-12-26-drivers-visit-1.md"
 log = "local/rp-tabench-direct-20261226.txt"
 quote = "WM3D small triangles: 32864 us a frame (20 frames drawn and shown in 657292 us) at the OS's clock"
+
+[[measure.ours]]
+value = 16562
+date = "2026-12-28"
+run = "docs/reports/runs/2026-12-28-drivers-os-3.md"
+log = "local/rp-drivers-20261228-1.txt"
+whole_os = true
+quote = "group: 3D small triangles: 16562 us a frame (20 frames drawn and shown in 331240 us, the slowest 16568), the last drawn in 8652, a refresh 16568; the picture right"
+
+[[measure.ours]]
+value = 16572
+date = "2026-12-31"
+run = "docs/reports/runs/2026-12-31-handsoff.md"
+log = "local/rp-handsoff-20261231.txt"
+whole_os = true
+quote = "group: 3D small triangles: 16572 us a frame (20 frames drawn and shown in 331452 us, the slowest 16652), the last drawn in 8652, a refresh 16568; the picture right"
 
 [[copied]]
 id = "3d.tsp"

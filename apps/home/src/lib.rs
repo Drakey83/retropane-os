@@ -109,7 +109,11 @@ pub const PROGRAMS: [(u8, &[u8], Go); 16] = [
     (I_CLOCK, b"Agenda", Go::Page(AGENDA)),
     (I_INBOX, b"Inbox", not_yet(b"Inbox")),
     (I_BROWSER, b"Browser", not_yet(b"Browser")),
-    (I_FILES, b"Files", not_yet(b"Files")),
+    (
+        I_FILES,
+        b"Files",
+        Go::Place(Place::App(rp_app::system::FILES)),
+    ),
     (I_RECORD, b"Record", not_yet(b"Record")),
     // (in Reader's place until Reader is built: the page is full, R1231)
     (
@@ -346,9 +350,9 @@ impl Pages {
         self.game_menu.open();
     }
 
-    /// Game `g` played a moment ago (the previews).
-    pub fn with_played(&mut self, g: u8) {
-        self.shelf.played_at(g, 1);
+    /// Game `g` played at minute `at` (the previews).
+    pub fn with_played(&mut self, g: u8, at: u32) {
+        self.shelf.played_at(g, at);
     }
 
     /// Every game shown (the previews).
@@ -461,7 +465,7 @@ impl Pages {
             Hit::Play => self.games_pick(self.shelf.first()),
             Hit::GamesOn(k) => self.games_tab(k),
             Hit::Tile(k) => self.games_toggle(k),
-            Hit::Game(g) => self.games_pick(g),
+            Hit::Game(g) => self.games_show(g),
             Hit::AllGames => self.games_all(),
             Hit::Ready(2) => open(Place::App(5)),
             Hit::AddGame => self.games_add(),
@@ -623,6 +627,7 @@ impl Pages {
 
     // ---- input ----
 
+    #[optimize(size)]
     fn hit_at(&self, x: u16, y: u16) -> Option<Hit> {
         if let Some(h) = self.s.dots.at(x, y) {
             return Some(h);
@@ -1727,6 +1732,7 @@ impl Program for Pages {
             || self.shelf.quick()
     }
 
+    #[optimize(size)]
     fn event(&mut self, e: Event, cx: &Ctx) -> Reply {
         let _by = did::by(&e);
         self.view().keep_stations(cx);
@@ -1786,8 +1792,10 @@ impl Program for Pages {
                     || self.shelf.waits()
                     || self.shelf.quick();
                 // R883: waiting with nothing moving draws nothing (as Music)
-                let moves =
-                    self.lib.deck_moves(cx.ms, cx.levels) || glows || dial == dials::Step::Changed;
+                let moves = self.lib.deck_moves(cx.ms, cx.levels)
+                    || glows
+                    || dial == dials::Step::Changed
+                    || self.shelf.glides(cx.ms);
                 Reply::moving(matches!(e, Event::Tick), r, moves, waits)
             }
             _ => Reply::Nothing,
@@ -1854,7 +1862,10 @@ impl Program for Pages {
             && self.lib.asking.is_none()
             && let Some(a) = {
                 let down = self.s.list.offset();
-                self.shelf.ask_cards(down).or_else(|| self.shelf.ask())
+                // (the pictures in view before all else)
+                let ms = self.ms;
+                let picture = self.shelf.ask(down);
+                picture.or_else(|| self.shelf.ask_cards(down, ms))
             }
         {
             return Some(a);
@@ -1926,6 +1937,7 @@ impl Program for Pages {
         self.lib.net_ask()
     }
 
+    #[optimize(size)]
     fn net_body(&mut self, at: usize, out: &mut [u8], cx: &Ctx) -> usize {
         self.lib.net_body(at, out, cx)
     }

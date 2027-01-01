@@ -1229,6 +1229,18 @@ def scope_self_test():
     REPO = saved
     return bad
 
+
+def own_words():
+    """`own_words.py`, beside this file (git runs this one apart from its folder)."""
+    import importlib.util
+
+    at = os.path.join(os.path.dirname(os.path.abspath(__file__)), "own_words.py")
+    spec = importlib.util.spec_from_file_location("own_words", at)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
 def git_hook(mode):
     """Git's own commit-msg and pre-push hooks (tools/githooks): the same
     rules at the moment git acts, with the files really staged (a file
@@ -1241,13 +1253,25 @@ def git_hook(mode):
         with open(sys.argv[2], encoding="utf-8") as fh:
             message = fh.read()
         staged = set(git("diff", "--cached", "--name-only"))
-        reason = commit_verdict(message, staged, areas(), shell=False) or driver_verdict(staged, message, staged=True)
+        reason = (
+            commit_verdict(message, staged, areas(), shell=False)
+            or driver_verdict(staged, message, staged=True)
+            or own_words().commit_verdict(message)
+        )
     else:
         head = git("rev-parse", "HEAD")[0]
         clean = not git("status", "--porcelain", "--untracked-files=no")
         # git hands the hook "<local ref> <local sha> <remote ref> <remote sha>" lines
-        dests = [l.split()[2] for l in sys.stdin.read().splitlines() if len(l.split()) >= 4]
-        reason = push_verdict(head, clean, read_stamp(), dests)
+        refs = [l.split() for l in sys.stdin.read().splitlines() if len(l.split()) >= 4]
+        reason = push_verdict(head, clean, read_stamp(), [r[2] for r in refs])
+        url = sys.argv[3] if len(sys.argv) > 3 else ""
+        if not reason and own_words().is_public(url):
+            for _, new, name, old in refs:
+                # (a tag or branch taken away adds nothing; a new one is held
+                # to the whole of what it holds)
+                if name.startswith("refs/") and set(new) != {"0"}:
+                    base = old if set(old) != {"0"} else "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+                    reason = reason or own_words().push_verdict(base, new)
     if reason:
         print("Refused by the owner's hard rules (tools/remind/rules_gate.py): " + reason, file=sys.stderr)
         return 1

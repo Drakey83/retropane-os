@@ -113,6 +113,8 @@ impl Default for Docked {
 }
 
 impl Docked {
+    /// It asked just now.
+    #[cfg(windows)]
     fn heard(&self) {
         let ms = self.from.elapsed().as_millis() as u64;
         self.at.store(ms + 1, Ordering::Relaxed);

@@ -1,0 +1,26 @@
+[package]
+name = "rp-app-files"
+description = "File Explorer (R1352, ADR-0045): the cards' folders and files, one list, two panes or a search; an app program (rp-app)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rp-app = { path = "../api" }
+rp-hal-mem = { path = "../../hal/mem" }
+rp-lz4 = { path = "../../lib/lz4" }
+rp-pim = { path = "../../shell/pim" }
+
+# The program's runtime (entry, panic) only in the device build.
+[target.'cfg(target_os = "none")'.dependencies]
+rp-hal-user = { path = "../../hal/user", features = ["app"] }
+
+[dev-dependencies]
+# Every frame a test draws is checked for translucent fills over what it
+# drew (R755).
+rp-draw = { path = "../../drivers/draw", features = ["audit"] }
+
+[lints]
+workspace = true

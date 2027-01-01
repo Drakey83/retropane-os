@@ -31,7 +31,7 @@ using the program, with no page read for it this time.
 | Pictures and covers | Windows Mobile: an icon for the kind; Resco: a viewer. Phones: thumbnails remade when their store is emptied | A switch, off as it comes. On: made once, kept on the card they belong to with the file's size and date, a file with none remembered too | The second opening decodes nothing |
 | A long copy | Windows Mobile: a box over the program until it ends (known) | In the background with its bar in the band, the program in use, stopped by one key | Nothing waits |
 | Moving between cards | Usual: write the copy, delete the original | Written, read back from the card and compared, then deleted | A card that loses a write loses no file (R828) |
-| Deleting | Total Commander/CE deletes at once, past any bin. Resco has a bin for its own deletes | One question naming the count, as every Delete here; the Trash can as the decision is later | |
+| Deleting | Total Commander/CE deletes at once, past any bin. Resco has a bin for its own deletes | At once into a Trash can on the same card, with UNDO (picked 2026-12-28, not built); only emptying it, or deleting inside it, asks, and that question is the shell's, not the program's | Nothing to read before an everyday delete, and a File Explorer gone wrong deletes nothing for good |
 | Finding a file | Total Commander, Resco: name, text, date, size, one folder tree at a time (known) | Every card at once, results as they are found, by name first | One question for all cards |
 | The D-pad | Resco 6: Left doesn't go up a folder, named as its fault in the review | Every row, box, place and tool reached by it; how is settled as it is built | Everything without the stylus |
 
@@ -51,27 +51,57 @@ No win is claimed before the run; the targets are what the design is held to.
 | Memory while open | 1 MB at most; 0 after it closes |
 | Frames while a copy runs | 30 fps at least |
 
+How each is taken, the same card and folders in both systems:
+
+- **Listing:** the image says it itself (`files: a folder of card 0: its first
+  .. bytes in .. us`, `files: listing 0 whole in .. ms`). Windows Mobile's
+  from a camera's frames, tap to list, ours filmed too so that both have the
+  same clock.
+- **Scrolling, and frames while a copy runs:** the frame log of the run, as for
+  the other lists.
+- **The copy:** needs a test build (`RP_FILE_WRITES=1`) and a card with nothing
+  on it to lose, after the SD card's writing is proven (`files: a copy ended:
+  done, .. bytes in .. ms`, its reading back in it).
+- **Memory:** 724 KB open as built 2026-12-28 before the keys that change a card
+  (`xtask/src/userimg.rs` holds it to 760); 0 after it closes from the run's log.
+- **Pictures:** not until Small pictures is built (R1360).
+
 ### The look: picked D (2026-12-28)
 
 Picked from the second sheet (D, E, F): what it does before how it looks.
 For the kit after 23.
 
 - **One list as it opens:** ten rows a page, each with its check box, name,
-  size and date. The places (Axim, SD, CF, PC) along the top; PC only when
-  it is connected, and without LegacySync it says so.
+  size and date. The places along the top: SD and CF. Axim and PC are
+  left out until they have files to show (picked 2026-12-28), then come back in
+  their places (`WORKS` in `apps/files/src/lib.rs`), PC only while connected.
 - **Copy, Move, Rename, Delete, New** always in sight.
 - **Two panes** is a tab, the pane worked in larger. **Search** is a tab over
   both cards.
 - **No preview:** a file tapped opens in its app. "Small pictures" is a
   switch, off as it comes.
-- **Delete asks once;** no single press deletes. Whether deleted files go to
-  a Trash can is not decided.
+- **Delete moves to a Trash can at once,** with no question, one can on each
+  card (picked 2026-12-28, not built). The keys under the list give way to one
+  wide UNDO for six seconds, and the band says how many things went.
+  A late press on UNDO must hit nothing else: the keys come back only once no
+  pen or key is down, and take no press in their first half second, nor one
+  that began on UNDO. UNDO's time stops while it is held.
+- **The can's page** is reached from the three dots (its things and their size
+  beside it): name, the folder it was in, size; PUT BACK, DELETE, EMPTY. Emptying
+  it, and deleting inside it, ask with the shell's own card (the saved
+  recording's look, a red bar, KEEP lit) that says there is no way back.
 
 **A door of its own, decided before any code:** today no app names a path. It
 gets files by number, from a card's root and its `RetroPane` folder alone
 (`shell/player/src/cardfiles.rs`), so that none can read outside them. File
 Explorer needs a door only it may use, reading only at first, with the
-security decision written down first.
+security decision written down first:
+[ADR-0045](../adr/0045-file-explorers-door.md) (2026-12-28, changed after its
+first review).
+
+Copy, move, rename, delete and new folder are built (2026-12-28) and switched
+off (`RP_FILE_WRITES`): the page answers "Changing files is switched off for
+now". Rows w4 to w7 below stay pending until the switch is on.
 
 Two parts: reading first (all places, sorting, search, opening, properties,
 hidden files); then writing, behind a switch that stays off until the SD
@@ -86,22 +116,22 @@ the wallpaper candidates of [ui.md](ui.md); its file names are made up.
 
 | Item | From | Status | Code | Id | Level | Proof |
 |---|---|---|---|---|---|---|
-| One list and a tab of two panes, search, small pictures as a switch, the PC's drives | apps-and-packs: Two-pane mode, both cards side by side, search, previews, the PC drive view | pending |  | b1 | missing |  |
-| Its own program, loaded when opened and released when left | sheet | pending |  | b2 | missing |  |
+| One list and a tab of two panes, search, small pictures as a switch, the PC's drives | apps-and-packs: Two-pane mode, both cards side by side, search, previews, the PC drive view | blocked: owner 2026-12-31 put off: today's list stands; the two panes, search and small pictures are not written yet |  | b1 | missing |  |
+| Its own program, loaded when opened and released when left | sheet | built | apps/files/src/main.rs | b2 | code | test xtask/src/conformance.rs::every_full_screen_app_keeps_the_frame_s_rules |
 
 ## WM parity
 
 | WM feature or information | WM's | Status | Code | Id | Level | Proof |
 |---|---|---|---|---|---|---|
-| The folders and files of the device and each card | File Explorer's list; My Device | pending |  | w1 | missing |  |
-| Sorted by name, date, size or type | Sort By | pending |  | w2 | missing |  |
-| A file opened by the app it belongs to | a tap | pending |  | w3 | missing |  |
-| Cut, copy and paste, of several at once | Edit > Cut, Copy, Paste | pending |  | w4 | missing |  |
-| A new folder | New Folder | pending |  | w5 | missing |  |
-| Renamed | Rename | pending |  | w6 | missing |  |
-| Deleted | Delete | pending |  | w7 | missing |  |
-| A file's size, date and whether it is read-only or hidden | Properties | pending |  | w8 | missing |  |
-| Hidden files shown | Show All Files | pending |  | w9 | missing |  |
-| A shared folder of a PC on the network | Open Path; Go to network share | pending |  | w10 | missing |  |
+| The folders and files of the device and each card | File Explorer's list; My Device | blocked: owner 2026-12-31 put off: each card's folders are listed; the device's own wait on its built-in storage |  | w1 | missing |  |
+| Sorted by name, date, size or type | Sort By | built | apps/files/src/shelf.rs | w2 | code | test apps/files/src/tests.rs::it_sorts_by_each_head_and_the_other_way_again |
+| A file opened by the app it belongs to | a tap | built | shell/today/src/filedoor.rs | w3 | code | test shell/today/src/filedoor.rs::a_file_is_handed_to_its_app_and_no_other_reads_it |
+| Cut, copy and paste, of several at once | Edit > Cut, Copy, Paste | blocked: owner 2026-12-31 put off: written and tested on the PC, off in every kit until card writes have passed on the X51v |  | w4 | missing |  |
+| A new folder | New Folder | blocked: owner 2026-12-31 put off: written and tested on the PC, off in every kit until card writes have passed on the X51v |  | w5 | missing |  |
+| Renamed | Rename | blocked: owner 2026-12-31 put off: written and tested on the PC, off in every kit until card writes have passed on the X51v |  | w6 | missing |  |
+| Deleted | Delete | blocked: owner 2026-12-31 put off: written and tested on the PC, off in every kit until card writes have passed on the X51v |  | w7 | missing |  |
+| A file's size, date and whether it is read-only or hidden | Properties | built | apps/files/src/lib.rs | w8 | code | test apps/files/src/tests.rs::properties_tell_the_picked_file |
+| Hidden files shown | Show All Files | built | apps/files/src/lib.rs | w9 | code | test apps/files/src/tests.rs::hidden_things_show_when_asked_for_and_are_never_picked_unseen |
+| A shared folder of a PC on the network | Open Path; Go to network share | blocked: owner 2026-12-31 put off: no network file sharing is written yet |  | w10 | missing |  |
 | A file sent by e-mail | Send | blocked: owner 2026-12-11 mail waits on the turnkey sign-in work; there is no mail program |  | w11 | missing |  |
 | A file beamed | Beam File | blocked: owner 2026-10-18 ADR-0033 P3 and fix 6: beaming is OBEX, which the built-in radio's PIN pairing refuses; the secure dongle's, later |  | w12 | missing |  |

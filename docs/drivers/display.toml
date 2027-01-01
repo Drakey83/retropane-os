@@ -38,6 +38,14 @@ log = "local/rp-drivers-os-20261228.txt"
 whole_os = true
 quote = "group: screen refresh: 6035 centi-Hz over 100 pictures"
 
+[[measure.ours]]
+value = 6035
+date = "2026-12-31"
+run = "docs/reports/runs/2026-12-31-handsoff.md"
+log = "local/rp-handsoff-20261231.txt"
+whole_os = true
+quote = "group: screen refresh: 6035 centi-Hz over 100 pictures"
+
 [[measure]]
 id = "tears"
 what = "Torn pictures in a 5 s full-screen scroll"

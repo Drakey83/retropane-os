@@ -55,6 +55,7 @@ impl Letters {
     }
 
     /// `c` at `size`.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn get(&mut self, c: u16, size: i32, bold: bool) -> Letter {
         let key = (c, size, bold);
         match self.kept.binary_search_by_key(&key, |k| k.0) {
@@ -72,12 +73,31 @@ impl Letters {
     }
 }
 
-/// Pixel `i` of the drawing, 0 to 15.
-fn drawn(i: usize) -> u32 {
-    let b = COVER.get(i / 2).copied().unwrap_or(0);
-    u32::from(if i.is_multiple_of(2) { b >> 4 } else { b & 15 })
+/// The `n` pixels, `wide` a row, of the drawing that starts at `from`: 0 to
+/// 15 each.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+fn drawn(from: usize, n: usize, wide: usize) -> Vec<u8> {
+    let bytes = COVER.get(from..).unwrap_or(&[]);
+    let mut halves = bytes.iter().flat_map(|b| [b >> 4, b & 15]);
+    let mut px: Vec<u8> = Vec::with_capacity(n);
+    let mut same = 0;
+    while px.len() < n {
+        let mut more = 0;
+        if same > 0 {
+            same -= 1;
+        } else {
+            more = halves.next().unwrap_or(0);
+            if more == 0 {
+                same = halves.next().unwrap_or(0);
+            }
+        }
+        let above = px.len().checked_sub(wide).map_or(0, |k| px[k]);
+        px.push((above + more) & 15);
+    }
+    px
 }
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn make(c: u16, size: i32, bold: bool) -> Letter {
     let near = |v: i32| (v * size + SIZE[0] / 2).div_euclid(SIZE[0]);
     let more = i32::from(bold) * (1 + size / 32);
@@ -100,7 +120,7 @@ fn make(c: u16, size: i32, bold: bool) -> Letter {
     let (from, w, h, left, top, advance) = LETTERS[at];
     let (w, h) = (i32::from(w), i32::from(h));
     let (left, top) = (i32::from(left), i32::from(top));
-    let from = 2 * usize::from(from);
+    let art = drawn(from.into(), (w * h) as usize, w as usize);
     // (in 1/`size`ths of a drawn pixel, a made one is `SIZE[0]` of them)
     let one = SIZE[0];
     let (l, t) = ((left * size).div_euclid(one), (top * size).div_euclid(one));
@@ -127,7 +147,7 @@ fn make(c: u16, size: i32, bold: bool) -> Letter {
                 let sy = share(py, dy + top).cast_unsigned();
                 for dx in span(px, left, w) {
                     let sx = share(px, dx + left).cast_unsigned();
-                    sum += sx * sy * drawn(from + (dy * w + dx) as usize);
+                    sum += sx * sy * u32::from(art[(dy * w + dx) as usize]);
                 }
             }
             let v = ((sum * 255 + whole / 2) / whole).min(255) as u8;
@@ -152,13 +172,27 @@ fn make(c: u16, size: i32, bold: bool) -> Letter {
 mod tests {
     use super::*;
 
+    /// The drawings unpack to what they were packed from.
+    #[test]
+    fn every_letter_is_whole() {
+        let mut sum = 0u32;
+        for &(from, w, h, ..) in &LETTERS {
+            let (w, h) = (usize::from(w), usize::from(h));
+            for v in drawn(from.into(), w * h, w) {
+                sum = sum.wrapping_mul(31).wrapping_add(v.into());
+            }
+        }
+        assert_eq!(sum, 2021202568);
+    }
+
     #[test]
     fn a_letter_at_its_own_size_is_the_drawing() {
         let a = make(0x41, SIZE[0], false);
         let (from, w, h, ..) = LETTERS[0x20];
         assert_eq!((a.w, a.h), (i32::from(w), i32::from(h)));
+        let art = drawn(from.into(), usize::from(w) * usize::from(h), w.into());
         for (k, &c) in a.cover.iter().enumerate() {
-            assert_eq!(u32::from(c), 17 * drawn(2 * usize::from(from) + k));
+            assert_eq!(u32::from(c), 17 * u32::from(art[k]));
         }
     }
 

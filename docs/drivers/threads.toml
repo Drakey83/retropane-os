@@ -12,9 +12,8 @@ what = "One switch between two threads by events"
 unit = "ns"
 better = "lower"
 noise = 10
-test = "an event ping-pong, two switches a round (rp-wmbench thread_switch; rp-threads)"
-not_same_test = "ours is between kernel threads with no system call and nothing else running, theirs an ordinary program on the whole system"
-note = "5,109 ns inside the whole OS on 2026-12-28 (docs/reports/runs/2026-12-28-drivers-os-1.md), between two of the OS's own threads, still with no system call. 3,631 ns on 2026-12-26 (docs/reports/runs/2026-12-26-rp-threads.md; 12.2 us in October), which compares nothing until it runs as an ordinary program on the whole OS. Since 2026-12-25 a scheduling decision reads the timer once and leaves an alarm that already serves alone (2 slow register reads a switch, not 11), and most switches read neither: the time comes off the processor's cycle counter between timer reads"
+test = "an event ping-pong, two switches a round, by the same ordinary program on both systems since 2026-12-31 (tools/wmbench/rp-wmthreads.c)"
+note = "5,109 ns inside the whole OS on 2026-12-28 (docs/reports/runs/2026-12-28-drivers-os-1.md), between two of the OS's own threads, still with no system call. 3,631 ns on 2026-12-26 (docs/reports/runs/2026-12-26-rp-threads.md; 12.2 us in October), a bare program's, which compares nothing. Since 2026-12-25 a scheduling decision reads the timer once and leaves an alarm that already serves alone (2 slow register reads a switch, not 11), and most switches read neither: the time comes off the processor's cycle counter between timer reads"
 
 [[measure.dell]]
 value = 6117
@@ -22,3 +21,58 @@ date = "2026-10-23"
 run = "docs/reports/runs/2026-10-23-wm-baseline-stock.md"
 log = "local/rp-wm-baseline-stock.txt"
 quote = "BENCH thread_switch 6117 ns"
+
+[[measure.dell]]
+value = 5293
+date = "2026-12-31"
+run = "docs/reports/runs/2026-12-31-wm-visit.md"
+log = "local/wmgroup-20261231-rp-wmthreads.txt"
+quote = "BENCH thread_switch_median 5293 ns"
+
+[[measure.ours]]
+value = 13897
+date = "2026-12-31"
+run = "docs/reports/runs/2026-12-31-threads.md"
+log = "local/rp-threads-20261231.txt"
+whole_os = true
+quote = "BENCH thread_switch_median 13897 ns"
+
+[[measure.ours]]
+value = 7858
+date = "2026-12-31"
+run = "docs/reports/runs/2026-12-31-threads-2.md"
+log = "local/rp-threads-mend-20261231.txt"
+whole_os = true
+quote = "BENCH thread_switch_median 7858 ns"
+
+[[measure.ours]]
+value = 6537
+date = "2026-12-31"
+run = "docs/reports/runs/2026-12-31-threads-2.md"
+log = "local/rp-threads-plain2-20261231.txt"
+whole_os = true
+quote = "BENCH thread_switch_median 6537 ns"
+
+[[measure.ours]]
+value = 5485
+date = "2026-12-31"
+run = "docs/reports/runs/2026-12-31-threads-2.md"
+log = "local/rp-threads-plain3-20261231.txt"
+whole_os = true
+quote = "BENCH thread_switch_median 5485 ns"
+
+[[measure.ours]]
+value = 5375
+date = "2026-12-31"
+run = "docs/reports/runs/2026-12-31-threads-2.md"
+log = "local/rp-threads-pairb-20261231.txt"
+whole_os = true
+quote = "BENCH thread_switch_median 5375 ns"
+
+[[measure.ours]]
+value = 4771
+date = "2026-12-31"
+run = "docs/reports/runs/2026-12-31-threads-2.md"
+log = "local/rp-threads-wakeword-20261231.txt"
+whole_os = true
+quote = "BENCH thread_switch_median 4771 ns"

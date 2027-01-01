@@ -53,18 +53,21 @@ pub struct Reg {
 }
 
 impl Default for Reg {
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn default() -> Self {
         Self::new()
     }
 }
 
 /// Names are the same whatever the case of A to Z.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn same(a: &[u16], b: &[u16]) -> bool {
     let low = |c: u16| c | u16::from((0x41..=0x5A).contains(&c)) << 5;
     a.len() == b.len() && a.iter().zip(b).all(|(&a, &b)| low(a) == low(b))
 }
 
 /// Whether `path` is `key` or below it.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn within(path: &[u16], key: &[u16]) -> bool {
     path.len() >= key.len()
         && same(&path[..key.len()], key)
@@ -83,6 +86,7 @@ impl Reg {
         }
     }
 
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn at(&self, path: &[u16], name: Option<&[u16]>) -> Option<usize> {
         self.items.iter().position(|i| {
             (i.kind == KEY) == name.is_none()
@@ -92,11 +96,13 @@ impl Reg {
     }
 
     /// Whether the key `path` is there: made, or on the way to one that was.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn there(&self, path: &[u16]) -> bool {
         path.len() == 1 || self.items.iter().any(|i| within(&i.path, path))
     }
 
     /// The path of key `h`.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn path(&self, h: u32) -> Option<Vec<u16>> {
         if (ROOTS..ROOTS + 4).contains(&h) {
             return Some([0x30 + (h - ROOTS) as u16].into());
@@ -105,6 +111,7 @@ impl Reg {
         self.opens.get(at)?.clone()
     }
 
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn open(&mut self, path: Vec<u16>) -> Option<u32> {
         let free = self.opens.iter().position(Option::is_none);
         let at = free.unwrap_or(self.opens.len());
@@ -119,6 +126,7 @@ impl Reg {
     }
 
     /// What the file holds.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn bytes(&self) -> Vec<u8> {
         let mut b = Vec::from(MARK);
         for i in &self.items {
@@ -134,15 +142,19 @@ impl Reg {
     }
 
     /// The same read back: as much of it as is whole.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn from_bytes(b: &[u8]) -> Vec<Item> {
+        #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
         fn take<'a>(b: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
             let (a, rest) = b.split_at_checked(n)?;
             *b = rest;
             Some(a)
         }
+        #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
         fn word(b: &mut &[u8]) -> Option<u32> {
             Some(u32::from_le_bytes(take(b, 4)?.try_into().ok()?))
         }
+        #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
         fn text(b: &mut &[u8]) -> Option<Vec<u16>> {
             let n = u16::from_le_bytes(take(b, 2)?.try_into().ok()?);
             let s = take(b, 2 * usize::from(n))?;
@@ -172,6 +184,7 @@ impl Reg {
 }
 
 /// The file's name: beside the program.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn file(cx: &Cx<'_>, how: &str) -> u32 {
     const NAME: &[u8] = b"registry.rp\0";
     let at = cx.alloc(2 * 280 + 8);
@@ -198,6 +211,7 @@ fn file(cx: &Cx<'_>, how: &str) -> u32 {
 }
 
 /// `f` with the registry, read from its file at the first question.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn reg<R>(cx: &Cx<'_>, f: impl FnOnce(&mut Reg) -> R) -> R {
     if !desk(cx, |d| d.reg.read) {
         let mut all = Vec::new();
@@ -229,6 +243,7 @@ fn reg<R>(cx: &Cx<'_>, f: impl FnOnce(&mut Reg) -> R) -> R {
 
 /// The file written again if something changed: whether it is as it was
 /// asked to be.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn keep(cx: &Cx<'_>) -> bool {
     let all = desk(cx, |d| {
         core::mem::take(&mut d.reg.changed).then(|| d.reg.bytes())
@@ -254,7 +269,31 @@ fn keep(cx: &Cx<'_>) -> bool {
     done
 }
 
+/// Whether the program's setup library was run already (`now` false), or
+/// that it was, from now on (`now` true): a key of ours among its settings,
+/// which stay as it is installed over.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+pub fn was_set_up(cx: &Cx<'_>, now: bool) -> bool {
+    let p: Vec<u16> = "2\\RetroPane\\Setup".encode_utf16().collect();
+    let was = reg(cx, |r| {
+        let was = r.at(&p, None).is_some();
+        if now && !was {
+            r.changed = true;
+            r.items.push(Item {
+                path: p,
+                name: Vec::new(),
+                kind: KEY,
+                data: Vec::new(),
+            });
+        }
+        was
+    });
+    keep(cx);
+    was
+}
+
 /// Key `h` and the names below it at `sub`.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn path(cx: &Cx<'_>, h: u32, sub: u32) -> Result<Vec<u16>, u32> {
     let mut p = reg(cx, |r| r.path(h)).ok_or(BAD_HANDLE)?;
     for part in cx.wide(sub).split(|&c| c == 0x5C).filter(|s| !s.is_empty()) {
@@ -267,6 +306,7 @@ fn path(cx: &Cx<'_>, h: u32, sub: u32) -> Result<Vec<u16>, u32> {
     Ok(p)
 }
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn name(cx: &Cx<'_>, at: u32) -> Result<Vec<u16>, u32> {
     let n = cx.wide(at);
     if n.len() > LONGEST {
@@ -277,6 +317,7 @@ fn name(cx: &Cx<'_>, at: u32) -> Result<Vec<u16>, u32> {
 
 /// `RegOpenKeyExW` (`make` no), `RegCreateKeyExW`: the handle, and whether
 /// it was made.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn open(cx: &Cx<'_>, make: bool) -> Result<(u32, bool), u32> {
     let p = path(cx, cx.n(0), cx.n(1))?;
     reg(cx, |r| {
@@ -298,14 +339,17 @@ fn open(cx: &Cx<'_>, make: bool) -> Result<(u32, bool), u32> {
     })
 }
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn code(r: Result<(), u32>) -> u64 {
     u64::from(r.err().unwrap_or(0))
 }
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn open_key(cx: &Cx<'_>) -> u64 {
     code(open(cx, false).map(|(h, _)| cx.put(cx.n(4), &[h])))
 }
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn create_key(cx: &Cx<'_>) -> u64 {
     code(open(cx, true).map(|(h, made)| {
         cx.put(cx.n(7), &[h]);
@@ -314,6 +358,7 @@ fn create_key(cx: &Cx<'_>) -> u64 {
     }))
 }
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn close_key(cx: &Cx<'_>) -> u64 {
     let h = cx.n(0);
     let known = reg(cx, |r| {
@@ -329,6 +374,7 @@ fn close_key(cx: &Cx<'_>) -> u64 {
 
 /// `kind`, `data` and its length given back to the three places a program
 /// asks for them at, each of which may be null.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn give(cx: &Cx<'_>, (kind, data): &(u32, Vec<u8>), to: [u32; 3]) -> Result<(), u32> {
     let [kind_at, data_at, len_at] = to;
     cx.put(kind_at, &[*kind]);
@@ -350,6 +396,7 @@ fn give(cx: &Cx<'_>, (kind, data): &(u32, Vec<u8>), to: [u32; 3]) -> Result<(), 
     Ok(())
 }
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn query(cx: &Cx<'_>) -> u64 {
     let got = || {
         let (p, n) = (path(cx, cx.n(0), 0)?, name(cx, cx.n(1))?);
@@ -362,6 +409,7 @@ fn query(cx: &Cx<'_>) -> u64 {
     code(got())
 }
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn set(cx: &Cx<'_>) -> u64 {
     let done = || {
         let (p, n) = (path(cx, cx.n(0), 0)?, name(cx, cx.n(1))?);
@@ -394,6 +442,7 @@ fn set(cx: &Cx<'_>) -> u64 {
     code(done())
 }
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn delete_value(cx: &Cx<'_>) -> u64 {
     let done = || {
         let (p, n) = (path(cx, cx.n(0), 0)?, name(cx, cx.n(1))?);
@@ -417,6 +466,7 @@ fn delete_value(cx: &Cx<'_>) -> u64 {
 }
 
 /// `RegDeleteKeyW`: on Windows CE what is below it goes too.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn delete_key(cx: &Cx<'_>) -> u64 {
     let done = || {
         let p = path(cx, cx.n(0), cx.n(1))?;
@@ -435,6 +485,7 @@ fn delete_key(cx: &Cx<'_>) -> u64 {
     code(done())
 }
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn enum_value(cx: &Cx<'_>) -> u64 {
     let got = || {
         let p = path(cx, cx.n(0), 0)?;
@@ -454,6 +505,7 @@ fn enum_value(cx: &Cx<'_>) -> u64 {
 }
 
 /// The name for the two that list: arguments 2 and 3 are its place and room.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn put_name(cx: &Cx<'_>, n: &[u16]) -> Result<(), u32> {
     let room = cx.word(cx.n(3)) as usize;
     if room <= n.len() {
@@ -464,6 +516,7 @@ fn put_name(cx: &Cx<'_>, n: &[u16]) -> Result<(), u32> {
     Ok(())
 }
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn enum_key(cx: &Cx<'_>) -> u64 {
     let got = || {
         let p = path(cx, cx.n(0), 0)?;
@@ -483,7 +536,49 @@ fn enum_key(cx: &Cx<'_>) -> u64 {
     code(got())
 }
 
-library!(rp_ce_api::Dll::Coredll, LIST, FUNS, 0, {
+/// `RegQueryInfoKeyW`: a key; its class's place and room; 0; then where go
+/// how many keys are below it, their longest name, their classes', how many
+/// values, their longest name, their most bytes, and two not kept here.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+fn about_key(cx: &Cx<'_>) -> u64 {
+    let got = || {
+        let p = path(cx, cx.n(0), 0)?;
+        let all = reg(cx, |r| {
+            let (mut n, mut longest) = ([0u32; 2], [0usize; 3]);
+            let mut seen: Vec<&[u16]> = Vec::new();
+            for i in r.items.iter().filter(|i| within(&i.path, &p)) {
+                let below = i.path.get(p.len() + 1..).unwrap_or(&[]);
+                let one = below.split(|&c| c == 0x5C).next().unwrap_or(&[]);
+                if one.is_empty() {
+                    if i.kind != KEY {
+                        n[1] += 1;
+                        longest[1] = longest[1].max(i.name.len());
+                        longest[2] = longest[2].max(i.data.len());
+                    }
+                } else if !seen.iter().any(|s| same(s, one)) {
+                    seen.push(one);
+                    n[0] += 1;
+                    longest[0] = longest[0].max(one.len());
+                }
+            }
+            let [k, v, d] = longest.map(|l| l as u32);
+            [n[0], k, 0, n[1], v, d, 0]
+        });
+        if cx.n(2) != 0 {
+            cx.put_wide(cx.n(1), 1, &[]);
+            cx.put(cx.n(2), &[0]);
+        }
+        for (k, v) in all.iter().enumerate() {
+            cx.put(cx.n(4 + k as u32), &[*v]);
+        }
+        cx.put(cx.n(11), &[0, 0]);
+        Ok(())
+    };
+    code(got())
+}
+
+library!(small rp_ce_api::Dll::Coredll, LIST, FUNS, 0, {
+    "RegQueryInfoKeyW" => about_key,
     "RegOpenKeyExW" => open_key,
     "RegCreateKeyExW" => create_key,
     "RegCloseKey" => close_key,

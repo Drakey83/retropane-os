@@ -54,8 +54,35 @@ fn rain() -> Result<Vec<Vec<u8>>, String> {
 
 /// The dock: the time, the frames, the map and each frame's rain; every
 /// other question refused.
+///
+/// It joins again when its cable drops, as the PC's own relay does, and says
+/// each join, the first question heard and each drop: a dock that had left
+/// without a word looked like a radar that never played (2026-12-31).
 fn relay(map: &[u8], rain: &[Vec<u8>], stop: &AtomicBool) -> Result<(), String> {
-    let mut s = usb_connect(3)?;
+    let mut joins = 0;
+    while !stop.load(Ordering::Relaxed) {
+        let mut s = match usb_connect(3) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("    radar loop: the dock can't join: {e}");
+                continue;
+            }
+        };
+        joins += 1;
+        eprintln!("    radar loop: the dock joined ({joins})");
+        let why = serve(&mut s, map, rain, stop);
+        eprintln!("    radar loop: the dock left: {why}");
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    if joins == 0 {
+        return Err("radar loop: its dock never joined".into());
+    }
+    Ok(())
+}
+
+/// The dock's answers on one join; why it ended.
+fn serve(s: &mut std::net::TcpStream, map: &[u8], rain: &[Vec<u8>], stop: &AtomicBool) -> String {
+    let mut heard = false;
     let times: Vec<String> = (0..PAST as i64)
         .map(|k| (NEWEST - 600 * (PAST as i64 - 1 - k)).to_string())
         .collect();
@@ -63,7 +90,7 @@ fn relay(map: &[u8], rain: &[Vec<u8>], stop: &AtomicBool) -> Result<(), String> 
     let (mut line, mut buf) = (Vec::new(), [0u8; 512]);
     while !stop.load(Ordering::Relaxed) {
         let n = match s.read(&mut buf) {
-            Ok(0) => return Ok(()),
+            Ok(0) => return "the cable closed".into(),
             Ok(n) => n,
             Err(e)
                 if matches!(
@@ -73,8 +100,7 @@ fn relay(map: &[u8], rain: &[Vec<u8>], stop: &AtomicBool) -> Result<(), String> 
             {
                 continue;
             }
-            // (the emulator ended)
-            Err(_) => return Ok(()),
+            Err(e) => return format!("the cable: {e}"),
         };
         for &b in &buf[..n] {
             if b != b'\n' {
@@ -86,6 +112,9 @@ fn relay(map: &[u8], rain: &[Vec<u8>], stop: &AtomicBool) -> Result<(), String> 
             let Some(at) = text.find("RPNET ") else {
                 continue;
             };
+            if !core::mem::replace(&mut heard, true) {
+                eprintln!("    radar loop: the dock's first question: {}", &text[at..]);
+            }
             let w: Vec<&str> = text[at..].split(' ').collect();
             let answer = match w[1] {
                 "PING" => format!("RPNET 200 0 {PC_UTC} 0\n").into_bytes(),
@@ -97,12 +126,12 @@ fn relay(map: &[u8], rain: &[Vec<u8>], stop: &AtomicBool) -> Result<(), String> 
                 },
                 _ => b"RPNET 404 0\n".to_vec(),
             };
-            if s.write_all(&answer).is_err() {
-                return Ok(());
+            if let Err(e) = s.write_all(&answer) {
+                return format!("an answer not taken: {e}");
             }
         }
     }
-    Ok(())
+    "the check is over".into()
 }
 
 /// The frames shown, in order, that `log` tells of.
@@ -305,7 +334,8 @@ pub fn radar_loop(root: &Path) -> Result<(), String> {
             let relayed = r
                 .join()
                 .map_err(|_| "radar loop: the relay fell".to_string())?;
-            done.and(relayed)
+            // (a dock that never came is why nothing played: said first)
+            relayed.and(done)
         })
     };
     boot(

@@ -214,6 +214,7 @@ pub(super) fn usb_host_pass(
                 a @ (Action::OpenProgram(_)
                 | Action::Changed(_)
                 | Action::Game(_)
+                | Action::OldGame(_)
                 | Action::Recorder(_)) => *key_act = a,
                 Action::Redraw => *key_redraw = true,
                 _ => {}

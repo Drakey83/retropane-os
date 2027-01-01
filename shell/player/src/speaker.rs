@@ -62,9 +62,31 @@ pub const fn share(ahead: usize, opening: bool) -> usize {
     }
 }
 
+/// When the sound thread looks again, in parts, with `ahead` left: as the
+/// ring comes down to [`LOW`], and not before two.
+///
+/// It looked every two parts, 21 times a second through every song, at a
+/// ring the loop had just filled. What makes the ring shorter than it was
+/// left (a song begun, a jump) wakes the thread itself.
+#[must_use]
+pub const fn look(ahead: usize) -> usize {
+    if ahead > LOW + 2 { ahead - LOW } else { 2 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whatever is left, the thread is back with [`LOW`] parts to go or
+    /// within its two, and a loop that has gone away for good is never heard.
+    #[test]
+    fn the_thread_is_back_before_the_ring_is_empty() {
+        for left in 0..=PARTS {
+            assert!(left < LOW + 2 || left - look(left) >= LOW, "{left}");
+        }
+        assert_eq!(look(PARTS), PARTS - LOW);
+        assert_eq!((look(LOW), look(0)), (2, 2));
+    }
 
     /// A part's length in microseconds (1,024 frames at 44.1 kHz).
     const PART_US: u64 = 23_220;

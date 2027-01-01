@@ -71,11 +71,14 @@ impl Shell {
         (at < STEPS && self.lock.is_none()).then_some(Mix { app, at })
     }
 
-    /// Kept app `n`'s own title and softkeys, as its bars had them.
-    pub(crate) fn kept_words(&self, n: u8) -> (&'static str, (&'static str, &'static str)) {
-        use rp_app::Program as _;
+    /// Kept app `n`'s own title and softkeys, as its bars had them: the
+    /// copy made as it was left, since its memory may be put away (R1508).
+    pub(crate) fn kept_words(&self, n: u8) -> (&str, (&str, &str)) {
         match self.warm.get(usize::from(n)).and_then(Option::as_ref) {
-            Some((g, _)) => (g.title(), g.softkeys()),
+            Some((g, _)) => {
+                let [title, left, right] = g.left_words();
+                (title, (left, right))
+            }
             None => (
                 rp_app::system::APPS
                     .get(usize::from(n))
@@ -175,6 +178,29 @@ mod tests {
         fn reopen(&mut self, _: u8) -> bool {
             true
         }
+    }
+
+    /// An app left is never read again for its bars (R1508: its memory may
+    /// be put away): the words are the shell's copy, nothing of the app's
+    /// is pointed at, and the app says its own again once it is back.
+    #[test]
+    fn an_app_left_has_its_words_in_the_shell_s_memory() {
+        use rp_app::Program as _;
+        static APPS: [&str; 2] = ["Milk and eggs", "Home"];
+        let mut s = crate::tests::shell(true);
+        s.use_programs(true);
+        drawn(&mut s);
+        s.open_program_n(3, Box::leak(Box::new(Named(APPS[1]))));
+        s.end_opening();
+        drawn(&mut s);
+        s.leave_program();
+        let (title, (left, right)) = s.kept_words(3);
+        assert_eq!((title, left, right), (APPS[0], "Home", "New"));
+        assert!(left.as_ptr() != APPS[1].as_ptr(), "the app's own memory");
+        let (g, _) = s.warm[3].as_ref().unwrap();
+        assert_eq!((g.title(), g.softkeys()), ("", ("", "")));
+        let g = s.take_warm(3, 0).unwrap();
+        assert_eq!((g.title(), g.softkeys()), (APPS[0], ("Home", "New")));
     }
 
     /// What `f` draws in the two bars.

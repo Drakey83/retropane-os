@@ -1268,23 +1268,56 @@ pub fn boot_loader_btpower(root: &Path) -> Result<(), String> {
 /// battery, the thermistor and the charger are not in the model, so their
 /// numbers mean nothing here (docs/hw/emulator.md).
 pub fn boot_loader_power(root: &Path) -> Result<(), String> {
+    // The first sleeps (R740): needs the emulator that models PWRMODE 3 as
+    // the X51v's (docs/hw/emulator.md); an older one only halts there.
+    if std::env::var_os("RP_POWER_ONLY_STANDBY").is_some() {
+        // (not asked for)
+    } else if std::env::var_os("RETROPANE_QEMU_ANY").is_some() {
+        power_run(
+            root,
+            &["RP_POWER_SLEEP", "RP_OWNER_PRESENT"],
+            "RETROPANE-POWER-SLEEP: ",
+            "2 steps",
+        )?;
+        if std::env::var_os("RP_POWER_ONLY_SLEEP").is_some() {
+            return Ok(());
+        }
+    } else {
+        eprintln!(
+            "    NOT RUN: the sleep and its way back (the pinned emulator has no model of it)"
+        );
+    }
+    if std::env::var_os("RP_POWER_ONLY_MORE").is_some() {
+        return standby_more(root);
+    }
+    // The standby alone (`RP_POWER_ONLY_STANDBY`), for a visit that waits for
+    // it; the whole check still runs before anything is joined.
+    if std::env::var_os("RP_POWER_ONLY_STANDBY").is_some() {
+        power_run(
+            root,
+            &["RP_POWER_STANDBY", "RP_OWNER_PRESENT"],
+            "RETROPANE-POWER-STANDBY: ",
+            "4 steps, 0 BAD",
+        )?;
+        standby_more(root)?;
+        return standby_faults(root);
+    }
     power_run(
         root,
         &["RP_POWER_DOCKED"],
         "RETROPANE-POWER-DOCKED: ",
         "5 steps",
     )?;
-    // The standby run (R136, R372): attended on the device. Since fb9243b16
-    // it must refuse: Intel gives no standby at the clock and the voltage
-    // the loader leaves, and the way down to one that is allowed moves the
-    // voltage, so it waits for approval (ADR-0031). When it is built this
-    // asks for its 4 steps again.
+    // The standby run (R136, R372): the owner present on the device. The way
+    // down to a voltage Intel gives for standby is walked for real, its order
+    // read from the log; the model only idles where the X51v would stand by.
     power_run(
         root,
         &["RP_POWER_STANDBY", "RP_OWNER_PRESENT"],
         "RETROPANE-POWER-STANDBY: ",
-        "0 steps, 1 BAD",
+        "4 steps, 0 BAD",
     )?;
+    standby_more(root)?;
     // The battery run (R659), held for a second a state: the 2700G's memory
     // slept and woken, every part turned off and back on once here before
     // it goes to the X51v. As it goes there: without `RP_POWER_VOLTS`,
@@ -1309,6 +1342,224 @@ pub fn boot_loader_power(root: &Path) -> Result<(), String> {
     volts_faults(root)?;
     eprintln!(
         "    power OK: the battery run's parts off one after another and back, and stopped for good with the 2700G's memory asleep: woken by the way out, every figure before it kept; the docked run's steps with no clock changed, sleeps ended by the clock's alarm; a standby at the clock found refused before it was entered; back at the loader"
+    );
+    Ok(())
+}
+
+/// The two runs after the first good one (2026-12-28): what a standby draws,
+/// and the power button's wake alone. Their quick builds: the model has no
+/// battery and no button here, so the marks read 0 and the alarm ends both.
+/// `RP_POWER_ONLY_MORE` takes these two alone.
+fn standby_more(root: &Path) -> Result<(), String> {
+    let common = ["RP_POWER_STANDBY", "RP_POWER_QUICK", "RP_OWNER_PRESENT"];
+    let run = |env, marker, ran| {
+        let mut envs = common.to_vec();
+        envs.insert(1, env);
+        power_run(root, &envs, marker, ran)
+    };
+    run(
+        "RP_POWER_STANDBY_DRAW",
+        "RETROPANE-POWER-DRAW: ",
+        "2 asked, 0 BAD",
+    )?;
+    run(
+        "RP_POWER_STANDBY_BUTTON",
+        "RETROPANE-POWER-STANDBY: ",
+        "1 steps, 0 BAD",
+    )
+}
+
+/// The sleeping runs' SD card: one with room for the run's log
+/// (`bt_card`'s has none, so nothing was ever written to it).
+fn power_card(root: &Path) -> Result<PathBuf, String> {
+    let sd = scratch(root, "power-card.img")?;
+    super::cardlog_card(&sd, b"another file", 0)?;
+    Ok(sd)
+}
+
+/// The standby run's ways out with the voltage low: a crash with pins that
+/// work, then [`standby_stuck`] without and with a crash.
+fn standby_faults(root: &Path) -> Result<(), String> {
+    standby_crash(root, false)?;
+    standby_crash(root, true)?;
+    standby_stuck(root, false)?;
+    standby_stuck(root, true)
+}
+
+/// A crash while the voltage is low, its pins working: raised before the
+/// report is written anywhere (so before a card is), then home by itself.
+/// Or (`dark`) with the panel off: lit again before its report.
+fn standby_crash(root: &Path, dark: bool) -> Result<(), String> {
+    let (forced, back) = if dark {
+        (
+            "FORCED while the panel is dark",
+            "  the panel on again by the way out: true",
+        )
+    } else {
+        (
+            "FORCED while the voltage is low",
+            "the voltage raised by the way out, code 1",
+        )
+    };
+    let mut envs = vec![
+        ("RP_POWER_STANDBY", "1"),
+        ("RP_OWNER_PRESENT", "1"),
+        ("RP_POWER_STANDBY_CRASH", "1"),
+    ];
+    if dark {
+        envs.push(("RP_POWER_STANDBY_DARK", "1"));
+    }
+    let image = super::variant_image_envs(root, "rp-power", &envs)?;
+    if std::env::var_os("RP_POWER_BUILD").is_some() {
+        return Ok(());
+    }
+    let loader = super::raw_image(root, "rp-loader")?;
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let args = super::draws::wm_board_args();
+    let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    let sd = power_card(root)?;
+    let hands = super::apps::Hands {
+        root,
+        wsl: matches!(super::emulator(root)?, super::Emulator::Wsl),
+    };
+    // (the report's page, to be looked at by eye: apps-standby-crash*.ppm)
+    let look = || -> Result<(), String> {
+        for _ in 0..600 {
+            hands.hold(200)?;
+            if super::game::ram_log(root, hands.wsl)?.contains(forced) {
+                for k in 0..4 {
+                    hands.hold(400)?;
+                    let of = if dark { "dark" } else { "low" };
+                    hands.dump_now(&format!("standby-crash-{of}-{k}"))?;
+                }
+                return Ok(());
+            }
+        }
+        Err("standby crash: its report was never seen".into())
+    };
+    let output = boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: Some(&sd),
+            steps: &[],
+            extra: &extra,
+            input: Some((&rp_loadproto::frame(&payload), "RPL OK")),
+            during: Some(&look),
+            then: Some("RPL END"),
+            timeout: BOOT_TIMEOUT + Duration::from_secs(120),
+        },
+    )?;
+    let log = output
+        .rsplit_once("RPL LOG")
+        .map(|(_, l)| l)
+        .ok_or("standby crash: no run log")?;
+    let volts = log.find("  next: Volts");
+    let up = log.find(back);
+    let said = log.find(forced);
+    let on_card = std::fs::read(&sd)
+        .map_err(|e| format!("{}: {e}", sd.display()))?
+        .windows(12)
+        .any(|w| w == b"FORCED while");
+    if volts.is_none()
+        || volts >= up
+        || up >= said
+        || log.contains("code 100, before the report")
+        || log.contains("the image did not return")
+        || !on_card
+    {
+        return Err(format!(
+            "standby crash: not raised before its report, or none on the card ({on_card}):{log}"
+        ));
+    }
+    eprintln!(
+        "    power standby OK: {forced}: {}, then its report, on the card too, and home",
+        back.trim()
+    );
+    Ok(())
+}
+
+/// The standby run with voltage pins that never come up again: it must say to
+/// press reset and stay there, past every deadline (the run limit's 30 s among
+/// them), with no reset, neither card written and the clock never over 208 MHz.
+fn standby_stuck(root: &Path, crash: bool) -> Result<(), String> {
+    const HELD: &str = "held: the pins 100, 208 MHz";
+    let mut envs = vec![
+        ("RP_POWER_STANDBY", "1"),
+        ("RP_OWNER_PRESENT", "1"),
+        ("RP_POWER_STANDBY_STUCK", "1"),
+        ("RP_LOW_VOLTS_TEST", "1"),
+    ];
+    if crash {
+        envs.push(("RP_POWER_STANDBY_CRASH", "1"));
+    }
+    let image = super::variant_image_envs(root, "rp-power", &envs)?;
+    if std::env::var_os("RP_POWER_BUILD").is_some() {
+        return Ok(());
+    }
+    let loader = super::raw_image(root, "rp-loader")?;
+    let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    let args = super::draws::wm_board_args();
+    let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    let sd = power_card(root)?;
+    let hands = super::apps::Hands {
+        root,
+        wsl: matches!(super::emulator(root)?, super::Emulator::Wsl),
+    };
+    let card = || std::fs::read(&sd).map_err(|e| format!("{}: {e}", sd.display()));
+    let held = |log: &str| log.lines().filter(|l| l.contains("held: ")).count();
+    let watch = || -> Result<(), String> {
+        let mut at_first = None;
+        for _ in 0..1_200 {
+            hands.hold(500)?;
+            let log = super::game::ram_log(root, hands.wsl)?;
+            if at_first.is_none() && held(&log) > 0 {
+                at_first = Some(card()?);
+            }
+            // (seven lines, ten seconds apart: over a minute there)
+            if held(&log) < 7 {
+                continue;
+            }
+            let all = log
+                .lines()
+                .filter(|l| l.contains("held: "))
+                .all(|l| l.contains(HELD));
+            // (looked at by eye too: apps-standby-stuck*.ppm)
+            hands.dump_now(if crash {
+                "standby-stuck-crash"
+            } else {
+                "standby-stuck"
+            })?;
+            if !log.contains("PRESS RESET NOW.") || !all || super::crashed(&log) {
+                return Err(format!("standby stuck: not held as it must be:{log}"));
+            }
+            return if at_first == Some(card()?) {
+                Ok(())
+            } else {
+                Err("standby stuck: the card was written at the low voltage".into())
+            };
+        }
+        Err("standby stuck: never seen to stay".into())
+    };
+    boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: Some(&sd),
+            steps: &[],
+            extra: &extra,
+            input: Some((&rp_loadproto::frame(&payload), "RPL OK")),
+            during: Some(&watch),
+            then: None,
+            timeout: BOOT_TIMEOUT + Duration::from_secs(300),
+        },
+    )?;
+    eprintln!(
+        "    power standby OK: pins that never come up again (a crash: {crash}): it says to press reset and stays, over a minute at 208 MHz, no reset, the card not written"
     );
     Ok(())
 }
@@ -1488,30 +1739,84 @@ fn raised_again(log: &str) -> bool {
         .is_some_and(|c| log.contains(&format!("the voltage pins read {c} again after ")))
 }
 
+/// Whether the standby run went as ADR-0031 has it: one trip without the
+/// standby that passed, then each trip's pin levels before its voltage and
+/// its voltage before its standby.
+fn standby_order(log: &str, standbys: usize) -> bool {
+    let did: Vec<&str> = log
+        .lines()
+        .filter_map(|l| {
+            l.strip_prefix("  next: ")
+                .or_else(|| l.ends_with("without a standby: PASS").then_some("PASS"))
+        })
+        .map(|l| l.split('(').next().unwrap_or(l).trim_end())
+        .collect();
+    let trip = ["Levels", "Volts", "Asleep", "Awake", "Up"];
+    let (first, rest) = did.split_at(did.len().min(4));
+    first == ["Levels", "Volts", "Up", "PASS"]
+        && rest.len() == standbys * trip.len()
+        && rest.chunks(trip.len()).all(|t| t == trip)
+}
+
 /// One `rp-power` variant under the loader: its last line says `ran` (how
 /// much of it ran), none bad, and the loader has the X51v again.
 fn power_run(root: &Path, envs: &[&str], marker: &'static str, ran: &str) -> Result<(), String> {
     let envs: Vec<_> = envs.iter().map(|e| (*e, "1")).collect();
     let image = super::variant_image_envs(root, "rp-power", &envs)?;
+    // (its image ahead of its turn at the emulator)
+    if std::env::var_os("RP_POWER_BUILD").is_some() {
+        return Ok(());
+    }
     let release = crate::arm_release(root);
     let dir = emu_dir(root)?;
     let loader = dir.join("rp-loader.bin");
     crate::sdkit::raw_binary(&release.join("rp-loader"), &loader)?;
     let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
     let frame = rp_loadproto::frame(&payload);
-    let args = super::wm_cpld_table_args();
+    let args = if envs.iter().any(|e| e.0 == "RP_POWER_STANDBY") {
+        super::draws::wm_board_args()
+    } else {
+        super::wm_cpld_table_args()
+    };
     let extra: Vec<&str> = args.iter().map(String::as_str).collect();
+    // The sleep starts the card again after each wake, and the standby's log
+    // goes to one between its trips: both need one in, as on the X51v.
+    let sleeps = envs
+        .iter()
+        .any(|e| matches!(e.0, "RP_POWER_SLEEP" | "RP_POWER_STANDBY"));
+    let sd = sleeps.then(|| power_card(root)).transpose()?;
+    // The one that asks something of whoever watches: both its pages kept, to
+    // be read by eye before it goes out (apps-standby-button-*.ppm).
+    let asks = envs.iter().any(|e| e.0 == "RP_POWER_STANDBY_BUTTON");
+    let hands = super::apps::Hands {
+        root,
+        wsl: matches!(super::emulator(root)?, super::Emulator::Wsl),
+    };
+    let look = || -> Result<(), String> {
+        for (page, line) in [("asks", "You have a minute."), ("done", "DONE.")] {
+            let mut left = 600;
+            while !super::game::ram_log(root, hands.wsl)?.contains(line) {
+                left -= 1;
+                if left == 0 {
+                    return Err(format!("standby button: its page never said {line:?}"));
+                }
+                hands.hold(200)?;
+            }
+            hands.dump_now(&format!("standby-button-{page}"))?;
+        }
+        Ok(())
+    };
     let output = boot(
         root,
         &Boot {
             image: &loader,
             marker: LOADER_MARKER,
             screenshot: None,
-            sd_image: None,
+            sd_image: sd.as_deref(),
             steps: &[],
             extra: &extra,
-            input: Some((&frame, marker)),
-            during: None,
+            input: Some((&frame, if asks { "RPL OK" } else { marker })),
+            during: if asks { Some(&look) } else { None },
             then: Some("RPL END"),
             timeout: BOOT_TIMEOUT + Duration::from_secs(180),
         },
@@ -1534,25 +1839,33 @@ fn power_run(root: &Path, envs: &[&str], marker: &'static str, ran: &str) -> Res
             return Err("power: a run the owner watches doesn't say so first".into());
         }
     }
-    let mut bad = log
+    let bad = log
         .lines()
         .filter(|l| l.starts_with("  BAD ") && !l.contains("the alarm's enable put back"))
         .count();
-    // The standby run's one refusal, for its clock and nothing else.
-    if envs.iter().any(|e| e.0 == "RP_POWER_STANDBY") {
-        if !log.contains("  BAD refused: Clock") {
-            return Err(format!(
-                "power: standby was not refused for its clock:{log}"
-            ));
-        }
-        bad -= 1;
+    // the draw's run has two in its quick build, the power button's one
+    let has = |n: &str| envs.iter().any(|e| e.0 == n);
+    let standbys = match (has("RP_POWER_STANDBY_DRAW"), has("RP_POWER_STANDBY_BUTTON")) {
+        (true, _) => 2,
+        (_, true) => 1,
+        _ => 4,
+    };
+    if has("RP_POWER_STANDBY") && !standby_order(log, standbys) {
+        return Err(format!("power: standby's steps are out of order:{log}"));
     }
     let lowered = envs.iter().any(|e| e.0 == "RP_POWER_VOLTS");
     let read = log.contains("the voltage pins read 100 at 208 MHz") && raised_again(log);
     if lowered != read {
         return Err(format!("power: the voltage pins were not read back:{log}"));
     }
-    if super::crashed(log) || bad != 0 || !log.contains(&format!("{marker}{ran}, ")) {
+    // (the full sleep's line; the standby writes its log on the card instead,
+    // between each two)
+    let card = match (sleeps, envs.iter().any(|e| e.0 == "RP_POWER_STANDBY")) {
+        (false, _) => true,
+        (true, false) => log.matches("  the card answers again, ").count() == 2,
+        (true, true) => log.contains(" sector writes before this line, 0 refused"),
+    };
+    if super::crashed(log) || bad != 0 || !card || !log.contains(&format!("{marker}{ran}, ")) {
         return Err(format!("power: a check failed or it crashed:{log}"));
     }
     Ok(())
@@ -4206,5 +4519,30 @@ mod voltage_check {
         }
         assert_eq!(found_code("no speed here"), None);
         assert!(!raised_again(&log(91, "110")));
+    }
+}
+
+#[cfg(test)]
+mod standby_tests {
+    use super::standby_order;
+
+    const FIRST: &str = "  next: Levels\n  next: Volts\n  next: Up\n  ok  the way down and up without a standby: PASS\n";
+
+    fn log(trip: &str) -> String {
+        format!("{FIRST}{}", trip.repeat(4))
+    }
+
+    #[test]
+    fn the_order_is_asked_for_and_a_swapped_one_fails() {
+        let right = "  next: Levels\n  next: Volts\n  next: Asleep(3)\n  next: Awake\n  next: Up\n";
+        assert!(standby_order(&log(right), 4));
+        let voltage_first =
+            "  next: Volts\n  next: Levels\n  next: Asleep(3)\n  next: Awake\n  next: Up\n";
+        assert!(!standby_order(&log(voltage_first), 4));
+        let up_asleep =
+            "  next: Levels\n  next: Asleep(3)\n  next: Volts\n  next: Awake\n  next: Up\n";
+        assert!(!standby_order(&log(up_asleep), 4));
+        assert!(!standby_order(&log(right).replace("PASS", "BAD"), 4));
+        assert!(!standby_order("", 4));
     }
 }

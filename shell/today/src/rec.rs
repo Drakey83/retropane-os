@@ -52,6 +52,11 @@ pub const WORDS: usize = (rp_capture::ROOM_BUF + rp_capture::ROOM_OUT + RING + T
 /// busy screen's frames after its definitions.
 pub const RESERVE: [usize; 4] = [64 << 20, 16 << 20, 4 << 20, 1 << 20];
 
+/// The run for an old program's tape: Heretic filled 64 MiB in minutes and
+/// Wolfenstein 41 in 95 s (2026-12-30, before they were packed). What isn't
+/// used goes back to the card after the game.
+const TAPE_RESERVE: [usize; 5] = [512 << 20, 128 << 20, 32 << 20, 4 << 20, 1 << 20];
+
 /// The folder recordings go in, at the card's root.
 pub const FOLDER: &str = "Recordings";
 
@@ -125,11 +130,13 @@ pub const GAME_DEMO_FILE: &str = "rp-xash/demo.txt";
 /// The game's demo's name for recording `name` ([`name`]):
 /// `rec-YYYYMMDD-HHMMSS`, one word (the engine's console splits a
 /// command at spaces), the same time as the recording's so the two are
-/// found together. Its length is the second value; `None` if `name` has
-/// not its fourteen digits.
+/// found together. `games`: how many the recording has been through already;
+/// each after the first has a letter more (`b`, `c`, ...), or it would be
+/// written over the one before. Its length is the second value; `None` if
+/// `name` has not its fourteen digits, or past `z`.
 #[must_use]
 #[optimize(size)]
-pub fn demo_name(name: &[u8; 64]) -> Option<([u8; 24], usize)> {
+pub fn demo_name(name: &[u8; 64], games: u8) -> Option<([u8; 24], usize)> {
     let mut digits = [0u8; 14];
     let mut n = 0;
     for &b in name.iter().skip(FOLDER.len()) {
@@ -149,7 +156,11 @@ pub fn demo_name(name: &[u8; 64]) -> Option<([u8; 24], usize)> {
     out[4..12].copy_from_slice(&digits[..8]);
     out[12] = b'-';
     out[13..19].copy_from_slice(&digits[8..]);
-    Some((out, 19))
+    if games == 0 {
+        return Some((out, 19));
+    }
+    out[19] = b'a' + games;
+    (games < 26).then_some((out, 20))
 }
 
 /// An old program's tape (R1351) beside the recording it was made in: its
@@ -189,9 +200,9 @@ pub fn tape_claimed<D: BlockDevice>(
     let word = said[..n].strip_prefix(b"-rpdemo ")?.trim_ascii();
     let (path, len) = tape_path(word)?;
     let path = core::str::from_utf8(&path[..len]).ok()?;
-    let st = claim(&mut *card, start, path, None, scratch).ok()?;
+    let mut st = claim_of(&mut *card, start, path, (None, &TAPE_RESERVE), scratch).ok()?;
     // (an old first block there is no recording of ours)
-    piece(&mut *card, start, &st, 0, &[0; 512]).then_some((st.lba, st.sectors))
+    piece(&mut *card, start, (&mut st, path), 0, &[0; 512]).then_some((st.lba, st.sectors))
 }
 
 /// That tape cut to what the program wrote, after it: its bytes. One with
@@ -226,7 +237,7 @@ pub fn tape_cut<D: BlockDevice>(
 }
 
 /// What an old program's tape starts with (`rp_ce_load::sys::tape::reel`).
-const TAPE_HEAD: [u8; 4] = *b"RPOT";
+const TAPE_HEAD: [u8; 4] = *b"RPOU";
 
 /// [`name`]'s bytes as the path (its zeros left off).
 #[must_use]
@@ -322,6 +333,19 @@ pub fn claim<D: BlockDevice>(
     ahead: Option<Staged>,
     scratch: &mut [u8],
 ) -> Result<Staged, Error> {
+    claim_of(card, start, path, (ahead, &RESERVE), scratch)
+}
+
+/// [`claim`] with the lengths to try, the longest first.
+#[inline(never)]
+#[optimize(size)]
+fn claim_of<D: BlockDevice>(
+    card: D,
+    start: u32,
+    path: &str,
+    (ahead, lengths): (Option<Staged>, &[usize]),
+    scratch: &mut [u8],
+) -> Result<Staged, Error> {
     let mut vol = AnyVolume::mount(card, start)?;
     if let Some(st) = ahead {
         match vol.commit(path, st, scratch) {
@@ -332,7 +356,7 @@ pub fn claim<D: BlockDevice>(
         }
     }
     let mut last = Error::Fragmented;
-    for bytes in RESERVE {
+    for &bytes in lengths {
         match vol.stage(path, bytes, scratch) {
             Ok(st) => {
                 vol.commit(path, st, scratch)?;
@@ -395,11 +419,33 @@ pub fn taken<D: BlockDevice>(card: D, start: u32, path: &str) -> bool {
     AnyVolume::mount(card, start).is_ok_and(|mut v| !matches!(v.extent(path), Err(Error::NotFound)))
 }
 
-/// Whole sectors of a staged recording from its sector `at`.
+/// Whole sectors of a claimed recording from its sector `at`, twice if
+/// the card says no.
+///
+/// Iterate: a stage is refused once anything else changed the card, which
+/// is right for clusters still free and wrong for a file's own. A program's
+/// install (or a file renamed) ended the recording it was in (R1462, on the
+/// X51v 2026-12-30). The directory is asked once where the file lies now,
+/// and only one that is gone or moved is refused.
 #[inline(never)]
 #[optimize(size)]
-pub fn piece<D: BlockDevice>(card: D, start: u32, s: &Staged, at: u32, data: &[u8]) -> bool {
-    AnyVolume::mount(card, start).is_ok_and(|mut v| v.stage_write(s, at, data).is_ok())
+pub fn piece<D: BlockDevice>(
+    card: D,
+    start: u32,
+    (s, path): (&mut Staged, &str),
+    at: u32,
+    data: &[u8],
+) -> bool {
+    let Ok(mut v) = AnyVolume::mount(card, start) else {
+        return false;
+    };
+    if s.stale() {
+        match v.extent(path).ok().and_then(|now| s.still(now)) {
+            Some(now) => *s = now,
+            None => return false,
+        }
+    }
+    v.stage_write(s, at, data).is_ok() || v.stage_write(s, at, data).is_ok()
 }
 
 /// A saved recording deleted (the banner's DELETE).
@@ -784,12 +830,16 @@ mod tests {
     #[test]
     fn a_recording_s_demo_is_named_by_its_time_in_one_word() {
         let n = name(2026, 12, 7, 1, 5, 9);
-        let (d, len) = demo_name(&n).unwrap();
+        let (d, len) = demo_name(&n, 0).unwrap();
         assert_eq!(&d[..len], b"rec-20261207-010509");
+        // the next games in the same recording
+        let (d, len) = demo_name(&n, 1).unwrap();
+        assert_eq!(&d[..len], b"rec-20261207-010509b");
+        assert!(demo_name(&n, 25).is_some() && demo_name(&n, 26).is_none());
         // Not one of ours: no name.
         let mut odd = [0u8; 64];
         odd[..20].copy_from_slice(b"Recordings/odd.rpcap");
-        assert_eq!(demo_name(&odd), None);
+        assert_eq!(demo_name(&odd, 0), None);
     }
 
     /// R570: a recording synced as a game takes the machine holds every
@@ -959,7 +1009,7 @@ mod tests {
             assert!(!taken(&mut c, start, GAME_DEMO_FILE), "the next port's");
             if wrote {
                 let mut b = std::vec![5u8; 1536];
-                b[..8].copy_from_slice(b"RPOT\x58\x02\0\0");
+                b[..8].copy_from_slice(b"RPOU\x58\x02\0\0");
                 c.write_blocks(lba, &b).unwrap();
                 assert_eq!(tape_cut(&mut c, start, word, &mut scratch), Some(1112));
                 assert_eq!(read(&mut c, start, tape), b[..1112]);
@@ -1004,7 +1054,14 @@ mod tests {
         let data: std::vec::Vec<u8> = (0..5000u32).map(|i| i as u8).collect();
         let mut whole = data.clone();
         whole.resize(data.len().div_ceil(512) * 512, 0);
-        assert!(piece(&mut c, start, &s, 0, &whole));
+        let mut s = s;
+        assert!(piece(&mut c, start, (&mut s, p), 0, &whole[..512]));
+        // An install (or a rename) says the card changed: its file is where
+        // it was, so it goes on (R1462).
+        rp_fat::card_left();
+        assert!(s.stale());
+        assert!(piece(&mut c, start, (&mut s, p), 1, &whole[512..]));
+        assert!(!s.stale(), "looked for once");
         if let Err(e) = finish(&mut c, start, p, data.len(), &mut scratch) {
             panic!("cut: {}", e.name());
         }

@@ -62,6 +62,14 @@ run = "docs/reports/runs/2026-12-25-wmredo.md"
 log = "local/rp-wm-redo-20261225.txt"
 quote = "BENCH touch_wander 2 px"
 
+[[measure.ours]]
+value = 1
+date = "2026-12-28"
+run = "docs/reports/runs/2026-12-28-drivers-os-3.md"
+log = "local/rp-drivers-20261228-1.txt"
+whole_os = true
+quote = "program: Drivers: BENCH touch_wander 1 px"
+
 [[measure]]
 id = "accuracy"
 what = "Miss distance on crosses near the corners and in the middle, after an alignment"
@@ -70,6 +78,7 @@ better = "lower"
 noise = 5
 note = "5 px in both runs; single taps 0 to 9"
 test = "the align screen's five crosses held a moment each after a fresh alignment, the median position's miss, the median of them: rp-wmdrivers touch_miss (two rounds); RetroPane's run log, the align crosses"
+not_same_test = "Dell's right after aligning the screen, ours with the alignment it already had"
 
 [[measure.dell]]
 value = 5
@@ -85,13 +94,21 @@ run = "docs/reports/runs/2026-12-25-wmredo.md"
 log = "local/rp-wm-redo-20261225.txt"
 quote = "BENCH touch_miss 5 px"
 
+[[measure.ours]]
+value = 7
+date = "2026-12-28"
+run = "docs/reports/runs/2026-12-28-drivers-os-3.md"
+log = "local/rp-drivers-20261228-1.txt"
+whole_os = true
+quote = "program: Drivers: BENCH touch_miss 7 px (most 14 of 10)"
+
 [[measure]]
 id = "rate"
 what = "Positions a second during a drag"
 unit = "per second"
 better = "higher"
 noise = 5
-note = "Two runs gave 234 and 225; 234 is the one to beat. Dell's timer waits 4 ms after each reading (docs/hw/touch.md); ours sampled every 5 ms, 200 a second at most, and in a drag every 3 ms since R1151: 325 on the PC over the owner's recorded strokes, not yet run on the X51v"
+note = "Two runs gave 234 and 225; 234 is the one to beat. Dell's timer waits 4 ms after each reading (docs/hw/touch.md); ours sampled every 5 ms, 200 a second at most, and in a drag every 3 ms since R1151: 325 on the PC over the owner's recorded strokes. On the X51v it does not: the quick reading (R813) that needs has never worked there, 0 made in all 47 kept log files, so every reading there was the whole one. Since 2026-12-30 it leaves the first value after the pause out, tries the chip select held down if that isn't enough, and logs what each way read. Since 2026-12-31 the port makes the whole reading by itself first, by DMA with the clock never still, so 3 ms apart costs the processor nothing; none of it run on the X51v yet (R1355)"
 test = "reports counted over a 3 s drag: rp-wmdrivers touch_rate; RetroPane's run log, the pen's positions"
 
 [[measure.dell]]
@@ -107,6 +124,14 @@ date = "2026-12-25"
 run = "docs/reports/runs/2026-12-25-wmredo.md"
 log = "local/rp-wm-redo-20261225.txt"
 quote = "BENCH touch_rate 225 per second"
+
+[[measure.ours]]
+value = 196
+date = "2026-12-28"
+run = "docs/reports/runs/2026-12-28-drivers-os-3.md"
+log = "local/rp-drivers-20261228-1.txt"
+whole_os = true
+quote = "program: Drivers: BENCH touch_rate 196 per second"
 
 [[job]]
 id = "5.1"

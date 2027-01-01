@@ -25,6 +25,10 @@ mod program {
                 if intent == rp_app::INTENT_SETTINGS {
                     a.show_settings();
                 }
+                // A file File Explorer handed over.
+                if intent == rp_app::INTENT_FILE {
+                    a.ask_handed();
+                }
                 a
             })
             .map(|p| p as &mut dyn rp_app::Program);

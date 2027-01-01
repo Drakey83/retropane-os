@@ -133,7 +133,7 @@ pub(super) fn act(
         sound::with(|p| sound::bt(|bt| end_or_back(d.end, p.music, card, bt, now_ms as u32)));
     }
     if PLAYED && d.save {
-        owe(shell);
+        OWED.with(|o| *o = o.or(Some(true)));
     }
     // (the lines above with it, and what a card write left to program)
     if d.save || d.end {
@@ -144,13 +144,21 @@ pub(super) fn act(
     }
 }
 
-/// The check's own unsaved change, once: its card must hold it.
-fn owe(shell: &mut Shell) {
+/// Whether the check's change is still to be made; `None` before the battery
+/// is low.
+static OWED: rt::Global<Option<bool>> = rt::Global::new(None);
+
+/// The check's own unsaved change, once, its card must hold it: made as
+/// something moves (the lyrics roll for a part of each line, and one made
+/// between two lines showed nothing, 2026-12-30).
+pub(super) fn owe(shell: &mut Shell, still: bool) {
     use rp_pim::store::{Kind, tag};
-    static OWED: rt::Global<bool> = rt::Global::new(false);
-    if OWED.with(|o| !core::mem::replace(o, true))
+    if PLAYED
+        && !still
+        && OWED.with(|o| *o == Some(true))
         && let Some(s) = shell.pim()
     {
+        OWED.with(|o| *o = Some(false));
         let put = s.put(Kind::Task, None, &[(tag::TITLE, b"Runout kept")]);
         let _ = rp_logln!(RunLog, "battery: the check's change made: {}", put.is_ok());
     }

@@ -4,7 +4,7 @@
 //! device has, and take another path when it isn't there. So a miss here is
 //! an honest null, where a function the program was linked with gets a
 //! guard. Which libraries there are is the personality's to know
-//! ([`crate::libraries!`]); nothing is loaded, since ours are linked in.
+//! ([`crate::libraries!`]): ours are linked in, a program's own are loaded.
 
 use core::ffi::c_int;
 
@@ -16,7 +16,7 @@ use crate::threads::{PLACES, Shared, place};
 
 unsafe extern "Rust" {
     /// [`crate::libraries!`]'s functions, defined by the program.
-    safe fn rp_ce_library(name: &[u8]) -> u32;
+    safe fn rp_ce_library(path: &[u8], load: bool) -> u32;
     safe fn rp_ce_function(library: u32, number: u16, name: &[u8]) -> u32;
 }
 
@@ -47,17 +47,11 @@ unsafe fn plain<T: Char, R>(s: *const T, f: impl FnOnce(&[u8]) -> R) -> Option<R
     Some(f(&name[..n]))
 }
 
-/// The library named, by its file name alone: Windows CE knows one by that.
+/// The library named; `load`ed if it is a file of the program's that isn't.
 #[optimize(size)]
-unsafe fn library(name: *const u16) -> u32 {
+unsafe fn library(name: *const u16, load: bool) -> u32 {
     // SAFETY: the program's string, or null.
-    let found = unsafe {
-        plain(name, |path| {
-            let file = path.rsplit(|c| matches!(c, b'\\' | b'/')).next();
-            rp_ce_library(file.unwrap_or(path))
-        })
-    }
-    .unwrap_or(0);
+    let found = unsafe { plain(name, |path| rp_ce_library(path, load)) }.unwrap_or(0);
     if found == 0 {
         set_last_error(NO_LIBRARY);
     }
@@ -67,13 +61,13 @@ unsafe fn library(name: *const u16) -> u32 {
 #[optimize(size)]
 pub unsafe extern "C" fn load_library(name: *const u16) -> u32 {
     // SAFETY: as `library`.
-    unsafe { library(name) }
+    unsafe { library(name, true) }
 }
 
 #[optimize(size)]
 pub unsafe extern "C" fn load_library_ex(name: *const u16, _file: u32, _flags: u32) -> u32 {
     // SAFETY: as `library`.
-    unsafe { library(name) }
+    unsafe { library(name, true) }
 }
 
 /// Ours stay: nothing to give back.
@@ -88,7 +82,7 @@ pub unsafe extern "C" fn module_handle(name: *const u16) -> u32 {
         return PROGRAM_VA;
     }
     // SAFETY: as `library`.
-    unsafe { library(name) }
+    unsafe { library(name, false) }
 }
 
 /// `GetProcAddress`: `name` a string, or a number below 65536.

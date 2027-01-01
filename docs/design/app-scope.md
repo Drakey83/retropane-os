@@ -36,3 +36,5 @@ modern feature, even the ones apps-and-packs.md already planned, under
 | Classic | docs/design/classic-rule0.md | apps/classic/ |
 | Weather | docs/design/weather-rule0.md | shell/core/src/weather_app.rs |
 | LegacySync | docs/design/legacysync-app.md | apps/legacysync/ |
+| File Explorer | docs/design/files-rule0.md | apps/files/ |
+| Installer | docs/design/install-rule0.md | apps/install/ |

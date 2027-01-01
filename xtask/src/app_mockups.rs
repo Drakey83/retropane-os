@@ -714,6 +714,8 @@ fn backdrop_mocks() -> Vec<Mock> {
                 s.set_forecast(wx);
                 // the picture store the X51v gives the shell at start
                 s.give_pics(crate::emu::preview_pics());
+                // drawn for the panel's 8 colors, as on the X51v
+                s.set_eight(true);
                 s.input(rp_shell::Input::Key(rp_shell::Key::Down));
                 let now = s.now();
                 s.tick(now + rp_shell::IDLE_BATTERY_MS + 10);
@@ -1920,6 +1922,8 @@ fn base() -> Vec<Mock> {
     all.extend(r809_mocks());
     all.extend(r865_mocks());
     all.extend(r1103_mocks());
+    // R1352: File Explorer as built (crate::files_pages).
+    all.extend(crate::files_pages::mocks());
     all
 }
 
@@ -4236,7 +4240,14 @@ mod every_list_glass {
     /// The hard edges found in every screen as [`hard_edges`] names them,
     /// the first of each.
     fn note(seen: &mut std::vec::Vec<std::string::String>, name: &str, when: &str, f: &Frame) {
-        if let Some(b) = hard_edges(f).first()
+        // (File Explorer's list on one sheet of glass is the look picked,
+        // D, 2026-12-28, one of three drawn again for R1491: a row cut at
+        // its edge fades by as much of it as shows, `List::close_rows`, and
+        // a row whole there has nothing to fade)
+        let sheet = name.starts_with("files-app");
+        if let Some(b) = hard_edges(f)
+            .iter()
+            .find(|b| !(sheet && b.starts_with("a list ")))
             && !seen.iter().any(|s| s.starts_with(name))
         {
             seen.push(std::format!("{name} {when}: {b}"));
@@ -4419,6 +4430,12 @@ mod title_lines {
         "VPN on, through DESKTOP-PC",
         "VPN stopped, DESKTOP-PC not found",
         "VPN stopped, internet is blocked",
+        // Games: the game shown large, and when it was played
+        "Pocket Doom, played today",
+        // File Explorer's: what its keyboard is up for, and the place
+        // shown when that card is out
+        "A name for the new folder",
+        "CF Card",
     ];
     /// The old sheets' "before" mock-ups, drawn by the mock-up itself (not
     /// shipped): R586's Settings places, the Classic switch's sheet and the

@@ -33,6 +33,8 @@ const TOP: u16 = 98;
 /// A row: 36 px, so twelve rows and three section labels fit above the
 /// bar (38 until the living sky's row, 2026-11-01).
 const ROW_H: u16 = 36;
+/// Thirteen (T1 with exactly two places kept) still fit.
+const ROW_FULL_H: u16 = 33;
 const LABEL_H: u16 = 18;
 /// A provider's card on T3.
 const CARD_H: u16 = 52;
@@ -79,6 +81,8 @@ pub(crate) enum Item {
     Appearance,
     /// T1: the living sky on or off.
     LivingSky,
+    /// T1: whether it stops when left alone (R659).
+    SkyRest,
     /// T1: the region and its units.
     Units,
     /// T1: the 12- or 24-hour clock (R383).
@@ -140,6 +144,7 @@ impl Shell {
                     Item::Updates,
                     Item::Appearance,
                     Item::LivingSky,
+                    Item::SkyRest,
                     Item::Units,
                     Item::Clock,
                     Item::Icons,
@@ -172,6 +177,7 @@ impl Shell {
         if k >= n {
             return None;
         }
+        let row_h = if n > 12 { ROW_FULL_H } else { ROW_H };
         let mut y = TOP;
         let mut prev = None;
         for (j, it) in items[..usize::from(n)].iter().enumerate() {
@@ -183,7 +189,7 @@ impl Shell {
             let (r, gap) = match it {
                 Item::Here => (HERE, 4),
                 Item::Provider(_) => (Rect::new(16, y, 448, CARD_H), 4),
-                _ => (Rect::new(16, y, 448, ROW_H), 0),
+                _ => (Rect::new(16, y, 448, row_h), 0),
             };
             if j == usize::from(k) {
                 return Some((*it, r));
@@ -233,7 +239,12 @@ impl Shell {
             }
             (
                 Screen::WeatherSettings,
-                Item::Appearance | Item::LivingSky | Item::Units | Item::Clock | Item::Icons,
+                Item::Appearance
+                | Item::LivingSky
+                | Item::SkyRest
+                | Item::Units
+                | Item::Clock
+                | Item::Icons,
             ) => b"LOOK",
             (Screen::WeatherFrom, Item::Provider(_)) => b"FORECAST",
             (Screen::WeatherFrom, Item::StationKind(_)) => b"YOUR WEATHER STATION",
@@ -402,6 +413,10 @@ impl Shell {
                     (true, true) => (false, false),
                     (false, _) => (true, false),
                 };
+                self.settings_changed(false);
+            }
+            (_, Item::SkyRest) => {
+                self.wset.sky_keeps = !self.wset.sky_keeps;
                 self.settings_changed(false);
             }
             (_, Item::Units) => {
@@ -792,6 +807,28 @@ impl Shell {
                     self.own_segment(f, seg, lit);
                     centre_in(f, seg, label, if lit { ON_TEXT } else { DIM }, name);
                     x += 58;
+                }
+            }
+            Item::SkyRest => {
+                let name = b"Sky left alone";
+                // (nothing to choose with no sky)
+                let color = if s.living_sky { TEXT } else { DIM };
+                f.text(r.x + 12, base, ui, color, name);
+                let mut x = r.x + r.w - 12 - 2 * 60;
+                let note = b"stopping saves power";
+                f.text(
+                    x.saturating_sub(10 + label.width(note)),
+                    base,
+                    label,
+                    DIM,
+                    note,
+                );
+                for (keeps, name) in [(false, b"Stops" as &[u8]), (true, b"Moves")] {
+                    let seg = Rect::new(x, r.y + 7, 60, r.h - 14);
+                    let lit = keeps == s.sky_keeps;
+                    self.own_segment(f, seg, lit);
+                    centre_in(f, seg, label, if lit { ON_TEXT } else { DIM }, name);
+                    x += 60;
                 }
             }
             Item::Units => {

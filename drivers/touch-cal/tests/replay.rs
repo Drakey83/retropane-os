@@ -628,3 +628,53 @@ fn a_drag_sampled_faster_is_the_same_strokes() {
         );
     }
 }
+
+/// How many of the recorded taps, begun at ten places in its frame, a game
+/// that looks once every 50 ms sees go down and up, and how late the lift is
+/// at worst. `ends`: a look goes on until the touch is settled (what an old
+/// program's stylus does since 2026-12-29); else a reading takes four looks.
+fn seen_once_a_frame(ends: bool) -> (usize, usize, u32) {
+    const FRAME: u32 = 50;
+    let (mut seen, mut all, mut late) = (0, 0, 0);
+    for touch in touches() {
+        let (first, last) = (touch[0].0, touch[touch.len() - 1].0);
+        for phase in (0..FRAME).step_by(5) {
+            let at = |t: u32| {
+                let k = touch.partition_point(|s| s.0 <= t);
+                k.checked_sub(1).and_then(|k| touch[k].1)
+            };
+            let mut f = Filter::new();
+            let (mut down, mut up) = (false, None);
+            for look in 0..100 {
+                let mut t = first - phase + look * FRAME;
+                if !ends && look % 4 != 0 {
+                    continue;
+                }
+                loop {
+                    match f.sample(at(t), t) {
+                        Pen::Down(..) => down = true,
+                        Pen::Up(..) => up = up.or(Some(t)),
+                        _ => {}
+                    }
+                    if !ends || !f.unsettled(t, 40) {
+                        break;
+                    }
+                    t += 4;
+                }
+            }
+            all += 1;
+            seen += usize::from(down && up.is_some());
+            late = late.max(up.map_or(0, |t| t.saturating_sub(last)));
+        }
+    }
+    (seen, all, late)
+}
+
+#[test]
+fn a_game_that_looks_once_a_frame_misses_no_tap() {
+    let (old, new) = (seen_once_a_frame(false), seen_once_a_frame(true));
+    eprintln!("seen, of, the lift late by ms: {old:?} before, {new:?} now");
+    assert_eq!(new.0, new.1, "every tap");
+    assert!(new.2 <= 60, "the lift by the next frame: {}", new.2);
+    assert!(old.0 < new.0);
+}

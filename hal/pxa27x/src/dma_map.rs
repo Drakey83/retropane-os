@@ -20,22 +20,20 @@
 /// Bytes per descriptor (under the 8,191 the length field holds).
 pub const CHUNK: usize = 4096;
 
-/// One channel's owner and chain.
+/// One channel and its chain. (Its owner is named in [`MAP`]'s source alone:
+/// the names went into every image and nothing read them.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Assignment {
     /// The PXA27x DMA channel (0-31).
     pub channel: u32,
-    /// Who uses it.
-    pub owner: &'static str,
     /// Descriptors in its chain: this many [`CHUNK`]s run without a
-    /// top-up poll.
+    /// top-up poll. None for an owner that brings its own chains.
     pub descriptors: usize,
 }
 
-const fn a(channel: u32, owner: &'static str, descriptors: usize) -> Assignment {
+const fn a(channel: u32, _owner: &str, descriptors: usize) -> Assignment {
     Assignment {
         channel,
-        owner,
         descriptors,
     }
 }
@@ -65,10 +63,22 @@ pub const BTUART: u32 = 5;
 /// 2 KiB at a time, one descriptor.
 pub const BTUART_RX: u32 = 7;
 
+/// A film's pictures into 2700G memory, a chain of the film's own a piece
+/// (`Dma::rows_piece`), so it has no slot here.
+/// Not the uploads' channel: the film has a thread of its own and draws
+/// while Today does.
+pub const FILM: u32 = 8;
+
+/// The touch screen's readings (`crate::spirun`, R1355): what its port is
+/// sent and what it answers, chains of their own.
+pub const TOUCH_OUT: u32 = 9;
+/// The answers.
+pub const TOUCH_IN: u32 = 10;
+
 /// The table. (The microphone's intake, ADR-0032 S5, takes channel 6 with
 /// four descriptors when the shell's recorder is built, R832: its 64 bytes
 /// of chain sit in every DMA image's zeroed RAM, so not before.)
-pub const MAP: [Assignment; 7] = [
+pub const MAP: [Assignment; 10] = [
     a(SD, "SD card (pxa-mmc)", 32),
     a(AUDIO, "audio ring (pxa-i2s)", 32),
     a(CF, "CompactFlash reads (pxa-pcmcia window)", 32),
@@ -76,6 +86,9 @@ pub const MAP: [Assignment; 7] = [
     a(UPLOAD, "2700G uploads staged in SRAM (rp_vram_map)", 8),
     a(BTUART, "Bluetooth's sends (rp_bt_x51v)", 2),
     a(BTUART_RX, "Bluetooth's receives (rp_bt_x51v)", 1),
+    a(FILM, "a film's pictures into 2700G memory (rp-today)", 0),
+    a(TOUCH_OUT, "the touch screen's port, sent (rp-today)", 0),
+    a(TOUCH_IN, "the touch screen's port, answered (rp-today)", 0),
 ];
 
 /// Bytes all chains may take (zeroed RAM in every image using DMA; the
@@ -95,12 +108,12 @@ const fn total() -> usize {
     n
 }
 
-/// Whether the table is sound: channels 0-31, none twice, every chain one
-/// to 32 descriptors, all chains within [`CHAIN_BUDGET`].
+/// Whether the table is sound: channels 0-31, none twice, no chain past
+/// 32 descriptors, all chains within [`CHAIN_BUDGET`].
 const fn sound() -> bool {
     let mut i = 0;
     while i < MAP.len() {
-        if MAP[i].channel > 31 || MAP[i].descriptors == 0 || MAP[i].descriptors > 32 {
+        if MAP[i].channel > 31 || MAP[i].descriptors > 32 {
             return false;
         }
         let mut j = i + 1;
@@ -131,6 +144,19 @@ pub const fn descriptors(ch: u32) -> usize {
         i += 1;
     }
     0
+}
+
+/// Whether channel `ch` has an owner here.
+#[must_use]
+pub const fn listed(ch: u32) -> bool {
+    let mut i = 0;
+    while i < MAP.len() {
+        if MAP[i].channel == ch {
+            return true;
+        }
+        i += 1;
+    }
+    false
 }
 
 /// Where channel `ch`'s chain starts among all descriptors (the listed

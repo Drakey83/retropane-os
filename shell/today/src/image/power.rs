@@ -27,6 +27,7 @@ pub(super) fn battery_pass(
 ) -> rp_drv_battmeter::last::Do {
     let mut asked = rp_drv_battmeter::last::Do::default();
     runout::power_look(gpio, gauge, now_ms);
+    draws::first(gauge);
     let c = super::radios::cpld_of(audio, spare_cpld);
     if let Some(c) = c {
         use rp_drv_battmeter::{MUX_BITS, MUX_REG};
@@ -48,11 +49,13 @@ pub(super) fn battery_pass(
             .filter(|r| batt_real(*r, batt_odd));
         if let Some(r) = got
             && !draws::took(&r, gauge, shell.on_battery(), now_ms)
+            && !eightcolors::took(&r, gauge, shell.on_battery(), now_ms)
         {
             let level = fuel.reading(r.mv, r.ma, r.docked(), now_ms);
             grouptest::reading(r.ma, r.docked(), now_ms);
             batt_log(r, fuel, now_ms);
             asked = runout::reading(&r, level, fuel.doubt(), gauge, now_ms);
+            eightcolors::soon(gauge, now_ms);
             if !r.docked() {
                 on_log(c, light, now_ms);
             }
@@ -68,6 +71,7 @@ pub(super) fn battery_pass(
             heat_log(&r, was, *heat);
             battery_rate(gpio, heat.cut, rate_was);
             shell.set_battery_hot(heat.hot);
+            card_failing(shell);
             // Empty (R707): said and on the card at once, so a
             // battery that dies after this still leaves its log.
             if level == 0 && !r.docked() && !shell.battery_empty() {
@@ -90,8 +94,31 @@ pub(super) fn battery_pass(
     asked
 }
 
+/// Says it when the SD card is failing (R1438), looked at with the battery.
+fn card_failing(shell: &mut Shell) {
+    static TOLD: rt::Global<u32> = rt::Global::new(0);
+    let n = super::RESCUED.load(core::sync::atomic::Ordering::Relaxed);
+    if TOLD.with(|t| rp_today::cardback::failing(n, t)) {
+        let _ = rp_logln!(
+            RunLog,
+            "sd: THE CARD IS FAILING: {n} places read only block by block; the user is told"
+        );
+        shell.tell("SD card is failing");
+    }
+}
+
 /// Whether the owner has Wi-Fi (bit 0) and Bluetooth (bit 1) on.
 pub(super) static RADIOS: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+/// Whether a radio has the loop look for its answers: Bluetooth on, or Wi-Fi
+/// on and not left to its own line ([`crate::oswifi::still`]).
+pub(super) fn radios_want() -> bool {
+    match RADIOS.load(core::sync::atomic::Ordering::Relaxed) {
+        0 => false,
+        1 => !crate::oswifi::still(),
+        _ => true,
+    }
+}
 
 /// The radios as the shell has them, told at every change.
 pub(super) fn radios_are(wifi: bool, bluetooth: bool) {
@@ -159,6 +186,11 @@ fn sleep_log(now_ms: u64) {
 /// A battery reading was just logged: its split by parts is owed.
 static LOGGED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
+/// One is owed now (the draw run's, whose readings aren't logged).
+pub(super) fn owe_split() {
+    LOGGED.store(true, core::sync::atomic::Ordering::Relaxed);
+}
+
 /// Whether one is owed ([`super::draw::rest_line`]), once a reading.
 pub(super) fn logged() -> bool {
     LOGGED.swap(false, core::sync::atomic::Ordering::Relaxed)
@@ -168,9 +200,30 @@ pub(super) fn logged() -> bool {
 /// threads may work: not the processor's rest. (The processor's own count, [`sleep_log`], isn't shown on the X51v: C126.)
 static RESTED: rt::Global<u32> = rt::Global::new(0);
 
+/// The loop's rest so far, ticks, wrapping.
+pub(super) fn rest_so_far() -> u32 {
+    RESTED.with(|r| *r)
+}
+
+/// The loop is in one of its sleeps: another thread's work now is in none of
+/// the loop's own time.
+static RESTS: rt::Global<bool> = rt::Global::new(false);
+
+/// Whether it is.
+pub(super) fn resting() -> bool {
+    RESTS.with(|r| *r)
+}
+
+/// The loop is about to sleep ([`rested`] ends it).
+#[inline(always)]
+pub(super) fn rests() {
+    RESTS.with(|r| *r = true);
+}
+
 /// The loop slept for `ticks`.
 #[inline(always)]
 pub(super) fn rested(ticks: u32) {
+    RESTS.with(|r| *r = false);
     RESTED.with(|r| *r = r.wrapping_add(ticks));
 }
 

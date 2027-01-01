@@ -12,12 +12,16 @@
 //! Safe code, checked on the PC: the pages and the functions' addresses
 //! come through [`Memory`] and `resolve`.
 
+#![cfg_attr(target_os = "none", feature(optimize_attribute))]
 #![cfg_attr(not(any(test, feature = "pretend")), no_std)]
 #![forbid(unsafe_code)]
 
 extern crate alloc;
 
+pub mod catch;
 pub mod disk;
+pub mod hands;
+pub mod known;
 pub mod queue;
 pub mod saves;
 pub mod solid;
@@ -26,11 +30,27 @@ pub mod unwind;
 pub mod view;
 pub mod windows;
 
+use alloc::vec::Vec;
+
 use rp_ce_api::Key;
 use rp_kernel_pe::{FillError, Image, Import, PAGE, Relocations, dir, for_each_import};
 
 /// Where every program loads (`rp_hal_user::PROGRAM_VA`).
 pub const BASE: u32 = 0x0001_0000;
+/// The table of functions (`.pdata`) of the program or library at `base`
+/// that the code at `pc` is of, and how many there are; `word` reads what is
+/// loaded.
+#[must_use]
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+pub fn functions(word: impl Fn(u32) -> u32, base: u32, pc: u32) -> Option<(u32, u32)> {
+    const EACH: u32 = 8;
+    let head = base + word(base + 0x3C);
+    let len = word(head + 24 + 56);
+    let table = head + 24 + 96 + 8 * 3;
+    let inside = (base..base.checked_add(len)?).contains(&pc);
+    (inside && word(table) != 0).then(|| (base + word(table), word(table + 4) / EACH))
+}
+
 /// A guard's length (`rp_hal_ce::GUARD`).
 pub const GUARD: u32 = 16;
 
@@ -47,8 +67,10 @@ pub trait Memory {
 /// Why a program wasn't loaded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refused {
-    /// Not a program for this processor, or a damaged one.
+    /// Not a program, or a damaged one.
     Damaged,
+    /// Another processor's, or .NET's.
+    Other,
     /// A library, not a program.
     Library,
     /// It must run at another address and doesn't say how to move it.
@@ -57,6 +79,8 @@ pub enum Refused {
     Memory,
     /// Its first instruction isn't in its code.
     Entry,
+    /// A program, not a library.
+    Program,
 }
 
 impl Refused {
@@ -65,10 +89,12 @@ impl Refused {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Damaged => "not a Windows Mobile program, or a damaged one",
+            Self::Other => "for .NET or another processor",
             Self::Library => "a library, not a program",
             Self::Fixed => "linked for another address, with no relocations",
             Self::Memory => "no memory for it",
             Self::Entry => "it starts outside its code",
+            Self::Program => "a program, not a library",
         }
     }
 }
@@ -80,7 +106,7 @@ pub struct Loaded<M> {
     pub pages: M,
     /// Their length, its guards' included.
     pub len: u32,
-    /// Where it starts (RVA).
+    /// Where it starts (RVA; 0: a library with nothing to start).
     pub entry: u32,
     /// Functions it imports, and how many of them we don't have.
     pub imports: u32,
@@ -106,7 +132,23 @@ pub struct Source<R> {
     pub read: R,
 }
 
+impl<M: Memory> Memory for &mut M {
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+    fn write(&mut self, off: u32, bytes: &[u8]) -> bool {
+        (**self).write(off, bytes)
+    }
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+    fn code(&mut self, off: u32, len: u32, write: bool) -> bool {
+        (**self).code(off, len, write)
+    }
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+    fn constants(&mut self, off: u32, len: u32) -> bool {
+        (**self).constants(off, len)
+    }
+}
+
 impl<R: FnMut(u32, &mut [u8]) -> bool> Source<R> {
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn fill(&mut self, at: u32, to: &mut [u8]) -> Result<(), ()> {
         let end = u32::try_from(to.len()).ok().and_then(|n| at.checked_add(n));
         if end.is_some_and(|end| end <= self.size) && (self.read)(at, to) {
@@ -117,17 +159,22 @@ impl<R: FnMut(u32, &mut [u8]) -> bool> Source<R> {
     }
 
     /// What its first page says of it.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn image(&mut self) -> Result<Image, Refused> {
         // (in the heap: a page is more than a frame of the stack may be)
         let mut head = alloc::vec![0; PAGE as usize];
         let n = self.size.min(PAGE) as usize;
         self.fill(0, &mut head[..n])
             .map_err(|()| Refused::Damaged)?;
-        Image::parse(&head[..n]).map_err(|_| Refused::Damaged)
+        Image::parse(&head[..n]).map_err(|e| match e {
+            rp_kernel_pe::Error::Unsupported => Refused::Other,
+            _ => Refused::Damaged,
+        })
     }
 }
 
 /// Calls `f(place, dll, import, slot)` for every import.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn imports<R: FnMut(u32, &mut [u8]) -> bool>(
     img: &Image,
     file: &mut Source<R>,
@@ -146,6 +193,7 @@ fn imports<R: FnMut(u32, &mut [u8]) -> bool>(
 }
 
 /// How an import asks for its function.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn key(what: Import<'_>) -> Key<'_> {
     match what {
         Import::Name { name, .. } => Key::Name(name),
@@ -154,6 +202,7 @@ fn key(what: Import<'_>) -> Key<'_> {
 }
 
 /// Where the relocation table is in the file, and its length (0: none).
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn relocations(img: &Image) -> Option<(u32, u32)> {
     let d = img.dirs[dir::BASERELOC];
     if d.size == 0 {
@@ -176,6 +225,7 @@ fn relocations(img: &Image) -> Option<(u32, u32)> {
 ///
 /// # Errors
 /// [`Refused`]: nothing of it may run.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 pub fn load<'r, M: Memory, R: FnMut(u32, &mut [u8]) -> bool>(
     file: &mut Source<R>,
     room: impl FnOnce(usize) -> Option<&'r mut [u8]>,
@@ -187,8 +237,132 @@ pub fn load<'r, M: Memory, R: FnMut(u32, &mut [u8]) -> bool>(
     if img.is_dll() {
         return Err(Refused::Library);
     }
-    let (at, len) = relocations(&img).ok_or(Refused::Damaged)?;
-    let moved = img.image_base != BASE;
+    lay((&img, 0), file, room, pages, resolve, guard)
+}
+
+/// Loads `file`, a library the program brought, `start` bytes into the
+/// program's memory, right behind what is there: as [`load`], but for that.
+///
+/// Rule 0. Windows Mobile gives each library a place of its own in the 32 MB
+/// all programs share, and refuses one when the others left none. This
+/// process has its own address space, so one goes where the last ended and
+/// is moved once, as it is read.
+///
+/// # Errors
+/// [`Refused`]: nothing of it may run.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+pub fn library<'r, M: Memory, R: FnMut(u32, &mut [u8]) -> bool>(
+    file: &mut Source<R>,
+    start: u32,
+    room: impl FnOnce(usize) -> Option<&'r mut [u8]>,
+    pages: impl FnOnce(u32) -> Option<M>,
+    resolve: impl Fn(&[u8], Key<'_>) -> Option<u32>,
+    guard: impl Fn(u32) -> [u32; 4],
+) -> Result<Loaded<M>, Refused> {
+    let img = file.image()?;
+    if !img.is_dll() {
+        return Err(Refused::Program);
+    }
+    lay((&img, start), file, room, pages, resolve, guard)
+}
+
+/// The libraries `file` imports from, each once.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+pub fn needs<R: FnMut(u32, &mut [u8]) -> bool>(file: &mut Source<R>) -> Vec<Vec<u8>> {
+    let mut all: Vec<Vec<u8>> = Vec::new();
+    if let Ok(img) = file.image() {
+        let _ = imports(&img, file, |_, dll, _, _| {
+            if !all.iter().any(|a| a.eq_ignore_ascii_case(dll)) {
+                all.push(dll.to_vec());
+            }
+        });
+    }
+    all
+}
+
+/// Where the library loaded at `base` has `key`, by the table in its own
+/// pages, which `read` reads. The program can write there, so every place is
+/// checked to be the library's.
+#[must_use]
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+pub fn export(read: impl Fn(u32, &mut [u8]), base: u32, key: Key<'_>) -> Option<u32> {
+    let word = |at: u32| {
+        let mut b = [0; 4];
+        read(base.wrapping_add(at), &mut b);
+        u32::from_le_bytes(b)
+    };
+    let pe = word(0x3C);
+    if pe > PAGE - 0x100 {
+        return None;
+    }
+    let size = word(pe + 80);
+    let (dir, len) = (word(pe + 120), word(pe + 124));
+    // `n` things of `each` bytes at `at`
+    let holds = |at: u32, n: u32, each: u32| {
+        n.checked_mul(each)
+            .and_then(|b| b.checked_add(at))
+            .is_some_and(|end| end <= size)
+    };
+    if dir == 0 || !holds(dir, 1, 40) {
+        return None;
+    }
+    let [first, functions, names, at, names_at, numbers_at] =
+        [16, 20, 24, 28, 32, 36].map(|k| word(dir + k));
+    if !holds(at, functions, 4) || !holds(names_at, names, 4) || !holds(numbers_at, names, 2) {
+        return None;
+    }
+    let k = match key {
+        Key::Number(n) => u32::from(n).checked_sub(first)?,
+        Key::Name(name) => {
+            // (sorted, as every linker leaves them)
+            let mut had = alloc::vec![0; name.len() + 1];
+            let (mut low, mut high) = (0, names);
+            loop {
+                if low >= high {
+                    return None;
+                }
+                let mid = low + (high - low) / 2;
+                let own = word(names_at + 4 * mid);
+                if !holds(own, had.len() as u32, 1) {
+                    return None;
+                }
+                read(base.wrapping_add(own), &mut had);
+                let n = had.iter().position(|&c| c == 0).unwrap_or(had.len());
+                match had[..n].cmp(name) {
+                    core::cmp::Ordering::Less => low = mid + 1,
+                    core::cmp::Ordering::Greater => high = mid,
+                    core::cmp::Ordering::Equal => {
+                        let mut b = [0; 2];
+                        read(base.wrapping_add(numbers_at + 2 * mid), &mut b);
+                        break u32::from(u16::from_le_bytes(b));
+                    }
+                }
+            }
+        }
+    };
+    if k >= functions {
+        return None;
+    }
+    // (one in the table's own bytes names another library's instead)
+    let to = word(at + 4 * k);
+    (to != 0 && to < size && !(dir..dir.saturating_add(len)).contains(&to))
+        .then(|| base.wrapping_add(to))
+}
+
+/// [`load`] and [`library`], the image read and `start` its first byte's
+/// place in the memory.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+fn lay<'r, M: Memory, R: FnMut(u32, &mut [u8]) -> bool>(
+    (img, start): (&Image, u32),
+    file: &mut Source<R>,
+    room: impl FnOnce(usize) -> Option<&'r mut [u8]>,
+    pages: impl FnOnce(u32) -> Option<M>,
+    resolve: impl Fn(&[u8], Key<'_>) -> Option<u32>,
+    guard: impl Fn(u32) -> [u32; 4],
+) -> Result<Loaded<M>, Refused> {
+    let base = BASE.checked_add(start).ok_or(Refused::Memory)?;
+    let (at, len) = relocations(img).ok_or(Refused::Damaged)?;
+    let moved = img.image_base != base;
     if moved && len == 0 {
         return Err(Refused::Fixed);
     }
@@ -205,16 +379,18 @@ pub fn load<'r, M: Memory, R: FnMut(u32, &mut [u8]) -> bool>(
     };
     file.fill(at, table).map_err(|()| Refused::Damaged)?;
     let table = Relocations::new(table).map_err(|_| Refused::Damaged)?;
-    if !img
-        .page_protection(img.entry / PAGE)
-        .is_some_and(|p| p.exec)
+    let none = img.is_dll() && img.entry == 0;
+    if !none
+        && !img
+            .page_protection(img.entry / PAGE)
+            .is_some_and(|p| p.exec)
     {
         return Err(Refused::Entry);
     }
 
     let size = img.pages() * PAGE;
     let (mut all, mut missing, mut inside) = (0, 0, true);
-    imports(&img, file, |_, dll, what, slot| {
+    imports(img, file, |_, dll, what, slot| {
         all += 1;
         missing += u32::from(resolve(dll, key(what)).is_none());
         inside &= slot.is_multiple_of(4) && slot.checked_add(4).is_some_and(|e| e <= size);
@@ -225,32 +401,37 @@ pub fn load<'r, M: Memory, R: FnMut(u32, &mut [u8]) -> bool>(
     // The guards' pages lie after the image's (4096 imports a library at
     // most: `for_each_import`), so the sum can't wrap.
     let guards = (missing * GUARD).next_multiple_of(PAGE);
+    start.checked_add(size + guards).ok_or(Refused::Memory)?;
     let mut mem = pages(size + guards).ok_or(Refused::Memory)?;
 
-    let mut page = [0u8; PAGE as usize];
+    // (on the heap: 4 KB in the frame is past the stack rule)
+    let mut page = alloc::vec![0u8; PAGE as usize];
+    let page = page.first_chunk_mut().ok_or(Refused::Memory)?;
     for n in 0..img.pages() {
         img.load_page(
             n,
-            &mut page,
+            page,
             &table,
-            BASE.wrapping_sub(img.image_base),
+            base.wrapping_sub(img.image_base),
             |at, to| file.fill(at, to),
         )
         .map_err(|_| Refused::Damaged)?;
-        if !mem.write(n * PAGE, &page) {
+        if !mem.write(start + n * PAGE, page) {
             return Err(Refused::Memory);
         }
     }
+    // (some found their function since: a library brought while the pages
+    // were made)
     let (mut at, mut wrote) = (size, true);
-    imports(&img, file, |n, dll, what, slot| {
+    imports(img, file, |n, dll, what, slot| {
         let to = resolve(dll, key(what)).unwrap_or_else(|| {
             for (i, w) in (0u32..).zip(guard(n)) {
-                wrote &= mem.write(at + 4 * i, &w.to_le_bytes());
+                wrote &= mem.write(start + at + 4 * i, &w.to_le_bytes());
             }
             at += GUARD;
-            BASE + at - GUARD
+            base + at - GUARD
         });
-        wrote &= mem.write(slot, &to.to_le_bytes());
+        wrote &= mem.write(start + slot, &to.to_le_bytes());
     })?;
     if !wrote {
         return Err(Refused::Memory);
@@ -271,7 +452,7 @@ pub fn load<'r, M: Memory, R: FnMut(u32, &mut [u8]) -> bool>(
         let end = (from..img.pages())
             .find(|&n| kind(n) != k)
             .unwrap_or(img.pages());
-        let (off, len) = (from * PAGE, (end - from) * PAGE);
+        let (off, len) = (start + from * PAGE, (end - from) * PAGE);
         let done = match k {
             Kind::Both => mem.code(off, len, true),
             Kind::Code => mem.code(off, len, false),
@@ -283,7 +464,10 @@ pub fn load<'r, M: Memory, R: FnMut(u32, &mut [u8]) -> bool>(
         }
         from = end;
     }
-    if guards != 0 && !mem.code(size, guards, false) {
+    // (only the pages written: one no guard went to has no memory yet, and
+    // nothing of it could be sent there)
+    let used = (at - size).next_multiple_of(PAGE);
+    if used != 0 && !mem.code(start + size, used, false) {
         return Err(Refused::Memory);
     }
     Ok(Loaded {
@@ -291,11 +475,12 @@ pub fn load<'r, M: Memory, R: FnMut(u32, &mut [u8]) -> bool>(
         len: size + guards,
         entry: img.entry,
         imports: all,
-        missing,
+        missing: (at - size) / GUARD,
     })
 }
 
 /// Names import `number` of `file` for the log: `put` gets the pieces.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 pub fn describe<R: FnMut(u32, &mut [u8]) -> bool>(
     file: &mut Source<R>,
     number: u32,
@@ -337,7 +522,7 @@ mod tests {
     use rp_ce_api::{Dll, Entry, Library, entry, sorted};
 
     /// What `hello.c` and its start-up code import.
-    const IMPORTS: u32 = 94;
+    const IMPORTS: u32 = 97;
 
     /// The same program, its imports by name and by number.
     const HELLO: &[u8] = include_bytes!("../../testprog/hello.wmexe");
@@ -520,6 +705,122 @@ mod tests {
         assert!(name(0).starts_with("COREDLL.dll "));
         assert_ne!(name(0), name(1));
         assert_eq!(name(IMPORTS), "", "past the last");
+    }
+
+    /// A library linked for 1 MB, whose one word in its code is the address
+    /// of that code: `add` (number 5) there, `sub` (6) four bytes on, and
+    /// `far` (7), which is in another library.
+    fn a_library() -> Vec<u8> {
+        use rp_kernel_pe::build::{Header, SectionSpec, reloc_block, write};
+        use rp_kernel_pe::{Dir, MACHINE_ARM, scn};
+        let mut code = 0x0010_1000u32.to_le_bytes().to_vec();
+        code.extend([0; 12]);
+        let mut table = Vec::new();
+        for w in [0u32, 0, 0, 0, 5, 3, 3, 0x2028, 0x2034, 0x2040] {
+            table.extend(w.to_le_bytes());
+        }
+        for w in [0x1000u32, 0x1004, 0x2050, 0x2046, 0x204A, 0x204E] {
+            table.extend(w.to_le_bytes());
+        }
+        for n in [0u16, 2, 1] {
+            table.extend(n.to_le_bytes());
+        }
+        table.extend(b"add\0far\0sub\0\0");
+        table.resize(0x60, 0);
+        let mut moves = [0; 16];
+        let n = reloc_block(&mut moves, 0x1000, &[0]).ok().unwrap();
+        let mut file = vec![0; 8192];
+        let h = Header {
+            machine: MACHINE_ARM,
+            image_base: 0x0010_0000,
+            entry: 0x1000,
+            dll: true,
+            relocs: Some(Dir {
+                rva: 0x3000,
+                size: n as u32,
+            }),
+        };
+        let part = |name, rva, data, how| SectionSpec {
+            name,
+            rva,
+            vsize: 0x100,
+            data,
+            characteristics: how,
+        };
+        let parts = [
+            part(b".text", 0x1000, &code[..], scn::READ | scn::EXECUTE),
+            part(b".rdata", 0x2000, &table[..], scn::READ),
+            part(b".reloc", 0x3000, &moves[..n], scn::READ),
+        ];
+        let end = write(&mut file, &h, &parts).ok().unwrap();
+        file.truncate(end);
+        file[0x80 + 120..][..8].copy_from_slice(&[0, 0x20, 0, 0, 0x60, 0, 0, 0]);
+        file
+    }
+
+    #[test]
+    fn a_library_goes_behind_the_program_and_is_asked_for_its_functions() {
+        const START: u32 = 5 * PAGE;
+        let file = a_library();
+        let mut ram = Ram::new(START + 16 * PAGE).unwrap();
+        let mut room = vec![0; file.len()];
+        let (lent, all) = (Some(&mut room[..]), &mut ram);
+        let got = library(
+            &mut from(&file),
+            START,
+            |_| lent,
+            |_| Some(all),
+            known,
+            guard,
+        );
+        let got = got.unwrap();
+        assert_eq!((got.entry, got.len, got.missing), (0x1000, 4 * PAGE, 0));
+        // moved to where it is, its rights set there and nowhere else
+        assert_eq!(ram.word(START + 0x1000), BASE + START + 0x1000);
+        assert_eq!(&ram.1[..10], b"wwwwwrxrrw");
+        let base = BASE + START;
+        let find = |k| {
+            let read = |at: u32, to: &mut [u8]| {
+                let at = (at - BASE) as usize;
+                to.copy_from_slice(&ram.0[at..at + to.len()]);
+            };
+            export(read, base, k)
+        };
+        assert_eq!(find(Key::Name(b"add")), Some(base + 0x1000));
+        assert_eq!(find(Key::Name(b"sub")), Some(base + 0x1004));
+        assert_eq!(find(Key::Number(6)), Some(base + 0x1004));
+        for none in [b"far", b"abc", b"zzz"] {
+            assert_eq!(find(Key::Name(none)), None);
+        }
+        for none in [0, 4, 7, 8, u16::MAX] {
+            assert_eq!(find(Key::Number(none)), None);
+        }
+        // a program isn't one, nor is a library a program
+        let e = library(&mut from(HELLO), 0, |_| None, Ram::new, known, guard).err();
+        assert_eq!(e, Some(Refused::Program));
+        assert_eq!(
+            load(&file, Ram::new, known, guard).err(),
+            Some(Refused::Library)
+        );
+        assert_eq!(needs(&mut from(HELLO)), [b"COREDLL.dll".to_vec()]);
+    }
+
+    /// Its library brings what it asks for while its pages are made: the room
+    /// for stand-ins stays unwritten, so it is no code (the kernel has no
+    /// memory there to send, and refused Solterra whole).
+    #[test]
+    fn a_function_found_since_needs_no_stand_in() {
+        let brought = core::cell::Cell::new(false);
+        let mut len = 0;
+        let pages = |n| {
+            brought.set(true);
+            len = n;
+            Ram::new(n)
+        };
+        let find = |_: &[u8], _: Key<'_>| brought.get().then_some(BASE);
+        let got = load(HELLO, pages, find, guard).unwrap();
+        assert_eq!((got.missing, got.len), (0, len));
+        assert_eq!(got.pages.1.last(), Some(&b'w'));
     }
 
     #[test]

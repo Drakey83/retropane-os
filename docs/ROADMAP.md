@@ -145,10 +145,57 @@ In order (the gate's own steps; the backlog runs alongside, top first):
 
 ---
 
-## Now: battery and drivers first, kits after (2026-12-28)
+## Now: one line, drivers, battery and power management (2026-12-30)
 
-Battery and driver work comes before any new kit: for emulator runs, time on the X51v and the PC. Kit 23 goes on
-behind them. This replaces the order in the section below, where the next kit came first.
+Drivers, battery and power are one piece of work, on one branch, ahead of any
+new kit: for emulator runs, time on the X51v and the PC. Kit 23 goes on behind
+it and must hold its fixes. **Old Windows Mobile games and programs are paused**;
+where they stand: [old-games-next.md](research/old-games-next.md).
+
+**The goal for each driver is the best the hardware can give (2026-12-31).**
+**Every driver that stopped at that floor is reworked against its chip's own limit, the biggest gap first:
+[docs/drivers/CEILINGS.md](drivers/CEILINGS.md) (decided 2026-12-31; the film decoder first).** Ahead of Dell's figure is only the floor. Each one gets the chip's own
+ceiling worked out (bus clock, instructions, a measured floor), ours is told
+as a share of it, and work goes on while a known gain is left. Today's thin
+ones: thread switch (6.5 us, 13.9 that morning; Dell's 5.3; two more cuts
+wait for their X51v run, R1335), idle current and still pages (level; docked, a
+still page is awake 12 % of the time), the sound's processor share (the mixer
+1.10 % against 1.3, but a song off the card costs 5.79 % in all, R1339), touch
+rate, Wi-Fi at rest, the CPLD's read. **USB to the PC:** the speed test stopped
+the X51v twice and the emulator does not show why
+([run](reports/runs/2026-12-31-usb-os.md)): the probe build is next, once he
+says it may find the cause there.
+
+**Joined 2026-12-30:** `claude/battery-kit23`, `claude/battery-sleep-visit` and
+`claude/drivers-beat-dell-2d87df` onto `claude/hf-old-programs`.
+`claude/kit-23-final-trial` holds nothing else but a trial of the same join.
+
+**The order, by what it gives a day of use.** "WM" is Windows Mobile on this
+same X51v. Figures are mA from the battery gauge unless they say otherwise;
+"worked out" and "estimate" are not measurements. An item is done when the
+same test on the X51v has ours clearly ahead (the noise is 5 mA).
+
+| # | What | Dell's or WM's | Ours | The test that decides it |
+|---|---|---|---|---|
+| 1 | **Asleep while nobody uses it.** The most hours of a day. Ours never sleeps yet, its screen off is an idle processor; the processor's standby ran four of four from a test image | asleep: not measured; screen off and awake 30 | screen off 28 to 29; standby: not measured | `rp-power` with `RP_POWER_STANDBY_DRAW` beside `rp-wmasleep`, one visit; before it one wake by the power button (`_BUTTON`). Then [standby-os.md](design/standby-os.md) is built (R372) |
+| 2 | **Wi-Fi joined and idle** | 341 to 350, screen on | 588 to 599 (2026-12-09, worked out from a wrong scale, a bare program, no power save) | joined and idle beside no radio, the light off, the whole OS with the chip's power save on (R693, R1209): built into one run with item 7 (`RP_DRAW_RADIOS`, five states, about 5 minutes out of the dock): step 2 of [the battery visit](drivers/battery-visit-card.md); the new SD card has had the radio's two files since 2026-12-30 |
+| 3 | **The savings in everyday use.** Built and in no kit: without them the lit screen draws 380 and the dark one 197 | 196 lit, 47 light off, 30 screen off | 197, 47, 29 in a measuring build | `emu-still`, `emu-volts`, `emu-savings`, `emu-dark`, `emu-runout`, `emu-videos` pass on this branch (`emu-runout`, `emu-videos` and `emu-still videos` on 41ae5afae, `emu-dark` and `emu-still idle` on 5369b5f60, 2026-12-30; `emu-savings` and `emu-volts` on 9a86e464a, 2026-12-31), each saying what share of the time was low; then the everyday build beside WM in one visit (R659, R1400): [the battery visit](drivers/battery-visit-card.md), about 30 minutes with him there |
+| 4 | **The light follows the picture.** The light is about 150 of the lit 197. On a page left alone it goes down and the 2700G's gamma table lifts the picture by as much; only the brightest dots, mostly white letters, can't be made up. Dell never does it | the light at 137 of 216 always | built, off in every kit (`RP_LIGHT_FOLLOWS`; `shell/today/src/lift.rs`). By its own rule on 61 of our pages (the panel's measured curve 1.5, its white from 220, at most 4% of a page's dots changed): 21 mA less on dark pages on average, 3 on light ones, and nothing on 28 of the 61 (estimate, never run). On 397 screens the emulator's checks kept, most in the light look, 264 keep the whole light and 106 give up 3 to 9%: it is worth dark pages alone | lit and still at the same asked-for brightness, with it and without it, beside WM; then a look at it by eye before any kit (R1489) |
+| 5 | **The moving sky, and the 24% of a still page that isn't low.** Rain or clouds moving: low 0% of the time; standing 77%, 96% since the check's own PC was taken out of it; Start open 36%. **The standby clock mended 2026-12-30:** low 99% of its minute, 66% before, raised 0 times and not 6 (`emu-still alarm`, 6ee4a2ecd against 21bd73d8b; the emulator, not the X51v): the card's writer never held the log's lines back. **Of the still page's 24%,** about 15 was the check's own PC being greeted 31 times a minute and about 7 its log's lines (worked out; mended in 1aa206583, and its rerun on 5369b5f60 has the still page low **96%** of the time, the emulator); the lit page left alone rests 27.4 s of its time against 22.5 before | nothing like it | not measured | the X51v's draw with the sky standing, moving, and moving with the lower voltage between its steps: written 2026-12-31 (`RP_DRAW_SKY`, `emu-draws sky`), to run on the owner's yes by name (R1435) |
+| 6 | **Music in the dark** | not measured | not measured | an hour at 5% volume each way (R1433) |
+| 7 | **Bluetooth on and unused** | 55 more than off, its off reading moved by 12 | not measured; the chip is never told it may sleep | off, on without the sleep words, on with them, the light off (R679): in item 2's run |
+| 8 | **A dark picture costs the panel** 15 lit, 12 with the light off | the same panel | the same | the panel's 8-color mode, found 2026-12-30 (register 0 at `0D`): 2.6 mA less on the X51v ([run](reports/runs/2026-12-30-eight-colors-draw.md)), built for the standby clock and soaked on the X51v 2026-12-31: 78 times in and out with no fault ([run](reports/runs/2026-12-31-clock-soak.md)), its look not yet judged by eye; its draw there with the savings on, 47 with the light off, is to be read (R136). Item 4's lift takes part of the rest down. GPIO106 is closed: low, it stopped the X51v |
+| 9 | **SD writing** | 3,844 KB/s on this same card, one round of eight dipped to 1,472 ([visit](reports/runs/2026-12-31-wm-visit.md)); 1,911 on another | by DMA in the whole OS on the PNY card, 2026-12-30: 6,560 KB/s, 2,318 at the worst, 3,584 commands and the rounds that failed before with 0 bytes wrong ([run](reports/runs/2026-12-30-handsoff.md)) | one more run of ours, now that Dell's is in (it dips on his side too: the card's own); whether the card that lost data is cured can't be shown, it is out (R1344) |
+| 10 | **The pen in a drag** | 225 to 234 readings a second | 196: the quick reading never worked on the X51v | built 2026-12-30: it leaves out the first value after the pause, then holds the chip selected, and logs what each way read (R1355); any run with a pen drag in it shows which works, and the rate |
+| 11 | **Sides never taken in the same test,** all in two loads: ours (sound gaps, pen, buttons, Hold, radio button, film, Wi-Fi, the radios' draw) and Dell's (`rp-wmgroup`, run 2026-12-28 and written down three days late: [what stands](reports/runs/2026-12-28-wmgroup.md); SD writing on the card now in, both radios off by the button and the headset taken 2026-12-31; still owed of his: Wi-Fi's idle current) | [two-tests.md](drivers/two-tests.md) | | [visit-card.md](drivers/visit-card.md); part is hands off, part needs a hand |
+| 12 | **What needs hardware that isn't here or a way that isn't built:** infrared, VGA, serial, USB devices, the built-in flash, a full drain, thread switches | [two-tests.md](drivers/two-tests.md) "In neither, and why" | | as each says |
+
+Drivers proven ahead of Dell's: 5 of 27 (`python tools/remind/drivers.py`).
+
+**What waits for the owner's own yes by name:** a run on the X51v he has not
+released; standby and full sleep; any clock or voltage past ADR-0031's and
+ADR-0035's savings; the charger, the built-in flash, a new loader on the card,
+board switches, formatting. How item 4 looks is his to judge.
 
 ## Now: kit 22.1, the kit after it, then drivers and battery only (2026-12-27)
 

@@ -275,6 +275,48 @@ pub fn cut(text: &[u8], max: usize) -> usize {
     max
 }
 
+/// `n` in digits.
+pub fn number<const N: usize>(t: &mut crate::Text<N>, mut n: u64) {
+    let mut d = [0u8; 20];
+    let mut at = d.len();
+    loop {
+        at -= 1;
+        d[at] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    t.push(&d[at..]);
+}
+
+/// `n` bytes, as every page and the shell's own cards say them: "512 B", "5.1 MB", "18 MB", rounded to the nearest.
+#[must_use]
+pub fn size(n: u64) -> crate::Text<16> {
+    let mut t = crate::Text::EMPTY;
+    if n < 1024 {
+        number(&mut t, n);
+        t.push(b" B");
+        return t;
+    }
+    let (mut n, mut unit) = (n, 0);
+    // (in 1/1024ths of the unit; what rounds up to 1,024 is the next one's)
+    while n >= 1024 * 1024 - 512 && unit < 3 {
+        n /= 1024;
+        unit += 1;
+    }
+    let tenths = (n * 10 + 512) / 1024;
+    if tenths < 100 && unit > 0 {
+        number(&mut t, tenths / 10);
+        t.push(b".");
+        number(&mut t, tenths % 10);
+    } else {
+        number(&mut t, (n + 512) / 1024);
+    }
+    t.push([b" KB", b" MB", b" GB", b" TB"][unit]);
+    t
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;

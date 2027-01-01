@@ -305,25 +305,34 @@ fn a_16_bit_picture_draws_as_its_pixels_widened() {
             *q = from565(p(i));
         }
     }));
-    let draw = |c: Cmd| {
+    let within = |c: Cmd, (top, rows): (u16, u16)| {
         let (mut px, mut plane) = (vec![0; (W * H) as usize], vec![0; (W * H * 4) as usize]);
         {
             let mut r = renderer(&mut px, &mut plane);
             r.set_pics(&pics);
             let mut f = Frame::new();
             f.push(c);
-            f.damage(rp_draw::Rect::new(0, 0, W as u16, H as u16));
+            f.damage(rp_draw::Rect::new(0, top, W as u16, rows));
             r.draw(&f);
             assert_eq!(r.missed.n, 0);
         }
         plane
     };
+    let draw = |c: Cmd| within(c, (0, H as u16));
     for (x, y) in [(5, 3), (0, -1)] {
         assert_eq!(
             draw(Cmd::Pic16 { x, y, pic: half }),
             draw(Cmd::Pic { x, y, pic: full }),
             "at ({x}, {y})"
         );
+        // a row at a time, as a list draws it: each the picture's own row
+        for row in 0..H as u16 {
+            assert_eq!(
+                within(Cmd::Pic16 { x, y, pic: half }, (row, 1)),
+                within(Cmd::Pic { x, y, pic: full }, (row, 1)),
+                "row {row} at ({x}, {y})"
+            );
+        }
     }
     // Black and white widen to the ends (no channel short of 255).
     assert_eq!(from565(0), 0xFF00_0000);

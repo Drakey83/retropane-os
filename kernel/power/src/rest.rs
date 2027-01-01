@@ -1,6 +1,6 @@
 //! When the whole device goes to sleep, how deep, and what the clock must
 //! wake it for (ADR-0031 D3's amendment "When it rests"). Decisions only:
-//! the sleep is on the branch `claude/battery-sleep`, still to be shown on the X51v.
+//! the sleep is `rp_hal_pxa27x::sleep`, still to be shown on the X51v.
 //!
 //! Rule 0: in Windows Mobile each driver holds suspend off in its own way
 //! and the clock's alarm belongs to whoever set it last; asleep on the

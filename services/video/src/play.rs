@@ -357,6 +357,12 @@ impl<'a> Player<'a> {
         self.queued = 0;
     }
 
+    /// The decoder's own part of what the player was lent.
+    #[must_use]
+    pub fn work(&self) -> &[u8] {
+        self.ahead.work()
+    }
+
     /// The memory its clip and its ring were lent, back.
     #[must_use]
     #[cfg_attr(target_os = "none", optimize(size))]
@@ -496,18 +502,29 @@ impl<'a> Player<'a> {
         };
         match unit.whole() {
             Ok(false) => return Ok(false),
-            Ok(true) => {
-                self.row = 0;
-                self.counts.drawn += 1;
-            }
+            Ok(true) => self.there(),
             // What is drawn of it is what there is of it.
-            Err(e) => self.fault(unit, e)?,
-        }
-        self.under = None;
-        if let Some(t) = u.time {
-            self.put(u.frame, t);
+            Err(e) => {
+                self.fault(unit, e)?;
+                self.under = None;
+                if let Some(t) = u.time {
+                    self.put(u.frame, t);
+                }
+            }
         }
         Ok(true)
+    }
+
+    /// The picture under way is whole.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    fn there(&mut self) {
+        if let Some(u) = self.under.take() {
+            self.row = 0;
+            self.counts.drawn += 1;
+            if let Some(t) = u.time {
+                self.put(u.frame, t);
+            }
+        }
     }
 
     #[cfg_attr(target_os = "none", optimize(size))]
@@ -581,9 +598,27 @@ impl<'a> Player<'a> {
     ) -> Result<Drawn, Stop> {
         self.ahead.unseen(false);
         self.from_start &= now <= self.start;
-        if !self.settle(unit)? {
+        // (one the CPU made goes to its frame by itself: the next is made
+        // meanwhile)
+        if !self.settle(unit)? && !(unit.overlaps() && decoder.makes_all()) {
             return Ok(Drawn::Busy);
         }
+        let did = self.draw_next(decoder, unit, vram_len, now)?;
+        // Nothing to make now, but one is on its way yet.
+        if self.under.is_some() && did != Drawn::Sent {
+            return Ok(Drawn::Busy);
+        }
+        Ok(did)
+    }
+
+    #[cfg_attr(target_os = "none", optimize(size))]
+    fn draw_next<P: Painter>(
+        &mut self,
+        decoder: &mut Decoder,
+        unit: &mut P,
+        vram_len: usize,
+        now: i64,
+    ) -> Result<Drawn, Stop> {
         self.jump(decoder, now);
         loop {
             let Some((time, data)) = self.ahead.peek(Stream::Video, 0) else {
@@ -700,10 +735,23 @@ impl<'a> Player<'a> {
             let Some((data, work)) = self.ahead.for_drawing() else {
                 return Ok(Drawn::Starved);
             };
-            match decoder.picture(unit, data, &vop, &frames, vram_len, work) {
+            let made = decoder.picture(unit, data, &vop, &frames, vram_len, work);
+            // (this one handed over: the one before it is there)
+            self.there();
+            match made {
                 Ok((report, fed)) => {
                     self.counts.waited += u64::from(fed.waited);
                     self.counts.concealed += report.concealed;
+                    // (one that goes to its frame by itself has its place in
+                    // the queue now, before the anchor the next one sends;
+                    // `show` waits for it)
+                    let time = time.filter(|&t| {
+                        let waits = !unit.overlaps();
+                        if !waits {
+                            self.put(out, t);
+                        }
+                        waits
+                    });
                     self.under = Some(Under { frame: out, time });
                 }
                 Err(e) => {
@@ -724,9 +772,14 @@ impl<'a> Player<'a> {
     pub fn show(&mut self, now: i64) -> Option<Shown> {
         let due = self.queue[..self.queued]
             .iter()
-            .take_while(|q| q.1 <= now)
-            .count()
-            .max(usize::from(self.first && self.queued > 0));
+            .take_while(|q| (q.1 <= now || self.first) && !self.is_under(q.0))
+            .count();
+        let due = if self.first {
+            let late = self.queue[..due].iter().take_while(|q| q.1 <= now).count();
+            late.max(due.min(1))
+        } else {
+            due
+        };
         let (frame, time) = self.queue[due.checked_sub(1)?];
         self.queue.copy_within(due..self.queued, 0);
         self.queued -= due;
@@ -738,6 +791,11 @@ impl<'a> Player<'a> {
             at: self.bases[frame],
             time,
         })
+    }
+
+    /// Whether frame `k` is still on its way.
+    fn is_under(&self, k: usize) -> bool {
+        self.under.is_some_and(|u| u.frame == k)
     }
 
     /// When [`Self::show`] next has a picture, as far as is known: what

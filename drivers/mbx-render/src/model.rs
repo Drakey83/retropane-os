@@ -14,6 +14,7 @@ extern crate std;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::vec::Vec;
 
 use rp_drv_blit2d::{MBX, PORT, PORT_SIZE, reg};
@@ -407,6 +408,11 @@ fn factor(code: u32, a: u32) -> u32 {
     }
 }
 
+/// The emulator's rule in place of the X51v's: one cut, after the sum (its
+/// fork hasn't R135's yet). Only a check that holds a picture against the
+/// emulator's screen sets it, never LegacySync.
+pub static EMULATORS: AtomicBool = AtomicBool::new(false);
+
 /// The engine's blend of `s` onto `d` under blend word `word`, 8-bit
 /// channels, saturating. **Each product is cut to 8 bits before the sum**
 /// (R135: run night-2700g-line on the X51v, 2026-12-25, 786,432 channels
@@ -420,7 +426,12 @@ pub fn blend(word: u32, s: u32, d: u32) -> u32 {
     let a = s >> 24;
     let (fs, fd) = (factor(word >> 20, a), factor(word >> 24, a));
     let cut = |v: u32, sh: u32, f: u32| (((v >> sh) & 0xFF) * f) >> 8;
-    let ch = |sh: u32| (cut(s, sh, fs) + cut(d, sh, fd)).min(255);
+    let ch = |sh: u32| {
+        if EMULATORS.load(Ordering::Relaxed) {
+            return ((((s >> sh) & 0xFF) * fs + ((d >> sh) & 0xFF) * fd) >> 8).min(255);
+        }
+        (cut(s, sh, fs) + cut(d, sh, fd)).min(255)
+    };
     let alpha = if word == 0x0910_0000 {
         (a + cut(d, 24, fd)).min(255)
     } else {

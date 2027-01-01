@@ -244,6 +244,9 @@ mod image {
     /// removed, so only that start records the game's demo.
     const DEMO_FILE: &str = "demo.txt";
     const DEMO_ROOM: usize = 64;
+    /// The OS's word on the frame counter (`rp_today::program::GAME_FPS`).
+    const FPS_FILE: &str = "fps.txt";
+    static FPS_TEXT: rt::Slot<[u8; DEMO_ROOM]> = rt::Slot::new();
     /// The folder the game's own folder is in, when that is not `Ports`:
     /// the OS writes it as the game starts from its Games card (R682,
     /// `rp_today::program::GAME_WHERE`). A copy in `Ports` comes first.
@@ -2762,51 +2765,50 @@ mod image {
             );
             cal = c.unwrap_or(cal);
         }
-        // The OS's hand-over, read once and removed (R570).
-        let dlen = FOLDER.len() + 1 + DEMO_FILE.len();
-        let mut dpath = [0u8; 64];
-        dpath[..FOLDER.len()].copy_from_slice(FOLDER.as_bytes());
-        dpath[FOLDER.len()] = b'/';
-        dpath[FOLDER.len() + 1..dlen].copy_from_slice(DEMO_FILE.as_bytes());
-        // (never by the bench build: the OS's hand-over is the owner's game's)
-        if !cfg!(feature = "bench")
-            && let Ok(dfd) = files.open(&dpath[..dlen])
-            && let Some(text) = DEMO_TEXT.put_with(|| [0; DEMO_ROOM])
-        {
-            let n = files.read(dfd, &mut text[..DEMO_ROOM - 1]).unwrap_or(0);
-            let _ = files.close(dfd);
-            let removed = files.remove(&dpath[..dlen]).is_ok();
-            for b in &mut text[..n] {
-                if b.is_ascii_whitespace() {
-                    *b = 0;
-                }
-            }
-            let text: &'static [u8] = text;
-            match add_words(&text[..=n], &mut args, arg_count) {
-                Some(count) => {
-                    let _ = write!(
-                        uart,
-                        "runner: {DEMO_FILE}: the game recorded beside the screen recording:"
-                    );
-                    for a in &args[arg_count..count] {
-                        let _ = write!(uart, " {}", a.to_str().unwrap_or("?"));
+        // The OS's hand-overs, each read once and removed (R570, R1443).
+        for (file, slot) in [(DEMO_FILE, &DEMO_TEXT), (FPS_FILE, &FPS_TEXT)] {
+            let dlen = FOLDER.len() + 1 + file.len();
+            let mut dpath = [0u8; 64];
+            dpath[..FOLDER.len()].copy_from_slice(FOLDER.as_bytes());
+            dpath[FOLDER.len()] = b'/';
+            dpath[FOLDER.len() + 1..dlen].copy_from_slice(file.as_bytes());
+            // (never by the bench build: the OS's hand-over is the owner's game's)
+            if !cfg!(feature = "bench")
+                && let Ok(dfd) = files.open(&dpath[..dlen])
+                && let Some(text) = slot.put_with(|| [0; DEMO_ROOM])
+            {
+                let n = files.read(dfd, &mut text[..DEMO_ROOM - 1]).unwrap_or(0);
+                let _ = files.close(dfd);
+                let removed = files.remove(&dpath[..dlen]).is_ok();
+                for b in &mut text[..n] {
+                    if b.is_ascii_whitespace() {
+                        *b = 0;
                     }
-                    let _ = writeln!(
-                        uart,
-                        "{}",
-                        if removed {
-                            ""
-                        } else {
-                            " (the file NOT removed)"
-                        }
-                    );
-                    arg_count = count;
                 }
-                None => {
-                    let _ = writeln!(
-                        uart,
-                        "runner: {DEMO_FILE}: no room on the command line, the game not recorded"
-                    );
+                let text: &'static [u8] = text;
+                match add_words(&text[..=n], &mut args, arg_count) {
+                    Some(count) => {
+                        let _ = write!(uart, "runner: {file}: the OS adds");
+                        for a in &args[arg_count..count] {
+                            let _ = write!(uart, " {}", a.to_str().unwrap_or("?"));
+                        }
+                        let _ = writeln!(
+                            uart,
+                            "{}",
+                            if removed {
+                                ""
+                            } else {
+                                " (the file NOT removed)"
+                            }
+                        );
+                        arg_count = count;
+                    }
+                    None => {
+                        let _ = writeln!(
+                            uart,
+                            "runner: {file}: no room on the command line, left out"
+                        );
+                    }
                 }
             }
         }

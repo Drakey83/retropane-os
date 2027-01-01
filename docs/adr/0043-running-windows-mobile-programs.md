@@ -74,13 +74,22 @@ screen, come with mock-ups (R1135).
 4. **Page rights are what the file asks for** and what the program sets
    later. This is ADR-0009 rule 4's legacy opt-in, for old programs only; our
    own keep code unwritable.
-5. **A missing import doesn't stop the load:** it points at a guard that ends
-   the program only if called, and gives the library and number to the log.
-   **A missing function or library asked for while running answers null.**
+5. **A missing import doesn't stop the load:** it points at a guard that, if
+   called, says that it failed in that library's own way (0, `SOCKET_ERROR`,
+   `E_NOTIMPL`), sets `ERROR_NOT_SUPPORTED`, and gives the library and name to
+   the log, once. The program goes on. (Changed 2026-12-30: the guard ended
+   the program. Of nine programs installed from their own installers one
+   ended by it, each for something it would have done without.)
+   **A missing function asked for by name while running answers null, as does
+   a missing library;** one asked for by number is given such a guard: only a
+   program that knows it is there asks so, and doesn't look at the answer.
 6. **Faults go to the program first.** The kernel hands a fault that paging
    can't settle to `rp-ce`, once; it serves reserved-address calls (the exit),
    careful reads, and the program's own exception handlers. No reserved
-   address is mapped.
+   address is mapped. **A jump to the program's code by its process slot's
+   address** (`MapPtrToProcess`, which Microsoft's own class library works out
+   by hand) goes on at the same place in the program (added 2026-12-30).
+   What a setup library breaks is left there, and the program is opened.
 7. **Windows, messages and drawing are done beside the program**, into a
    16-bit picture in ordinary memory. What changed goes to the compositor in
    one request a frame. The shell owns the frame, input, the close button and
@@ -99,6 +108,28 @@ screen, come with mock-ups (R1135).
    kernel stack is a page of the program's own memory: nothing is set aside.
 10. **When it costs.** The image is read when an old program starts and gone
    when the last ends.
+11. **Installing is reading, in a program that can reach nothing** (added
+   2026-12-30, R1452; Claude's call under the owner's delegation of
+   2026-11-30, the look his to judge). A `.cab` tapped in File Explorer opens
+   the Installer, which is handed that one file (ADR-0045 rule 7). It unpacks
+   it itself, a block at a time, and asks the shell for single steps: a folder
+   of the program's own under `Program Files` on the SD card, folders and new
+   files inside that, a file read back from the card before it gets its name,
+   all of it taken back if it is given up. No step can name a place outside
+   that folder. What the installer wants in the system's folder, the documents
+   or the registry goes into the program's own folder too, where rule 8 has
+   its private copies. The CF card is never written. The installer's own setup
+   library is not run by the Installer: it is an old program's code, and waits
+   for the runner to call it when the program first starts.
+12. **A recording takes next to nothing from the play** (added 2026-12-30, the
+   owner's order). The Axim notes down what the program asked for; the video is
+   made by LegacySync. The program never waits for the card: the kernel hands
+   it a piece and comes back while the card stores it, and says whether the
+   card is done when asked. Meanwhile pieces stand in a line in the program's
+   memory, at most 256 KB; only a line that full makes the program wait. Every
+   other use of that card, and the program's end, waits for the storing first.
+   A piece the card then says it couldn't store ends the recording with what
+   is there.
 
 ## Hardware limit or choice?
 

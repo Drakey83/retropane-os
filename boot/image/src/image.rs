@@ -129,8 +129,9 @@ pub fn fault(kind: rt::Fault, addr: u32) -> ! {
     };
     #[cfg(rp_frame_pointers)]
     let fp = rt::fault_fp();
+    // the faulted code's own stack: this one is the exception's
     #[cfg(not(rp_frame_pointers))]
-    let fp = 0;
+    let fp = rt::fault_stack();
     report(Line::Fault(kind, addr, detail), fp)
 }
 
@@ -275,8 +276,8 @@ fn trace(fp: u32, walk: bool) -> Trace {
 /// is scanned from there (os-slim F4, named on the PC by `cargo xtask
 /// symbols`), if `walk`.
 #[cfg(not(rp_frame_pointers))]
-fn trace(_fp: u32, walk: bool) -> Trace {
-    walk.then(rt::stack_pointer)
+fn trace(fp: u32, walk: bool) -> Trace {
+    walk.then(|| if fp == 0 { rt::stack_pointer() } else { fp })
 }
 
 /// The backtrace's line: `CHAIN ...`, or what a build without frame

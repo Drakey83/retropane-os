@@ -56,6 +56,7 @@ impl Rect {
 
     /// The part in both; empty is all zeros.
     #[must_use]
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn both(self, o: Self) -> Self {
         let r = Self::new(
             self.l.max(o.l),
@@ -68,6 +69,7 @@ impl Rect {
 
     /// The smallest around both.
     #[must_use]
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn around(self, o: Self) -> Self {
         match (self.is_empty(), o.is_empty()) {
             (true, _) => o,
@@ -79,6 +81,23 @@ impl Rect {
                 self.b.max(o.b),
             ),
         }
+    }
+
+    /// What is left of it with `o` cut out: over, under, left and right of
+    /// that; some may be empty.
+    #[must_use]
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+    pub fn without(self, o: Self) -> [Self; 4] {
+        let b = self.both(o);
+        if b.is_empty() {
+            return [self, b, b, b];
+        }
+        [
+            Self::new(self.l, self.t, self.r, b.t),
+            Self::new(self.l, b.b, self.r, self.b),
+            Self::new(self.l, b.t, b.l, b.b),
+            Self::new(b.r, b.t, self.r, b.b),
+        ]
     }
 
     /// Moved; a program's wildest numbers stay numbers.
@@ -106,6 +125,12 @@ pub struct Window {
     pub function: u32,
     /// The program's own word for it (`GWL_USERDATA`).
     pub user: u32,
+    /// The window a window without a parent belongs to (`GetParent`); 0: none.
+    pub owner: u32,
+    /// The stylus goes through it to what is under it.
+    pub through: bool,
+    /// It goes round others: it covers none of what is under it.
+    pub round: bool,
     /// A child's number, another's menu.
     pub id: u32,
     /// Its class's place.
@@ -131,6 +156,8 @@ pub struct Windows<const N: usize> {
     table: Table<Window, N>,
     /// The topmost without a parent.
     top: u32,
+    /// How many times one was painted, or said to be.
+    pub painted: u32,
 }
 
 impl<const N: usize> Windows<N> {
@@ -140,21 +167,25 @@ impl<const N: usize> Windows<N> {
         Self {
             table: Table::new(process),
             top: 0,
+            painted: 0,
         }
     }
 
     /// The window of `h`.
     #[must_use]
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn get(&self, h: u32) -> Option<&Window> {
         self.table.get(Handle::from_program(h))
     }
 
     /// The window of `h`, to change.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn get_mut(&mut self, h: u32) -> Option<&mut Window> {
         self.table.get_mut(Handle::from_program(h))
     }
 
     /// The topmost inside `parent` (0: of all).
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn first(&self, parent: u32) -> u32 {
         if parent == 0 {
             self.top
@@ -164,6 +195,7 @@ impl<const N: usize> Windows<N> {
     }
 
     /// Those right inside `parent` (0: the program's own), topmost first.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn inside(&self, parent: u32) -> impl Iterator<Item = u32> + '_ {
         let mut next = self.first(parent);
         core::iter::from_fn(move || {
@@ -175,6 +207,7 @@ impl<const N: usize> Windows<N> {
 
     /// The link that says `h` is next: its parent's, or that of the one
     /// over it.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn link(&mut self, h: u32) -> Option<&mut u32> {
         let parent = self.get(h)?.parent;
         let over = self
@@ -189,6 +222,7 @@ impl<const N: usize> Windows<N> {
 
     /// `w` made, on top of those beside it. `None`: there are too many, or
     /// its parent isn't one.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn open(&mut self, w: Window) -> Option<u32> {
         if w.parent != 0 {
             self.get(w.parent)?;
@@ -212,6 +246,7 @@ impl<const N: usize> Windows<N> {
     }
 
     /// `h` put just under `over` (0: on top), among those beside it.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn restack(&mut self, h: u32, over: u32) -> bool {
         let Some(w) = self.get(h).copied() else {
             return false;
@@ -247,6 +282,7 @@ impl<const N: usize> Windows<N> {
     /// The one after `h` in `root` and all inside it, each before what is in
     /// it: the order in which windows are told they go.
     #[must_use]
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn after(&self, h: u32, root: u32) -> Option<u32> {
         let w = self.get(h)?;
         if w.child != 0 {
@@ -263,8 +299,20 @@ impl<const N: usize> Windows<N> {
         None
     }
 
+    /// The outermost window `h` is in; itself, if it is in none.
+    #[must_use]
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+    pub fn top_of(&self, h: u32) -> u32 {
+        let mut at = h;
+        while let Some(p) = self.get(at).map(|w| w.parent).filter(|&p| p != 0) {
+            at = p;
+        }
+        at
+    }
+
     /// Whether `h` is `root` or somewhere inside it.
     #[must_use]
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn is_in(&self, h: u32, root: u32) -> bool {
         let mut at = h;
         while let Some(w) = self.get(at) {
@@ -278,6 +326,7 @@ impl<const N: usize> Windows<N> {
 
     /// `h` gone, and all inside it: `gone` hears each, the innermost first.
     /// What it covered is to be painted.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn close(&mut self, h: u32, gone: &mut dyn FnMut(u32, Window)) -> bool {
         let Some(w) = self.get(h).copied() else {
             return false;
@@ -324,6 +373,7 @@ impl<const N: usize> Windows<N> {
 
     /// Its frame and its inside on the screen.
     #[must_use]
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn place(&self, h: u32) -> Option<(Rect, Rect)> {
         let w = self.get(h)?;
         let (mut frame, mut at) = (w.frame, w.parent);
@@ -347,6 +397,7 @@ impl<const N: usize> Windows<N> {
 
     /// The size of its inside (`GetClientRect`).
     #[must_use]
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn client(&self, h: u32) -> Option<Rect> {
         let (_, i) = self.place(h)?;
         let (w, h) = (i.r.saturating_sub(i.l), i.b.saturating_sub(i.t));
@@ -356,8 +407,15 @@ impl<const N: usize> Windows<N> {
     /// The part of its inside that can be seen past the edges of all it is
     /// in, on the screen: where its drawing may land.
     #[must_use]
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn bounds(&self, h: u32) -> Option<Rect> {
-        let mut seen = self.place(h)?.1;
+        self.past_edges(h, self.place(h)?.1)
+    }
+
+    /// The part of `seen`, on the screen, past the edges of all `h` is in.
+    #[must_use]
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+    pub fn past_edges(&self, h: u32, mut seen: Rect) -> Option<Rect> {
         let mut at = self.get(h)?.parent;
         while let Some(p) = self.get(at) {
             seen = seen.both(self.place(at)?.1);
@@ -368,7 +426,15 @@ impl<const N: usize> Windows<N> {
 
     /// `part` of its inside (`None`: all) is to be painted, and what is over
     /// it in windows inside, unless it leaves those alone (`InvalidateRect`).
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn invalidate(&mut self, h: u32, part: Option<Rect>, erase: bool) {
+        self.owe(h, part, erase, false);
+    }
+
+    /// The same; `bare`: what was over it is gone, so all inside lost its
+    /// picture too, whatever the window leaves alone when it paints.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+    fn owe(&mut self, h: u32, part: Option<Rect>, erase: bool, bare: bool) {
         let (Some(all), Some((_, here))) = (self.client(h), self.place(h)) else {
             return;
         };
@@ -392,7 +458,7 @@ impl<const N: usize> Windows<N> {
                 w.dirty = w.dirty.around(mine);
                 w.erase |= erase || o != h;
             }
-            at = if hit && w.style & WS_CLIPCHILDREN == 0 {
+            at = if hit && (bare || w.style & WS_CLIPCHILDREN == 0) {
                 self.after(o, h)
             } else {
                 self.past(o, h)
@@ -401,6 +467,7 @@ impl<const N: usize> Windows<N> {
     }
 
     /// The one after `h` in `root`, leaving out what is inside `h`.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn past(&self, h: u32, root: u32) -> Option<u32> {
         let mut at = h;
         while at != root {
@@ -415,7 +482,9 @@ impl<const N: usize> Windows<N> {
 
     /// `part` (`None`: all) needs no painting any more. A piece out of the
     /// middle stays to be painted: one box is kept, never less than is owed.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn validate(&mut self, h: u32, part: Option<Rect>) {
+        self.painted = self.painted.wrapping_add(1);
         let Some(w) = self.get_mut(h) else { return };
         let d = w.dirty;
         let Some(p) = part else {
@@ -439,26 +508,69 @@ impl<const N: usize> Windows<N> {
 
     /// What `BeginPaint` gives: the part, and whether to wipe it first. It
     /// is owed no longer.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn paint(&mut self, h: u32) -> Option<(Rect, bool)> {
+        self.painted = self.painted.wrapping_add(1);
         let w = self.get_mut(h)?;
         Some((core::mem::take(&mut w.dirty), core::mem::take(&mut w.erase)))
     }
 
     /// The part still to be painted (`GetUpdateRect`).
     #[must_use]
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn owed(&self, h: u32) -> Rect {
         self.get(h).map_or(Rect::default(), |w| w.dirty)
     }
 
-    /// A window of `thread`'s to be painted that `wanted` takes: from the
-    /// bottom up, and each before what is in it, so none is painted over.
+    /// A window of `thread`'s to be painted that `wanted` takes. Of those on
+    /// the screen itself the topmost first, as Windows does: one behind that
+    /// never says it painted would keep a dialog over it from ever being
+    /// drawn. In each from the bottom up, and each before what is in it, so
+    /// none is painted over. What lies wholly under others isn't asked for
+    /// until it is seen.
     #[must_use]
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn to_paint(&self, thread: u8, wanted: &dyn Fn(u32) -> bool) -> Option<u32> {
-        self.search(0, &|h, w| {
-            w.thread == thread && !w.dirty.is_empty() && wanted(h) && self.is_shown(h)
+        let fits = |top: u32, h: u32, w: &Window| {
+            w.thread == thread
+                && !w.dirty.is_empty()
+                && wanted(h)
+                && self.is_shown(h)
+                && !self.is_under(top, h, w.dirty)
+        };
+        self.inside(0).find_map(|top| {
+            if fits(top, top, self.get(top)?) {
+                Some(top)
+            } else {
+                self.search(top, &|h, w| fits(top, h, w))
+            }
         })
     }
 
+    /// Whether `part` of `h`'s inside is all behind the windows over `top`,
+    /// the one on the screen that `h` is or is in.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+    fn is_under(&self, top: u32, h: u32, part: Rect) -> bool {
+        let Some((_, i)) = self.place(h) else {
+            return false;
+        };
+        let mut parts = alloc::vec![part.by(i.l, i.t)];
+        for o in self.inside(0).take_while(|&o| o != top) {
+            let covers = self
+                .get(o)
+                .is_some_and(|w| w.style & WS_VISIBLE != 0 && !w.round);
+            if let (true, Some((f, _))) = (covers, self.place(o)) {
+                parts = parts
+                    .iter()
+                    .flat_map(|p| p.without(f))
+                    .filter(|p| !p.is_empty())
+                    .collect();
+            }
+        }
+        parts.is_empty()
+    }
+
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn search(&self, parent: u32, wanted: &dyn Fn(u32, &Window) -> bool) -> Option<u32> {
         // (the last found among those beside each other is the lowest)
         self.inside(parent)
@@ -473,6 +585,7 @@ impl<const N: usize> Windows<N> {
     }
 
     /// What `h` covers, for those under it: it goes, moves or hides.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn uncover(&mut self, h: u32) {
         let (Some((frame, _)), Some(w)) = (self.place(h), self.get(h).copied()) else {
             return;
@@ -491,13 +604,15 @@ impl<const N: usize> Windows<N> {
         }
     }
 
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn expose(&mut self, h: u32, on_screen: Rect) {
         if let Some((_, i)) = self.place(h) {
             let part = on_screen.by(0i32.saturating_sub(i.l), 0i32.saturating_sub(i.t));
-            self.invalidate(h, Some(part), true);
+            self.owe(h, Some(part), true, true);
         }
     }
 
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn expose_only(&mut self, h: u32, on_screen: Rect) {
         let (Some((_, i)), Some(all)) = (self.place(h), self.client(h)) else {
             return;
@@ -528,6 +643,7 @@ impl<const N: usize> Windows<N> {
     }
 
     /// `h` put at `frame` in its parent's inside.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn put(&mut self, h: u32, frame: Rect) -> bool {
         match self.get(h).map(|w| w.frame) {
             None => return false,
@@ -546,6 +662,7 @@ impl<const N: usize> Windows<N> {
     /// is shown. One switched off lets what it is in have the touch, if it is
     /// inside another, as Windows does.
     #[must_use]
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn at(&self, x: i32, y: i32) -> Option<u32> {
         let mut found = None;
         let mut parent = 0;
@@ -553,7 +670,7 @@ impl<const N: usize> Windows<N> {
             let hit = self.inside(parent).find(|&h| {
                 self.get(h).is_some_and(|w| {
                     let off = w.style & WS_DISABLED != 0 && w.parent != 0;
-                    w.style & WS_VISIBLE != 0 && !off
+                    w.style & WS_VISIBLE != 0 && !off && !w.through
                 }) && self.place(h).is_some_and(|(f, _)| f.has(x, y))
             });
             let Some(h) = hit else { return found };
@@ -658,6 +775,24 @@ mod tests {
     }
 
     #[test]
+    fn the_topmost_is_painted_first_and_what_is_covered_waits() {
+        let mut all = Windows::<8>::new(1);
+        let behind = all.open(w(0, SHOWN, r(0, 0, 240, 320))).unwrap();
+        let over = all.open(w(0, SHOWN, r(0, 0, 240, 200))).unwrap();
+        all.restack(over, 0);
+        // (it never says it painted: the one over it is drawn all the same)
+        assert_eq!(all.to_paint(0, &|_| true), Some(over));
+        all.paint(over);
+        assert_eq!(all.to_paint(0, &|_| true), Some(behind));
+        // all that is owed is out of sight: not asked for until it is seen
+        all.paint(behind);
+        all.invalidate(behind, Some(r(0, 0, 50, 50)), true);
+        assert_eq!(all.to_paint(0, &|_| true), None);
+        all.show(over, false);
+        assert_eq!(all.to_paint(0, &|_| true), Some(behind));
+    }
+
+    #[test]
     fn what_goes_or_moves_uncovers_what_was_under_it() {
         let (mut all, [main, a, b, c]) = some(SHOWN);
         painted(&mut all);
@@ -674,6 +809,21 @@ mod tests {
         assert_eq!(all.inside(main).collect::<Vec<_>>(), [b]);
         assert!(all.close(main, &mut |_, _| ()));
         assert_eq!(all.inside(0).count(), 0);
+    }
+
+    #[test]
+    fn a_dropped_list_gone_shows_the_button_that_was_under_it() {
+        let (mut all, [main, a, ..]) = some(SHOWN | WS_CLIPCHILDREN);
+        let list = all.open(Window {
+            frame: r(0, 0, 400, 400),
+            style: SHOWN,
+            ..Window::default()
+        });
+        painted(&mut all);
+        all.restack(list.unwrap(), 0);
+        painted(&mut all);
+        assert!(all.close(list.unwrap(), &mut |_, _| ()));
+        assert!(!all.owed(main).is_empty() && !all.owed(a).is_empty());
     }
 
     #[test]

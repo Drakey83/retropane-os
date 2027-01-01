@@ -31,7 +31,8 @@ const L1_BUILD_PAGE: usize = OS_RAM_PAGES - 4;
 /// them, the frozen shell's table: a word a shell page, as many pages as
 /// the shell keeps needs (6 for 5,564 pages; a static sized for all of the
 /// OS's RAM was 59 KB of the image's RAM for good).
-pub(crate) const KERNEL_PAGES: usize = 3 + rp_hal_user::GAME_THREADS as usize;
+pub(crate) const KERNEL_PAGES: usize =
+    3 + game::OLD_PROGRAMS as usize + rp_hal_user::GAME_THREADS as usize;
 
 /// Where the first-level table lives.
 enum L1 {
@@ -314,6 +315,55 @@ pub fn give_back(rest: &'static mut [u32]) -> Result<usize, &'static str> {
         k.first_frame = keep;
         Ok(keep)
     })
+}
+
+/// The image's busiest code ([`rp_hal_pxa27x::rt::fast_code`]) put onto the
+/// SRAM's unused ranges, page by page, at the addresses it has (ADR-0006's
+/// amendment): the pages moved, and the code's bytes. After [`give_back`]
+/// (a second-level table is a frame).
+///
+/// Rule 0: Dell's system leaves that memory nearly unused, and the textbook
+/// links fast code to addresses of its own, reached by long jumps, and copies
+/// it at start. Ours changes one word of the page table a page: every call
+/// stays as it was, and where the SRAM ends the rest runs on from the main
+/// memory.
+///
+/// # Errors
+/// No frame for a table; what was moved until then stays moved.
+#[inline(never)]
+#[optimize(size)]
+pub fn fast_code() -> Result<(usize, usize), &'static str> {
+    let code = rp_hal_pxa27x::rt::fast_code();
+    let mut at = code.start;
+    let free = [
+        sram_map::KERNEL_LOW,
+        sram_map::KERNEL_MID,
+        // (the last is the programs' busiest pages': `room_near`)
+    ];
+    for range in free {
+        if at >= code.end {
+            break;
+        }
+        let Some(words) = diag::take_sram_range(range) else {
+            continue;
+        };
+        let mut to = diag::SRAM_BASE + range.at as u32;
+        for page in words.as_chunks_mut::<1024>().0 {
+            if at >= code.end || !rp_hal_pxa27x::rt::copy_fast_page(at, page) {
+                break;
+            }
+            KERNEL.with(|k| {
+                FRAMES.with(|frames| {
+                    TABLES
+                        .with(|t| t.repoint(&mut Mem { k }, frames, &mut XscaleMmu, at as u32, to))
+                        .map_err(|e| e.name())
+                })
+            })?;
+            at += 4096;
+            to += 4096;
+        }
+    }
+    Ok(((at - code.start) / 4096, code.len()))
 }
 
 /// Whole pages of the shell's RAM lent back to the kernel for a while

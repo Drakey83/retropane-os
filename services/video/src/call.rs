@@ -26,7 +26,7 @@ use rp_mpeg4::{Error as Refusal, Macroblock, Refused};
 use crate::{
     ahead::Fetch,
     clip::{self, Clip, Coding, Source},
-    draw::{Frames, Painter, Turn, macroblock},
+    draw::{Frames, Painter, Ready, Turn, macroblock},
     play::{Counts, Drawn, MOST_FRAMES, Player, Stop},
 };
 
@@ -60,11 +60,17 @@ pub type Shared = RefCell<&'static mut Mail>;
 /// decoder can keep up with (1 Mbit/s), ten of a usual one. A film whose
 /// pictures the CPU makes keeps them here too, 255 KB for one of 320 x 240,
 /// and a Windows Media film's sound has 48 KB of its own: 1.3 seconds of
-/// such a film's pictures are left at 110 KB a second.
-pub const RING: usize = 448 * 1024;
+/// such a film's pictures are left at 110 KB a second. (1 KB short of 448, so
+/// that the program's memory ends within its page.)
+pub const RING: usize = 447 * 1024;
 
 /// Memory made in place in the program's `.bss`, never on its stack.
-#[repr(C, align(4))]
+///
+/// On a cache line: a film's pictures are drawn in it, and the media unit
+/// takes only rows that start on a multiple of eight. On a word it did none
+/// of their blocks on the X51v (at 4 past one; 2026-12-31), while every
+/// check on the PC, its memory better placed, said it did them all.
+#[repr(C, align(32))]
 pub struct Block<const N: usize> {
     /// The bytes.
     pub bytes: [u8; N],
@@ -85,15 +91,20 @@ pub const OPENING_WORDS: usize = 4;
 /// refuses to open.
 #[must_use]
 pub const fn opening() -> [u32; OPENING_WORDS] {
-    [mail::LEN as u32, VERSION, 0, 0]
+    [mail::LEN as u32, VERSION, 0, UNIT]
 }
+
+/// The opening's last word: the shell lends the media unit for each call
+/// (an older shell's 0: the program does without).
+pub const UNIT: u32 = 1;
 
 /// Counted up with each change of what crosses, of which films are taken
 /// and of how they are judged: the shell opens no other program, and looks
 /// again at every film one of another number refused. 2 (kit 22): seeks to
 /// a key picture, looks in four frames, seeks without an index. 4 (kit
-/// 22.1): Windows Media, MPEG-1 and 2, pictures the CPU makes.
-pub const VERSION: u32 = 4;
+/// 22.1): Windows Media, MPEG-1 and 2, pictures the CPU makes. 5: memory
+/// nearer the processor.
+pub const VERSION: u32 = 5;
 
 /// What the program asks while it answers: the number of the request.
 mod want {
@@ -112,6 +123,28 @@ mod want {
     /// Rows of pixels for a frame: its number, their width and how many;
     /// where in it; its size.
     pub const PIXELS: u32 = 7;
+    /// The program's own memory it is busiest in, to lie nearer the
+    /// processor if there is room: its address, how many bytes; none: all
+    /// of it back where it was. The pages that do.
+    pub const NEAR: u32 = 8;
+    /// A whole picture the program made, read where it lies: its frame's
+    /// number, its address, its size.
+    pub const FRAME: u32 = 9;
+    /// Memory beside the program's own, for its whole pictures: how many
+    /// bytes, none to give it back. Its address, 0: none to spare.
+    pub const SPACE: u32 = super::SPACE;
+}
+
+/// [`Space`]'s request.
+pub const SPACE: u32 = 10;
+
+/// Memory a program is lent beside its own.
+pub trait Space {
+    /// `bytes` of it, what was lent before given back; whether they are
+    /// there.
+    fn take(&mut self, bytes: usize) -> bool;
+    /// What there is of it.
+    fn bytes(&mut self) -> &mut [u8];
 }
 
 /// Set in an answer that is a fault, not a value.
@@ -655,7 +688,7 @@ impl Source for Far<'_, '_> {
 
 /// The unit as the program has it: its words gathered in the mail, handed
 /// over a block at a time.
-struct Pen<'a, 'b> {
+struct Pen<'a, 'b, 'c> {
     mail: &'a Shared,
     ask: &'a mut Ask<'b>,
     /// Bytes of a frame: what tells one's number by its (made up) place.
@@ -663,12 +696,52 @@ struct Pen<'a, 'b> {
     /// Words in the block, and where its last run's head is.
     count: usize,
     head: Option<(usize, Queue)>,
+    /// What whole pictures are made in, one while the other goes out.
+    ready: &'a mut Pair<'c>,
 }
+
+/// The memory of two of the film's pictures, lent when its first is made
+/// here, and which is next.
+struct Pair<'a> {
+    space: Option<&'a mut dyn Space>,
+    next: usize,
+    asked: bool,
+}
+
+impl Pair<'_> {
+    fn one(&mut self, f: &Frame420) -> Option<&mut [u8]> {
+        let len = Ready::of(f).bytes();
+        let space = self.space.as_deref_mut().filter(|_| len <= Ready::MOST)?;
+        // (none to spare: not asked again for this film)
+        if !core::mem::replace(&mut self.asked, true) {
+            space.take(2 * len);
+        }
+        let from = self.next * len;
+        space.bytes().get_mut(from..from + len)
+    }
+
+    /// Whether nothing is lent.
+    fn is_empty(&mut self) -> bool {
+        self.space.as_mut().is_none_or(|s| s.bytes().is_empty())
+    }
+
+    /// Another film, or none.
+    fn done(&mut self) {
+        if core::mem::take(&mut self.asked)
+            && let Some(s) = &mut self.space
+        {
+            s.take(0);
+        }
+    }
+}
+
+/// Bytes of the stack a picture uses the most.
+const STACK: usize = 4096;
 
 /// Words a block holds.
 const BLOCK: usize = OUT / 4;
 
-impl Pen<'_, '_> {
+impl Pen<'_, '_, '_> {
     fn put(&mut self, queue: Queue, mut words: &[u32]) -> Result<(), Fault> {
         while !words.is_empty() {
             let new = self.head.is_none_or(|h| h.1 != queue);
@@ -709,7 +782,7 @@ impl Pen<'_, '_> {
     }
 }
 
-impl Painter for Pen<'_, '_> {
+impl Painter for Pen<'_, '_, '_> {
     fn start(&mut self, f: &Frames, _: bool, _: usize) -> Result<(), Fault> {
         (self.count, self.head) = (0, None);
         let number = |at: usize| (at / self.each) as u32;
@@ -735,15 +808,44 @@ impl Painter for Pen<'_, '_> {
         let _ = (self.ask)(want::RESTART, [0; 3]);
     }
     fn pixels(&mut self, f: &Frames, at: usize, wide: usize, bytes: &[u8]) -> Result<(), Fault> {
-        let size = f.frame.width | f.frame.height << 16;
-        let rows = OUT / wide;
+        // (a row's 16 bytes beside it: the list it is sent by, `Port::room`)
+        let rows = (OUT / (wide + 16)).max(1);
         for (k, some) in bytes.chunks(rows * wide).enumerate() {
-            self.mail.borrow_mut()[mail::OUT..][..some.len()].copy_from_slice(some);
-            let which = ((f.out / self.each) | (wide << 8) | ((some.len() / wide) << 20)) as u32;
             let at = at + k * rows * f.frame.stride as usize;
-            answered((self.ask)(want::PIXELS, [which, at as u32, size]))?;
+            self.made(f, at, (wide, some.len()), &mut |to| {
+                to.copy_from_slice(some)
+            })?;
         }
         Ok(())
+    }
+    fn ready(&mut self, f: &Frames) -> Option<&mut [u8]> {
+        self.ready.one(&f.frame)
+    }
+    fn hand_over(&mut self, f: &Frames) -> Result<(), Fault> {
+        let Some(at) = self.ready.one(&f.frame).map(|b| b.as_ptr().addr() as u32) else {
+            return Ok(());
+        };
+        let size = f.frame.width | f.frame.height << 16;
+        let which = (f.out / self.each) as u32;
+        answered((self.ask)(want::FRAME, [which, at, size]))?;
+        self.ready.next ^= 1;
+        Ok(())
+    }
+    fn overlaps(&mut self) -> bool {
+        self.ready.asked && !self.ready.is_empty()
+    }
+    // (a turned strip went by way of the stack: 115 KB a picture more to copy)
+    fn made(
+        &mut self,
+        f: &Frames,
+        at: usize,
+        (wide, len): (usize, usize),
+        fill: &mut dyn FnMut(&mut [u8]),
+    ) -> Result<(), Fault> {
+        fill(&mut self.mail.borrow_mut()[mail::OUT..][..len]);
+        let size = f.frame.width | f.frame.height << 16;
+        let which = ((f.out / self.each) | (wide << 8) | ((len / wide) << 20)) as u32;
+        answered((self.ask)(want::PIXELS, [which, at as u32, size])).map(|_| ())
     }
 }
 
@@ -968,6 +1070,7 @@ pub struct Program<'a> {
     each: usize,
     frames: usize,
     sound: Sounding,
+    ready: Pair<'a>,
 }
 
 impl<'a> Program<'a> {
@@ -1004,7 +1107,20 @@ impl<'a> Program<'a> {
                 pages: 0,
                 start: i64::MIN,
             },
+            ready: Pair {
+                space: None,
+                next: 0,
+                asked: false,
+            },
         }
+    }
+
+    /// The same, its whole pictures made in `space` and handed over there:
+    /// for a shell that reaches it ([`Reach::lent`]).
+    #[must_use]
+    pub fn with_space(mut self, space: &'a mut dyn Space) -> Self {
+        self.ready.space = Some(space);
+        self
     }
 
     /// The op in the mail answered.
@@ -1023,6 +1139,7 @@ impl<'a> Program<'a> {
         if let Some(p) = self.player.take() {
             self.room = Some(p.release());
         }
+        self.ready.done();
     }
 
     #[cfg_attr(target_os = "none", optimize(size))]
@@ -1128,6 +1245,17 @@ impl<'a> Program<'a> {
         self.decoder.clear();
         match Player::new_in(clip, self.decoder, ring, bases, self.each, turn) {
             Ok(p) => {
+                // What was near for the film before goes back; then this
+                // one's, and the stack it is drawn on (from here down).
+                let here = 0u32;
+                let stack = core::ptr::from_ref(&here).addr();
+                let _ = ask(want::NEAR, [0; 3]);
+                let [band, state, edges] = self.decoder.busiest(p.work());
+                if band.1 > 0 {
+                    for (at, len) in [band, (stack - STACK, STACK), state, edges] {
+                        let _ = ask(want::NEAR, [at as u32, len as u32, 0]);
+                    }
+                }
                 self.player = Some(p);
                 Ok(film)
             }
@@ -1156,6 +1284,7 @@ impl<'a> Program<'a> {
                 each: self.each,
                 count: 0,
                 head: None,
+                ready: &mut self.ready,
             };
             match player.draw(self.decoder, &mut pen, self.frames * self.each, now) {
                 Ok(d) => drawn = Some(d),
@@ -1219,6 +1348,26 @@ pub trait Reach {
     fn write(&mut self, at: usize, b: &[u8]) -> bool;
     /// The mail's bytes at `at` copied into `b`.
     fn read(&mut self, at: usize, b: &mut [u8]) -> bool;
+    /// `len` bytes from `at` of the program's own memory put nearer the
+    /// processor, none: all of it back; the pages that are.
+    fn near(&mut self, _at: usize, _len: usize) -> usize {
+        0
+    }
+    /// The program's own `len` bytes at `at`, all in memory, as pieces of
+    /// the bus's addresses in `pieces`; how many. 0: not its own, or more
+    /// pieces than that.
+    fn lent(&mut self, _at: u32, _len: usize, _pieces: &mut [(u32, u32)]) -> usize {
+        0
+    }
+    /// `bytes` beside the program's own, zeroed and open to it, what was
+    /// lent before given back: their address, 0: none.
+    fn space(&mut self, _bytes: usize) -> u32 {
+        0
+    }
+    /// The program's own bytes at `at` copied into `b`.
+    fn own(&mut self, _at: u32, _b: &mut [u8]) -> bool {
+        false
+    }
 }
 
 /// On the PC: the program's own mail, between its uses of it.
@@ -1412,10 +1561,19 @@ impl<P: Port> Desk<'_, P> {
                 Err(e) => fault_word(e),
             }),
             want::WHOLE => self.unit.as_deref_mut().map(|u| match u.finished() {
-                Ok(yes) => yes.into(),
+                Ok(yes) => (yes && u.port().sent()).into(),
                 Err(e) => fault_word(e),
             }),
+            want::FRAME => self.frame(reach, w),
+            want::SPACE => {
+                // (nothing still read from what goes)
+                if let Some(u) = self.unit.as_deref_mut() {
+                    u.port().settle();
+                }
+                Some(reach.space(w[0] as usize))
+            }
             want::PIXELS => self.pixels(reach, w),
+            want::NEAR => Some(reach.near(w[0] as usize, w[1] as usize) as u32),
             want::RESTART => self.unit.as_deref_mut().map(|u| {
                 u.recover();
                 0
@@ -1471,13 +1629,53 @@ impl<P: Port> Desk<'_, P> {
         if wide == 0 || (wide | at) % 4 != 0 || wide > stride || end > frame.bytes() {
             return None;
         }
-        let bytes = self.buffer.get_mut(..wide * rows)?;
-        if bytes.len() > OUT || !reach.read(mail::OUT, bytes) {
+        let len = wide * rows;
+        if len > OUT {
+            return None;
+        }
+        // (straight into what the machine sends from by itself, if it can)
+        if let Some(bytes) = unit.port().room(len) {
+            return (reach.read(mail::OUT, bytes) && unit.port().rows(out + at, stride, wide, len))
+                .then_some(0);
+        }
+        let bytes = self.buffer.get_mut(..len)?;
+        if !reach.read(mail::OUT, bytes) {
             return None;
         }
         for (k, row) in bytes.chunks(wide).enumerate() {
             if !unit.port().store(out + at + k * stride, row) {
                 return None;
+            }
+        }
+        Some(0)
+    }
+
+    /// A whole picture out of the program's memory: by the machine itself
+    /// where it can, else through the buffer.
+    fn frame(&mut self, reach: &mut impl Reach, w: [u32; 3]) -> Option<u32> {
+        let unit = self.unit.as_deref_mut()?;
+        let g = &*self.guard;
+        let out = g.base(w[0])?;
+        let frame = Frame420::new(w[2] & 0xFFFF, w[2] >> 16).filter(|f| f.bytes() <= g.each)?;
+        let lies = Ready::of(&frame);
+        if lies.bytes() > Ready::MOST || !w[1].is_multiple_of(32) {
+            return None;
+        }
+        let mut pieces = [(0, 0); Ready::MOST / 4096 + 2];
+        let n = reach.lent(w[1], lies.bytes(), &mut pieces);
+        let mut runs = lies.runs(&frame);
+        if n > 0 && unit.port().take(out, &pieces[..n], &mut runs, w[1]) {
+            return Some(0);
+        }
+        for (from, to, len) in lies.runs(&frame) {
+            for k in (0..len).step_by(self.buffer.len() & !31) {
+                let n = (len - k).min(self.buffer.len() & !31);
+                let bytes = &mut self.buffer[..n];
+                if !reach.own(w[1] + (from + k) as u32, bytes)
+                    || !unit.port().store(out + to + k, bytes)
+                {
+                    return None;
+                }
             }
         }
         Some(0)

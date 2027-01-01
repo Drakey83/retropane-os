@@ -239,6 +239,7 @@ pub(super) fn cf_watch(
     CF_OUT.with(|o| *o = true);
     rp_hal_x51v::cardsink::cf_gone();
     games::card_moved(1, false);
+    files::card_moved(1);
     let used = ls.cf.take().is_some();
     ls.swap_place = ls.swap_place.filter(|s| s.1 == 0);
     frozen_gone(shell, true);
@@ -363,6 +364,7 @@ pub(super) fn sd_back(
         forget_sectors();
         let _ = find_places(&mut c, start);
         games::card_moved(0, true);
+        files::card_moved(0);
         shell.cards_moved();
     }
     *card = Some((c, start));
@@ -532,6 +534,7 @@ pub(super) fn switches_pass(
             sw.sd_came = true;
         } else {
             games::card_moved(0, false);
+            files::card_moved(0);
             shell.cards_moved();
             shell.tell("SD card out");
             *redraw = true;

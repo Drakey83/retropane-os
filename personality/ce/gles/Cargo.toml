@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 rp-drv-mbx3d = { path = "../../../drivers/mbx3d" }
+rp-hal-mem = { path = "../../../hal/mem" }
 
 [dev-dependencies]
 # With it the check of a frame's words, as the X51v runs it.

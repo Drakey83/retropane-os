@@ -33,6 +33,9 @@ decides an area of code.
 | shell/today/src/facecard.rs | 0044 |
 | shell/today/src/image/cards.rs | 0044 |
 | apps/videos/ | 0042 |
+| apps/files/ | 0045 |
+| shell/today/src/filedoor.rs | 0045 |
+| shell/today/src/image/files.rs | 0045 |
 | drivers/pxa-udc/ | 0012, 0013, 0014, 0037 |
 | drivers/usb-msc/ | 0014 |
 | drivers/usb-mtp/ | 0014, 0037 |

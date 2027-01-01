@@ -9,18 +9,41 @@ use rp_hal_user::{
 /// The longest piece one cache call takes (`rp_kernel_gamemode::dma`).
 const PIECE: u32 = 64 * 1024;
 
-/// The pages at [`PROGRAM_VA`], from [`Pages::new`] on. Offsets are the
-/// image's RVAs.
+/// The pages at [`PROGRAM_VA`]: the program's, then those of the libraries it
+/// brought. Offsets are from the first.
 pub struct Pages {
     len: u32,
 }
 
 impl Pages {
-    /// `len` zeroed bytes (whole pages) from the kernel; `None` if it
-    /// refuses, a second time in a run included, so there is one `Pages`.
+    /// None yet. One a program: there is one such place.
     #[must_use]
-    pub fn new(len: u32) -> Option<Self> {
-        program(PROGRAM_PAGES, 0, len).then_some(Self { len })
+    pub const fn none() -> Self {
+        Self { len: 0 }
+    }
+
+    /// `len` zeroed bytes (whole pages) more, right behind the ones there;
+    /// whether the kernel gave them.
+    #[must_use]
+    pub fn more(&mut self, len: u32) -> bool {
+        let given = program(PROGRAM_PAGES, 0, len);
+        if given {
+            self.len += len;
+            crate::calls::pages_are(self.len);
+        }
+        given
+    }
+
+    /// Their bytes.
+    #[must_use]
+    pub const fn len(&self) -> u32 {
+        self.len
+    }
+
+    /// Whether there are none yet.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
     }
 
     fn at(&self, off: u32, len: usize) -> Option<*mut u8> {
@@ -38,7 +61,7 @@ impl Pages {
         };
         // SAFETY: `at` keeps the range inside the pages the kernel gave
         // this process, which no Rust object lies in; `&mut self` is their
-        // only writer until the program starts.
+        // only writer until the program, or the library, starts.
         unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), to, bytes.len()) };
         true
     }
@@ -76,24 +99,67 @@ pub fn fresh(va: u32, len: u32) -> bool {
     true
 }
 
-/// Starts the program loaded in `pages` at `entry` (an RVA in its code) as
-/// Windows starts one: the module's handle (its base), no previous one, an
-/// empty command line, shown as normal. What it returns.
-pub fn start(pages: Pages, entry: u32) -> u32 {
-    static NO_LINE: [u16; 1] = [0];
+/// What it was started with: nothing.
+static NO_LINE: [u16; 1] = [0];
+
+/// `GetCommandLineW`.
+pub extern "C" fn command_line() -> *const u16 {
+    NO_LINE.as_ptr()
+}
+
+/// Starts the program whose first instruction is at `entry` (an address in its
+/// code) as Windows starts one: the module's handle (its base), no previous
+/// one, an empty command line, shown as normal. What it returns.
+#[must_use]
+pub fn start(entry: u32) -> u32 {
     const SW_SHOWNORMAL: u32 = 1;
-    crate::calls::pages_are(pages.len);
-    let at = (PROGRAM_VA + entry.min(pages.len - 1)) as usize;
+    let line = NO_LINE.as_ptr() as usize as u32;
+    run(entry, [PROGRAM_VA, 0, line, SW_SHOWNORMAL])
+}
+
+/// Tells the library at `base` that it is loaded, by its first function at
+/// `entry`, as `LoadLibrary` does; whether it agreed to be.
+#[must_use]
+pub fn begin(base: u32, entry: u32) -> bool {
+    const DLL_PROCESS_ATTACH: u32 = 1;
+    run(entry, [base, DLL_PROCESS_ATTACH, 0, 0]) != 0
+}
+
+/// A setup library's two functions, as Windows Mobile's installer calls them
+/// (`ce_setup.h`): `Install_Init` before the files are there (the first time,
+/// nothing there before), `Install_Exit` after, no file, folder or setting
+/// having failed; `dir` is where the program's folder is written.
+///
+/// Whether both came to their end: one that broke is left where it did.
+#[must_use]
+pub fn set_up(init: Option<u32>, exit: Option<u32>, dir: u32) -> bool {
+    extern "C" fn first(a: *const u32) {
+        // SAFETY: the two words below.
+        let [f, dir] = unsafe { *a.cast::<[u32; 2]>() };
+        run(f, [0, 1, 0, dir]);
+    }
+    extern "C" fn last(a: *const u32) {
+        // SAFETY: the two words below; as in `run`.
+        unsafe {
+            let [f, dir] = *a.cast::<[u32; 2]>();
+            crate::edge::call_with_noughts(inside(f), 0, dir);
+        }
+    }
+    let one = |f: Option<u32>, by| f.is_none_or(|f| crate::raise::tried(by, &[f, dir]));
+    let began = one(init, first);
+    one(exit, last) && began
+}
+
+/// `entry`, kept inside the program's own pages.
+fn inside(entry: u32) -> usize {
+    let last = PROGRAM_VA + crate::calls::pages().saturating_sub(1);
+    entry.clamp(PROGRAM_VA, last) as usize
+}
+
+fn run(entry: u32, a: [u32; 4]) -> u32 {
+    let at = inside(entry);
     // SAFETY: code inside the program's own pages, by the platform's
     // calling convention. What it does is bounded by this process, not by
     // Rust: the kernel ends it on a bad access (ADR-0043 rule 6).
-    unsafe {
-        call(
-            at,
-            PROGRAM_VA,
-            0,
-            NO_LINE.as_ptr() as usize as u32,
-            SW_SHOWNORMAL,
-        )
-    }
+    unsafe { call(at, a[0], a[1], a[2], a[3]) }
 }

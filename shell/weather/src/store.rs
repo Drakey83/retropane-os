@@ -39,10 +39,12 @@ const SKY_OFF: u8 = 0x80;
 /// The next: its small clouds (R1274; a record from before reads as large).
 const SMALL_CLOUDS: u8 = 0x40;
 /// The units byte's bit 0: metric. Bit 1: the clock chosen (a record from
-/// before it has none, and reads as its region's clock); bit 2: 12-hour.
+/// before it has none, and reads as its region's clock); bit 2: 12-hour;
+/// bit 3: the sky left alone keeps moving (without it, it stops).
 const METRIC: u8 = 1;
 const CLOCK_SET: u8 = 2;
 const CLOCK12: u8 = 4;
+const SKY_KEEPS: u8 = 8;
 const VERSION: u8 = 3;
 /// The magic, version and the single-byte fields.
 const HEAD: usize = 16;
@@ -57,7 +59,10 @@ pub fn encode(s: &Settings) -> [u8; LEN] {
     r[..4].copy_from_slice(MAGIC);
     r[4] = VERSION;
     r[5] = s.region;
-    r[6] = (if s.metric { METRIC } else { 0 }) | CLOCK_SET | if s.clock12 { CLOCK12 } else { 0 };
+    r[6] = (if s.metric { METRIC } else { 0 })
+        | CLOCK_SET
+        | if s.clock12 { CLOCK12 } else { 0 }
+        | if s.sky_keeps { SKY_KEEPS } else { 0 };
     r[7] = s.n_places;
     r[8] = s.current;
     r[9] = s.home;
@@ -145,6 +150,7 @@ pub fn decode(r: &[u8], key: crate::settings::Secret) -> Settings {
         },
         living_sky: r[15] & SKY_OFF == 0,
         small_clouds: r[15] & SMALL_CLOUDS != 0,
+        sky_keeps: r[6] & SKY_KEEPS != 0,
         set_times: r[14] == 1,
         tempest_key: key,
         light_from: if n == LEN {
@@ -244,6 +250,7 @@ mod tests {
         s.appearance = Appearance::Light;
         s.living_sky = false;
         s.small_clouds = true;
+        s.sky_keeps = true;
         s.set_times = true;
         s.light_from = 6 * 60 + 45;
         s.dark_from = 21 * 60 + 30;
@@ -263,13 +270,13 @@ mod tests {
         assert_eq!(
             (
                 a.appearance,
-                (a.living_sky, a.small_clouds),
+                (a.living_sky, a.small_clouds, a.sky_keeps),
                 a.set_times,
                 a.places
             ),
             (
                 b.appearance,
-                (b.living_sky, b.small_clouds),
+                (b.living_sky, b.small_clouds, b.sky_keeps),
                 b.set_times,
                 b.places
             )

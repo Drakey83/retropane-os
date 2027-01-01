@@ -306,6 +306,7 @@ impl Link {
 pub mod last;
 pub mod low;
 pub mod manual;
+pub mod pool;
 pub mod proxy;
 pub mod radio;
 pub mod session;

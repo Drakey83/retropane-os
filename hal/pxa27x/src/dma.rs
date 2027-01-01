@@ -23,6 +23,7 @@ use rp_hal_api::{DmaEngine, DmaRing, Port, RingEnd, Width, WindowDma};
 use crate::cpu;
 use crate::dma_map;
 use crate::dmachain::{self, Addr, Next, Seen, Shape, Stream};
+use crate::dmaqueue::{self, Look};
 use crate::dmaring::{self, Ring};
 
 const BASE: usize = 0x4000_0000;
@@ -326,6 +327,31 @@ impl Dma {
 
     /// Everything of [`arm`](Self::arm) but the channel's start.
     fn hold(&mut self, port: Port, addr: u32, len: usize, to_device: bool) -> bool {
+        self.hold_sized(port, addr, len, to_device, DCMD_SIZE32)
+    }
+
+    /// [`DmaEngine::arm_to_device`] with the burst size (8, 16 or 32 bytes):
+    /// how a FIFO takes its last words may depend on it (the USB port's,
+    /// R1512). `false` also for any other burst.
+    pub fn arm_to_device_sized(&mut self, port: Port, buf: &[u8], burst: u32) -> bool {
+        let Some(size) = dcmd_size(burst) else {
+            return false;
+        };
+        let ok = self.hold_sized(port, buf.as_ptr() as u32, buf.len(), true, size);
+        if ok {
+            write(dcsr(self.ch), DCSR_RUN);
+        }
+        ok
+    }
+
+    fn hold_sized(
+        &mut self,
+        port: Port,
+        addr: u32,
+        len: usize,
+        to_device: bool,
+        size: u32,
+    ) -> bool {
         // Whole cache lines only: a line shared with other data could be
         // dirtied by the CPU mid-transfer and written back over what the
         // device wrote. Callers fall back to programmed I/O.
@@ -352,7 +378,7 @@ impl Dma {
                 any & !(1 << self.ch)
             },
         );
-        let cmd = DCMD_SIZE32 | width(port.width);
+        let cmd = size | width(port.width);
         let shape = if to_device {
             Shape {
                 src: phys(addr),
@@ -436,6 +462,101 @@ impl Dma {
         }
         self.armed = Some((addr, len, true));
         true
+    }
+
+    /// `src`, rows of `wide` bytes one after another, made ready to go to
+    /// physical `dst` in device memory the CPU doesn't cache, `step` bytes
+    /// from a row to the next, by `chain` (4 words a row, on 16 bytes),
+    /// built here: a [`dmaqueue::Piece`] for a queue. Neither may be written
+    /// until the queue says it is over. `None` where the rows don't lie so:
+    /// on 8 bytes, whole rows, `step` whole lines, a row that begins inside
+    /// a line of `dst` ending in it (no burst over a line's edge), `chain`
+    /// long enough.
+    pub fn rows_piece(
+        chain: &mut [u32],
+        src: &[u8],
+        wide: usize,
+        dst: u32,
+        step: u32,
+    ) -> Option<dmaqueue::Piece> {
+        const EDGE: u32 = cpu::LINE - 1;
+        let addr = src.as_ptr() as u32;
+        let len = u32::try_from(src.len()).ok()?;
+        let row = u32::try_from(wide).ok()?;
+        if row == 0
+            || !row.is_multiple_of(8)
+            || row > dmachain::CHAIN_MOST
+            || len == 0
+            || !len.is_multiple_of(row)
+            || step & EDGE != 0
+            || (addr | dst) & 7 != 0
+            || (dst & EDGE != 0 && (dst & EDGE) + row > EDGE + 1)
+        {
+            return None;
+        }
+        let rows = src.len() / wide;
+        let chain = chain.get_mut(..4 * rows)?;
+        let (from, first) = (phys(addr), chain.as_ptr() as u32);
+        if !first.is_multiple_of(16) {
+            return None;
+        }
+        for (k, d) in chain.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let k = k as u32;
+            let next = (k as usize + 1 < rows).then(|| phys(first) + 16 * (k + 1));
+            *d = dmachain::chain_descriptor(next, from + k * row, dst + k * step, row);
+        }
+        // The controller reads memory, not the cache.
+        cpu::clean_range(addr, len);
+        cpu::clean_range(first, 16 * rows as u32);
+        Some(dmaqueue::Piece {
+            first: phys(first),
+            last: phys(first) + 16 * (rows as u32 - 1),
+            start: from,
+            end: from + len,
+        })
+    }
+
+    /// Bytes that lie together in RAM or the SRAM at the bus's address
+    /// `from`, each of `runs` its place past `from`, the bus's address it
+    /// goes to in device memory and its length, made a [`dmaqueue::Piece`]
+    /// by `chain` (on 16 bytes, four words a run): as [`Self::rows_piece`],
+    /// for memory whose cache the caller cleaned. The runs follow each other
+    /// without a gap. How many runs it took, as `chain` has room.
+    pub fn runs_piece(
+        chain: &mut [u32],
+        from: u32,
+        runs: &mut dyn Iterator<Item = (u32, u32, u32)>,
+    ) -> Option<dmaqueue::Piece> {
+        let first = chain.as_ptr() as u32;
+        if !first.is_multiple_of(16) {
+            return None;
+        }
+        let (mut n, mut end, mut start) = (0, from, from);
+        for d in chain.as_chunks_mut::<4>().0 {
+            let Some((off, dst, len)) = runs.next() else {
+                break;
+            };
+            let src = from + off;
+            if n == 0 {
+                (start, end) = (src, src);
+            }
+            if (src | dst | len) & 15 != 0 || len == 0 || len > dmachain::CHAIN_MOST || src != end {
+                return None;
+            }
+            n += 1;
+            end = src + len;
+            // (each goes on to the next; the last is mended below)
+            *d = dmachain::chain_descriptor(Some(phys(first) + 16 * n), src, dst, len);
+        }
+        let last = n.checked_sub(1)? as usize;
+        chain[4 * last] = dmachain::CHAIN_STOP;
+        cpu::clean_range(first, 16 * n);
+        Some(dmaqueue::Piece {
+            first: phys(first),
+            last: phys(first) + 16 * last as u32,
+            start,
+            end,
+        })
     }
 
     /// Runs a chain the caller built ([`chain_descriptor`], 4 words each,
@@ -746,6 +867,19 @@ impl DmaEngine for Dma {
     fn abort(&mut self) {
         self.stop();
     }
+
+    fn left(&mut self) -> Option<usize> {
+        let (_, len, _) = self.armed?;
+        // (until the first descriptor is loaded the addresses are the last
+        // transfer's, quality audit C56: all of it is still to come)
+        let first = self.chain().as_ptr() as u32;
+        let moved = if read(ddadr(self.ch)) & !0xF == first {
+            0
+        } else {
+            Self::moved(self)?
+        };
+        Some((len - moved) as usize)
+    }
 }
 
 impl rp_hal_api::DmaTake for Dma {
@@ -781,6 +915,48 @@ impl WindowDma for Dma {
 
     fn abort(&mut self) {
         DmaEngine::abort(self);
+    }
+}
+
+/// The channel as a queue of rows' pieces has it ([`Dma::rows_piece`]).
+impl dmaqueue::Channel for Dma {
+    fn run(&mut self, piece: &dmaqueue::Piece) {
+        self.halt();
+        write(DALGN, read(DALGN) | 1 << self.ch);
+        write(dcsr(self.ch), 0);
+        write(ddadr(self.ch), piece.first);
+        write(dcsr(self.ch), DCSR_RUN);
+        // Until its first descriptor is loaded the source address is an
+        // earlier piece's (a fetch; bounded: one that never loads is late).
+        for _ in 0..FIRST_LOAD_POLLS {
+            let at = read(dsadr(self.ch));
+            if at == piece.start || piece.reached(at) {
+                break;
+            }
+        }
+    }
+
+    fn link(&mut self, last: u32, first: u32) {
+        // (RAM stays at its own address: `phys`)
+        let at = last as *mut u32;
+        // SAFETY: a last descriptor of a chain `rows_piece` built, whose
+        // piece its queue still holds: nothing else writes it, and the
+        // controller only reads it.
+        unsafe { at.write_volatile(first) };
+        cpu::clean_range(at as u32, 16);
+    }
+
+    fn look(&mut self) -> Look {
+        let s = read(dcsr(self.ch));
+        // (its place read after its state: once stopped it is final)
+        let at = read(dsadr(self.ch));
+        if s & DCSR_BUSERR != 0 {
+            Look::Failed
+        } else if s & DCSR_STOPINTR != 0 {
+            Look::Stopped(at)
+        } else {
+            Look::Runs(at)
+        }
     }
 }
 

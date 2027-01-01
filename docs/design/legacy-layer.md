@@ -140,6 +140,12 @@ has its stack walker (`personality/ce/host/src/unwind.rs`), not wired yet; how
 handlers are called is in [ce-exceptions.md](../hw/ce-exceptions.md), to be
 reviewed before it is built.
 
+The registers that say what the fault was and where are read before
+interrupts are let in: read after, another thread's own fault had written
+over them, and Quake 3 (three threads) ended now and then on an address of
+somebody else's (2026-12-29). A program that trips while it is being closed
+shows no message: it was going anyway.
+
 ### Windows, drawing and the picture
 
 - **A thread's queue is beside the thread.** The order sent, posted, input,
@@ -192,7 +198,10 @@ reviewed before it is built.
 
 - **Memory:** the program at `0x10000`; its DLLs and `rp-ce`'s data in its
   slot; `rp-ce`'s code in the shared area; heap and thread stacks paged in on
-  first touch. `WM_HIBERNATE` comes from ADR-0011's tiers.
+  first touch. What a program and its libraries take is counted before it
+  starts from each file's own header (the size it says it has in memory), not
+  guessed from the file's length: Quake 3's libraries take 4.6 MB where the
+  guess said 2.4. `WM_HIBERNATE` comes from ADR-0011's tiers.
 - **Threads:** real kernel threads, up to 8 in Game Mode (the pick,
   2026-12-25; our own games keep 2). The kernel starts one, ends one, and
   lets one sleep until another wakes it; events, mutexes, semaphores and
@@ -227,7 +236,23 @@ reviewed before it is built.
     32 KiB). Its sound will need to be ahead by that much; to be measured on
     the X51v.
   - *Not here yet:* file times (0), names matched past A to Z without regard to case, files
-    that lie outside its folder, `CreateFileForMapping`.
+    that lie outside its folder.
+  - *Where its installer would have put it* (2026-12-29): a program with a
+    fixed place written in it (`\Heretic\heretic.wad`) finds that file in its
+    own folder, and what it makes there goes there. The longest end of the
+    path that its folder has is taken; `\Windows` stays what it is (rule 8
+    holds: nothing outside its folder is read or written).
+  - *Files opened as memory* (2026-12-29): a long one comes in 64 KiB pieces
+    as it is touched and goes back to its file when memory is short
+    (`hal/ce/src/views.rs`), so a program may open more than there is room
+    for. A piece still all zeros is never written to the card. The file stays
+    open until its last view ends, though the program closed it.
+  - *A program on the CF card* (2026-12-29): that card is only read. What the
+    program writes goes to the set-aside space on the SD card, where it reads
+    it back; when it ends that is let go (R1445). Its recording goes to the
+    SD card too.
+  - *Pictures* (2026-12-29): `imgdecmp.dll` and the shell's picture loaders
+    read GIF, JPEG, PNG and BMP by one small reader of ours (`lib/still`).
   - *Saving: A, the pick* (2026-12-25, "Set-aside space"; built the same day,
     host tests only so far: not run in the emulator or on an X51v). What is
     at stake: a save lost or half-written when the battery goes or the game
@@ -364,6 +389,41 @@ Built 2026-12-28 (`hal/ce/src/ways.rs`, `personality/ce/host/src/sys/`).
   or painting crosses into no other process and not into the kernel.
 - **Drawn off screen, shown once.** What changed is put on the glass as the
   program comes to rest.
+- **A game that never says a frame is done is seen all the same.** On Windows
+  Mobile the memory `GXBeginDraw` gives is the glass itself, so a game may ask
+  for it once and never call `GXEndDraw` (Pocket Duke3D). Here that memory is
+  shown when such a game asks for its messages, 40 times a second at most, and
+  the first `GXEndDraw` turns this off: a game that says when it is done is
+  shown then, and never half drawn.
+- **There is spare room before and after the screen's memory.** On Windows
+  Mobile the display's memory goes on past the last row, so a game that draws
+  one too many harms nothing. Pocket Duke3D does at every frame (960 bytes,
+  measured in the emulator), and here they fell on its sound's buffers.
+- **A tap is read to its end in one look.** The pen's filter needs a few
+  readings before it is sure of a landing or a lift, and it got one each time
+  the program asked: a game that asks once a frame, 20 times a second, saw 21
+  of 70 recorded taps, and a lift up to 376 ms late. The look now stays until
+  the landing or the lift is settled: 70 of 70, 52 ms at most (the recorded
+  taps replayed on the PC, `drivers/touch-cal/tests/replay.rs`; not yet run
+  on the X51v).
+- **A program may share as many blocks of memory with itself as it asks
+  for** (`CreateFileMapping` with no file). SDL on Windows CE takes one for
+  every picture past 64 KiB, so a game holds dozens; there were 16 places,
+  and Warcraft II's first mission ended at the 17th. A place is taken from
+  the heap when it is first needed, up to the 4,096 a handle can name.
+- **Open files, events, locks, timers and waiting messages have no small
+  ends either.** There were 32, 64, 16 and 64 places; now 1,024 files,
+  1,024 events, locks and threads together, 256 timers and 1,024 messages a
+  thread, each taken from the heap when first needed: guards against a
+  program that never gives one back, not sizes to fit in. `hello.c` holds
+  200 files, 200 events and 200 blocks of memory at once.
+- **A path's `.` and `..` are worked out before the file is looked for.** The
+  card's list has whole names, so `data/../campaigns/x.png` was found nowhere
+  and Warcraft II ended. A way up stops at the first folder, and a new file
+  asked for above the program's folder is still made inside it.
+- **Picture memory is moved together when a new picture finds no place.** The
+  pictures keep their order, and each is moved once, down; a game that fills
+  the 2700G's memory with its levels (Quake 3) then goes on.
 - **The aim is Windows Mobile's speed or better, part by part;** it is claimed
   only from the X51v (R1348).
 

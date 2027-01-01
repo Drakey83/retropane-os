@@ -231,4 +231,9 @@ fn the_power_sequences_follow_the_documented_order() {
     }
     assert!(POWER_BITS[1..].iter().all(|&(r, b)| shadow[r] & b == 0));
     assert!(!running(|r| shadow[r], false));
+    // and only with all four off may the reset be let go low
+    assert!(unpowered(|r| shadow[r]));
+    for (r, b) in &POWER_BITS[1..] {
+        assert!(!unpowered(|k| shadow[k] | if k == *r { *b } else { 0 }));
+    }
 }

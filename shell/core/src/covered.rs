@@ -416,8 +416,13 @@ fn the_clock_names_what_plays_and_draws_it_only_as_it_changes() {
     assert!(s.set_playing(b"Ferry Lane Jazz") && s.needs_frame());
     let f = drawn(&mut s);
     assert!(says(&f, b"Ferry Lane Jazz") && fades(&f) == 0);
-    // (the line's own rows only, not the whole screen)
-    assert!(f.dirty().iter().all(|d| d.y >= 460 && d.bottom() <= 520));
+    // (the line's own rows only, not the whole screen, wherever the minute
+    // has them)
+    assert!(
+        f.dirty()
+            .iter()
+            .all(|d| d.y >= 454 && d.bottom() <= 530 && d.h <= 44)
+    );
     for _ in 0..100 {
         assert!(!s.set_playing(b"Ferry Lane Jazz"));
         s.tick(s.now + 50);
@@ -526,4 +531,101 @@ fn the_sky_rests_after_a_minute_and_goes_on_from_where_it_stood() {
         s.tick(t + 33 * k);
     }
     assert_ne!(rain(&mut s), stood);
+}
+
+/// (R659) Weather's settings, Sky left alone: Stops as it comes, the row's
+/// tap and its key change it, it is kept, and set to Moves the rain goes on
+/// while Today shows, with the battery's clock over it when it was.
+#[test]
+fn the_sky_keeps_moving_left_alone_only_when_chosen() {
+    let row = |s: &Shell| {
+        (0..s.rows())
+            .find(|&k| {
+                s.item(k)
+                    .is_some_and(|(i, _)| i == super::weather_settings::Item::SkyRest)
+            })
+            .unwrap()
+    };
+    // the steps of the sky in the third minute left alone, docked
+    let steps = |keeps: bool| {
+        let mut s = raining();
+        s.set_battery(Battery {
+            mv: 4_100,
+            docked: true,
+            level: 99,
+        });
+        s.preview_sky(false);
+        for _ in 0..6 {
+            s.next_sky_test();
+            if s.sky_now().wmo == 63 {
+                break;
+            }
+        }
+        assert!(!s.wset.sky_keeps, "it comes with Stops");
+        s.wset.sky_keeps = keeps;
+        s.input(Input::Key(Key::Up));
+        let from = s.now;
+        let mut n = 0;
+        while s.now.wrapping_sub(from) < 180_000 {
+            let now = s.now + s.sky_due_in(s.now).unwrap_or(250);
+            if s.tick(now) == Action::Redraw {
+                n += u32::from(now - from >= 120_000);
+                drawn(&mut s);
+            }
+        }
+        (n, s.sky_due_in(s.now).is_some())
+    };
+    let (rest, due) = steps(false);
+    assert!(rest <= 3 && !due, "{rest} frames at rest");
+    let (moves, due) = steps(true);
+    assert!(moves > 1_500 && due, "{moves} frames in a minute");
+
+    // on the battery the clock comes over it as it did, and it asks nothing
+    let mut s = raining();
+    s.preview_sky(false);
+    s.next_sky_test();
+    s.wset.sky_keeps = true;
+    s.input(Input::Key(Key::Up));
+    s.tick(s.now + standby::IDLE_BATTERY_MS - 1_000);
+    assert!(!s.on_standby() && s.sky_due_in(s.now).is_some());
+    clock_up(&mut s);
+    assert_eq!(s.sky_due_in(s.now), None);
+
+    // the row, by the pen and by the keys, with one to three places kept
+    for places in 1..=3u8 {
+        let mut s = shell(true);
+        while s.wset.n_places < places {
+            let mut p = s.wset.place();
+            p.name = rp_weather::Name::new(["Second", "Third"][usize::from(s.wset.n_places) - 1]);
+            assert!(s.wset.add_place(p));
+        }
+        s.open(Screen::WeatherSettings);
+        let k = row(&s);
+        let last = s.item(s.rows() - 1).unwrap().1;
+        assert!(
+            last.y + last.h <= H - 40,
+            "{places}: past the bar: {last:?}"
+        );
+        let r = s.item(k).unwrap().1;
+        let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+        s.input(Input::PenDown { x, y });
+        s.input(Input::PenUp { x, y });
+        assert!(s.wset.sky_keeps, "{places}: tapped");
+        let kept = rp_weather::store::encode(&s.wset);
+        let back = rp_weather::store::decode(&kept, rp_weather::settings::Secret::NONE);
+        assert!(back.sky_keeps, "kept across a restart");
+        for _ in 0..40 {
+            if s.focus == Some(Target::Row(k)) {
+                break;
+            }
+            s.input(Input::Key(Key::Down));
+        }
+        assert_eq!(
+            s.focus,
+            Some(Target::Row(k)),
+            "{places}: reached by the keys"
+        );
+        s.input(Input::Key(Key::Enter));
+        assert!(!s.wset.sky_keeps, "{places}: by the key");
+    }
 }

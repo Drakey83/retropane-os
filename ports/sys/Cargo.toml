@@ -8,6 +8,8 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
+# The mixer's chain the old way beside the new (`-rpsndchain0`): the runner's A/B.
+reference = ["rp-audio/reference"]
 # The runner as Game Mode's game under the OS: modules placed in its large
 # region (`module::OS_POOL`), not the bare image's pool.
 os = []
@@ -16,6 +18,7 @@ os = []
 rp-hal-api = { path = "../../hal/api" }
 rp-hal-cabi = { path = "../../hal/cabi" }
 rp-fat = { path = "../../kernel/fat" }
+rp-last-scene = { path = "../../lib/last-scene" }
 rp-audio = { path = "../../services/audio" }
 rp-drv-pxa-keypad = { path = "../../drivers/pxa-keypad" }
 rp-touch-cal = { path = "../../drivers/touch-cal" }

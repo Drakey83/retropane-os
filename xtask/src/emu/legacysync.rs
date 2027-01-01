@@ -56,6 +56,11 @@ impl Source for Silent {
 
 /// The run (the module's words).
 pub fn legacysync(root: &Path) -> Result<(), String> {
+    // LegacySync mixes glass as the X51v does (R135), the emulator by its
+    // older rule, one 16-bit step apart. Held here under the emulator's, so
+    // every pixel still has to be equal; once the fork has R135's rule this
+    // fails, and the line goes.
+    rp_mbx_render::model::EMULATORS.store(true, std::sync::atomic::Ordering::Relaxed);
     let live = Arc::new(Shared::default());
     let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let pc = Pc {

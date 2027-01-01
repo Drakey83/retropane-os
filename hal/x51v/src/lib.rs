@@ -28,7 +28,14 @@ pub mod kept;
     test,
     all(target_arch = "arm", target_os = "none", not(feature = "user"))
 ))]
+pub mod lowstandby;
+#[cfg(any(
+    test,
+    all(target_arch = "arm", target_os = "none", not(feature = "user"))
+))]
 pub mod lowvolt;
+pub mod panel;
+pub mod savings;
 pub mod vcore;
 
 /// The device's model, as it names itself to a PC (MTP's model, ADR-0037

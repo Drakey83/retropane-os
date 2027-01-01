@@ -13,16 +13,28 @@
 //! by its record's number; nothing in the back (a name is the card's, any
 //! bytes at all) is ever taken for a record.
 
-/// Words of the head: the magic, the files, the words in all.
+/// Words of the head: the magic, the files, the words in all, what is
+/// wanted of the run.
 const HEAD: usize = 4;
 /// Words of a record: size, time, name (bytes, and a folder's mark), where
-/// the name is, where the runs are, how many.
+/// the name is, where the runs are, how many, the blocks, the name's mark
+/// ([`mark_of`]).
 const RECORD: usize = 8;
 const MAGIC: u32 = 0x5250_464C;
 const FOLDER: u32 = 1 << 31;
 /// A name's bytes at most.
 pub const NAME_MOST: usize = 260;
 const BLOCK: u32 = 512;
+
+/// A name in one word, the case of A to Z left out, never 0: only names with
+/// the same are worth reading to compare. Warcraft II asks for hundreds of
+/// files that aren't there, each among 1,814: with every name read for each
+/// it took 10 ms to say no on the X51v (2026-12-30).
+#[must_use]
+pub fn mark_of(name: &[u8]) -> u32 {
+    let step = |h: u32, b: &u8| (h ^ u32::from(b.to_ascii_lowercase())).wrapping_mul(0x0100_0193);
+    name.iter().fold(0x811c_9dc5, step).max(1)
+}
 
 /// Gives a file's runs of blocks, first block and how many, in order; the
 /// same each time it is asked.
@@ -46,7 +58,16 @@ pub struct Maker<'a> {
     words: &'a mut [u32],
     files: usize,
     back: usize,
+    /// What is wanted of the run ([`SHOW_FPS`]).
+    pub wants: u32,
 }
+
+/// Wanted of a run: its frames a second on its picture.
+pub const SHOW_FPS: u32 = 1;
+/// With [`SHOW_FPS`]: at the picture's top left, not its top right.
+pub const FPS_AT_LEFT: u32 = 2;
+/// Which of the list's words says what is wanted.
+pub const WANTS_AT: usize = 3;
 
 impl<'a> Maker<'a> {
     /// An empty one.
@@ -58,6 +79,7 @@ impl<'a> Maker<'a> {
             words,
             files: 0,
             back: 0,
+            wants: 0,
         })
     }
 
@@ -158,7 +180,7 @@ impl<'a> Maker<'a> {
             first as u32,
             ((self.back - first) / 2) as u32,
             blocks,
-            0,
+            mark_of(name.as_bytes()),
         ];
         self.words[front - RECORD..front].copy_from_slice(&record);
         self.files += 1;
@@ -171,7 +193,7 @@ impl<'a> Maker<'a> {
         let n = front + self.back;
         let from = self.words.len() - self.back;
         self.words.copy_within(from.., front);
-        self.words[..HEAD].copy_from_slice(&[MAGIC, self.files as u32, n as u32, 0]);
+        self.words[..HEAD].copy_from_slice(&[MAGIC, self.files as u32, n as u32, self.wants]);
         n
     }
 }
@@ -225,6 +247,15 @@ impl<F: Fn(usize) -> Option<u32>> List<F> {
             name: (w(3)? as usize, (name & !FOLDER) as usize),
             runs: (w(4)? as usize, w(5)? as usize),
             blocks: w(6)?,
+        })
+    }
+
+    /// The first entry from `from` on that may have a name of this
+    /// [`mark_of`] (an older list has none, and any may be it).
+    pub fn marked(&self, mark: u32, from: usize) -> Option<usize> {
+        (from..self.files).find(|k| {
+            let is = (self.word)(HEAD + k * RECORD + 7);
+            matches!(is, Some(m) if m == mark || m == 0)
         })
     }
 

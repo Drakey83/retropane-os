@@ -51,6 +51,8 @@ mod lazy {
     /// The running thread (kept by `thread::switch`).
     static mut CURRENT: usize = 0;
     static mut ENABLED: bool = false;
+    /// [`enable_lazy`] rules the unit: it is nobody's to lend.
+    static mut LAZY: bool = false;
     static mut TRAPS: u32 = 0;
 
     core::arch::global_asm!(
@@ -59,17 +61,18 @@ mod lazy {
         .arm
         @ The undefined-instruction vector while lazy switching is on: ask
         @ rp_iwmmxt_trap; a media instruction it switched in runs again,
-        @ anything else goes to the normal entry (report and stop).
+        @ anything else goes on: a program's fault, or report and stop.
         .global rp_iwmmxt_undef
         .type   rp_iwmmxt_undef, %function
     rp_iwmmxt_undef:
         stmfd   sp!, {{r0-r3, r12, lr}}
         sub     r0, lr, #4                  @ the instruction (ARM state)
+        mrs     r1, spsr
         bl      rp_iwmmxt_trap
         cmp     r0, #0
         ldmfd   sp!, {{r0-r3, r12, lr}}
         subsne  pc, lr, #4
-        b       rp_undef_entry
+        b       rp_undef_user
 
         @ rp_iwmmxt_save(state: *mut State)
         .global rp_iwmmxt_save
@@ -250,10 +253,45 @@ mod lazy {
         // SAFETY: setup, before threads use the unit; single core.
         unsafe {
             core::ptr::addr_of_mut!(ENABLED).write(true);
+            core::ptr::addr_of_mut!(LAZY).write(true);
             core::ptr::addr_of_mut!(OWNER).write(NONE);
         }
         set_access(false);
         crate::user::set_vector(1, rp_iwmmxt_undef as *const () as usize as u32);
+    }
+
+    /// Runs `f` with the media unit lent to the running thread, for a kernel
+    /// that hasn't [`enable_lazy`] on and whose threads use the unit only in
+    /// here, one at a time (another's media instruction faults, as ever).
+    ///
+    /// Lazy switching saves and loads 152 bytes and takes a trap; Linux does
+    /// the same. With one user there is nothing to save: a switch away shuts
+    /// the unit and one back opens it, and its registers wait inside. `f`'s
+    /// code must not count on them from one call to the next.
+    pub fn lent<R>(f: impl FnOnce() -> R) -> R {
+        // SAFETY: plain words of a single core. A switch in the middle of
+        // these lines comes back to this thread with `CURRENT` its own
+        // again; `on_switch` reads `OWNER` only once `ENABLED` is set.
+        let lends = unsafe {
+            let free = !core::ptr::addr_of!(LAZY).read()
+                && core::ptr::addr_of!(OWNER).read_volatile() == NONE;
+            if free {
+                core::ptr::addr_of_mut!(OWNER)
+                    .write_volatile(core::ptr::addr_of!(CURRENT).read_volatile());
+                core::ptr::addr_of_mut!(ENABLED).write_volatile(true);
+                set_access(true);
+            }
+            free
+        };
+        let r = f();
+        if lends {
+            // SAFETY: as above.
+            unsafe {
+                core::ptr::addr_of_mut!(OWNER).write_volatile(NONE);
+            }
+            set_access(false);
+        }
+        r
     }
 
     /// Called by `thread::switch` for the thread about to run.
@@ -303,7 +341,11 @@ mod lazy {
     /// The undefined-instruction hook: `pc` is the instruction that trapped.
     /// Returns whether it was a lazy media switch (then it runs again).
     #[unsafe(no_mangle)]
-    extern "C" fn rp_iwmmxt_trap(pc: u32) -> bool {
+    extern "C" fn rp_iwmmxt_trap(pc: u32, cpsr: u32) -> bool {
+        // (Thumb has no media instruction, and `pc` isn't one's address)
+        if cpsr & 0x20 != 0 {
+            return false;
+        }
         // SAFETY: `pc` is the address of the instruction that just trapped, so
         // it's mapped and readable (identity-mapped code in the bring-up map).
         let insn = unsafe { (pc as *const u32).read_volatile() };
@@ -358,7 +400,7 @@ mod lazy {
 #[cfg(not(feature = "user"))]
 pub(crate) use lazy::on_switch;
 #[cfg(not(feature = "user"))]
-pub use lazy::{SLOTS, enable_lazy, release, traps};
+pub use lazy::{SLOTS, enable_lazy, lent, release, traps};
 
 core::arch::global_asm!(
     r#"

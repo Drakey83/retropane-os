@@ -758,9 +758,9 @@ impl Shell {
     }
 
     /// How long no touch and no button came (ms); the previews' sky never
-    /// rests.
+    /// rests, nor one set to keep moving (Weather's settings).
     fn sky_idle(&self, now: u32) -> u32 {
-        if self.sky_forced {
+        if self.sky_forced || self.wset.sky_keeps {
             0
         } else {
             now.wrapping_sub(self.last_input)

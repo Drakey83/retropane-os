@@ -13,7 +13,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 
-use rp_ce_load::sys::tape::play::{Event, play};
+use rp_ce_load::sys::tape::play::{Art, Event, counter, play};
 use rp_ce_load::sys::tape::reel::tape_of;
 
 use crate::game::{self, Sound};
@@ -34,6 +34,10 @@ pub struct Old {
     /// the video shows.
     pictures: Vec<Vec<u8>>,
     shows: Vec<u32>,
+    /// The frame counter over each, if it was: its number, at the left or
+    /// not, how it was held; and its tag, once a frame has one.
+    counts: Vec<Option<Count>>,
+    art: std::sync::OnceLock<Art>,
     /// Its sound; none was made.
     pub sound: Option<Sound>,
     /// 3D frames the model never finished, or there was no model for.
@@ -41,6 +45,9 @@ pub struct Old {
     /// Where a tape cut short, or damaged, stopped: bytes in.
     pub left: Option<usize>,
 }
+
+/// The frame counter as the X51v said: its number, at the left, how held.
+type Count = (u32, bool, u32);
 
 impl Old {
     /// Frames of the video.
@@ -58,7 +65,12 @@ impl Old {
             .shows
             .get(k)
             .and_then(|&p| self.pictures.get(p as usize));
-        game::unpack_frame(p.ok_or("past the recording's end")?)
+        let mut rgb = game::unpack_frame(p.ok_or("past the recording's end")?)?;
+        if let Some(&Some((fps, left, way))) = self.counts.get(k) {
+            let art = self.art.get_or_init(counter);
+            art.over(&mut rgb, fps, left, way);
+        }
+        Ok(rgb)
     }
 }
 
@@ -200,6 +212,8 @@ struct Playing<'a> {
     glass: Glass,
     /// The picture on it.
     now: usize,
+    /// The frame counter's number.
+    count: Option<Count>,
     mix: Mix,
     chips: Option<Chips>,
     model: Option<&'a Path>,
@@ -283,6 +297,7 @@ impl<'a> Playing<'a> {
                 fresh: true,
             },
             now: 0,
+            count: None,
             mix: Mix::default(),
             chips: None,
             model,
@@ -367,6 +382,10 @@ impl<'a> Playing<'a> {
             };
         }
         self.old.shows.push(self.now as u32);
+        // (a message box covers the tag with the rest)
+        self.old
+            .counts
+            .push(self.count.filter(|_| !self.glass.front));
     }
 
     fn event(&mut self, now: u32, e: Event) {
@@ -382,7 +401,11 @@ impl<'a> Playing<'a> {
                     to.copy_from_slice(&texels);
                 }
             }
-            Event::Frame(words) => self.words = Some((words, self.texels.clone())),
+            Event::Frame(words) => {
+                #[cfg(test)]
+                tests::kept(now, &words);
+                self.words = Some((words, self.texels.clone()));
+            }
             Event::Picture(w, px) => {
                 self.words = None;
                 self.glass.picture(w as usize, &px);
@@ -398,6 +421,7 @@ impl<'a> Playing<'a> {
                 self.glass.front = on;
                 self.glass.fresh = true;
             }
+            Event::Count(fps, left, way) => self.count = Some((fps, left, way)),
             _ => {}
         }
     }
@@ -412,7 +436,7 @@ pub fn made(file: &[u8], model: Option<&Path>) -> Result<Old, String> {
     let tape = tape_of(file).ok_or("no old program's recording in it")?;
     let mut p = Playing::new(model);
     let mut end = 0;
-    let r = play(tape, &mut |now, e| {
+    let r = play(&tape, &mut |now, e| {
         end = now;
         p.event(now, e);
     });
@@ -445,7 +469,7 @@ pub fn beside(dir: &Path, games: &[(u64, String)]) -> Vec<(String, Old)> {
         };
         let t0 = std::time::Instant::now();
         // (a game closed while it drew leaves a call half told: not damage)
-        let all = tape_of(&file).map_or(0, <[u8]>::len);
+        let all = tape_of(&file).map_or(0, |t| t.len());
         match made(&file, model.as_deref()) {
             Ok(o) => {
                 eprintln!(
@@ -479,6 +503,7 @@ pub fn span<'a>(
         frames: old.frames(),
         frame: Box::new(move |n| old.frame(n)),
         sound: sounds.get_mut(k).and_then(Option::take),
+        timed: true,
     })
 }
 
@@ -504,7 +529,7 @@ mod tests {
 
     /// Its tape as the X51v leaves it on the card.
     fn file(p: &Pretend) -> Vec<u8> {
-        let tape = desk(&Cx::new(p, 0), |d| d.tape.as_mut().unwrap().take());
+        let tape = desk(&Cx::new(p, 0), |d| d.tape.as_mut().unwrap().take(0));
         let mut all = vec![0u8; tape.len().next_multiple_of(512) + 512];
         let mut put = |at: u32, w: &[u32]| {
             let b: Vec<u8> = w.iter().flat_map(|w| w.to_le_bytes()).collect();
@@ -512,12 +537,56 @@ mod tests {
             true
         };
         let mut r = Reel::new(100_000).unwrap();
-        assert!(r.add(&tape, &mut put) && r.end(&mut put));
+        r.add(&tape);
+        assert!(r.end(&mut put));
         all
     }
 
     fn at(rgb: &[u8], x: usize, y: usize) -> [u8; 3] {
         rgb[(y * W + x) * 3..][..3].try_into().unwrap()
+    }
+
+    /// Every frame's words into the file `RP_WORDS`: when, how many, them.
+    pub(super) fn kept(now: u32, words: &[u32]) {
+        use std::io::Write;
+        if let Some(to) = std::env::var_os("RP_WORDS") {
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(to)
+                .unwrap();
+            let all = [now, words.len() as u32];
+            let all: Vec<u8> = all
+                .iter()
+                .chain(words)
+                .flat_map(|w| w.to_le_bytes())
+                .collect();
+            f.write_all(&all).unwrap();
+        }
+    }
+
+    /// A recording's frames as the X51v's chip is given them, for a look on
+    /// the PC: `RP_TAPE` the recording, `RP_WORDS` where they go.
+    #[test]
+    #[ignore = "a recording's words, by hand (RP_TAPE, RP_WORDS)"]
+    fn a_recording_s_frames_as_words() {
+        let f = std::fs::read(std::env::var_os("RP_TAPE").expect("RP_TAPE")).unwrap();
+        let model = std::env::var_os("RP_2700G");
+        let o = made(&f, model.as_ref().map(Path::new)).unwrap();
+        // (drawn by the model, every tenth to a file, to lay two builds'
+        // side by side)
+        if let Some(to) = std::env::var_os("RP_FRAMES") {
+            let all: Vec<u8> = (0..o.frames())
+                .step_by(10)
+                .flat_map(|k| o.frame(k).unwrap())
+                .collect();
+            // (black against black is no comparison)
+            let lit = all.chunks(3 * W * H).filter(|p| p.iter().any(|&b| b > 32));
+            let (lit, n) = (lit.count(), o.frames().div_ceil(10));
+            assert!(lit * 2 > n, "{lit} of {n} pictures have anything in them");
+            std::fs::write(to, all).unwrap();
+        }
+        println!("{} pictures shown, {} left", o.frames(), o.left.is_some());
     }
 
     #[test]
@@ -573,6 +642,24 @@ mod tests {
         assert_eq!(seen(12), [255, 0, 0]);
         assert_eq!(o.pictures.len(), 4, "kept once each time it changes");
         assert!(o.frame(13).is_err());
+    }
+
+    /// WinRAR's window (2026-12-30): shown once, then nothing for 44 s; the
+    /// video had none of it.
+    #[test]
+    fn a_program_that_sits_still_is_in_the_video_till_it_ends() {
+        let p = recorded();
+        p.show(
+            rp_ce_load::sys::desk::Screen { at: 0, w: 0, h: 0 },
+            rp_ce_load::windows::Rect::new(0, 0, 0, 0),
+        );
+        p.clock.set(p.clock.get() + 44_000);
+        desk(&Cx::new(&p, 0), |d| {
+            d.tape.as_mut().unwrap().ends(p.clock.get());
+        });
+        let o = made(&file(&p), None).unwrap();
+        assert!((1_320..1_323).contains(&o.frames()), "{}", o.frames());
+        assert!(o.left.is_none() && o.sound.is_none());
     }
 
     #[test]

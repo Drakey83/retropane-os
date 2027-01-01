@@ -3582,3 +3582,31 @@ fn a_full_store_says_so_and_keeps_the_line() {
     assert!(c.add_typed(&cx));
     assert_eq!((c.line_n, c.refused.1), (0, &b""[..]));
 }
+
+/// ADR-0045 rule 7: File Explorer's file alone on the import's page, and
+/// nothing added till it is tapped.
+#[test]
+fn a_file_handed_over_waits_on_the_import_page() {
+    let pim = store();
+    let cx = ctx(pim);
+    let mut c = opened(19_723);
+    assert!(c.reopen(rp_app::INTENT_FILE));
+    draw(&mut c, &cx);
+    let ask = c.card_ask().expect("the handed file asked");
+    assert_eq!(
+        (ask.what, ask.arg.get()),
+        (&b"CARDFILES"[..], &b"ics handed"[..])
+    );
+    c.net_answer(true, b"255|WORK.ICS\n", &cx);
+    assert!(c.net_ask().is_none(), "the PC isn't asked");
+    draw(&mut c, &cx);
+    let row = c.io_row(0).expect("a row");
+    tap(&mut c, &cx, row);
+    let ask = c.card_ask().expect("the file asked");
+    assert_eq!(
+        (ask.what, ask.arg.get()),
+        (&b"CARDFILE"[..], &b"255 ics"[..])
+    );
+    c.net_answer(true, FILE, &cx);
+    assert_eq!(c.status_text.get(), b"Imported 2 appointments");
+}

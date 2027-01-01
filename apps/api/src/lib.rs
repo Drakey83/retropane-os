@@ -35,8 +35,10 @@ pub mod dial;
 mod dial_picked;
 pub mod dials;
 pub mod did;
+pub mod door;
 pub mod files;
 pub mod guard;
+pub mod install;
 pub mod kit;
 pub mod menu;
 pub mod paced;
@@ -417,6 +419,24 @@ impl Shapes {
     }
 }
 
+impl Shapes {
+    /// The light of sunrise `k`, painted the first time it is asked for and
+    /// kept among the discs (under a colour no fill has: see-through).
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(size))]
+    pub fn sunrise(&self, pics: &Pics<'static>, k: kit::Rise) -> Option<Pic> {
+        let key = k as Argb + 1;
+        let mut d = self.discs.try_borrow_mut().ok()?;
+        if let Some((_, p)) = d.iter().find(|(c, p)| *c == key && p.is_some()) {
+            return *p;
+        }
+        let free = d.iter().position(|(_, p)| p.is_none())?;
+        let p = kit::paint_sunrise(pics, k);
+        d[free] = (key, p);
+        p
+    }
+}
+
 /// A colour as it is (the dark look's paint).
 fn same(c: Argb) -> Argb {
     c
@@ -518,9 +538,9 @@ impl<const N: usize> Text<N> {
 /// apart from its shell refuses to open rather than read a wrong shape.
 pub struct Opening {
     /// The shell's [`Opening::layout`].
-    pub layout: [u32; 7],
+    pub layout: [u32; 8],
     /// The program's own, written when it refuses (the shell logs both).
-    pub theirs: [u32; 7],
+    pub theirs: [u32; 8],
     /// Today, days since 1970 (the app's first screen).
     pub today: i32,
     /// What the opening is for: [`INTENT_NEW`] (the Today screen's Note
@@ -539,9 +559,10 @@ pub struct Opening {
 }
 
 impl Opening {
-    /// The sizes of the types the shell and a program share.
+    /// The sizes of the types the shell and a program share, then what the
+    /// questions they pass by number are ([`wire::LANGUAGE`]).
     #[must_use]
-    pub const fn layout() -> [u32; 7] {
+    pub const fn layout() -> [u32; 8] {
         [
             core::mem::size_of::<Frame>() as u32,
             core::mem::size_of::<Ctx>() as u32,
@@ -550,6 +571,7 @@ impl Opening {
             core::mem::size_of::<rp_draw::Cmd>() as u32,
             core::mem::size_of::<Look>() as u32,
             core::mem::size_of::<radio::Note>() as u32,
+            wire::LANGUAGE,
         ]
     }
 
@@ -558,7 +580,7 @@ impl Opening {
     pub const fn new(today: i32) -> Self {
         Self {
             layout: Self::layout(),
-            theirs: [0; 7],
+            theirs: [0; 8],
             today,
             intent: 0,
             program: None,
@@ -648,6 +670,10 @@ pub const INTENT_RADIO: u8 = 7;
 /// [`Opening::intent`]: Settings opened on its Clock & alarms page
 /// ([`system::Place::Clock`]: the Agenda page's clock).
 pub const INTENT_CLOCK: u8 = 8;
+/// [`Opening::intent`]: an app opened on the one file File Explorer handed
+/// over (ADR-0045 rule 7): it reads it as number [`door::HANDED`] of its own
+/// kind.
+pub const INTENT_FILE: u8 = 9;
 /// [`Opening::intent`]: the ring's pages program opened on page `n`
 /// (`INTENT_PAGE + n`: 0 Games..= 6 System, docs/design/spb-pages.md
 /// SPB-7f).

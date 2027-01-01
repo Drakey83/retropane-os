@@ -6,6 +6,7 @@
 //! looked at: no alpha is 565, alpha that is all or nothing 1555, and only
 //! soft alpha pays with its colours (4444).
 
+use crate::order::sort;
 use alloc::vec::Vec;
 
 use crate::words::*;
@@ -47,6 +48,8 @@ pub struct Texture {
     pub repeat: [bool; 2],
     /// The frame last drawn with it ([`Textures::drawn_with`]).
     used: u32,
+    /// How often its sides were halved to make room ([`Textures::ease`]).
+    less: u32,
 }
 
 impl Texture {
@@ -63,6 +66,7 @@ impl Texture {
             linear: true,
             repeat: [true; 2],
             used: 0,
+            less: 0,
         }
     }
 
@@ -70,12 +74,30 @@ impl Texture {
         self.tex0 >> tex::FORMAT_SHIFT & 31
     }
 
-    /// It has a `level` of `size` texels, the picture itself being 0. (One
-    /// kept at half its size for the model isn't known again: no harm.)
+    /// Its sides as the game gave them.
+    const fn sides(&self) -> (u32, u32) {
+        let more = 3 + self.less;
+        (
+            1 << ((self.tex0 >> 24 & 15) + more),
+            1 << ((self.tex0 >> 20 & 15) + more),
+        )
+    }
+
+    /// The bytes of its largest picture alone.
+    const fn first(&self) -> u32 {
+        let (w, h) = (8 << (self.tex0 >> 24 & 15), 8 << (self.tex0 >> 20 & 15));
+        match self.format() {
+            tex::PVRTC2 => packed_bytes(w, true),
+            tex::PVRTC4 => packed_bytes(w, false),
+            _ => 2 * w * h,
+        }
+    }
+
+    /// It has a `level` of `size` texels, the picture itself being 0.
     #[must_use]
     pub fn holds(&self, level: u32, size: (u32, u32)) -> bool {
-        let side = |down: u32| (8 << (self.tex0 >> down & 15)) >> level;
-        self.name != 0 && level <= self.levels && side(24) == size.0 && side(20) == size.1
+        let (w, h) = self.sides();
+        self.name != 0 && level <= self.levels + self.less && (w >> level, h >> level) == size
     }
 
     /// TEX0, TEX1 and TEX2, the memory starting at `base`.
@@ -153,9 +175,14 @@ impl Textures {
             .unwrap_or(WHITE)
     }
 
+    /// Their names, from the least.
+    pub(super) fn names(&self) -> impl DoubleEndedIterator<Item = u32> + '_ {
+        self.all.iter().map(|t| t.name)
+    }
+
     /// A name no texture has.
     pub fn fresh(&mut self) -> u32 {
-        let name = self.all.last().map_or(1, |t| t.name.wrapping_add(1)).max(1);
+        let name = self.after();
         self.named(name);
         name
     }
@@ -190,8 +217,7 @@ impl Textures {
     pub fn size(&self, name: u32) -> Option<(u32, u32)> {
         let t = self.drawn(Some(name));
         let packed = matches!(t.format(), tex::PVRTC2 | tex::PVRTC4);
-        (t.name == name && t.bytes > 0 && !packed)
-            .then(|| (8 << (t.tex0 >> 24 & 15), 8 << (t.tex0 >> 20 & 15)))
+        (t.name == name && t.bytes > 0 && !packed).then(|| t.sides())
     }
 
     /// Texels over a part of texture `name`, `x` and `y` its first and `w`
@@ -210,6 +236,11 @@ impl Textures {
         texel: &dyn Fn(u32, u32) -> u32,
     ) -> bool {
         let t = *self.named(name);
+        // (one with its sides halved for room takes each so-manieth texel)
+        let less = t.less;
+        let texel = &|a: u32, d: u32| texel((a << less).min(w - 1), (d << less).min(h - 1));
+        let (x, y) = (x >> less, y >> less);
+        let (w, h) = ((w >> less).max(1), (h >> less).max(1));
         let bits = [t.tex0 >> 24 & 15, t.tex0 >> 20 & 15].map(|c| c + 3);
         let mut new = Vec::with_capacity((w * h) as usize);
         let (mut soft, mut alpha) = (false, false);
@@ -240,15 +271,21 @@ impl Textures {
                 all[k as usize] = pack(c, format);
             }
             let tex0 = tex::tex0_rect(bits[0] - 3, bits[1] - 3, format);
-            return self.keep(name, &all, (tex0, t.alpha || alpha), chip);
+            let kept = self.keep(name, &all, (tex0, t.alpha || alpha), chip);
+            // (and what it was halved by, if it was again meanwhile)
+            self.named(name).less += less;
+            return kept;
         }
         // (the chip's memory is written two texels at a time: one whose
         // other isn't given has it read)
-        new.sort_unstable_by_key(|n| n.0);
+        let one = |(k, c)| u64::from(k) << 16 | u64::from(pack(c, format));
+        let mut new: Vec<u64> = new.into_iter().map(one).collect();
+        sort(&mut new);
+        let place = |n: u64| (n >> 16) as u32;
         let (mut from, mut run) = (0, Vec::new());
         let mut k = 0;
         while k < new.len() {
-            let two = new[k].0 & !1;
+            let two = place(new[k]) & !1;
             if from + run.len() as u32 != two {
                 if !run.is_empty() {
                     chip.store(t.at + 2 * from, &run);
@@ -256,11 +293,11 @@ impl Textures {
                 (from, run) = (two, Vec::new());
             }
             let mut pair = [0; 2];
-            if !new.get(k + 1).is_some_and(|n| n.0 == two + 1) {
+            if !new.get(k + 1).is_some_and(|&n| place(n) == two + 1) {
                 chip.load(t.at + 2 * two, &mut pair);
             }
-            while let Some(&(at, c)) = new.get(k).filter(|n| n.0 & !1 == two) {
-                pair[(at & 1) as usize] = pack(c, format);
+            while let Some(&n) = new.get(k).filter(|&&n| place(n) & !1 == two) {
+                pair[(place(n) & 1) as usize] = n as u16;
                 k += 1;
             }
             run.extend(pair);
@@ -300,6 +337,10 @@ impl Textures {
         given: Given<'_>,
     ) -> bool {
         let t = *self.named(name);
+        // (halved for room: this one is the picture itself now, or above it)
+        let Some(level) = level.checked_sub(t.less).filter(|&l| l > 0) else {
+            return true;
+        };
         let sides = [t.tex0 >> 24 & 15, t.tex0 >> 20 & 15]
             .map(|c| (8u32 << c).checked_shr(level).unwrap_or(0));
         // (a narrow picture is one texel wide before it is one high: the
@@ -409,6 +450,7 @@ impl Textures {
 
     /// Texture `name` is `texels` from now on, laid out as the chip reads
     /// them. False: no room.
+    #[cfg_attr(target_os = "none", optimize(size))]
     fn keep(
         &mut self,
         name: u32,
@@ -438,14 +480,109 @@ impl Textures {
             self.old.clear();
             self.older.clear();
             at = self.place(bytes);
+            if at.is_none() {
+                self.make(bytes, chip);
+                at = self.place(bytes);
+            }
         }
         let Some(at) = at else { return false };
         chip.store(at, texels);
         let t = self.named(name);
         (t.at, t.bytes, t.tex0, t.alpha) = (at, bytes, tex0, alpha);
-        (t.levels, t.holes) = (0, false);
+        (t.levels, t.holes, t.less) = (0, false, 0);
         true
     }
+
+    /// `bytes` of room made in one piece, where that can be, and some over,
+    /// so the next few pictures needn't ask: the largest halved while all
+    /// that is free is less, then the gaps closed.
+    fn make(&mut self, bytes: u32, chip: &mut impl Chip) {
+        const PIECE: usize = 2048;
+        let step = |n: u32| n.next_multiple_of(STEP);
+        let want = STEP
+            + step(bytes)
+            + if bytes < self.room / 4 {
+                self.room / 32
+            } else {
+                0
+            };
+        while want + self.all.iter().map(|t| step(t.bytes)).sum::<u32>() > self.room {
+            if !self.ease(chip) {
+                break;
+            }
+        }
+        let mut order: Vec<u64> = (0..)
+            .zip(&self.all)
+            .filter(|(_, t)| t.bytes > 0)
+            // (by its step, which with the number is what `sort` looks at)
+            .map(|(k, t): (u64, _)| u64::from(t.at / STEP) << 16 | k)
+            .collect();
+        sort(&mut order);
+        let mut piece = alloc::vec![0; PIECE];
+        let mut to = STEP;
+        for k in order {
+            let t = &mut self.all[k as u16 as usize];
+            if t.at > to {
+                // (down, from its start: no texel is written over unread)
+                for n in (0..t.bytes).step_by(2 * PIECE) {
+                    let some = ((t.bytes - n) as usize / 2).min(PIECE);
+                    chip.load(t.at + n, &mut piece[..some]);
+                    chip.store(to + n, &piece[..some]);
+                }
+                t.at = to;
+            }
+            to = step(t.at + t.bytes);
+        }
+    }
+
+    /// Room made: the largest picture there is, the longest not drawn of
+    /// those, goes on at half its sides. False: none is large enough.
+    ///
+    /// Iterate: the vendor's library refuses a texture there is no room for,
+    /// and a game draws it white (Quake 3, the player's face); a PC's driver
+    /// moves whole ones out and in as they are drawn, over a bus the Axim
+    /// hasn't got. Its smaller pictures lie right behind a picture, so the
+    /// largest is let go by starting at the next: three quarters of it free,
+    /// and not a texel moved. One with none has its texels joined by four
+    /// where they lie, which in the chip's order are neighbours.
+    fn ease(&mut self, chip: &mut impl Chip) -> bool {
+        const LEAST: u32 = 2; // (a side of 32 is the least halved)
+        let can = |t: &&mut Texture| {
+            let large = t.tex0 >> 24 & 15 >= LEAST && t.tex0 >> 20 & 15 >= LEAST;
+            t.bytes > 0 && large && (t.levels > 0 || t.format() < tex::PVRTC2)
+        };
+        let now = self.frame;
+        let old = |t: &Texture| now.wrapping_sub(t.used);
+        let most = self.all.iter_mut().filter(can);
+        let Some(t) = most.max_by_key(|t| (t.first(), old(t))) else {
+            return false;
+        };
+        let first = t.first();
+        if t.levels > 0 {
+            (t.at, t.bytes, t.levels) = (t.at + first, t.bytes - first, t.levels - 1);
+        } else {
+            let mut all = alloc::vec![0; (first / 2) as usize];
+            chip.load(t.at, &mut all);
+            let format = t.format();
+            let joined: Vec<u16> = all
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|four| joined(four.map(|v| unpacked(v, format)), format))
+                .collect();
+            chip.store(t.at, &joined);
+            t.bytes = first / 4;
+        }
+        t.tex0 -= 1 << 24 | 1 << 20;
+        t.less += 1;
+        true
+    }
+}
+
+/// Four texels as one, each part their middle.
+fn joined(four: [u32; 4], format: u32) -> u16 {
+    let part = |down: u32| ((four.iter().map(|c| c >> down & 255).sum::<u32>() + 2) / 4) << down;
+    pack(part(24) | part(16) | part(8) | part(0), format)
 }
 
 /// A smaller picture as a program gives it: each texel as `0xAARRGGBB`; or

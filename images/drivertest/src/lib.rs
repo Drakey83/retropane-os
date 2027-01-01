@@ -134,7 +134,68 @@ const BEGIN: [&str; 16] = [
 /// The SD write order's run alone (R1344): 31 rounds of four passes, then
 /// over (`RP_DRIVERTEST_ORDER=both` or `new`, docs/drivers/sd-write-order-card.md).
 const ORDER: bool = option_env!("RP_DRIVERTEST_ORDER").is_some();
-const ROUNDS: &[&[u8]] = if ORDER {
+/// The round that loses over again (R1344, `RP_DRIVERTEST_ORDER=over`), one
+/// thing changed in each (`image::grouptest`'s `WAYS`; a letter's low five
+/// bits are the round's number).
+const OVER: bool = match option_env!("RP_DRIVERTEST_ORDER") {
+    Some(s) => matches!(s.as_bytes(), b"over"),
+    None => false,
+};
+/// The sound mixer's rounds alone (`RP_DRIVERTEST_ORDER=mixer`): five whole,
+/// one by stage; then the SD card's three, its own files alone written.
+const MIXER: bool = match option_env!("RP_DRIVERTEST_ORDER") {
+    Some(s) => matches!(s.as_bytes(), b"mixer"),
+    None => false,
+};
+/// The CF card read each way it can be, alone (`RP_DRIVERTEST_ORDER=cf`).
+const CF: bool = match option_env!("RP_DRIVERTEST_ORDER") {
+    Some(s) => matches!(s.as_bytes(), b"cf"),
+    None => false,
+};
+const ROUNDS: &[&[u8]] = if CF {
+    &[b"bench rd 1", b"bench rd 2", b"bench rd 3"]
+} else if MIXER {
+    &[
+        b"bench mixer 1",
+        b"bench mixer 3",
+        b"bench mixer 5",
+        b"bench mixer 7",
+        b"bench mixer 9",
+        b"bench mixer 2",
+        b"bench sd 1",
+        b"bench sd 2",
+        b"bench sd 3",
+    ]
+} else if OVER {
+    &[
+        b"bench over A",
+        b"bench over B",
+        b"bench over C",
+        b"bench over D",
+        b"bench over E",
+        b"bench over F",
+        b"bench over G",
+        b"bench over H",
+        b"bench over I",
+        b"bench over J",
+        b"bench over K",
+        b"bench over L",
+        b"bench over M",
+        b"bench over N",
+        b"bench over O",
+        b"bench over P",
+        b"bench over Q",
+        b"bench over R",
+        b"bench over S",
+        b"bench over T",
+        b"bench over U",
+        b"bench over V",
+        b"bench over W",
+        b"bench over X",
+        b"bench over Y",
+        b"bench over Z",
+    ]
+} else if ORDER {
     &[b"bench order" as &[u8]; 31]
 } else {
     &VISIT
@@ -195,7 +256,9 @@ const CARDS: usize = 18;
 /// Round `k`'s longest (from 1): a card's 12 MB at Dell's slowest, 195 KB/s,
 /// and some; an engine's a second or so.
 const fn round_ms(k: usize) -> u32 {
-    if ORDER || k == ROUNDS.len() {
+    if OVER {
+        600_000
+    } else if ORDER || k == ROUNDS.len() {
         // (a card's free space counted whole, twice)
         240_000
     } else if k > CARDS {
@@ -363,6 +426,8 @@ pub struct Test {
     waits: bool,
     /// [`EXTRA`]'s rounds, not [`ROUNDS`].
     extra: bool,
+    /// [`OVER`]: a round was refused or failed, said on the last page.
+    early: bool,
     /// Done once: the list waits for a tap and starts nothing by itself.
     again: bool,
     /// The step's clock begins at the next tick.
@@ -449,6 +514,7 @@ impl Test {
             asked: 0,
             waits: false,
             extra: false,
+            early: false,
             again: false,
             fresh: true,
             battery: BATTERY,
@@ -1284,7 +1350,7 @@ impl Program for Test {
             At::Done => self.words(
                 f,
                 cx,
-                "ALL DONE",
+                if self.early { "STOPPED EARLY" } else { "ALL DONE" },
                 &[
                     b"Put the Axim in the dock.",
                     b"Tap to close this, then write \"done\" in the chat.",
@@ -1396,6 +1462,7 @@ impl Program for Test {
         }
         if matches!(self.at, At::Cards | At::Draws) {
             self.waits = false;
+            self.early |= OVER && !ok;
             return Reply::Wait;
         }
         if ok {

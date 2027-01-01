@@ -100,7 +100,12 @@ impl Again {
         if !(pack
             || matches!(
                 what,
-                b"CARDART" | b"CARDCOVER" | b"CARDFILMPIC" | b"CARDGAMEPIC" | b"CARDGAMEICON"
+                b"CARDART"
+                    | b"CARDCOVER"
+                    | b"CARDFILMPIC"
+                    | b"CARDGAMEPIC"
+                    | b"CARDGAMESCENE"
+                    | b"CARDGAMEICON"
             ))
         {
             return None;

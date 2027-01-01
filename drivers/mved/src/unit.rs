@@ -36,6 +36,38 @@ pub trait Port {
     fn store(&mut self, _at: usize, _bytes: &[u8]) -> bool {
         false
     }
+    /// Room for `len` bytes on their way to 2700G memory, sent by
+    /// [`Self::rows`]; `None` where the machine has none ([`Self::store`]).
+    fn room(&mut self, _len: usize) -> Option<&mut [u8]> {
+        None
+    }
+    /// The first `len` bytes of the last [`Self::room`], rows of `wide`, put
+    /// at `at`, `step` from a row to the next. They may still be on their way
+    /// when this returns, until [`Self::settle`]. False where they can't be.
+    fn rows(&mut self, _at: usize, _step: usize, _wide: usize, _len: usize) -> bool {
+        false
+    }
+    /// Waits until everything [`Self::rows`] sent is there.
+    fn settle(&mut self) {}
+    /// Bytes read where they lie, `memory`'s pieces (bus addresses) one
+    /// after another, put at `at`: `runs` of them, each from where among
+    /// those bytes, to where from `at` on, how many. What was sent before is
+    /// there when this returns, these may still be on their way
+    /// ([`Self::sent`]) and must be left alone till then. `lent`: how the
+    /// machine names them to have them another way. False where it can't.
+    fn take(
+        &mut self,
+        _at: usize,
+        _memory: &[(u32, u32)],
+        _runs: &mut dyn Iterator<Item = (usize, usize, usize)>,
+        _lent: u32,
+    ) -> bool {
+        false
+    }
+    /// Whether everything is there.
+    fn sent(&mut self) -> bool {
+        true
+    }
 }
 
 /// The unit's two word queues.

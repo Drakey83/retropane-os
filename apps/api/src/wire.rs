@@ -281,7 +281,7 @@ cases!(Place {
     0 Home, 1 Weather, 2 App(n), 3 Wallpaper, 4 AppSettings(n), 5 WeatherSettings, 6 Tool(n),
     7 Game(n), 8 Page(n), 9 Ring(n), 10 Sounds, 11 Bluetooth, 12 PageBack(n), 13 NotYet(n),
     14 Lock(n), 15 MusicLibrary, 16 MusicRadio, 17 Film(n), 18 Turn(n), 19 Clock,
-    20 WeatherRadar,
+    20 WeatherRadar, 21 OldGame(n), 22 Handed(n),
 });
 cases!(system::Desktop { 0 Modern, 1 Classic });
 cases!(system::Motion { 0 Full, 1 Calm, 2 None });
@@ -314,7 +314,7 @@ cases!(radio::Doze { 0 Auto, 1 On, 2 Off });
 /// Every question an app can put to the card or the network
 /// ([`NetAsk::what`]): one that isn't here is never asked. A new one is
 /// added here, or no app gets an answer to it.
-pub const QUESTIONS: [&[u8]; 47] = [
+pub const QUESTIONS: [&[u8]; 51] = [
     b"ADDR",
     b"RATES",
     b"ICAL",
@@ -360,6 +360,7 @@ pub const QUESTIONS: [&[u8]; 47] = [
     b"CARDAREA",
     // R682: a piece of a game's picture
     b"CARDGAMEPIC",
+    b"CARDGAMESCENE",
     // ... the programs on both cards, and one's own icon
     b"CARDGAMES",
     b"CARDGAMESON",
@@ -374,7 +375,30 @@ pub const QUESTIONS: [&[u8]; 47] = [
     b"CARDSTATION",
     // ... and that station's logo
     b"CARDLOGO",
+    // R1352: File Explorer's folders, its program alone (ADR-0045)
+    b"CARDDIR",
+    crate::door::EDIT,
+    // R1452: a step of an old program's install, the Installer alone
+    crate::install::ASK,
 ];
+
+/// [`QUESTIONS`] in one number, their order in it: a question goes by its
+/// place, so a program whose list is another's asks for something else than it
+/// means (a build's Games page with an older card file had no games,
+/// 2026-12-29). The shell refuses such a one (`Opening::layout`).
+pub const LANGUAGE: u32 = {
+    let (mut h, mut k) = (0x811C_9DC5u32, 0);
+    while k < QUESTIONS.len() {
+        let mut i = 0;
+        while i < QUESTIONS[k].len() {
+            h = (h ^ QUESTIONS[k][i] as u32).wrapping_mul(0x0100_0193);
+            i += 1;
+        }
+        h = (h ^ 0xFF).wrapping_mul(0x0100_0193);
+        k += 1;
+    }
+    h
+};
 
 impl Wire for NetAsk {
     fn put(&self, w: &mut Bytes) {
@@ -442,6 +466,7 @@ mod tests {
             Reply::Open(Place::App(7)),
             Reply::Open(Place::NotYet(system::Name::of(b"Snake"))),
             Reply::Open(Place::Lock(2)),
+            Reply::Open(Place::OldGame(0x89AB_CDEF)),
             Reply::Stop(3),
             Reply::Stop(crate::desktop::STOP_ALL),
         ] {

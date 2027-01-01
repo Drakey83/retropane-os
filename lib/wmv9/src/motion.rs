@@ -9,6 +9,8 @@
 //! the two is past black or white, so the clamp is one look for both.
 //! Memory is read four pixels a load, from whole words.
 
+use rp_hal_simd::film::{self, Between, From, To};
+
 use crate::{Mv, Picture};
 
 /// Every other pixel of four, a half word each.
@@ -90,6 +92,57 @@ fn over<const W: usize, const K: usize>(
         let even = end(along(w, [a, b, c, d]));
         *to = even | end(along(w, [b, c, d, line[k + 1][0]])) << 8;
     }
+}
+
+/// Luma's block `n` wide at `x`, `y` moved by `v` straight into `to`, by the
+/// media unit; `false`, with nothing done, where it can't ([`moved`] then).
+pub fn laid(
+    from: &Luma<'_>,
+    (x, y): (usize, usize),
+    v: Mv,
+    picture: &Picture,
+    n: usize,
+    to: &mut To<'_>,
+) -> bool {
+    if !rp_hal_simd::unit() {
+        return false;
+    }
+    let (side, (wide, tall)) = (n as i32, from.size);
+    let left = (x as i32 + i32::from(v.x >> 2)).clamp(-16, wide);
+    let top = (y as i32 + i32::from(v.y >> 2)).clamp(-16, tall);
+    let inside = left >= 1 && top >= 1 && left + side + 2 <= wide && top + side + 2 <= tall;
+    let at = ((v.x & 3) as usize, (v.y & 3) as usize);
+    let down = picture.round_down;
+    let how = match at {
+        (0, 0) => Between::On,
+        _ if picture.bicubic => Between::Taps { at, down },
+        // Halves only, each of the four a quarter; one way, two of a half.
+        (fx, fy) => Between::Mean {
+            at: (usize::from(fx != 0) * 2, usize::from(fy != 0) * 2),
+            round: 8 - u32::from(down) * if fx != 0 && fy != 0 { 4 } else { 8 },
+        },
+    };
+    if inside && from.fade.is_none() {
+        let from = From {
+            pixels: from.pixels,
+            at: (top * wide + left) as usize,
+            step: wide as usize,
+        };
+        return film::lay(from, how, n, to);
+    }
+    // (the unit reads eight bytes past the last line's)
+    #[repr(align(8))]
+    struct Near([u32; 19 * 6 + 2]);
+    let mut near = Near([0; 19 * 6 + 2]);
+    if let Some(lines) = near.0.first_chunk_mut() {
+        fill(from, (left - 1, top - 1), n + 3, lines);
+    }
+    let from = From {
+        pixels: rp_hal_mem::words_as_bytes(&near.0),
+        at: 24 + 1,
+        step: 24,
+    };
+    film::lay(from, how, n, to)
 }
 
 /// Luma's block of `N` lines of `W` words (`K`: one more) at `x`, `y` moved

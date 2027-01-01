@@ -41,6 +41,7 @@ struct Body {
 }
 
 impl Body {
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn copy(&self) -> Result<Self, u32> {
         let mut runs = Vec::new();
         room(&mut runs, self.runs.len())?;
@@ -49,6 +50,7 @@ impl Body {
     }
 
     /// The run `page` is in, from there on.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn at(&self, page: u32) -> Option<Run> {
         let r = self
             .runs
@@ -63,6 +65,7 @@ impl Body {
     }
 
     /// Pages `new.page` on are in `new`'s units from now on.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn put(&mut self, new: Run) -> Result<(), u32> {
         let mut runs: Vec<Run> = Vec::new();
         room(&mut runs, self.runs.len() + 2)?;
@@ -99,6 +102,7 @@ impl Body {
         Ok(())
     }
 
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn resize(&mut self, size: u32) {
         self.size = size;
         self.kept = self.kept.min(size);
@@ -110,10 +114,12 @@ impl Body {
     }
 }
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn room<T>(v: &mut Vec<T>, more: usize) -> Result<(), u32> {
     v.try_reserve(more).map_err(|_| NOT_ENOUGH_MEMORY)
 }
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn copied(name: &str) -> Result<String, u32> {
     let mut s = String::new();
     s.try_reserve_exact(name.len())
@@ -181,13 +187,13 @@ pub enum Where {
     Zeros,
 }
 
-/// Files open here at once.
-pub const OPENS: usize = 32;
+/// The most files open here at once; a place is made when first needed.
+pub const OPENS: usize = 256;
 
 /// All a program saved.
 pub struct Saves {
     entries: Vec<Entry>,
-    open: [Option<Working>; OPENS],
+    open: Vec<Option<Working>>,
     /// A bit a unit.
     used: Vec<u32>,
     units: u32,
@@ -197,10 +203,15 @@ pub struct Saves {
 impl Saves {
     /// Of a space of `units`, its first table the shell's empty one.
     #[must_use]
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn new(units: u32) -> Option<Self> {
+        // (first: the tables' own units are marked in it below)
+        if units <= TABLES {
+            return None;
+        }
         let mut s = Self {
             entries: Vec::new(),
-            open: [const { None }; OPENS],
+            open: Vec::new(),
             used: Vec::new(),
             units,
             turn: 1,
@@ -208,10 +219,11 @@ impl Saves {
         room(&mut s.used, units.div_ceil(32) as usize).ok()?;
         s.used.resize(units.div_ceil(32) as usize, 0);
         s.count();
-        (units > TABLES).then_some(s)
+        Some(s)
     }
 
     /// The units in use, counted again.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn count(&mut self) {
         let Self {
             entries,
@@ -240,12 +252,14 @@ impl Saves {
         }
     }
 
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn entry(&self, name: &str) -> Option<usize> {
         self.entries
             .iter()
             .position(|e| e.name.eq_ignore_ascii_case(name))
     }
 
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn opened(&self, name: &str) -> impl Iterator<Item = &Working> {
         let same = move |w: &&Working| w.name.eq_ignore_ascii_case(name);
         self.open.iter().flatten().filter(same)
@@ -253,6 +267,7 @@ impl Saves {
 
     /// What `name` is now, if anything here says so.
     #[must_use]
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn is(&self, name: &str) -> Option<Is> {
         if let Some(w) = self.opened(name).find(|w| w.write) {
             return Some(Is::File(w.body.size));
@@ -268,9 +283,11 @@ impl Saves {
     /// file's, then the entries', each at its place for good (a program that
     /// deletes what a search finds, as it finds it, skips none). `None`:
     /// past the last; `Some(None)`: none there.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn new_name(&self, i: usize) -> Option<Option<&str>> {
-        if let Some(w) = self.open.get(i) {
-            let w = w.as_ref().filter(|w| w.write && !w.there);
+        if i < OPENS {
+            let w = self.open.get(i).and_then(Option::as_ref);
+            let w = w.filter(|w| w.write && !w.there);
             let w = w.filter(|w| self.entry(&w.name).is_none());
             return Some(w.map(|w| w.name.as_str()));
         }
@@ -281,6 +298,7 @@ impl Saves {
 
     /// Opens `name`, which the card has as `card`: its place here, and its
     /// size. (An untouched file only read needs no place: the caller's.)
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn open(&mut self, name: &str, card: Option<Is>, how: How) -> Result<(usize, u32), u32> {
         let is = self.is(name).or(card).filter(|&is| is != Is::Gone);
         let is = match is {
@@ -298,7 +316,14 @@ impl Saves {
             return Err(SHARING_VIOLATION);
         }
         let k = self.open.iter().position(Option::is_none);
-        let k = k.ok_or(NOT_ENOUGH_MEMORY)?;
+        let k = k.unwrap_or(self.open.len());
+        if k >= OPENS {
+            return Err(NOT_ENOUGH_MEMORY);
+        }
+        if k == self.open.len() {
+            room(&mut self.open, 1)?;
+            self.open.push(None);
+        }
         let body = match (self.entry(name).map(|i| &self.entries[i].kind), card) {
             _ if how.empty || is.is_none() => Body::default(),
             (Some(Kind::File(b)), _) => b.copy()?,
@@ -322,12 +347,14 @@ impl Saves {
         Ok((k, size))
     }
 
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn working(&self, k: usize) -> Option<&Working> {
         self.open.get(k)?.as_ref()
     }
 
     /// Where page `page` of the open file `k` is.
     #[must_use]
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn page(&self, k: usize, page: u32) -> Where {
         let Some(w) = self.working(k) else {
             return Where::Zeros;
@@ -347,6 +374,7 @@ impl Saves {
     }
 
     /// Whether a table on the card may name unit `u` for this file.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn named(&self, name: &str, u: u32) -> bool {
         self.entry(name)
             .is_some_and(|i| match &self.entries[i].kind {
@@ -358,6 +386,7 @@ impl Saves {
     /// Units that pages `page` on, `n` of them at most, may be written to
     /// now, whole: the first, and how many of the pages. The file is
     /// `size` long after, if they reach that far.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn write(&mut self, k: usize, page: u32, n: u32, size: u32) -> Result<(u32, u32), u32> {
         let w = self.working(k).filter(|w| w.write).ok_or(ACCESS_DENIED)?;
         let own = w.body.at(page).filter(|r| !self.named(&w.name, r.unit));
@@ -391,6 +420,7 @@ impl Saves {
     }
 
     /// The open file `k` is `size` bytes long from now on.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn resize(&mut self, k: usize, size: u32) -> Result<(), u32> {
         let w = self.open.get_mut(k).and_then(Option::as_mut);
         let w = w.filter(|w| w.write).ok_or(ACCESS_DENIED)?;
@@ -403,6 +433,7 @@ impl Saves {
 
     /// What the open file `k` is made of now is what it is: on the card
     /// when this returns. `table` writes words at a unit of the space.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn keep(&mut self, k: usize, table: &mut Put<'_>) -> Result<(), u32> {
         let Some(w) = self.working(k).filter(|w| w.owed) else {
             return Ok(());
@@ -420,6 +451,7 @@ impl Saves {
     }
 
     /// Closes the open file `k`; what wasn't kept is lost.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn close(&mut self, k: usize) {
         if let Some(w) = self.open.get_mut(k) {
             *w = None;
@@ -428,6 +460,7 @@ impl Saves {
     }
 
     /// `new`'s entries in place of those of their names, all or none.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn change(&mut self, new: &mut [Option<Entry>], table: &mut Put<'_>) -> Result<(), u32> {
         room(&mut self.entries, new.len())?;
         // Each new one in, the old one kept in its place.
@@ -458,6 +491,7 @@ impl Saves {
     }
 
     /// The table, in the half the one before isn't in.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn write_table(&mut self, table: &mut Put<'_>) -> Result<(), u32> {
         let mut words = Vec::new();
         room(&mut words, TABLE_WORDS)?;
@@ -489,6 +523,7 @@ impl Saves {
     }
 
     /// Takes the file `name` away.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn delete(&mut self, name: &str, card: Option<Is>, table: &mut Put<'_>) -> Result<(), u32> {
         match self.is(name).or(card) {
             None | Some(Is::Gone) => return Err(FILE_NOT_FOUND),
@@ -510,6 +545,7 @@ impl Saves {
     /// the card has there. False: nothing is changed, as some of it is on the
     /// card alone; its pages to be written first (so that the shell can put
     /// it in place twice: never one file made from another).
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn rename(
         &mut self,
         (from, from_card): (&str, Option<Is>),
@@ -560,6 +596,7 @@ impl Saves {
     }
 
     /// Makes the folder `name`.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn folder(&mut self, name: &str, card: Option<Is>, table: &mut Put<'_>) -> Result<(), u32> {
         if !matches!(self.is(name).or(card), None | Some(Is::Gone)) {
             return Err(ALREADY_EXISTS);

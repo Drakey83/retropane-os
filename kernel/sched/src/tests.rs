@@ -990,3 +990,86 @@ fn freezing_one_slot_leaves_its_neighbours_in_the_bitmap_alone() {
     s.thaw(32);
     assert!(!s.is_frozen(32) && s.is_frozen(31) && s.is_frozen(63));
 }
+
+/// `keeps` says yes only where `schedule` would leave the CPU where it is,
+/// and leaves the same next deadline: two schedulers take the same random
+/// wakes and waits, one asked the short question first.
+#[test]
+fn keeping_the_cpu_after_a_wake_is_what_schedule_decides() {
+    let mut seed = 0x1357_9BDFu32;
+    let mut roll = |n: u32| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 16) % n
+    };
+    let (mut kept, mut asked) = (0, 0);
+    for round in 0..200 {
+        let (mut a, mut b) = (sched(), sched());
+        let mut ev = Vec::new();
+        for k in 0..6u8 {
+            let p = NORMAL + (roll(3) as u8);
+            assert_eq!(a.create(2, p), b.create(2, p));
+            let e = a.create_event(false, false).unwrap();
+            assert_eq!(b.create_event(false, false).unwrap(), e, "{k}");
+            ev.push(e);
+        }
+        let mut now = round * 7;
+        assert_eq!(a.schedule(now), b.schedule(now));
+        for _ in 0..300 {
+            now += roll(400);
+            // (a sleeper that is due came by the alarm before this)
+            assert_eq!(a.schedule(now), b.schedule(now));
+            let e = ev[roll(6) as usize];
+            if a.running().is_none() || roll(2) == 0 {
+                let woke = a.set_event(e).unwrap();
+                assert_eq!(b.set_event(e).unwrap(), woke);
+                asked += 1;
+                if woke > 0 && a.keeps(now) {
+                    kept += 1;
+                    assert_eq!(b.schedule(now), a.running());
+                    assert_eq!(a.next_deadline(), b.next_deadline());
+                } else {
+                    assert_eq!(a.schedule(now), b.schedule(now));
+                }
+            } else {
+                let at = now + 1 + roll(3000);
+                assert_eq!(a.wait(e, Some(at)), b.wait(e, Some(at)));
+                assert_eq!(a.schedule(now), b.schedule(now));
+            }
+        }
+    }
+    assert!(kept > 1000, "{kept} of {asked}");
+}
+
+#[test]
+fn a_thread_that_leaves_its_wakes_is_looked_at_a_slice_on() {
+    let mut s = Scheduler::new();
+    let a = s.create(2, NORMAL).unwrap();
+    let b = s.create(2, NORMAL).unwrap();
+    let ev = s.create_event(false, false).unwrap();
+    assert_eq!(s.schedule(0), Some(a));
+    assert_eq!(s.schedule(DEFAULT_QUANTUM), Some(b));
+    assert_eq!(s.wait(ev, None), Ok(None));
+    assert_eq!(s.schedule(100_000), Some(a));
+    assert_eq!(s.next_deadline(), None, "alone, and its wakes are calls");
+    s.set_leaves(a, true);
+    let by = 100_000 + DEFAULT_WAKE_SLICE;
+    assert_eq!(s.next_deadline(), Some(by));
+    assert!(!s.left_none(by - 1));
+    assert!(s.left_none(by));
+    // a sleeper due before that comes first
+    assert_eq!(s.wait(ev, Some(by + 5)), Ok(None));
+    assert!(!s.left_none(by), "it waits: nothing of it to look for");
+    assert_eq!(s.set_event(ev), Ok(1));
+    assert_eq!(s.schedule(by), Some(b), "the one that waited longest");
+    assert_eq!(s.next_deadline(), Some(by + 5), "the sleeper's");
+    assert_eq!(s.set_event(ev), Ok(1));
+    // one the scheduler sees has the quantum's end, as ever
+    assert_eq!(s.wait(ev, None), Ok(None));
+    assert_eq!(s.schedule(by + 10), Some(a));
+    assert_eq!(s.next_deadline(), Some(by + 10 + DEFAULT_WAKE_SLICE));
+    assert_eq!(s.set_event(ev), Ok(1));
+    assert!(s.next_deadline().unwrap() > by + 10 + DEFAULT_WAKE_SLICE);
+    s.set_leaves(a, false);
+    assert_eq!(s.exit(b), Ok(()));
+    assert_eq!(s.next_deadline(), None);
+}

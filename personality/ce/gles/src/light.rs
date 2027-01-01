@@ -99,6 +99,7 @@ impl Default for Lights {
 impl Lights {
     /// `glLightxv`, the model as it is. None: no such thing; `Some(false)`:
     /// a cone.
+    #[cfg_attr(target_os = "none", optimize(size))]
     pub fn light(&mut self, k: u32, what: u32, v: Colour, model: &Matrix) -> Option<bool> {
         let l = self.all.get_mut(k as usize)?;
         match what {

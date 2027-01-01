@@ -226,12 +226,91 @@ GPIO115 its select (low during the word), GPIO114 the clock (taken rising),
 GPIO116 the data. About 90 ms off and 25 ms on. He sets the shadow's bit and
 writes the register each time; the light goes off before the panel does.
 
+**What the serial word talks to (2026-12-28; likely, by the match, nothing
+run):** the panel has no timing controller of its own (LCP-04006A), so the
+word goes to one on the board. Its layout and register 6 are those of the
+timing controller in Sharp's Zaurus, as Linux's `corgi_lcd.c` drives it (facts
+only): three bits of address, five of data, high first. There:
+
+| Register | In the Zaurus | Dell's X51v driver |
+|---|---|---|
+| 0 | resolution: 0 VGA, 1 QVGA | never written. On the X51v (filmed 2026-12-30): bit 0 set is the whole size, bit 1 clear the 8 colors, bits 2 and 3 clear turn the picture over: `0D` is 8 colors, whole ([film](../reports/runs/2026-12-30-register0.md), [run](../reports/runs/2026-12-30-eight-colors.md)) |
+| 1, 2 | clock phase; the light's duty | never written |
+| 3, 4 | the panel's supplies | never written (the CPLD has them here) |
+| 5 | general outputs, unused there too | never written |
+| 6 | 1 start state, 2 start off, 4 power down, 8 VCOM off, 16 DAC off | 7, 5, 1 on the way up, 5 and 6 on the way down: the same meaning fits each |
+| 7 | the syncs' polarity | never written |
+
+`ddi_2700g` holds one routine for the word and five calls of it, all to
+register 6. **The panel's 8-color mode (its pin `CO` low) has no register known
+there.** Register 5's outputs could reach `CO`, or it
+may be tied on the board: not known. (Two of Sharp's own documents read for it on
+2026-12-28, its LSI catalog of 2002 and the LS037V7DD06's data sheet: neither
+names the timing chip or gives the mode a current.) The test is two words,
+register 5 all low and all high (ADR-0031, "8 colors"). **Run on the X51v
+2026-12-28 (proven): neither does anything to be seen or measured.** Twelve
+turns of ten seconds, filmed: the ramps smooth and a box of two grays one step
+apart alike under both; 656 mA under all low (11 readings), 652 under all high
+(12). Not to be tried again. Registers can't be read back. 3 and 4 are
+never to be tried.
+
+**What holds the panel in all its colors (2026-12-30).** The data sheet's
+`CO` is high for 262,144 colors and low for 8, so on the X51v something holds it high: a strap, or an
+output that is left on. Every output of the processor and of this chip was gone through:
+
+| Output | At hand-over | Its owner |
+|---|---|---|
+| **GPIO106** | a plain output, **high**, in all 32 kept readings that show its level (Windows Mobile, 2026-10 on) | **none found**: no display, light, keypad, touch, battery, sound or card driver of Dell's (A08) names it, by a search of their machine code that does find GPIO53 and 114 to 116 in both display drivers; so the boot loader sets it |
+| The 27 other plain outputs with no known job (19, 34, 35, 37, 39 to 41, 58 to 77) | all low | unused, by their number and level |
+| This chip's `0x1A` bit 2 | set | the kernel's own, by the battery's charging state, before and after a sleep (`0x8c25368c`, four callers): **never to be tried** |
+| This chip's `0x1C` bit 2 | set | the kernel's own, as it goes to sleep and as it sets up a clock (`0x8c253858`, `0x8c255668`): **never to be tried** |
+
+**GPIO106 is not it, and is never to be driven low (run on the X51v 2026-12-30,
+[report](../reports/runs/2026-12-30-pin106.md)).** The picture showed for a moment, the screen went
+dark as the first turn put the pin low, and the log stops there; a reset brought the X51v back. So the
+pin holds up something the whole device or its screen needs (likely a supply or a reset line; which is
+not known). No output of the processor or this chip is left as a candidate. The 2700G's
+GPIO0 is held low by Dell's driver while the panel shows every color (2700g.md), so it isn't `CO` either
+(by reasoning, not driven); `CO` is likely tied on the
+board, which only a look at the board would settle.
+
+**An opened X51, not the v (somebody else's photos, a teardown posted at
+<https://www.reddit.com/r/OldHandhelds/comments/1fpeek9/dell_axim_x51_teardown/>, seen 2026-12-30 at
+1,080 pixels wide; no such board is at hand).** Read off the parts:
+
+| Seen | Says | Confidence |
+|---|---|---|
+| The panel's label, Sharp LQ035Q7DH05 | the 3.5" 240 x 320 one: an X51 without the 2700G | confirmed |
+| A large empty square of solder pads, another empty one beside it, an empty flat-pack's pads below | the 2700G's place, likely a memory chip's, and a flat-pack of about 48 pins with a metal pad under it (the VGA output's converter would fit: guess): so one bare board likely serves both models | likely |
+| The panel's connector: contacts about 0.3 mm apart, some 60 of them; the print on its latch is likely the maker's part number (Hirose FH23-61S), not a pin's | LCP-04006A names FH23-61S-0.3SHAW(05), 61 pins, for the X51v's panel; which end is pin 1 isn't known | likely the same |
+| TSC2046 (touch), WM8750 (sound), a TI Wi-Fi chip | the parts our drivers are written for | confirmed, on the X51 |
+| A square chip with what looks like Xilinx's mark, a small 8-pin memory beside it | one of the two CPLDs of this page | likely |
+| A Toshiba custom chip, TC200G04XBG, fitted here without a 2700G too | not known; the screen's timing chip would fit, since the panel needs one on both models and no other part here is without a job | guess |
+
+**What it is good for:** `CO` is pin 57 of 61, `MO` 58 (LCP-04006A). In the post's photos at 2,000
+pixels, nineteen looked at and the connector in three of them under two lights, its trace can't be followed:
+it leaves under the connector's own body. **Closed for photos.**
+
+**What the panel's own data sheet adds (read whole again, 2026-12-30):** `CO` is an ordinary 3.3 V logic
+input that takes 1 uA at most, high or low, and no pull inside is named. So the board itself must hold it,
+and a plain strap to 3.3 V would be enough (likely, about four in five by judgment; not seen). The sheet
+gives no way to pick the mode but this pin, no command, and no current for it. With such a board at hand, no 2700G on it and the battery out, a meter could
+follow it: to ground, to a supply, or to an empty pad. Pins 59 and 61 are
+ground and 57 and 58 are not, which shows the right end was counted from. **Limits:** this panel's own
+pin list hasn't been read, and a resistor fitted for one model may be missing on the other.
+
 **So `0x14` bit 3 is one of the panel's supplies** (likely): it goes off and
 on in the middle of the three others, every time Windows Mobile turns its
 screen off. That makes `0x1A` bit 1 (the backup cell's charger) the likelier
 of the two that wedged the X51v on 2026-10-16. **Not proven, so nothing of
 ours clears `0x14` bit 3:** the run that finds out does Dell's whole sequence
 off and on, attended (R659).
+
+**Ours, written 2026-12-27, not run on the X51v** (`rp_hal_x51v::panel`): the
+table's order both ways, the light's pin left to the PWM's own driver, VCOM
+never stopped. Windows Mobile's table on the owner's X51v holds `0x12` =
+`0x000F` and `0x14` = `0x0008` with the screen on (`rp-wm-states`, 2026-12-26),
+and GPIO53 and 115 high, 114 and 116 low: what the order starts from.
 
 **Where the interrupt would pay (R24, Claude's call, 2026-12-25):** the CF slot is polled only by
 the loader (50 ms, one CPLD read, on the dock's power). The OS never polls it, and takes the power

@@ -27,7 +27,10 @@ mod drivers;
 mod emu;
 mod eol;
 #[cfg(test)]
+mod files_art;
+#[cfg(test)]
 mod files_look;
+mod files_pages;
 mod frames;
 mod g7;
 mod games_mockups;
@@ -504,6 +507,8 @@ commands:
             card of songs with covers, none read or decoded the second time
   emu-lyrics  a song's synced lyrics rolling (R1064): paused, Calendar over
             them and back, a seek, a new song; the motion verdict on its log
+  emu-files   File Explorer (R1352): both cards' folders by stylus and D-pad,
+            a file opened in each app, a card pulled, in both looks
   emu-press   a program read on the press into its own memory (R1189): held,
             tapped, by its button, slid off, the card pulled under it
   emu-radio   a station played on the emulator over the dock's relay (R1061):
@@ -535,13 +540,20 @@ commands:
   emu-radar-loop  R1180: Radar with a dock's 13 rain frames and kit 20's 48 band
             slots: it plays untouched and in step, its key pauses and plays
             it, and it plays again when opened again
+  emu-dark   [judge] R659: the screen put out and on by the power button at
+              every stage of the way, silent and with a song, and a song
+              minutes in the dark, every saving on
   emu-clock  [apps|alarm] R136: the standby clock over an open app off the
             dock: a station in Music, a film held up, an alarm due under it;
             each waking touch timed, landing to picture
   emu-wakes  [build|sky] R659: how often the OS wakes with nothing to do, a
             finger read and a button seen, before the fix and now; then with
             rain on Today, which may wake nothing behind the standby clock
-  emu-draws  [build|no-volts] R659: the whole OS's battery run through all its states, each
+  emu-savings [build] R659: a start cut off with the battery's savings on comes up the next time without them
+  emu-clocksoak [build] R1495: the standby clock in the panel's 8 colors in and out by itself for
+            12 minutes, the very image the docked X51v runs
+  emu-colors8 [build] R136: the search for the panel's 8-color mode run through, every word once
+  emu-draws  [build|no-volts|short|radios|sky] R659: the whole OS's battery run through all its states, each
             with its own savings on, on a played battery
   emu-volts  [21|22|23|24|25|26|27|104|104-21...] R659: the OS at Dell's voltage for 208 MHz under
             the standby clock; a faster clock, a crash, a hang and dead pins
@@ -581,6 +593,8 @@ commands:
             long at the test level, into target/radio-taps.txt
   film-replay  R1111's walk through Videos (films played, sought, shown
             full, left and opened again) as a recording rp-today replays
+  games-replay  the Games page opened, its games tapped, scrolled and
+            flicked, twice, as a recording rp-today replays
   motion-replay  R777's drags from the shell's layout (Weather's pages up
             and down fast, slow and flicked; Today both ways) into
             target/motion-taps.txt, for an image built with
@@ -684,6 +698,7 @@ commands:
   emu-today-sound  R779 M1b-2: the OS plays a chirp from the card with its
             loop held 2 s; the speaker's recording rises unbroken with the
             sound thread (and, built without it, shows the fault)
+            (cost: the build that counts what a song costs the processor)
   emu-today-wall  O5 P2: code run as an app runs (user mode, its own
             memory) on the shell's thread: writes to the shell, a device, a
             bad instruction and a game's system calls are all stopped and
@@ -711,6 +726,8 @@ commands:
   emu-looks the C6 looks test's check (rp-looks: photos, chart and ramps
             pixel-exact through each measured table)
   emu-drive only the drive check (the card as a USB drive, its blocks by DMA)
+  emu-cardtest the loader's SD write test alone (R1438; a loader built with
+            RP_SD_WRITE_TEST)
   emu-usb-suite every emulator check that goes through the USB controller
   emu-fullsize the loader's card commands on 4 GB and 32 GB card images
             (sparse files, 90% full), as the owner's cards (item 57)
@@ -772,6 +789,7 @@ fn drivers_check() -> Result {
     let root = workspace_root();
     for (script, arg) in [
         ("tools/remind/rules_gate.py", "--self-test"),
+        ("tools/remind/own_words.py", "--self-test"),
         ("tools/remind/drivers.py", "--self-test"),
         ("tools/remind/drivers.py", "check"),
     ] {
@@ -871,6 +889,7 @@ fn run_command() -> ExitCode {
         | "emu-videos"
         | "emu-drivertest"
         | "emu-usb-speed"
+        | "emu-today-sound"
         | "rec-replay"
         | "worktree-remove"
         | "emu-game"
@@ -881,6 +900,7 @@ fn run_command() -> ExitCode {
         | "emu-happy"
         | "emu-covers"
         | "emu-lyrics"
+        | "emu-files"
         | "emu-press"
         | "emu-radio"
         | "emu-legacysync"
@@ -900,6 +920,9 @@ fn run_command() -> ExitCode {
         | "card-check"
         | "motion-replay"
         | "film-replay"
+        | "games-replay"
+        | "files-replay"
+        | "emu-files-walk"
         | "fix-replay"
         | "radio-replay"
         | "hl-bot"
@@ -937,10 +960,14 @@ fn run_command() -> ExitCode {
         | "emu-typing"
         | "emu-still"
         | "emu-runout"
+        | "emu-clocksoak"
+        | "emu-colors8"
+        | "emu-savings"
         | "emu-draws"
         | "emu-volts"
         | "emu-wakes"
         | "emu-clock"
+        | "emu-dark"
         | "emu-buttons"
         | "emu-buttons-slow"
         | "look-replay"
@@ -968,6 +995,7 @@ fn run_command() -> ExitCode {
         | "emu-mtp"
         | "emu-stale"
         | "emu-drive"
+        | "emu-cardtest"
         | "emu-usb-suite"
         | "emu-storfast"
         | "emu-loader"
@@ -1009,7 +1037,6 @@ fn run_command() -> ExitCode {
         | "emu-tone-wake"
         | "emu-audio-s2"
         | "emu-audio-e3"
-        | "emu-today-sound"
         | "emu-today-wall"
         | "emu-today-hs-sound"
         | "emu-today-pack"
@@ -1420,7 +1447,7 @@ fn run_command() -> ExitCode {
                          -o target/wmbench/rp-wmgpu.exe tools/wmbench/rp-wmgpu.c && \
                          ~/cegcc/bin/arm-mingw32ce-gcc -O2 -mcpu=xscale -Wall -s \
                          -Wl,--major-subsystem-version,5,--minor-subsystem-version,1 \
-                         -o target/wmbench/rp-wm3d.exe tools/wmbench/rp-wm3d.c -ltoolhelp &&                          ~/cegcc/bin/arm-mingw32ce-gcc -O2 -mcpu=xscale -Wall -s                          -Wl,--major-subsystem-version,5,--minor-subsystem-version,1                          -o target/wmbench/rp-wmaudio.exe tools/wmbench/rp-wmaudio.c -lmmtimer &&                          ~/cegcc/bin/arm-mingw32ce-gcc -O2 -mcpu=xscale -Wall -s                          -Wl,--major-subsystem-version,5,--minor-subsystem-version,1                          -o target/wmbench/rp-wmpower.exe tools/wmbench/rp-wmpower.c &&                          ~/cegcc/bin/arm-mingw32ce-gcc -O2 -mcpu=xscale -Wall -s                          -Wl,--major-subsystem-version,5,--minor-subsystem-version,1                          -o target/wmbench/rp-wmtones.exe tools/wmbench/rp-wmtones.c &&                          ~/cegcc/bin/arm-mingw32ce-gcc -O2 -mcpu=xscale -Wall -s                          -Wl,--major-subsystem-version,5,--minor-subsystem-version,1                          -o target/wmbench/rp-wmprobe.exe tools/wmbench/rp-wmprobe.c && ~/cegcc/bin/arm-mingw32ce-gcc -O2 -mcpu=xscale -Wall -Wno-unused -DTRIANGLES_ONLY -s -Wl,--major-subsystem-version,5,--minor-subsystem-version,1 -o target/wmbench/rp-wmtriangles.exe tools/wmbench/rp-wmprobe.c && ~/cegcc/bin/arm-mingw32ce-gcc -O2 -mcpu=xscale -Wall -s -Wl,--major-subsystem-version,5,--minor-subsystem-version,1 -o target/wmbench/rp-wmrest.exe tools/wmbench/rp-wmrest.c -lole32 && ~/cegcc/bin/arm-mingw32ce-gcc -O2 -mcpu=xscale -Wall -s -Wl,--major-subsystem-version,5,--minor-subsystem-version,1 -o target/wmbench/rp-wmwake.exe tools/wmbench/rp-wmwake.c && ~/cegcc/bin/arm-mingw32ce-gcc -O2 -mcpu=xscale -Wall -s -Wl,--major-subsystem-version,5,--minor-subsystem-version,1 -o target/wmbench/rp-wmgroup.exe tools/wmbench/rp-wmgroup.c && ~/cegcc/bin/arm-mingw32ce-gcc -O2 -mcpu=xscale -Wall -s -Wl,--major-subsystem-version,5,--minor-subsystem-version,1 -o target/wmbench/rp-wmdec.exe tools/wmbench/rp-wmdec.c &&                          ~/cegcc/bin/arm-mingw32ce-gcc -O2 -mcpu=xscale -Wall -s                          -Wl,--major-subsystem-version,5,--minor-subsystem-version,1                          -o target/wmbench/rp-wmwifi.exe tools/wmbench/rp-wmwifi.c && ~/cegcc/bin/arm-mingw32ce-gcc -O2 -mcpu=xscale -Wall -s -Wl,--major-subsystem-version,5,--minor-subsystem-version,1 -o target/wmbench/rp-wmudp.exe tools/wmbench/rp-wmudp.c -lws2 -liphlpapi && ~/cegcc/bin/arm-mingw32ce-gcc -O2 -mcpu=xscale -Wall -s -Wl,--major-subsystem-version,5,--minor-subsystem-version,1 -o target/wmbench/rp-wmdrivers.exe tools/wmbench/rp-wmdrivers.c -lmmtimer -lws2 && cp target/wmbench/rp-wmdrivers.exe target/wmbench/rp-wmredo.exe && ~/cegcc/bin/arm-mingw32ce-gcc -O2 -mcpu=xscale -Wall -s -Wl,--major-subsystem-version,5,--minor-subsystem-version,1 -o target/wmbench/rp-wmrssi.exe tools/wmbench/rp-wmrssi.c -lws2 -liphlpapi && ~/cegcc/bin/arm-mingw32ce-gcc -O2 -mcpu=xscale -Wall -s -Wl,--major-subsystem-version,5,--minor-subsystem-version,1 -o target/wmbench/rp-wmstates.exe tools/wmbench/rp-wmstates.c",
+                         -o target/wmbench/rp-wm3d.exe tools/wmbench/rp-wm3d.c -ltoolhelp &&                          ~/cegcc/bin/arm-mingw32ce-gcc -O2 -mcpu=xscale -Wall -s                          -Wl,--major-subsystem-version,5,--minor-subsystem-version,1                          -o target/wmbench/rp-wmaudio.exe tools/wmbench/rp-wmaudio.c -lmmtimer &&                          ~/cegcc/bin/arm-mingw32ce-gcc -O2 -mcpu=xscale -Wall -s                          -Wl,--major-subsystem-version,5,--minor-subsystem-version,1                          -o target/wmbench/rp-wmpower.exe tools/wmbench/rp-wmpower.c &&                          ~/cegcc/bin/arm-mingw32ce-gcc -O2 -mcpu=xscale -Wall -s                          -Wl,--major-subsystem-version,5,--minor-subsystem-version,1                          -o target/wmbench/rp-wmtones.exe tools/wmbench/rp-wmtones.c &&                          ~/cegcc/bin/arm-mingw32ce-gcc -O2 -mcpu=xscale -Wall -s                          -Wl,--major-subsystem-version,5,--minor-subsystem-version,1                          -o target/wmbench/rp-wmprobe.exe tools/wmbench/rp-wmprobe.c && ~/cegcc/bin/arm-mingw32ce-gcc -O2 -mcpu=xscale -Wall -Wno-unused -DTRIANGLES_ONLY -s -Wl,--major-subsystem-version,5,--minor-subsystem-version,1 -o target/wmbench/rp-wmtriangles.exe tools/wmbench/rp-wmprobe.c && ~/cegcc/bin/arm-mingw32ce-gcc -O2 -mcpu=xscale -Wall -s -Wl,--major-subsystem-version,5,--minor-subsystem-version,1 -o target/wmbench/rp-wmrest.exe tools/wmbench/rp-wmrest.c -lole32 && ~/cegcc/bin/arm-mingw32ce-gcc -O2 -mcpu=xscale -Wall -s -Wl,--major-subsystem-version,5,--minor-subsystem-version,1 -o target/wmbench/rp-wmwake.exe tools/wmbench/rp-wmwake.c && ~/cegcc/bin/arm-mingw32ce-gcc -O2 -mcpu=xscale -Wall -s -Wl,--major-subsystem-version,5,--minor-subsystem-version,1 -o target/wmbench/rp-wmgroup.exe tools/wmbench/rp-wmgroup.c && ~/cegcc/bin/arm-mingw32ce-gcc -O2 -mcpu=xscale -Wall -s -Wl,--major-subsystem-version,5,--minor-subsystem-version,1 -o target/wmbench/rp-wmdec.exe tools/wmbench/rp-wmdec.c &&                          ~/cegcc/bin/arm-mingw32ce-gcc -O2 -mcpu=xscale -Wall -s                          -Wl,--major-subsystem-version,5,--minor-subsystem-version,1                          -o target/wmbench/rp-wmwifi.exe tools/wmbench/rp-wmwifi.c && ~/cegcc/bin/arm-mingw32ce-gcc -O2 -mcpu=xscale -Wall -s -Wl,--major-subsystem-version,5,--minor-subsystem-version,1 -o target/wmbench/rp-wmudp.exe tools/wmbench/rp-wmudp.c -lws2 -liphlpapi && ~/cegcc/bin/arm-mingw32ce-gcc -O2 -mcpu=xscale -Wall -s -Wl,--major-subsystem-version,5,--minor-subsystem-version,1 -o target/wmbench/rp-wmdrivers.exe tools/wmbench/rp-wmdrivers.c -lmmtimer -lws2 && cp target/wmbench/rp-wmdrivers.exe target/wmbench/rp-wmredo.exe && ~/cegcc/bin/arm-mingw32ce-gcc -O2 -mcpu=xscale -Wall -s -Wl,--major-subsystem-version,5,--minor-subsystem-version,1 -o target/wmbench/rp-wmrssi.exe tools/wmbench/rp-wmrssi.c -lws2 -liphlpapi && ~/cegcc/bin/arm-mingw32ce-gcc -O2 -mcpu=xscale -Wall -DRP_ASLEEP -s -Wl,--major-subsystem-version,5,--minor-subsystem-version,1 -o target/wmbench/rp-wmasleep.exe tools/wmbench/rp-wmwake.c &&                          ~/cegcc/bin/arm-mingw32ce-gcc -O2 -mcpu=xscale -Wall -s -Wl,--major-subsystem-version,5,--minor-subsystem-version,1 -o target/wmbench/rp-wmstates.exe tools/wmbench/rp-wmstates.c && ~/cegcc/bin/arm-mingw32ce-gcc -O2 -mcpu=xscale -Wall -s -Wl,--major-subsystem-version,5,--minor-subsystem-version,1 -o target/wmbench/rp-wmcard.exe tools/wmbench/rp-wmcard.c",
                         emu::to_wsl_path(&workspace_root())
                     ))
                 })
@@ -1432,7 +1459,7 @@ fn run_command() -> ExitCode {
                     eprintln!("    target/wmbench/rp-wmaudio.exe (docs/hw/audio.md): into its own folder (cargo xtask put target/wmbench/rp-wmaudio.exe rp-wmaudio/rp-wmaudio.exe), run under Windows Mobile; its log is rp-wmaudio/rp-wm-audio.txt");
                     eprintln!("    target/wmbench/rp-wmprobe.exe (the Windows Mobile probe and baseline suite): into its own folder with rp-wmbench.exe beside it (cargo xtask put target/wmbench/rp-wmprobe.exe rp-wmprobe/rp-wmprobe.exe, and rp-wmbench.exe to rp-wmprobe/rp-wmbench.exe), run under Windows Mobile, soft-reset when it says, run it again; its log is rp-wmprobe/rp-wmprobe.txt");
                     eprintln!("    target/wmbench/rp-wmwifi.exe (R652, the ACX100 under Windows Mobile's Wi-Fi): into its own folder (cargo xtask put target/wmbench/rp-wmwifi.exe rp-wmwifi/rp-wmwifi.exe), run under Windows Mobile with Wi-Fi on; its log is rp-wmwifi/rp-wm-wifi.txt");
-                    eprintln!("    target/wmbench/rp-wmstates.exe (R659, Windows Mobile's battery current per state, beside rp-power's): into its own folder (cargo xtask put target/wmbench/rp-wmstates.exe rp-wmstates/rp-wmstates.exe), run under Windows Mobile out of the dock altogether (a USB link may hold its speed up), untouched ~2.5 minutes; its log is rp-wmstates/rp-wm-states.txt");
+                    eprintln!("    target/wmbench/rp-wmstates.exe (R659, Windows Mobile's battery current per state, beside rp-power's): into its own folder (cargo xtask put target/wmbench/rp-wmstates.exe rp-wmstates/rp-wmstates.exe), run under Windows Mobile out of the dock altogether (a USB link may hold its speed up), untouched ~4 minutes; its log is rp-wmstates/rp-wm-states.txt");
                     eprintln!("    target/wmbench/rp-wmrssi.exe (R648, Windows Mobile's dBm per access point, the level byte's calibration): into its own folder (cargo xtask put target/wmbench/rp-wmrssi.exe rp-wmrssi/rp-wmrssi.exe), run under Windows Mobile with Wi-Fi on; its log is rp-wmrssi/rp-wm-rssi.txt");
                     eprintln!("    target/wmbench/rp-wmudp.exe (R655 (3, 6), Windows Mobile's Wi-Fi beside rp-wifistart's): into its own folder (cargo xtask put target/wmbench/rp-wmudp.exe rp-wmudp/rp-wmudp.exe), run under Windows Mobile on battery, joined to the access point; its log is rp-wmudp/rp-wm-udp.txt");
                     eprintln!("    target/wmbench/rp-wmdrivers.exe (R1151, Dell's sound, touch and buttons for docs/drivers): into its own folder (cargo xtask put target/wmbench/rp-wmdrivers.exe rp-wmdrivers/rp-wmdrivers.exe), run under Windows Mobile, headphones out; its log is rp-wmdrivers/rp-wm-drivers.txt");
@@ -1673,6 +1700,9 @@ fn run_step(step: &str) -> Result {
         "emu-game" if args().nth(2).as_deref() == Some("--ce") => {
             cross().and_then(|()| emu::game_ce(&workspace_root()))
         }
+        "emu-game" if args().nth(2).as_deref() == Some("--ce-threads") => {
+            cross().and_then(|()| emu::game_ce_threads(&workspace_root()))
+        }
         "emu-game" if args().nth(2).as_deref() == Some("--ce-window") => {
             cross().and_then(|()| emu::game_ce_window(&workspace_root()))
         }
@@ -1708,6 +1738,9 @@ fn run_step(step: &str) -> Result {
         "rec-video" => rec_video(),
         // R620: one slice of rec-video's split render (run by it).
         // R620: the port built for the PC (LegacySync's game videos).
+        "xash-pc" if args().nth(2).as_deref() == Some("--model") => {
+            xashpc::build_model(&workspace_root())
+        }
         "xash-pc" => xashpc::build(&workspace_root()),
         "rec-slice" => {
             let a: Vec<String> = args().skip(2).collect();
@@ -1738,6 +1771,7 @@ fn run_step(step: &str) -> Result {
                 emu::lyrics(&workspace_root())
             }
         }),
+        "emu-files" => cross().and_then(|()| emu::files(&workspace_root())),
         "emu-press" => cross().and_then(|()| emu::press(&workspace_root())),
         #[cfg(windows)]
         "emu-legacysync" => cross().and_then(|()| emu::legacysync(&workspace_root())),
@@ -1836,8 +1870,13 @@ fn run_step(step: &str) -> Result {
         // (its own build switch: each part builds what it needs with it)
         "emu-runout" => emu::runout(&workspace_root()),
         "emu-still" => emu::still(&workspace_root(), args().nth(2).as_deref()),
+        "emu-savings" => emu::savings(&workspace_root(), args().nth(2).as_deref()),
+        "emu-clocksoak" => emu::clocksoak(&workspace_root(), args().nth(2).as_deref()),
+        "emu-colors8" => emu::colors8(&workspace_root(), args().nth(2).as_deref()),
         "emu-draws" => emu::draws(&workspace_root(), args().nth(2).as_deref()),
         "emu-volts" => emu::volts(&workspace_root(), args().nth(2).as_deref()),
+        "emu-dark" => emu::dark(&workspace_root(), args().nth(2).as_deref()),
+        #[cfg(windows)]
         "emu-clock" => emu::clock(&workspace_root(), args().nth(2).as_deref()),
         "emu-wakes" => emu::wakes(&workspace_root(), args().nth(2).as_deref()),
         "look-replay" => lookcheck::make(&workspace_root()),
@@ -1849,6 +1888,7 @@ fn run_step(step: &str) -> Result {
                 parity_walk::GAP_MS
             );
         }),
+        #[cfg(windows)]
         "radio-replay" => {
             let out = "target/radio-taps.txt";
             lookcheck::radio_recording(&workspace_root(), &args().nth(2).unwrap_or_default(), out).map(|said| {
@@ -1896,6 +1936,27 @@ fn run_step(step: &str) -> Result {
                 );
             })
         }
+        "files-replay" => {
+            let root = workspace_root();
+            let out = lookcheck::FILES_RECORDING;
+            lookcheck::files_recording(&root, out)
+                .and_then(|()| emu::files_test_folder(&root))
+                .map(|dir| {
+                    eprintln!(
+                        "    {out}: load it with RP_FILE_WRITES=1 RP_TODAY_REPLAY=1 RP_TODAY_REPLAY_REALTIME=1 RP_TODAY_REPLAY_FILE={out} RP_TODAY_REPLAY_GAP_MS=65000 cargo xtask load rp-today; the card's test folder: {}",
+                        dir.display()
+                    );
+                })
+        }
+        "emu-files-walk" => emu::files_walk(&workspace_root(), args().nth(2).as_deref()),
+        "games-replay" => {
+            let out = lookcheck::GAMES_RECORDING;
+            lookcheck::games_recording(&workspace_root(), out).map(|()| {
+                eprintln!(
+                    "    {out}: load it with RP_TODAY_REPLAY=1 RP_TODAY_REPLAY_REALTIME=1 RP_TODAY_REPLAY_FILE={out} RP_TODAY_REPLAY_GAP_MS=15000 cargo xtask load rp-today",
+                );
+            })
+        }
         "motion-replay" => {
             let root = workspace_root();
             let set = std::fs::read(root.join("local/weather-settings.bin")).ok();
@@ -1928,7 +1989,10 @@ fn run_step(step: &str) -> Result {
         "emu-trace" => cross().and_then(|()| emu::boot_loader_trace(&workspace_root())),
         "emu-fullsize" => cross().and_then(|()| emu::boot_loader_full_size(&workspace_root())),
         "emu-mtp" => cross().and_then(|()| emu::boot_loader_mtp(&workspace_root())),
-        "emu-usb-speed" => cross().and_then(|()| emu::boot_loader_usb_speed(&workspace_root())),
+        "emu-usb-speed" => cross().and_then(|()| emu::boot_loader_usb_speed(
+            &workspace_root(),
+            args().nth(2).as_deref() == Some("os"),
+        )),
         "emu-usb" => cross().and_then(|()| emu::boot_loader_usb_alone(&workspace_root())),
         "emu-loader" => cross().and_then(|()| emu::boot_loader(&workspace_root())),
         "emu-keepfed" => cross().and_then(|()| emu::boot_loader_keeps_feeding(&workspace_root())),
@@ -1977,7 +2041,13 @@ fn run_step(step: &str) -> Result {
         "emu-audio-s2" => cross().and_then(|()| emu::boot_loader_audio_s2(&workspace_root())),
         "emu-audio-e3" => cross().and_then(|()| emu::boot_loader_audio_e3(&workspace_root())),
         "emu-today-wall" => cross().and_then(|()| emu::boot_loader_today_wall(&workspace_root())),
-        "emu-today-sound" => cross().and_then(|()| emu::boot_loader_today_sound(&workspace_root())),
+        "emu-today-sound" => cross().and_then(|()| {
+            if args().nth(2).as_deref() == Some("cost") {
+                emu::boot_loader_sound_cost(&workspace_root())
+            } else {
+                emu::boot_loader_today_sound(&workspace_root())
+            }
+        }),
         "emu-today-hs-sound" => {
             cross().and_then(|()| emu::boot_loader_today_hs_sound(&workspace_root()))
         }
@@ -1992,6 +2062,7 @@ fn run_step(step: &str) -> Result {
         "emu-cardlog" => cross().and_then(|()| emu::boot_loader_cardlog(&workspace_root())),
         "emu-format" => cross().and_then(|()| emu::boot_loader_format_alone(&workspace_root())),
         "emu-drive" => cross().and_then(|()| emu::boot_loader_drive_alone(&workspace_root())),
+        "emu-cardtest" => emu::boot_loader_card_test(&workspace_root()),
         // Every check that goes through the USB controller, in `emu`'s order
         // (UDC work: the rest of the suite doesn't touch it).
         "emu-usb-suite" => cross()

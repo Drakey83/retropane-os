@@ -95,7 +95,7 @@ pictures are public-domain photographs set into the page. They aren't photograph
 of the device, and most of these looks haven't been on a real X51v yet. What runs
 on one today is under [Status](#status).</sub>
 
-The weather icons are by **VClouds**, used with the permission
+The weather icons are by **VClouds**, used with permission
 ([credits](#credits)); the wallpapers are public-domain photographs. Wallpapers
 and icon packs are swappable from the SD or CF card.
 
@@ -123,7 +123,7 @@ These are the goals. What works today is under [Status](#status).
 
 ## Status
 
-**2026-12-26: pre-alpha, not yet for everyday use.**
+**2026-12-31: pre-alpha, not yet for everyday use.**
 
 **Runs on a real X51v,** from the SD card:
 
@@ -135,21 +135,31 @@ These are the goals. What works today is under [Status](#status).
   controller).
 - Half-Life, at about 32 frames a second in a recently measured scene. About
   a third of its frames are still slower than our floor of 30.
-- MPEG-4 films in the Videos app, on the 2700G's own video decoder. Some
-  films don't open yet, and moving through a film isn't reliable.
+- MPEG-4 films in the Videos app, on the 2700G's own video decoder, and
+  Windows Media ones by our own decoder: 76 pictures a second in the
+  original's own test, which reaches 84.
+- The first old Windows Mobile games, unmodified: Half-Life, Duke Nukem 3D,
+  Quake 3 and Pocket Cube start and draw. They are slower than under Windows
+  Mobile so far, and most other programs don't work yet.
 - The standby clock, lyrics that follow the song, and the keyboard in three
   sizes.
 
-**Works in the emulator only so far:** USB keyboards and mice, and the first
-small Windows CE test programs. No Windows Mobile app or game runs yet.
+**Works in the emulator only so far:** USB keyboards and mice, and installing
+old programs from their own `.cab` files.
 
 **Not there yet:**
 
 - The built-in flash and infrared have no driver, so RetroPane can't be
   installed in the device and needs its card.
-- Battery life is worse than Windows Mobile's in every state measured: at
-  idle with the screen on it draws 592 mA against 157-168.
-- Several drivers haven't been compared with the originals yet.
+- Battery life. A measuring build now draws what Windows Mobile does: 197 mA
+  lit against 196, 47 with the light off against 47, 29 with the screen off
+  against 30. Those savings aren't in the everyday build yet, and with Wi-Fi
+  joined it still draws clearly more.
+- 5 of our 27 drivers are measured ahead of the originals so far: 2D drawing,
+  the backlight, both card slots and the board's own chip. Three are behind
+  (touch, video and Wi-Fi), three are level, and the other 16 haven't had both
+  sides run in the same test
+  ([every figure](docs/design/device-rule0.md)).
 - There is no true sleep, no web browser, and no signing of updates or packs.
 
 See the [roadmap](docs/ROADMAP.md).
@@ -180,7 +190,7 @@ card is in the PC or shown to it as a drive. [More, with screenshots](docs/legac
 - **Smoked glass over a wallpaper you choose:** dark, tinted glass panels
   with fine bright edges over photography, a retro and modern mix in the
   spirit of the glassy desktop art of the late 2000s (the look comes from
-  VClouds' Rainmeter skins, with the permission). A few wallpapers ship
+  VClouds' Rainmeter skins, with permission). A few wallpapers ship
   with it, or you can use your own from either card.
 - **Stylus and D-pad equally**, with the buttons doing what they did on
   Windows Mobile.
@@ -192,10 +202,10 @@ Details: [the design area](docs/design/README.md).
 ## Credits
 
 - **Weather icons: VClouds** ([deviantart.com/vclouds](https://www.deviantart.com/vclouds)).
-  RetroPane's default weather icons and the glass look of the design are the work, used with
-  the permission and under the terms, kept apart from the code's license
+  RetroPane's default weather icons and the glass look of the design are VClouds' work, used
+  with permission and on agreed terms, kept apart from the code's license
   ([assets/weather/vclouds](assets/weather/vclouds/README.md)).
-- **Memory card icons: Juanje** (puntodepartida.com), used with the
+- **Memory card icons: Juanje** (puntodepartida.com), used with
   permission ([assets/cards](assets/cards/README.md)).
 - Typeface Didact Gothic, SIL Open Font License 1.1. Wallpaper credits are in
   [the mock-up notes](docs/design/mockups/README.md).

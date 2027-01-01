@@ -31,6 +31,7 @@ pub struct Drawing {
     frames: u32,
     missed: u32,
     pace: Pace,
+    counter: Option<super::fps::Counter>,
     /// Where `glGetString`'s answers lie, once asked for, and
     /// `eglQueryString`'s.
     said: [u32; 7],
@@ -57,11 +58,17 @@ impl Pace {
 }
 
 /// The program and the 2700G, as [`rp_ce_gles`] has them.
-struct Through<'a>(&'a Cx<'a>);
+pub(super) struct Through<'a>(pub(super) &'a Cx<'a>);
 
 impl Memory for Through<'_> {
     fn read(&self, at: u32, to: &mut [u8]) {
         self.0.m.read(at, to);
+    }
+    fn lend(&self, at: u32, len: usize, f: &mut dyn FnMut(&[u8])) {
+        self.0.m.lend(at, len, f);
+    }
+    fn told(&self) -> bool {
+        self.0.m.told()
     }
 }
 
@@ -74,6 +81,9 @@ impl Chip for Through<'_> {
     }
     fn frame(&mut self, words: &[u32]) {
         self.0.m.frame(words);
+    }
+    fn pour(&mut self, words: &[u32]) -> usize {
+        self.0.m.pour(words)
     }
     fn wait(&mut self) {
         self.0.m.drawn();
@@ -97,17 +107,31 @@ fn gl(cx: &Cx<'_>, f: impl FnOnce(&mut Gl)) -> u64 {
     0
 }
 
+/// A draw, and what the frame has so far to the chip if it has room.
+fn draws(cx: &Cx<'_>, f: impl FnOnce(&mut Gl)) -> u64 {
+    with(cx, |d| {
+        f(&mut d.gl);
+        d.gl.pour(&mut Through(cx));
+    });
+    0
+}
+
 /// How many frames from one line of the log to the next.
 const SAID_EVERY: u32 = 256;
 
 fn swap(cx: &Cx<'_>) -> u64 {
+    super::gx::solid(cx);
     with(cx, |d| {
-        d.gl.swap(&mut Through(cx));
         let now = cx.m.system(super::Sys::Clock, [0; 4]);
+        if let Some(c) = &mut d.counter {
+            c.frame(now, &mut d.gl, cx);
+        }
+        d.gl.swap(&mut Through(cx));
         if d.frames == 0 {
             d.pace.last = now;
             cx.m.note("3D frames given: ", 1);
         }
+        cx.m.held(d.gl.way());
         d.pace.frame(now);
         d.frames = d.frames.wrapping_add(1);
         if d.frames.is_multiple_of(SAID_EVERY) {
@@ -194,6 +218,7 @@ fn create_context(cx: &Cx<'_>) -> u64 {
         align: 4,
         frames: 0,
         pace: Pace::default(),
+        counter: cx.m.shows_fps().then(super::fps::Counter::default),
         missed: 0,
         said: [0; 7],
     });
@@ -513,8 +538,8 @@ library!(Dll::Gles, LIST, FUNS, 0, {
     "glDepthRangex" => |c| gl(c, |g| g.depth_range(c.i(0), c.i(1))),
     "glDisable" => |c| gl(c, |g| g.enable(c.n(0), false)),
     "glDisableClientState" => |c| gl(c, |g| g.enable_array(c.n(0), false)),
-    "glDrawArrays" => |c| gl(c, |g| g.draw_arrays(c.n(0), c.n(1), c.n(2), &Through(c))),
-    "glDrawElements" => |c| gl(c, |g| g.draw_elements(c.n(0), c.n(1), c.n(2), c.n(3), &Through(c))),
+    "glDrawArrays" => |c| draws(c, |g| g.draw_arrays(c.n(0), c.n(1), c.n(2), &Through(c))),
+    "glDrawElements" => |c| draws(c, |g| g.draw_elements(c.n(0), c.n(1), c.n(2), c.n(3), &Through(c))),
     "glEnable" => |c| gl(c, |g| g.enable(c.n(0), true)),
     "glEnableClientState" => |c| gl(c, |g| g.enable_array(c.n(0), true)),
     "glFinish" => |_| 0,
@@ -753,7 +778,7 @@ mod tests {
         assert_eq!(FUNS.len(), all, "every one of the library's");
         // (looked up as a game runs, a library with nothing in it isn't there)
         let has = super::super::has;
-        assert!(has(Dll::Gles) && has(Dll::Gx) && has(Dll::Mmtimer) && !has(Dll::Commctrl));
+        assert!(has(Dll::Gles) && has(Dll::Gx) && has(Dll::Mmtimer) && has(Dll::Commctrl));
     }
 
     #[test]

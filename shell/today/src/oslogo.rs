@@ -83,6 +83,8 @@ fn idle() -> Logo {
     }
 }
 
+/// What it is lent ([`crate::lent`]).
+pub const LENT: usize = crate::lent::needs::<Logo>() + crate::lent::needs::<Maker>();
 static F: Lent<Logo> = Lent::new();
 static M: Lent<Maker> = Lent::new();
 

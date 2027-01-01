@@ -627,11 +627,16 @@ pub(super) use rp_player::engine::{music_fill, music_read, rescue_feed, rescue_f
 /// refilled about as fast as it frees them).
 pub(super) const MUSIC_WAKE_MS: u32 = 4;
 
+/// The loop's last sleep was the seldom look's with a song on the ring
+/// (`naps::LONG_MS`): the next refill is of the whole ring.
+pub(super) static SLEPT_LONG: rt::Global<bool> = rt::Global::new(false);
+
 /// How long ago (ms) the speaker's ring was full, by what is left in it,
-/// while a card's song plays on it with the sound thread behind (R659:
-/// `naps::song_rides`); `None` for all else.
+/// while a card's song or a film's sound plays on it with the sound thread
+/// behind (R659: `naps::song_rides`), and whether it is a film's; `None` for
+/// all else.
 #[inline(never)]
-pub(super) fn unfed_ms() -> Option<u32> {
+pub(super) fn unfed_ms() -> Option<(u32, bool)> {
     if !super::SOUND_THREAD {
         return None;
     }
@@ -641,12 +646,35 @@ pub(super) fn unfed_ms() -> Option<u32> {
             && m.pace.is_none()
             && m.song.is_some()
             && !m.paused
-            && !m.radio
-            && m.film.is_none()
+            && (!m.radio || m.film.is_some())
             && m.spk_end == 0
             && !m.player.ended())
-        .then(|| rt::ticks().wrapping_sub(m.spk_fed) / TICKS_MS)
+        .then(|| {
+            let ms = rt::ticks().wrapping_sub(m.spk_fed) / TICKS_MS;
+            (ms, m.film.is_some())
+        })
     })
+}
+
+/// R1510 (`RP_TODAY_HS_RIDES`; owed on the X51v with a real headset): a
+/// song on a headset is left to the sound thread while nothing goes on.
+const HS_RIDES: bool = option_env!("RP_TODAY_HS_RIDES").is_some() && super::SOUND_THREAD;
+
+/// Whether the sound thread can carry the headset's song by itself: a card's
+/// song, streaming, its end not reached (the loop changes songs).
+#[inline(never)]
+pub(super) fn hs_carried() -> bool {
+    HS_RIDES
+        && sound::with(|p| {
+            p.music.as_ref().is_some_and(|m| {
+                m.pace.is_some()
+                    && m.song.is_some()
+                    && !m.paused
+                    && !m.radio
+                    && m.film.is_none()
+                    && !m.player.ended()
+            })
+        })
 }
 
 /// M4: the loop's sleep while a song plays and a program's file waits to
@@ -1907,6 +1935,7 @@ fn hosts_said() {
         ("the sound thread's wake", sound::faulted()),
         ("the secure connection", crate::ostls::faulted()),
         ("the film's turn", super::film::faulted()),
+        ("the radio thread's look", crate::oswifi::faulted()),
     ]
     .into_iter()
     .enumerate()
@@ -1933,7 +1962,7 @@ fn hosts_said() {
 
 static HOSTS_MORE: rt::Global<u32> = rt::Global::new(0);
 static HOSTS_OUTSIDE: rt::Global<u32> = rt::Global::new(0);
-static HOSTS_ENDED: rt::Global<[u32; 5]> = rt::Global::new([0; 5]);
+static HOSTS_ENDED: rt::Global<[u32; 6]> = rt::Global::new([0; 6]);
 /// The wall check's one touch outside the storage worker's grants made.
 static WALL_STRAY: rt::Global<bool> = rt::Global::new(false);
 static HOSTS_GRANTS_SAID: rt::Global<bool> = rt::Global::new(false);
@@ -2138,7 +2167,8 @@ pub(super) fn find_places(card: &mut Card, start: u32) -> usize {
 /// programs' reads (they're waited on; the log isn't); whether more is
 /// left.
 fn cardlog_job(slot: &mut crate::storage::Slot, left: u32) -> bool {
-    if !rp_hal_x51v::cardsink::behind() {
+    // (at rest the lines wait together: a write raises the voltage, R659)
+    if !rp_hal_x51v::cardsink::behind() || rp_hal_x51v::cardsink::gathers() {
         return false;
     }
     // Locked, or another card in the slot: the lines wait. One write tried
@@ -2956,11 +2986,20 @@ pub(super) fn speaker_rescue(p: &mut sound::Parts) -> u32 {
         return look;
     };
     let cur = (pos / part_len).min(SPK_PARTS - 1);
+    let m_radio = m.radio;
     // parts the engine has left and the loop hasn't refilled
     let stale = (cur + SPK_PARTS - next) % SPK_PARTS;
     m.spk_stalest = m.spk_stalest.max(stale as u8);
+    // (a station's ring waits for its sound: looked at as before)
+    let until = |next: usize| {
+        if m_radio {
+            look
+        } else {
+            part_ticks * speaker::look(speaker::ahead(next, cur)) as u32
+        }
+    };
     if speaker::ahead(next, cur) > speaker::LOW {
-        return look;
+        return until(next);
     }
     let loud = m.spk_speaker;
     while next != cur && speaker::ahead(next, cur) < speaker::SAFE {
@@ -2974,7 +3013,7 @@ pub(super) fn speaker_rescue(p: &mut sound::Parts) -> u32 {
         m.spk_fed = fed_at(next, cur, part_ticks);
     }
     m.speaker_at(pos, p.ring.len(), next);
-    look
+    until(next)
 }
 
 /// When a full ring would have been filled to be as full as this one is
@@ -3399,7 +3438,7 @@ pub(super) mod cost {
     /// Asleep until `until` (ticks), counted.
     #[inline(never)]
     pub fn sleep_until(until: u32) {
-        timed(SLEPT, || rt::sleep_until(until, || false));
+        timed(SLEPT, || rt::sleep_until(until, crate::oswifi::calls));
     }
 }
 
@@ -3515,6 +3554,8 @@ pub(super) fn music_speaker_in(
             let pre = pre % SPK_PARTS;
             m.speaker_at(0, ring.len(), pre);
             m.spk_pre = 0;
+            // (its next look was reckoned from another ring)
+            sound::wake();
             (m.spk_seen, m.spk_gap, m.spk_lapped, m.spk_rescued) = (rt::ticks(), 0, 0, 0);
             m.spk_fed = fed_at(pre, 0, part_ticks);
             (m.spk_pos, m.spk_moved) = (usize::MAX, m.spk_seen);
@@ -3601,8 +3642,20 @@ pub(super) fn music_speaker_in(
             music_taken(m, a, dma, ring, Some(cur));
             let mut next = next;
             let mut share = speaker::share(speaker::ahead(next, cur), opening);
-            while next != cur && share > 0 {
-                share -= 1;
+            // (after a seldom look the whole ring, a part at a time)
+            let whole = SLEPT_LONG.with(core::mem::take) && !m.radio && !opening;
+            let mut done = 0;
+            while next != cur
+                && (share > 0
+                    || whole
+                        && rp_today::naps::fills_on(
+                            done,
+                            speaker::ahead(next, cur),
+                            pen::pending() > 0 || pen::line_down() || pen::keys_now().1 > 0,
+                        ))
+            {
+                share = share.saturating_sub(1);
+                done += 1;
                 let part = &mut ring[next * part_len..(next + 1) * part_len];
                 if m.spk_end > 0 {
                     part.fill(0);

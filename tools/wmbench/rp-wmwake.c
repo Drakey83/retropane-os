@@ -35,7 +35,14 @@
  *
  * Built by `cargo xtask wmbench` (cegcc in WSL). Its log: rp-wm-wake.txt,
  * beside it.
- * */
+ *
+ * Built with RP_ASLEEP it is rp-wmasleep: what Windows Mobile draws asleep,
+ * as rp-power's draw run measures our standby (images/power/src/draw.rs): two
+ * marks of the voltage at one load, six sleeps of ten minutes, two marks
+ * more. No chip here counts charge and nothing reads the current asleep, so
+ * the voltage's fall over the sleeps, less what the marks' own load took, is
+ * the figure. Its log: rp-wm-asleep.txt.
+ */
 #define _WIN32_WCE 0x0501
 #include <windows.h>
 #include <stdarg.h>
@@ -47,8 +54,15 @@ BOOL VirtualCopy(LPVOID dest, LPVOID src, DWORD size, DWORD protect);
 #define PAGE_PHYSICAL 0x400
 #endif
 
+#ifdef RP_ASLEEP
+#define SLEEPS 6
+#define AHEAD_S 600
+#define LOGNAME L"rp-wm-asleep.txt"
+#else
 #define SLEEPS 5
 #define AHEAD_S 20   /* the measured alarm, from its setting */
+#define LOGNAME L"rp-wm-wake.txt"
+#endif
 #define SECOND_S 50  /* the second alarm, after the first */
 
 static HANDLE logf_ = INVALID_HANDLE_VALUE;
@@ -471,6 +485,59 @@ static void sleeps(void)
         out("# wake: %d good sleeps of %d: no figure", n, SLEEPS);
 }
 
+#ifdef RP_ASLEEP
+/* `secs` awake, lit and untouched, the current counted; the voltage's mean
+ * over the last 40 s is the mark (the driver reads it every few seconds). */
+static void mark(const char *name, DWORD secs)
+{
+    DWORD t0 = GetTickCount(), n = 0, vn = 0, mv = 0;
+    long ma = 0, lo = 0x7FFFFFFF, hi = 0;
+    unsigned long from = rtc[0];
+    int on = duty();
+    Power p;
+    memset(&p, 0, sizeof p);
+    while (GetTickCount() - t0 < secs * 1000) {
+        pump(1000);
+        if (!power(&p) || p.ACLineStatus != 0)
+            continue;
+        ma += p.BatteryCurrent < 0 ? -p.BatteryCurrent : p.BatteryCurrent;
+        n++;
+        if (GetTickCount() - t0 + 40000 >= secs * 1000) {
+            long v = (long)p.BatteryVoltage;
+            mv += v;
+            vn++;
+            lo = v < lo ? v : lo;
+            hi = v > hi ? v : hi;
+        }
+    }
+    out("MARK %s: %lu s by the clock, current sum %ld mA of %lu readings, voltage sum %lu mV of %lu (%ld to %ld), "
+        "%ld tenths of a degree, the light at %d then %d counts", name, rtc[0] - from, ma, n, mv, vn, lo, hi,
+        (long)p.BatteryTemperature, on, duty());
+}
+
+static void asleep(void)
+{
+    DWORD ran, lit;
+    unsigned long from;
+    int n, good = 0;
+    page(L"Measuring", L"Hands off. Out of the dock.\n\nAbout 85 minutes in all. The screen goes dark for ten minutes "
+         L"at a time, six times, and comes back by itself.");
+    mark("A", 420);
+    mark("B", 240);
+    from = rtc[0];
+    for (n = 0; n < SLEEPS; n++)
+        if (one_sleep(n + 1, &ran, &lit))
+            good++;
+        else
+            break;
+    out("INFO asleep: %d good sleeps of %d, %lu s from B's end", good, SLEEPS, rtc[0] - from);
+    light_hold();
+    page(L"Nearly done", L"Hands off, 8 more minutes.");
+    mark("C", 240);
+    mark("D", 240);
+}
+#endif
+
 /* ---- full light --------------------------------------------------------- */
 
 typedef DWORD (*Sdk)(DWORD *); /* Dell's own, in the ROM; 0 is well */
@@ -580,7 +647,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmd, int how)
     _snwprintf(logpath, MAX_PATH, L"%s", path);
     slash = wcsrchr(logpath, L'\\');
     if (slash && slash - logpath < MAX_PATH - 20)
-        wcscpy(slash + 1, L"rp-wm-wake.txt");
+        wcscpy(slash + 1, LOGNAME);
     looks();
     memset(&wc, 0, sizeof wc);
     wc.lpfnWndProc = proc;
@@ -624,7 +691,13 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmd, int how)
         out("INFO start: asked for, out of the dock");
         got = ask(k ? L"Still on power" : L"Take it out of the dock",
                   k ? L"Take the Axim out of the dock. No cable in it.\n\nThen tap START."
-                    : L"No cable in it. It stays out until the end, about 4 minutes.\n\nThen tap START and put it down.",
+                    : L"No cable in it. It stays out until the end, about "
+#ifdef RP_ASLEEP
+                      L"85"
+#else
+                      L"4"
+#endif
+                      L" minutes.\n\nThen tap START and put it down.",
                   L"START", L"STOP");
         if (got != 1) {
             out("# start: %s", got ? "he tapped STOP" : "no tap in ten minutes");
@@ -646,12 +719,24 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmd, int how)
             return 1;
         }
     }
+#ifdef RP_ASLEEP
+    if (p.BatteryLifePercent < 60)
+        p.BatteryLifePercent = 0;
+#endif
     if (p.BatteryLifePercent < 20 || p.BatteryLifePercent > 100) {
-        out("# start: the battery is under 20%% or not known: not asleep on it");
+        out("# start: the battery is too low (under 20%%, 60%% for the long one) or not known: not asleep on it");
         the_end(L"Battery too low", L"Nothing was measured. Put the Axim in the dock to charge.");
         return 1;
     }
     light_hold();
+#ifdef RP_ASLEEP
+    (void)sleeps;
+    (void)full_light;
+    asleep();
+    the_end(L"ALL DONE", L"Thank you.\n\nPut the Axim back in the dock.");
+    return 0;
+#endif
+    out("INFO wake: begins");
     sleeps();
     out("INFO full: begins");
     light_hold();

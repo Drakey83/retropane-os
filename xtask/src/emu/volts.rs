@@ -43,12 +43,30 @@ fn carries(pins: &str, mhz: u64) -> bool {
 /// the table above is), less a timer tick's rounding.
 const SETTLE_US: u64 = 2_490;
 
+/// The rests a log tells: how many went low, their ms low, and the seconds
+/// they lasted. A saving's pass says its share, not that it came on.
+pub(super) fn rests(log: &str) -> (usize, u32, u32) {
+    let one = |l: &str| -> Option<(u32, u32)> {
+        let r = l
+            .split("volts: up at ")
+            .nth(1)?
+            .split(" ms, after ")
+            .nth(1)?;
+        let (s, r) = r.split_once(" s of standby")?;
+        let ms = r.split(", low for ").nth(1)?.split(' ').next()?;
+        Some((ms.parse().ok()?, s.parse().ok()?))
+    };
+    log.lines()
+        .filter_map(one)
+        .fold((0, 0, 0), |(n, ms, s), r| (n + 1, ms + r.0, s + r.1))
+}
+
 /// One `volts: order:` line (`+0 us pins 111, +2612 us clock 520 pins 111`):
 /// how many clocks past 208 MHz it holds, each written with the pins
 /// already right for it and settled. Every step, up or down, is held to it:
 /// pins that don't carry the clock last written are caught whichever of the
 /// two moved.
-fn order(line: &str) -> Result<u32, String> {
+pub(super) fn order(line: &str) -> Result<u32, String> {
     let bad = |why: &str| format!("{why}: {}", line.trim());
     let said = line.split("volts: order: ").nth(1).unwrap_or("");
     let (mut faster, mut raised): (u32, Option<(u64, String)>) = (0, None);
@@ -177,7 +195,10 @@ fn judge(limit: u32, log: &str, deep: bool) -> Result<String, String> {
         26 => {
             let held = line("volts: test: another thread held the card open: low in ")
                 .ok_or("the card was never held")?;
-            if !held.contains("low in 0 of ") || after(held, "low in 0 of ").unwrap_or(0) < 20 {
+            if !held.contains("low in 0 of ")
+                || after(held, "low in 0 of ").unwrap_or(0) < 20
+                || after(held, " looks, for ").unwrap_or(0) < 10_000
+            {
                 return Err(held.trim().into());
             }
             let own = line("volts: test: down asked with the loop's own card open: ")
@@ -187,6 +208,11 @@ fn judge(limit: u32, log: &str, deep: bool) -> Result<String, String> {
             }
             // and down after both let go
             let up = line("volts: up at ").ok_or("never down after the card was let go")?;
+            // (low in none of the hold's looks: all of this came after it)
+            if after(up, ": down ").unwrap_or(0) < 1 || after(up, ", low for ").unwrap_or(0) < 5_000
+            {
+                return Err(format!("not low again after the hold: {}", up.trim()));
+            }
             Ok(format!("{}; {}; {}", held.trim(), own.trim(), up.trim()))
         }
         21 => {
@@ -404,6 +430,30 @@ mod tests {
             .map(|(i, s)| format!("+{} us {s}", i * 3_000))
             .collect();
         format!("volts: order: {}", at.join(", "))
+    }
+
+    /// A hold that ended after one look (2026-12-28), one cut short, or a
+    /// voltage once low in it is no pass.
+    #[test]
+    fn the_card_held_must_be_held_long_and_looked_at_often() {
+        let log = |held: &str| {
+            format!(
+                "{DOWN}volts: test: another thread held the card open: low in {held}\nvolts: test: down asked with the loop's own card open: Err(Busy {{ card: true, sound: false }})\nvolts: up at 70045 ms, after 50 s of standby: down 1 times, low for 34708 ms in all, raised 0 times by the card or the sound; held up 57 passes by the card, 0 by the sound; the core's PLL at 520 MHz\n{ORDER}"
+            )
+        };
+        let good = judge208(26, &log("0 of 40 looks, for 10000 ms"));
+        assert!(good.is_ok(), "{good:?}");
+        // and a guard that never lets go again
+        let stuck = log("0 of 40 looks, for 10000 ms").replace("low for 34708 ms", "low for 0 ms");
+        assert!(judge208(26, &stuck).is_err());
+        for bad in [
+            "0 of 1 looks",
+            "0 of 1 looks, for 10000 ms",
+            "0 of 40 looks, for 3000 ms",
+            "1 of 40 looks, for 10000 ms",
+        ] {
+            assert!(judge208(26, &log(bad)).is_err(), "{bad}");
+        }
     }
 
     /// Dell's order at 104 MHz, and each way to break it.

@@ -13,9 +13,9 @@
 mod program {
     use core::cell::RefCell;
 
-    use rp_hal_user::app::{AppCell, AppSlot, ask};
+    use rp_hal_user::app::{AppCell, AppSlot, Space, ask};
     use rp_video::{
-        call::{Block, OPENING_WORDS, Program, RING, Shared, mail, opening},
+        call::{self, Block, OPENING_WORDS, Program, RING, Shared, UNIT, mail, opening},
         clip,
         parse::Decoder,
     };
@@ -25,7 +25,23 @@ mod program {
     static DECODER: AppSlot<Decoder> = AppSlot::new();
     static TABLES: AppSlot<Block<{ clip::ROOM }>> = AppSlot::new();
     static AHEAD: AppSlot<Block<RING>> = AppSlot::new();
+    static BESIDE: AppSlot<Beside> = AppSlot::new();
     static PROGRAM: AppCell<Option<Program<'static>>> = AppCell::new(None);
+
+    /// The memory for whole pictures, lent while a film wants it.
+    struct Beside(Option<Space>);
+
+    impl call::Space for Beside {
+        fn take(&mut self, bytes: usize) -> bool {
+            // (given back first: there is one at a time)
+            self.0 = None;
+            self.0 = Space::new(call::SPACE, bytes);
+            self.0.is_some()
+        }
+        fn bytes(&mut self) -> &mut [u8] {
+            self.0.as_mut().map_or(&mut [], Space::bytes)
+        }
+    }
 
     /// The shell's opening: everything made in place (never on the stack)
     /// and the mail's address handed back, unless the shell was built with
@@ -34,11 +50,13 @@ mod program {
         if o[..2] != opening()[..2] {
             return;
         }
-        let (Some(m), Some(decoder), Some(tables), Some(ring)) = (
+        o[3] = rp_hal_simd::prove(o[3] == UNIT).into();
+        let (Some(m), Some(decoder), Some(tables), Some(ring), Some(beside)) = (
             MAIL.put_in(Block::make),
             DECODER.put_in(Decoder::new_in),
             TABLES.put_in(Block::make),
             AHEAD.put_in(Block::make),
+            BESIDE.put_with(|| Beside(None)),
         ) else {
             return;
         };
@@ -47,7 +65,7 @@ mod program {
         let Some(m) = SHARED.put_with(|| RefCell::new(&mut m.bytes)) else {
             return;
         };
-        let p = Program::new(m, decoder, &mut tables.bytes, &mut ring.bytes);
+        let p = Program::new(m, decoder, &mut tables.bytes, &mut ring.bytes).with_space(beside);
         if PROGRAM.with(|s| *s = Some(p)).is_some() {
             o[2] = at;
         }

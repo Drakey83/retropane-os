@@ -19,6 +19,7 @@ const FAR: u32 = 1 << 31;
 const NOT_FOUND: u32 = 1814;
 
 /// Data directory 2 of the image at `base`: where its resources start.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn root(cx: &Cx<'_>, base: u32) -> Option<u32> {
     let pe = base + cx.word(base + 0x3C);
     let at = cx.word(pe + 24 + 96 + 16);
@@ -26,6 +27,7 @@ fn root(cx: &Cx<'_>, base: u32) -> Option<u32> {
 }
 
 /// The program's lowest system, as its file says: 4.20 is `(4, 20)`.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn system(cx: &Cx<'_>, base: u32) -> (u16, u16) {
     let at = base + cx.word(base + 0x3C) + 24 + 48;
     (cx.half(at), cx.half(at + 2))
@@ -39,6 +41,7 @@ enum Name {
 
 impl Name {
     /// As a program gives it: a number under 0x1_0000, `#123`, or letters.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn new(cx: &Cx<'_>, at: u32) -> Self {
         if at >> 16 == 0 {
             return Self::Number(at);
@@ -52,6 +55,7 @@ impl Name {
         Self::Letters(s)
     }
 
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn is(&self, cx: &Cx<'_>, root: u32, said: u32) -> bool {
         match self {
             Self::Number(n) => said == *n,
@@ -67,6 +71,7 @@ impl Name {
     }
 }
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn upper(s: &mut [u16]) {
     for c in s {
         if (0x61..0x7B).contains(c) {
@@ -76,6 +81,7 @@ fn upper(s: &mut [u16]) {
 }
 
 /// The first of list `at` that `wanted` says yes to: what it points at.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn pick(cx: &Cx<'_>, at: u32, wanted: impl Fn(u32) -> bool) -> Option<u32> {
     let n = u32::from(cx.half(at + 12)) + u32::from(cx.half(at + 14));
     let entry = |k| cx.words::<2>(at + 16 + 8 * k);
@@ -84,6 +90,7 @@ fn pick(cx: &Cx<'_>, at: u32, wanted: impl Fn(u32) -> bool) -> Option<u32> {
 
 /// Resource `name` of `kind` in the image at `base`, the first of its
 /// languages: where its place and size are said.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn find(cx: &Cx<'_>, base: u32, kind: &Name, name: &Name) -> Option<u32> {
     let root = root(cx, base)?;
     let mut at = root;
@@ -99,12 +106,14 @@ fn find(cx: &Cx<'_>, base: u32, kind: &Name, name: &Name) -> Option<u32> {
 /// for 240 by 320, and is shown twice as large (Windows Mobile's own rule:
 /// made for 4.20 or older, and no `HI_RES_AWARE`).
 #[must_use]
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 pub fn sees_all(cx: &Cx<'_>) -> bool {
     let mark = Name::Letters("HI_RES_AWARE".encode_utf16().collect());
     let kind = Name::Letters("CEUX".encode_utf16().collect());
     system(cx, BASE) > (4, 20) || find(cx, BASE, &kind, &mark).is_some()
 }
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn module(cx: &Cx<'_>) -> u32 {
     match cx.n(0) {
         0 => BASE,
@@ -112,7 +121,40 @@ fn module(cx: &Cx<'_>) -> u32 {
     }
 }
 
+/// Where resource `name` of number `kind` lies in `module` (0: the
+/// program), and its length.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+pub fn place(cx: &Cx<'_>, module: u32, kind: u32, name: u32) -> Option<(u32, u32)> {
+    let base = if module == 0 { BASE } else { module };
+    let at = find(cx, base, &Name::Number(kind), &Name::new(cx, name))?;
+    Some((base + cx.word(at), cx.word(at + 4)))
+}
+
+/// The same, its kind by letters.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+pub fn named(cx: &Cx<'_>, module: u32, kind: &str, name: u32) -> Option<(u32, u32)> {
+    let base = if module == 0 { BASE } else { module };
+    let kind = Name::Letters(kind.encode_utf16().collect());
+    let at = find(cx, base, &kind, &Name::new(cx, name))?;
+    Some((base + cx.word(at), cx.word(at + 4)))
+}
+
+/// String `id` of `module`; none: empty.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+pub fn words(cx: &Cx<'_>, module: u32, id: u32) -> Vec<u16> {
+    const STRINGS: u32 = 6;
+    let Some((mut at, _)) = place(cx, module, STRINGS, (id >> 4) + 1) else {
+        return Vec::new();
+    };
+    for _ in 0..id & 15 {
+        at += 2 + 2 * u32::from(cx.half(at));
+    }
+    let n = u32::from(cx.half(at));
+    (0..n).map(|k| cx.half(at + 2 + 2 * k)).collect()
+}
+
 /// `FindResourceW`: a module, a name, a kind.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn find_resource(cx: &Cx<'_>) -> u64 {
     let (name, kind) = (Name::new(cx, cx.n(1)), Name::new(cx, cx.n(2)));
     let at = find(cx, module(cx), &kind, &name);
@@ -124,6 +166,7 @@ fn find_resource(cx: &Cx<'_>) -> u64 {
 
 /// `LoadStringW`: a module, a number, where to, its room (null: where the
 /// string itself is). Sixteen strings lie together.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn string(cx: &Cx<'_>) -> u64 {
     const STRINGS: u32 = 6;
     let (id, to, room) = (cx.n(1), cx.n(2), cx.n(3) as usize);
@@ -145,11 +188,19 @@ fn string(cx: &Cx<'_>) -> u64 {
 }
 
 /// `LoadBitmapW`: a copy, which the program may draw on.
-fn bitmap(cx: &Cx<'_>) -> u64 {
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+pub fn bitmap(cx: &Cx<'_>) -> u64 {
+    u64::from(bitmap_of(cx, module(cx), cx.n(1)))
+}
+
+/// The bitmap `name` says in `module` (0: the program), a copy; 0: none.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+pub fn bitmap_of(cx: &Cx<'_>, module: u32, name: u32) -> u32 {
     const BITMAPS: u32 = 2;
-    let name = Name::new(cx, cx.n(1));
-    let made = find(cx, module(cx), &Name::Number(BITMAPS), &name).and_then(|at| {
-        let info = module(cx) + cx.word(at);
+    let module = if module == 0 { BASE } else { module };
+    let name = Name::new(cx, name);
+    let made = find(cx, module, &Name::Number(BITMAPS), &name).and_then(|at| {
+        let info = module + cx.word(at);
         let from = gdi::picture(cx, info, 0)?;
         // (the pixels lie after the header and its colors)
         let more = match from.colors.len() {
@@ -174,10 +225,10 @@ fn bitmap(cx: &Cx<'_>) -> u64 {
     if made.is_none() {
         cx.m.error(NOT_FOUND);
     }
-    made.map_or(0, u64::from)
+    made.unwrap_or(0)
 }
 
-library!(Dll::Coredll, LIST, FUNS, 0, {
+library!(small Dll::Coredll, LIST, FUNS, 0, {
     "FindResourceW" => find_resource,
     // (where it lies is all there is to it)
     "LoadResource" => |c| if c.n(1) == 0 { 0 } else { u64::from(module(c) + c.word(c.n(1))) },

@@ -15,6 +15,7 @@ use rp_drv_acx100::{Error, IRQ_WAKE, Image, Rings, TxArea, Window, cmd, coexist,
 use rp_hal_api::RegisterBus;
 use rp_net::dhcp::Lease;
 
+use crate::pool::Pool;
 use crate::session::{Act, Down, Session};
 
 /// The air a session is served over.
@@ -294,6 +295,8 @@ const RETRIES: u8 = 7;
 const BASIC_RATE: u8 = 10;
 /// The most reclaim-only descriptors passed in one take.
 const RECLAIMS: u32 = 64;
+/// The most looks at the chip's line for one frame ([`Radio::fetch`]).
+const LINE_LOOKS: u32 = 4;
 /// [`Radio::flush`]'s looks at the ring before it goes on regardless.
 const FLUSH_LOOKS: u32 = 16;
 
@@ -360,6 +363,9 @@ pub struct Radio<B> {
     /// The receive filter as the chip has it ([`rx_words`]).
     ours: bool,
     see: Beacons,
+    /// Frames taken off the chip before anybody asked for them
+    /// ([`Radio::fetch`]); without it each is taken as it is asked for.
+    pool: Option<Pool>,
 }
 
 /// The firmware's power block (setting `0x0002`, Windows Mobile's
@@ -411,7 +417,112 @@ impl<B: RegisterBus> Radio<B> {
             level: 0,
             ours: false,
             see: Beacons::All,
+            pool: None,
         })
+    }
+
+    /// Frames kept in `pool` from now on.
+    pub fn keep_in(&mut self, pool: Pool) {
+        self.pool = Some(pool);
+    }
+
+    /// The pool, for its counts.
+    #[must_use]
+    pub fn pool(&self) -> Option<&Pool> {
+        self.pool.as_ref()
+    }
+
+    /// The pool given back (the chip's power going down).
+    pub fn pool_back(&mut self) -> Option<Pool> {
+        self.pool.take()
+    }
+
+    /// Every frame waiting on the chip into the pool, for a thread woken by
+    /// the chip's line, whatever the loop is doing: how many. Nothing is
+    /// opened or answered here.
+    ///
+    /// Each reason the line stays low for is taken before this returns
+    /// ([`Window::line_more`]), so the next frame makes it fall again; at
+    /// most `most` frames a call, so a flood can't hold the processor (the
+    /// caller comes back for the rest). A full pool leaves the rest on the
+    /// chip, for the loop.
+    pub fn fetch(&mut self, most: u32) -> u32 {
+        let mut n = 0;
+        while n < most && self.fetch_one() {
+            n += 1;
+        }
+        n
+    }
+
+    /// One frame into the pool; whether there was one and room for it.
+    fn fetch_one(&mut self) -> bool {
+        let Some(mut pool) = self.pool.take() else {
+            return false;
+        };
+        let mut got = None;
+        if let Some(room) = pool.next() {
+            // (a bit that comes back by itself is the next look's, not a
+            // reason to stay)
+            for _ in 0..LINE_LOOKS {
+                got = self.from_chip(room);
+                let mut p = self.pause;
+                if got.is_some() || !self.chip.line_more(&mut p) {
+                    break;
+                }
+            }
+        }
+        if let Some((n, level)) = got {
+            pool.keep(n, level);
+        }
+        self.pool = Some(pool);
+        got.is_some()
+    }
+
+    /// The next frame, the pool's oldest first: its length and level.
+    fn next_frame(&mut self, buf: &mut [u8]) -> Option<(usize, u8)> {
+        match self.pool.as_mut().and_then(|p| p.take(buf)) {
+            Some(f) => Some(f),
+            None => self.from_chip(buf),
+        }
+    }
+
+    /// The next frame off the chip itself into `buf`: its length and level.
+    /// `None`: none waits.
+    #[expect(
+        clippy::wrong_self_convention,
+        reason = "a frame taken from the chip, not a conversion"
+    )]
+    fn from_chip(&mut self, buf: &mut [u8]) -> Option<(usize, u8)> {
+        let mut p = self.pause;
+        for _ in 0..RECLAIMS {
+            let f = match self.chip.rx_take(self.rings.rx_desc(self.next), &mut p) {
+                Ok(Some(f)) => f,
+                Ok(None) => return None,
+                Err(_) => {
+                    self.errors += 1;
+                    return None;
+                }
+            };
+            let n = if f.len == 0 {
+                0
+            } else {
+                self.chip.rx_frame(&f, buf, &mut p).unwrap_or(0)
+            };
+            let _ = self.chip.rx_give_back(&f, &mut p);
+            self.next = (self.next + 1) % self.rings.rx_n;
+            if n > 0 {
+                return Some((n, f.signal));
+            }
+        }
+        None
+    }
+
+    /// The pool emptied: its frames are another channel's or a chip's that
+    /// has forgotten them.
+    fn forget(&mut self) {
+        if let Some(p) = self.pool.as_mut() {
+            p.clear();
+        }
     }
 
     /// The chip started again under the association it held (its firmware
@@ -438,6 +549,7 @@ impl<B: RegisterBus> Radio<B> {
         let (rings, _) = Self::raise(&mut self.chip, images, back, sta, self.pause)?;
         self.area = TxArea::new(&rings);
         self.rings = rings;
+        self.forget();
         self.next = 0;
         self.dozing = false;
         self.every = 0;
@@ -670,23 +782,19 @@ impl<B: RegisterBus> Radio<B> {
     ///
     /// The chip's error reading the ring.
     pub fn hear(&mut self, buf: &mut [u8], heard: &mut dyn FnMut(&Bss, u8)) -> Result<u32, Error> {
-        let mut p = self.pause;
+        let was = self.errors;
         let mut n = 0;
         while n < RECLAIMS {
-            let Some(f) = self.chip.rx_take(self.rings.rx_desc(self.next), &mut p)? else {
+            let Some((len, level)) = self.next_frame(buf) else {
                 break;
             };
             n += 1;
-            let len = if f.len == 0 {
-                0
-            } else {
-                self.chip.rx_frame(&f, buf, &mut p).unwrap_or(0)
-            };
             if let Ok(b) = frame::parse_bss(&buf[..len]) {
-                heard(&b, f.signal);
+                heard(&b, level);
             }
-            let _ = self.chip.rx_give_back(&f, &mut p);
-            self.next = (self.next + 1) % self.rings.rx_n;
+        }
+        if n == 0 && self.errors != was {
+            return Err(Error::Gone);
         }
         Ok(n)
     }
@@ -703,6 +811,7 @@ impl<B: RegisterBus> Radio<B> {
     ///
     /// The chip's error reading the ring.
     pub fn flush(&mut self) -> Result<u32, Error> {
+        self.forget();
         let mut p = self.pause;
         let mut n = 0;
         for _ in 0..FLUSH_LOOKS {
@@ -819,31 +928,11 @@ impl<B: RegisterBus> Air for Radio<B> {
     }
 
     fn take(&mut self, buf: &mut [u8]) -> Option<usize> {
-        let mut p = self.pause;
-        for _ in 0..RECLAIMS {
-            let f = match self.chip.rx_take(self.rings.rx_desc(self.next), &mut p) {
-                Ok(Some(f)) => f,
-                Ok(None) => return None,
-                Err(_) => {
-                    self.errors += 1;
-                    return None;
-                }
-            };
-            let n = if f.len == 0 {
-                0
-            } else {
-                self.chip.rx_frame(&f, buf, &mut p).unwrap_or(0)
-            };
-            let _ = self.chip.rx_give_back(&f, &mut p);
-            self.next = (self.next + 1) % self.rings.rx_n;
-            if n > 0 {
-                if f.signal > 0 && buf.get(10..16) == Some(&self.ap[..]) {
-                    self.level = averaged(self.level, f.signal, self.see != Beacons::All);
-                }
-                return Some(n);
-            }
+        let (n, signal) = self.next_frame(buf)?;
+        if signal > 0 && buf.get(10..16) == Some(&self.ap[..]) {
+            self.level = averaged(self.level, signal, self.see != Beacons::All);
         }
-        None
+        Some(n)
     }
 }
 

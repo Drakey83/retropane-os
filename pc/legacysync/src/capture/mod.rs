@@ -1493,6 +1493,10 @@ pub struct GameSpan<'a> {
     pub frame: Box<dyn FnMut(usize) -> Result<Vec<u8>, String> + 'a>,
     /// The game's sound under its frames (R620), if it was played with it.
     pub sound: Option<crate::game::Sound>,
+    /// Its frames are as the X51v's own clock had them (an old program's
+    /// tape), a black start too: none of it is left out (R1486: 27 of Pocket
+    /// Cube's 73 s were).
+    pub timed: bool,
 }
 
 /// Whether a game's frame (RGB, 3 bytes a pixel) shows the game: a
@@ -1536,6 +1540,7 @@ fn from_first_lit(mut span: GameSpan<'_>, fps: u32) -> GameSpan<'_> {
         frames: span.frames - lead,
         frame: Box::new(move |k| frame(k + lead)),
         sound,
+        timed: span.timed,
     }
 }
 
@@ -2131,7 +2136,7 @@ pub fn video_from<'a>(
     // loading (black, its console's text; about 10 s in 155919's video)
     // left out, the X51v's own screen kept till the game showed
     for span in spans.iter_mut() {
-        if let Some(s) = span.take() {
+        if let Some(s) = span.take_if(|s| !s.timed) {
             *span = Some(from_first_lit(s, fps));
         }
     }

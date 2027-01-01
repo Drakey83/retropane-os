@@ -272,7 +272,7 @@ fn late_steps(log: &str) -> Vec<(u32, u32, u32)> {
 /// Whether the lyrics rolled evenly by the emulator's log, judged whole;
 /// what was wrong else.
 // (its one caller, the lyrics' run, is built on Windows alone)
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 pub fn rolled_even(log: &str) -> Result<(), String> {
     match roll(log, true) {
         (said, 0, false) if !said.is_empty() => Ok(()),

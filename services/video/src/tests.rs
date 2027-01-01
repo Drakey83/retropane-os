@@ -5,13 +5,17 @@
 //! draws of such films is held against FFmpeg's pictures by
 //! `tools/video/compare.py`.
 
-use rp_drv_mved::{Frame420, twin::Twin, unit::Unit};
-use rp_mpeg4::Kind;
+use rp_drv_mved::{
+    Frame420,
+    twin::Twin,
+    unit::{Fault, Fed, Unit},
+};
+use rp_mpeg4::{Kind, Macroblock};
 
 use crate::{
     ahead::{Ahead, Fetch, Near},
     clip::{self, Clip, Source, Stream},
-    draw::{Frames, SUM, Turn, add},
+    draw::{Frames, Painter, Ready, SUM, Turn, add},
     feed,
     parse::Decoder,
     play::{Clock, Drawn, Player, Stop, through},
@@ -1759,6 +1763,105 @@ fn a_windows_nine_films_pictures_are_shown_in_order() {
         let first = want.iter().position(|w| *w == got[0]).unwrap();
         assert_eq!(first > 0, seek.is_some());
         assert_eq!(got, want[first..]);
+    }
+}
+
+/// A chip that whole pictures are handed to and that has them only some
+/// looks later, as the X51v's channel does: a picture is in its frame no
+/// sooner than [`Painter::whole`] says so or the next is handed over.
+struct Late {
+    chip: Chip,
+    ready: [Vec<u8>; 2],
+    next: usize,
+    /// The one on its way: which, its frames, the looks left.
+    way: Option<(usize, Frames, u32)>,
+    looks: u32,
+}
+
+impl Late {
+    fn arrive(&mut self) {
+        if let Some((k, f, _)) = self.way.take() {
+            for (from, to, len) in Ready::of(&f.frame).runs(&f.frame) {
+                self.chip.port().memory[f.out + to..][..len]
+                    .copy_from_slice(&self.ready[k][from..from + len]);
+            }
+        }
+    }
+}
+
+impl Painter for Late {
+    fn start(&mut self, f: &Frames, down: bool, len: usize) -> Result<(), Fault> {
+        self.chip.start(f, down, len)
+    }
+    fn block(&mut self, f: &Frames, down: bool, mb: &Macroblock<'_>) -> Result<(), Fault> {
+        self.chip.block(f, down, mb)
+    }
+    fn close(&mut self) -> Result<Fed, Fault> {
+        self.chip.close()
+    }
+    fn whole(&mut self) -> Result<bool, Fault> {
+        match &mut self.way {
+            Some((.., left)) if *left > 0 => {
+                *left -= 1;
+                return Ok(false);
+            }
+            _ => self.arrive(),
+        }
+        Ok(true)
+    }
+    fn restart(&mut self) {
+        self.chip.restart();
+    }
+    fn pixels(&mut self, _: &Frames, _: usize, _: usize, _: &[u8]) -> Result<(), Fault> {
+        panic!("its pictures go whole")
+    }
+    fn ready(&mut self, f: &Frames) -> Option<&mut [u8]> {
+        let len = Ready::of(&f.frame).bytes();
+        Some(&mut self.ready[self.next][..len])
+    }
+    fn hand_over(&mut self, f: &Frames) -> Result<(), Fault> {
+        self.arrive();
+        self.way = Some((self.next, *f, self.looks));
+        self.next ^= 1;
+        Ok(())
+    }
+    fn overlaps(&mut self) -> bool {
+        true
+    }
+}
+
+/// The next picture is made while the last is on its way: each is shown
+/// once, in order, and none before it is there.
+#[test]
+fn a_picture_on_its_way_is_never_shown() {
+    let want = straight(NINE);
+    for (frames, looks) in [(4, 0), (4, 1), (4, 7), (6, 0), (6, 2), (6, 40)] {
+        let mut file = NINE;
+        let clip = Clip::open(&mut file, room()).unwrap();
+        let mut decoder = Box::new(Decoder::new());
+        let mut ring = vec![0u32; 32 * 1024];
+        let ring = rp_hal_mem::words_as_bytes_mut(&mut ring);
+        let bases: Vec<usize> = (0..frames).map(|k| k * ROOM).collect();
+        let mut player =
+            Player::new(clip, &mut decoder, ring, &bases, ROOM, Turn::Upright).unwrap();
+        let mut unit = Late {
+            chip: chip(frames),
+            ready: [vec![0; Ready::MOST], vec![0; Ready::MOST]],
+            next: 0,
+            way: None,
+            looks,
+        };
+        let mut got = Vec::new();
+        let count = through(
+            &mut player,
+            &mut decoder,
+            &mut unit,
+            frames * ROOM,
+            &mut file,
+            |unit, _, s| got.push(sum(&mut unit.chip, s.at)),
+        );
+        assert_eq!(count, Ok(51), "{frames} frames, {looks} looks");
+        assert!(got == want, "{frames} frames, {looks} looks");
     }
 }
 

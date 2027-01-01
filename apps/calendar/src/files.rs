@@ -338,6 +338,13 @@ impl Calendar {
         Some(a)
     }
 
+    /// The file File Explorer handed over, alone on the import's page.
+    pub fn ask_handed(&mut self) {
+        self.io.mode = Mode::Import;
+        self.io.files.list_handed();
+        self.view = View::Files;
+    }
+
     /// Whether an answer is the files' (the card's, or the PC's).
     pub(crate) const fn files_asking(&self) -> bool {
         self.io.files.asking()

@@ -67,6 +67,8 @@ const IDLE: Song = Song {
     asked_n: 0,
 };
 
+/// What it is lent ([`crate::lent`]).
+pub const LENT: usize = crate::lent::needs::<Song>();
 static F: Lent<Song> = Lent::new();
 
 /// R1067: the last searches the finder has no cover for, each by its hash

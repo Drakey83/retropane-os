@@ -524,16 +524,19 @@ keeps Windows Mobile's two softkeys and gives each one job for good:
   **Save** (an editor; Back leaves it, asking first if anything changed),
   **Send** (a message), **Play / Pause** (Music), **Done** (settings and
   pickers). A screen with none leaves it empty. A new word joins the list
-  here before any app uses it. Added in the audit (Claude's call: each is
-  its screen's one job and no word above says it): **Copy** (Calculator's
-  result), **Find** (a search screen), **Scan** (Wireless: networks or
-  devices looked for again), **Delete** (a confirmation that deletes;
-  Back is its no), **Refresh** (Weather and its station: the forecast
-  fetched again; added 2026-12-18 when Weather took the rule, its old
-  right softkey "Menu" now the band's three dots alone), **Full screen**
-  (Videos, in the mock-up the pick was, 2026-12-25), **Sync**
-  (LegacySync's app: sync now, the pick 2026-12-25,
-  [legacysync-app.md](legacysync-app.md)).
+  here before any app uses it. Added in the audit (Claude's call, the
+  owner's delegation 2026-11-30: each is its screen's one job and no word
+  above says it): **Copy** (Calculator's result), **Find** (a search
+  screen), **Scan** (Wireless: networks or devices looked for again),
+  **Delete** (a confirmation that deletes; Back is its no),
+  **Refresh** (Weather and its station: the forecast fetched again;
+  added 2026-12-18 when Weather took the rule, its old right softkey
+  "Menu" now the band's three dots alone), **Full screen** (Videos, in
+  the mock-up the owner picked, 2026-12-25), **Sync** (LegacySync's app:
+  sync now, the owner's pick 2026-12-25,
+  [legacysync-app.md](legacysync-app.md)), **Open** (File Explorer: the
+  thing the D-pad is on, in the picked picture D, 2026-12-28,
+  [files-rule0.md](files-rule0.md)).
 
 Built 2026-12-18 in every app (Calendar, Contacts, Tasks, Settings,
 Wireless, Music, Calculator, Notes): Cancel became Back, Add and Set

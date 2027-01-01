@@ -2280,11 +2280,12 @@ mod image {
 
     /// Faults in user mode: demand paging first; a server faulting inside a
     /// call unwinds to its caller with an error; anything else stops.
-    fn on_user_fault(f: &mut Frame, kind: rt::Fault, addr: u32) {
+    fn on_user_fault(f: &mut Frame, kind: rt::Fault, addr: u32, fsr: u32) {
         let prefetch = matches!(kind, rt::Fault::PrefetchAbort);
-        let (fsr, _) = cpu::fault_registers();
-        let resolved = access_for(arm::classify(fsr), prefetch)
-            .is_some_and(|access| with_vm(|vm, s| resolve(vm, s, addr, access).is_ok()));
+        // (an unknown instruction touched nothing)
+        let resolved = kind != rt::Fault::Undefined
+            && access_for(arm::classify(fsr), prefetch)
+                .is_some_and(|access| with_vm(|vm, s| resolve(vm, s, addr, access).is_ok()));
         if resolved {
             return;
         }

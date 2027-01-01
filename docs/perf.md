@@ -183,6 +183,9 @@ budget (`xtask/src/size.rs`). See ADR-0005 and the four lenses (🔁 iterate,
 | 2026-10-13 | `rp-mbx` adds the GPU copy checks (item 69 step 2: from off-screen memory, overlapping right and down, colour-keyed, ten full-screen copies timed). Budget 19 -> 27 KiB (test image rule: measured + ~10%) | `rp-mbx` loaded size | 18,205 B | 24,297 B |
 | 2026-10-13 | `rp-mbx` adds DMA from SDRAM into 2700G memory (timed against the CPU, with the CPU's spare pace) and the probe of local addresses past 16 MiB (ADR-0022 open questions 1-2); the HAL gains memory-to-memory DMA. Budget 27 -> 38 KiB (test image rule) | `rp-mbx` loaded size | 24,297 B | 34,825 B |
 | 2026-12-26 | `rp-tone` **ratcheted 46 -> 50 KiB** (test image rule): the check that raises the core's voltage before a faster clock or a sound or card device (ADR-0031, R659), in every image; two tries at making it smaller gave 12 B | `rp-tone` loaded size | 47,088 B | 47,124 B |
+| 2026-12-31 | The locks' shorter way in and out (`Global::enter`/`leave`, R1335). **`rp-storfast` zeroed RAM ratcheted 22 -> 23 KiB** (test image rule) | `rp-storfast` zeroed RAM | 22,528 B budget | 22,536 B |
+| 2026-12-31 | The same. **`rp-cs3bus` 42 -> 43, `rp-mbx-blend` 66 -> 67, `rp-unplug` 37 -> 38 KiB** (test image rule) | loaded size | 43,008; 67,584; 37,888 B budgets | 43,072; 67,692; 37,952 B |
+| 2026-12-31 | Film decoder (R1253): the band, still areas passed over, a coefficient in one load, whole pictures handed over once; the engine and its files' readers built at the decoder's own level (3 KB out) and the ring 1 KB shorter. **`rp-film-program` 340 -> 344 KiB** (Claude's call, 2026-11-30 delegation; RAM only while Videos is open) | `rp-film-program` loaded; zeroed | 348,160; 573,440 B budgets | 351,016; 572,508 B |
 
 ## Real hardware
 

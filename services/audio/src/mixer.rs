@@ -300,6 +300,8 @@ pub struct Stats {
     pub cyc_add: u64,
     /// The chain (speaker filter, limiter, dither).
     pub cyc_chain: u64,
+    /// Blocks made straight from a lone stream's own samples (R1339).
+    pub lone: u32,
     /// The cache written back for the DMA.
     pub cyc_filled: u64,
     /// Each wake whole.
@@ -371,6 +373,7 @@ struct Slot<'a> {
 /// holds the DMA ring's worth of sound plus the margin and a rewrite step,
 /// plus one write of its own, plus the resampler's reach on both sides,
 /// in its own rate and channels, **whatever its current interval**.
+#[cfg_attr(target_os = "none", optimize(size))]
 pub fn min_ring_bytes(cfg: &StreamConfig) -> Result<usize, OpenError> {
     if !(1..=2).contains(&cfg.channels) {
         return Err(OpenError::BadChannels(cfg.channels));
@@ -448,6 +451,38 @@ impl Slot<'_> {
             return false;
         }
         self.add_exact(b, acc)
+    }
+
+    /// The block's own samples in the stream's ring, when they are all the
+    /// speaker's chain needs ([`chain::State::run_lone`]): stereo at the
+    /// output's rate and full volume, nothing changing in the block, every
+    /// frame written and still there, in one piece. `None`: the mix's way.
+    fn straight(&self, b: u64) -> Option<&[i16]> {
+        let (ao, asrc) = self.anchor?;
+        let end = b + BLOCK as u64;
+        let at = self.ramp.2;
+        if self.ch != 2
+            || !self.ratio.is_bypass()
+            || ao > b
+            || self.paused_at.is_some_and(|p| p < end)
+            || self.starved_at.is_some_and(|s| s < end)
+            || !(at + RAMP <= b || at + 1 >= end)
+            || self.gain_at(b) != UNITY
+        {
+            return None;
+        }
+        let from = asrc + self.ratio.locate(b - ao).0;
+        let reach = u64::from(self.ratio.reach());
+        if from + BLOCK as u64 + reach > self.write || from < self.write.saturating_sub(self.cap) {
+            return None;
+        }
+        let pos = rem(from, self.cap) as usize;
+        // (past the ring's end: the one block in a lap that wraps)
+        let bytes = self.buf.get(4 * pos..4 * (pos + BLOCK))?;
+        if pos + BLOCK > self.cap as usize {
+            return None;
+        }
+        rp_hal_simd::halves(bytes)
     }
 
     /// The block in one pass, when nothing changes inside it: placed
@@ -843,8 +878,15 @@ impl<'a> Mixer<'a> {
 
     /// Runs the chain the old way (R360's A/B: the same samples, the old
     /// cycles), or the fused pass (the default).
+    #[cfg(any(test, feature = "reference"))]
     pub fn set_reference_chain(&mut self, on: bool) {
         self.reference_chain = on;
+    }
+
+    /// Whether the chain runs the old way: never, and no code for it, in a
+    /// program built without the A/B (the `reference` feature).
+    const fn old_way(&self) -> bool {
+        cfg!(any(test, feature = "reference")) && self.reference_chain
     }
 
     /// A free-running core cycle counter to time the mix's stages with
@@ -860,6 +902,7 @@ impl<'a> Mixer<'a> {
 
     /// Opens a stream over `buf` (its ring, sized by [`min_ring_bytes`]: a
     /// smaller one is refused with the size it needs).
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn open(
         &mut self,
         cfg: StreamConfig,
@@ -1098,6 +1141,7 @@ impl<'a> Mixer<'a> {
 
     /// A stream's state.
     #[must_use]
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn status(&self, id: StreamId, now_ms: u32) -> Option<StreamStatus> {
         let s = self.slot_ref(id)?;
         Some(StreamStatus {
@@ -1231,6 +1275,7 @@ impl<'a> Mixer<'a> {
 
     /// Starts the DMA over a silent ring (I2S must be running), then mixes;
     /// [`StreamError::Refused`] if the engine won't take the ring.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn start(&mut self, dma: &mut dyn DmaRing, now_ms: u32) -> Result<Tick, StreamError> {
         if self.running {
             return Ok(self.tick(dma, now_ms));
@@ -1595,23 +1640,44 @@ impl<'a> Mixer<'a> {
             if b.is_multiple_of(SNAP) {
                 self.keep(b);
             }
-            let mut acc = [0i32; 2 * BLOCK];
             let t0 = self.now();
-            let mut fresh = true;
-            for s in self.slots.iter_mut().flatten() {
-                s.add(b, &mut acc, fresh);
-                fresh = false;
-            }
-            if let Some(t) = self.tone.as_mut() {
-                t.run(&mut acc);
-            }
-            let t1 = self.now();
             let at = ring_rem(b) as usize * 4;
-            let out = &mut self.ring[at..at + 4 * BLOCK];
-            let r = if self.reference_chain {
-                self.state.run_reference(&mut acc, self.speaker, out)
+            // One stream to the speaker: no block between (R1339).
+            let lone = if self.speaker && self.tone.is_none() && !self.old_way() {
+                let mut open = self.slots.iter().flatten().filter(|s| s.anchor.is_some());
+                open.next()
+                    .filter(|_| open.next().is_none())
+                    .and_then(|s| s.straight(b))
+                    .and_then(|src| self.state.run_lone(src, &mut self.ring[at..at + 4 * BLOCK]))
             } else {
-                self.state.run(&mut acc, self.speaker, out)
+                None
+            };
+            let (r, t1) = match lone {
+                // (all of it counted as the chain's)
+                Some(r) => {
+                    self.stats.lone += 1;
+                    (r, t0)
+                }
+                None => {
+                    let mut acc = [0i32; 2 * BLOCK];
+                    let mut fresh = true;
+                    for s in self.slots.iter_mut().flatten() {
+                        s.add(b, &mut acc, fresh);
+                        fresh = false;
+                    }
+                    if let Some(t) = self.tone.as_mut() {
+                        t.run(&mut acc);
+                    }
+                    let t1 = self.now();
+                    let old_way = self.old_way();
+                    let out = &mut self.ring[at..at + 4 * BLOCK];
+                    let r = if old_way {
+                        self.state.run_reference(&mut acc, self.speaker, out)
+                    } else {
+                        self.state.run(&mut acc, self.speaker, out)
+                    };
+                    (r, t1)
+                }
             };
             let t2 = self.clock.map_or(0, |c| c());
             let next = b + BLOCK as u64;

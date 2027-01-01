@@ -63,10 +63,18 @@ test = "1,400-byte datagrams from the PC at 9 Mbit/s (tools/wmbench/udp-send.py)
 [[measure]]
 id = "join"
 what = "From Wi-Fi on to an address"
-unit = "s"
+unit = "ms"
 better = "lower"
 noise = 5
 test = "a known network, three joins each: rp-wmudp (the adapter off, then on through the power manager, to an address); rp-radios, its power-up, bring-up and join times added"
+note = "Dell's is the middle of 5,688, 5,490 and 5,020. Ours in the whole OS on 2026-12-28: 3,185, 3,193 and 13,192 in one run, 4,473, 14,823 and none within 60 s in the other: not booked, the slow joins have to be mended first"
+
+[[measure.dell]]
+value = 5490
+date = "2026-12-28"
+run = "docs/reports/runs/2026-12-28-wmgroup.md"
+log = "local/wmgroup-20261228/repeats/rp-wm-udp.txt"
+quote = "join 2: 5490 ms from on to an address (off 0, on 0)"
 
 [[job]]
 id = "20.1"

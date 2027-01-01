@@ -20,6 +20,8 @@ pub const BANNER: &str = "RetroPane 26 USB console OK\r\n";
 
 #[cfg(target_os = "none")]
 mod link;
+#[cfg(target_os = "none")]
+mod orders;
 
 #[cfg(target_os = "none")]
 mod image {

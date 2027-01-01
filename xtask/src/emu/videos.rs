@@ -186,7 +186,28 @@ fn on_card(
 pub fn videos(root: &Path) -> Result<(), String> {
     let release = crate::arm_release(root);
     let loader = raw_image(root, "rp-loader")?;
-    let image = variant_image(root, "rp-today", ("RP_TODAY_FILM_TWIN", "1"))?;
+    // One film by itself (`RP_FILM_ALONE`, a file on the PC): nobody opens it,
+    // the image does, says what the processor gave it and goes back.
+    let alone = std::env::var_os("RP_FILM_ALONE").map(PathBuf::from);
+    let alone = match &alone {
+        Some(p) => Some(std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?),
+        None => None,
+    };
+    let said = alone.as_ref().map(|f| format!("clip.wmv:{}", f.len()));
+    let mut envs = vec![("RP_TODAY_FILM_TWIN", "1")];
+    if let Some(said) = &said {
+        envs.extend([("RP_TODAY_AUTO_APP", "9"), ("RP_TODAY_AUTO_FILM", said)]);
+        // (`RP_FILM_RACE`: with nothing pacing it, for the decoder's speed)
+        if std::env::var_os("RP_FILM_RACE").is_some() {
+            envs.push(("RP_TODAY_FILM_RACE", "1"));
+        }
+    }
+    if alone.is_some() {
+        // the X51v's own: the same but for the stand-in of the film chip
+        let own = variant_image_envs(root, "rp-today", &envs[1..])?;
+        eprintln!("    videos: the X51v's: {}", own.display());
+    }
+    let image = variant_image_envs(root, "rp-today", &envs)?;
     let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
     let (disk, _) = super::apps::card(&release, 64 * 1024 * 1024)?;
     let sd = scratch(root, "videos-card.img")?;
@@ -231,6 +252,9 @@ pub fn videos(root: &Path) -> Result<(), String> {
         ("Ports/valve/probe.txt", b"the probe game"),
     ] {
         super::loader::card_put(&sd, path, data, "videos")?;
+    }
+    if let Some(film) = &alone {
+        super::loader::card_put(&sd, "rp-drivers-film/clip.wmv", film, "videos")?;
     }
     // Films too large to keep (`RP_FILM_DISC`, the folder they were made in):
     // a disc's 720 x 480, and Windows Media at 24.09 pictures a second and
@@ -295,6 +319,17 @@ pub fn videos(root: &Path) -> Result<(), String> {
             Err(format!("videos: {name} never came"))
         };
         hands.hold(3000)?;
+        if alone.is_some() {
+            // (with nothing pacing it, it is through before its 20 s are)
+            let told = if std::env::var_os("RP_FILM_RACE").is_some() {
+                "BENCH decode_whole_os"
+            } else {
+                "films: the whole processor over 20"
+            };
+            logged(told, 1)?;
+            shot("alone")?;
+            return logged("auto: back to the loader", 1);
+        }
         if std::env::var_os("RP_FILM_CARD").is_some() {
             return on_card(&hands, qmp, &shot, &logged);
         }
@@ -837,15 +872,17 @@ pub fn videos(root: &Path) -> Result<(), String> {
         hands.press_key(qmp, "f4")?;
         hands.hold(3_000)?;
         shot("before-game")?;
-        // (the ring's swipe has Games in the glow; Enter, then Play)
+        // (the ring's swipe has Games in the glow)
         hands.play(qmp, &super::happy::swipe(470, 400, 140))?;
         hands.hold(3_000)?;
         hands.press_key(qmp, "ret")?;
         hands.hold(4_000)?;
-        hands.press_key(qmp, "down")?;
-        hands.hold(1_000)?;
+        // (the page with nothing played yet, R682: the game at its foot, then
+        // its large picture, which starts it wherever it is touched)
+        hands.play(qmp, &tap(Rect::new(30, 500, 70, 56)))?;
+        hands.hold(2_000)?;
         shot("games-card")?;
-        hands.press_key(qmp, "ret")?;
+        hands.play(qmp, &tap(Rect::new(40, 150, 400, 160)))?;
         logged("game: Game Mode out", 1)?;
         hands.hold(6_000)?;
         shot("after-game")?;

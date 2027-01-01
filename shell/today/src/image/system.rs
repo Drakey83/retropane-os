@@ -86,6 +86,7 @@ pub(super) fn organiser_pass(
     // logged (a line mid-run is a card write in the loop, C59): the
     // totals are in the run's last lines.
     // (on a battery running out a change waits for no still moment: ADR-0031)
+    runout::owe(shell, still);
     let owed = runout::saving()
         && shell
             .pim()
@@ -270,6 +271,11 @@ pub(super) fn leave_pass(
     before: &Snapshot,
 ) {
     if back {
+        darkpanel::leave(
+            &mut gfx.two_d().parts().0.regs,
+            gpio,
+            cpld_of(audio, &mut ls.spare_cpld),
+        );
         draw::pool_lines(gfx.pool_room(), true);
         save_all(ls, shell, card, gfx, now_ms);
         // A song still playing: its counts in the log (R753: kit
@@ -307,18 +313,20 @@ pub(super) fn leave_pass(
         });
         // Wi-Fi left and powered down (it is back on at the
         // switch)
-        if let Some(w) = ls.wifi.as_mut()
-            && w.on_or_coming()
-        {
-            let c = match audio.as_mut() {
-                Some(a) => a.board_mut().cpld.as_mut(),
-                None => ls.spare_cpld.as_mut(),
-            };
-            if let Some(c) = c {
-                crate::oswifi::queue(rp_app::radio::Ask::WifiPower(false));
-                wifi_pass(w, None, shell, gpio, Some(c), card, now_ms);
+        crate::oswifi::with(|w| {
+            if let Some(w) = w.as_deref_mut()
+                && w.on_or_coming()
+            {
+                let c = match audio.as_mut() {
+                    Some(a) => a.board_mut().cpld.as_mut(),
+                    None => ls.spare_cpld.as_mut(),
+                };
+                if let Some(c) = c {
+                    crate::oswifi::queue(rp_app::radio::Ask::WifiPower(false));
+                    wifi_pass(w, None, shell, gpio, Some(c), card, now_ms);
+                }
             }
-        }
+        });
         // The light's driver and the light back, where the battery ran
         // empty and both went off: the next program starts lit.
         if let Some((b, found)) = ls.backlight.as_mut()
@@ -383,10 +391,19 @@ pub(super) fn leave_pass(
         if tear::TEAR {
             tear::report();
         }
+        if crate::storage::RESTS {
+            let (n, ms) = crate::storage::rested();
+            let _ = rp_logln!(RunLog, "sd: its reads rested {n} times, {ms} ms");
+        }
         let (made, unsettled, off, checked, (ax, ay)) = pen::spread_counts();
         let _ = rp_logln!(
             RunLog,
             "the pen's readings (R813): ({made}, {unsettled}, {off}, {checked}, ({ax}, {ay})) (spread, not settled, the spread way off, compared, the furthest apart on X and Y)"
+        );
+        let (way, seen) = pen::spread_seen();
+        let _ = rp_logln!(
+            RunLog,
+            "the pen's quick reading (R1355): way {way} at the end (0 the port by itself, 1 the first left out, 2 the select held); an X by each way: {seen:?}"
         );
         let seen = pen::handed_seen();
         let _ = rp_logln!(
@@ -752,6 +769,115 @@ pub(super) fn player_words_pass(
     acted
 }
 
+/// The clock, as a card's files have it.
+fn stamp_now(shell: &Shell) -> rp_fat::node::Stamp {
+    let (day, minute) = shell.now_parts();
+    let (year, month, day) = rp_today::clock::civil(i64::from(day));
+    rp_fat::node::Stamp {
+        year: year as u16,
+        month,
+        day,
+        hour: (minute / 60) as u8,
+        minute: (minute % 60) as u8,
+        ..Default::default()
+    }
+}
+
+/// The Installer's step, its body `len` bytes long (0: none is open any
+/// more, so what is half done is taken back), the answer in the buffer.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn install_step(
+    shell: &mut Shell,
+    ls: &mut Loop<'static>,
+    card: &mut Option<(crate::image::Card, u32)>,
+    len: usize,
+    ask_cache: &mut rp_today::askcache::AskCache<'_>,
+) -> Result<usize, &'static str> {
+    let now = stamp_now(shell);
+    let mut undo = [0; rp_app::install::HEAD];
+    let mut out = [0; 5];
+    let was = files::gone_question().is_some();
+    let said = if was { shell.delete_said() } else { None };
+    let (r, ended) = if len == 0 {
+        let (n, _) = rp_app::install::Step::Undo.put(&mut undo);
+        files::installed(&undo[..n], now, None, card, &mut out, ls.map_scratch)
+    } else {
+        let Some(body) = ls.net_buf.get_mut(..len) else {
+            return Err("not an ask");
+        };
+        let mut n = 0;
+        while n < len {
+            match shell.program_body(n, &mut body[n..]) {
+                0 => return Err("not an ask"),
+                k => n += k,
+            }
+        }
+        files::installed(body, now, said, card, &mut out, ls.map_scratch)
+    };
+    match files::gone_question() {
+        // (asked by the shell itself, as for files: ADR-0045 rule 15)
+        Some(q) if !was => shell.ask_delete(q),
+        None if was => shell.delete_dropped(),
+        _ => {}
+    }
+    if ended {
+        // (as when the PC changed files: each list read again)
+        ask_cache.written(true);
+        AGAIN.with(rp_today::again::Again::written);
+        places_gone();
+        rp_fat::card_left();
+        games::card_moved(0, true);
+        files::card_changed(0);
+    }
+    let n = r?;
+    ls.net_buf[..n].copy_from_slice(&out[..n]);
+    Ok(n)
+}
+
+/// A step of a change File Explorer asked for (ADR-0045 rules 12 to 16),
+/// and what it changed told to everything that keeps a list of a card.
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size))]
+fn file_edit(
+    shell: &mut Shell,
+    ls: &mut Loop<'static>,
+    card: &mut Option<(crate::image::Card, u32)>,
+    words: &[u8],
+    ask_cache: &mut rp_today::askcache::AskCache<'_>,
+) -> Result<usize, &'static str> {
+    let now = stamp_now(shell);
+    let was = files::question().is_some();
+    let said = if was { shell.delete_said() } else { None };
+    let (r, touched) = files::edited(
+        words,
+        (said, now),
+        (card, ls.cf),
+        ls.net_buf,
+        ls.map_scratch,
+    );
+    match files::question() {
+        // (asked by the shell itself: rule 15)
+        Some(q) if !was => shell.ask_delete(q),
+        None if was => shell.delete_dropped(),
+        _ => {}
+    }
+    if touched[0] {
+        ask_cache.written(true);
+        AGAIN.with(rp_today::again::Again::written);
+    }
+    if touched != [false; 2] {
+        // (as when the PC changed files: each list read again)
+        places_gone();
+        rp_fat::card_left();
+        for (k, _) in touched.iter().enumerate().filter(|t| *t.1) {
+            games::card_moved(k as u8, true);
+            files::card_changed(k as u8);
+        }
+    }
+    r
+}
+
 /// The open program's card questions (rp_today::cardfiles: an import's
 /// list of files, a file, an export written), answered here with no dock,
 /// in the RAM pool while no network answer is coming into it.
@@ -775,6 +901,17 @@ pub(super) fn card_asks_pass(
     // 12 ms: under a frame at 60 a second, with what is left drawn in it.
     // Nothing moving, no frame is waited for: twice that, still far under
     // the 50 ms a touch may wait (R1109)
+    files::open_now(shell.open_app());
+    files::strays(shell);
+    // (File Explorer closed in the middle of a change: taken back)
+    if card_free && files::left(shell.open_app()) {
+        let words = files::take_back();
+        let _ = file_edit(shell, ls, card, words.get(), ask_cache);
+    }
+    // (the Installer closed half way: likewise)
+    if card_free && files::install_left(shell.open_app()) {
+        let _ = install_step(shell, ls, card, 0, ask_cache);
+    }
     let art_pass = if card_free { 24 } else { 12 } * (rt::TICK_HZ / 1000);
     let pass = rt::ticks();
     loop {
@@ -894,7 +1031,11 @@ pub(super) fn card_asks_pass(
             // log, its first names the song)
             // (nor the full screen's bar: a piece a finger's step)
             let piece = what == b"CARDCOVER" && !words.ends_with(b" 0")
-                || matches!(what, b"CARDFILMBAR" | b"CARDGAMES" | b"CARDGAMESNEW");
+                || matches!(what, b"CARDFILMBAR" | b"CARDGAMES" | b"CARDGAMESNEW")
+                || matches!(
+                    what,
+                    rp_app::door::ASK | rp_app::door::EDIT | rp_app::install::ASK
+                );
             // the same ask again (Music's polls of LegacySync, every few
             // ms: today-0177's 1,950 of 3,915 lines, the loader's copy cut
             // by them) counted, not said; said again once it changes, with
@@ -939,10 +1080,50 @@ pub(super) fn card_asks_pass(
                 break;
             }
             kept &= bench.is_none();
+            let sent = games::opened(what, words);
             let answer = if let Some(b) = bench {
                 b
-            } else if games::asks(what) {
+            } else if games::asks(what) && sent.is_none() {
                 games::asked((what, words), card, ls.cf, ls.net_buf, ls.map_scratch)
+            } else if what == rp_app::install::ASK {
+                kept = false;
+                install_step(shell, ls, card, len, ask_cache)
+            } else if what == rp_app::door::EDIT {
+                kept = false;
+                file_edit(shell, ls, card, words, ask_cache)
+            } else if what == rp_app::door::ASK || sent.is_some() {
+                // (a tap in File Explorer, or on a file's icon on the desktop)
+                let said = match sent {
+                    Some(n) => files::open_sent(n, card, ls.cf, ls.net_buf),
+                    None => files::asked(words, card, ls.cf, ls.net_buf),
+                };
+                match said {
+                    Ok(files::Said::Bytes(n)) => Ok(n),
+                    Ok(files::Said::Song(n)) => {
+                        let mut b = [0; 5];
+                        let w = rp_today::askcache::digits(n as u16, &mut b);
+                        card_asked(
+                            card,
+                            ls.song_info,
+                            (b"CARDPLAY", w, 0),
+                            now_ms as u32,
+                            ls.net_buf,
+                            ls.map_scratch,
+                            &mut |_, _| 0,
+                        )
+                        .map(|_| {
+                            ls.net_buf[0] = rp_app::system::MUSIC;
+                            1
+                        })
+                    }
+                    Err(e) => Err(e),
+                }
+            } else if let Some(r) =
+                files::handed(shell.open_app(), (what, words), card, ls.cf, ls.net_buf)
+            {
+                // (the next file handed over is another: never kept)
+                kept = false;
+                r
             } else {
                 card_asked(
                     card,
@@ -954,6 +1135,14 @@ pub(super) fn card_asks_pass(
                     &mut |at, out| shell.program_body(at, out),
                 )
             };
+            // (File Explorer's questions: no name out of them, and only so
+            // many refusals a start)
+            let door = matches!(
+                what,
+                rp_app::door::ASK | rp_app::door::EDIT | rp_app::install::ASK
+            );
+            let quiet = door && answer.is_err() && !files::may_say();
+            let words = if door { b"" } else { words };
             // said each time, but the music card's state poll answered (48
             // lines filled 1.7 KB of a replay's 64 KiB log,
             // os-0037-paging-26; a refusal still said, and its asked line
@@ -980,7 +1169,9 @@ pub(super) fn card_asks_pass(
                     r.after,
                     r.why.words()
                 );
-            } else if answer.is_err() || !(piece || what == b"CARDPLAY") || read_us > 20_000 {
+            } else if !quiet
+                && (answer.is_err() || !(piece || what == b"CARDPLAY") || read_us > 20_000)
+            {
                 let _ = rp_logln!(
                     RunLog,
                     "card files: {} {} -> {} in {read_us} us",
@@ -1001,6 +1192,7 @@ pub(super) fn card_asks_pass(
                 // (a cover kept is in no list: R1067)
                 (Ok(_), b"CARDPUT" | b"CARDDEL" | b"CARDPLSSAVE" | b"CARDPLSDROP") => {
                     ask_cache.written(what == b"CARDDEL");
+                    files::card_changed(0);
                     AGAIN.with(rp_today::again::Again::written);
                 }
                 _ => {}

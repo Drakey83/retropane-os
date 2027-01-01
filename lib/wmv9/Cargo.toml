@@ -13,6 +13,8 @@ publish.workspace = true
 # The bit reader, the vectors and the picture's kinds.
 rp-mpeg4 = { path = "../mpeg4" }
 rp-hal-mem = { path = "../../hal/mem" }
+# The media unit, eight pixels a step.
+rp-hal-simd = { path = "../../hal/simd" }
 
 [dev-dependencies]
 # Films' packets, for the example that draws them.

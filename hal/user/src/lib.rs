@@ -176,7 +176,8 @@ pub const SYS_HANDED: u32 = 20;
 pub const SYS_APP: u32 = 21;
 /// Game Mode's program only (ADR-0043): pages of its own at [`PROGRAM_VA`],
 /// where a Windows Mobile program sits, for a program that loads one.
-/// `r0` [`PROGRAM_PAGES`]: `r2` bytes of zeroed pages there, once a run;
+/// `r0` [`PROGRAM_PAGES`]: `r2` bytes of zeroed pages there, or right behind
+/// those it has;
 /// [`PROGRAM_CODE`] and [`PROGRAM_CONST`]: the pages `r1`, `r2` bytes among
 /// them are from now on code, or constants; [`PROGRAM_BOTH`]: code that can
 /// still be written, for a program whose file asks for it (ADR-0043 rule 4).
@@ -203,6 +204,12 @@ pub const PROGRAM_BOTH: u32 = 3;
 pub const PROGRAM_FAULTS: u32 = 4;
 /// [`SYS_PROGRAM`]: the waiting register `r1` (0-15); its value.
 pub const FAULT_READ: u32 = 5;
+/// [`FAULT_READ`] of this: 1 where the fault is an instruction the processor
+/// doesn't know, 0 where it is an address.
+pub const FAULT_UNDEFINED: u32 = 16;
+/// [`FAULT_READ`] of this: 1 where memory is there and may not be written, 0
+/// where none is.
+pub const FAULT_REFUSED: u32 = 17;
 /// [`SYS_PROGRAM`]: the waiting register `r1` made `r2`.
 pub const FAULT_WRITE: u32 = 6;
 /// [`SYS_PROGRAM`]: back to the program with the waiting registers.
@@ -256,6 +263,31 @@ pub const TAPE_BLOCKS: u32 = 20;
 /// [`SYS_PROGRAM`]: as [`SPACE_WRITE`], into that run. Nothing reads it back:
 /// what the card held there before isn't the program's.
 pub const TAPE_WRITE: u32 = 21;
+/// [`SYS_PROGRAM`]: 0 if the card has stored what [`TAPE_WRITE`] gave it last,
+/// so that another is taken at once.
+pub const TAPE_READY: u32 = 25;
+/// [`SYS_PROGRAM`]: a piece ([`VIEW_STEP`]) of the program's large region, at
+/// `r2`, seen at `r1` too, a place in the views' window ([`VIEWS`],
+/// [`VIEWS_END`]); `r1` plus 1: the program may write it there. Asked again
+/// for a piece already there, it only gives the right to write. Until
+/// [`VIEW_TAKE`] the piece is read and written at `r1` alone (one cache, two
+/// addresses). 0 or an error code.
+pub const VIEW_PUT: u32 = 22;
+/// [`SYS_PROGRAM`]: nothing is at `r1` any more; what was written there is in
+/// the piece.
+pub const VIEW_TAKE: u32 = 23;
+/// [`SYS_PROGRAM`]: which way the program's picture is held, `r1`: where its
+/// right is on the upright glass (1 the right, 2 the foot, 3 the left, 4 the
+/// top). The shell keeps its last picture upright by it.
+pub const PICTURE_HELD: u32 = 24;
+/// A view's piece.
+pub const VIEW_STEP: u32 = 64 << 10;
+/// Where an old program's files opened as memory are: Windows CE's own place
+/// for them (`rp_kernel_mm::layout::SHARED_BASE`), empty in Game Mode, so a
+/// long one takes none of the program's 32 MiB.
+pub const VIEWS: u32 = 0x4400_0000;
+/// The window's end.
+pub const VIEWS_END: u32 = 0x5400_0000;
 /// Threads an old program may have, its first included (ADR-0043).
 pub const PROGRAM_THREADS: u32 = 8;
 /// The stack of an old program's threads past its first.
@@ -421,6 +453,33 @@ pub fn thread_wake(place: u32) {
     arch::syscall(SYS_PROGRAM, THREAD_WAKE, place, 0, 0);
 }
 
+/// [`thread_wake`] by the thread at `me` of an old program: left in the
+/// wakes page where the kernel says that thread may, with no way in. The
+/// kernel takes it up at this thread's next one (its own wait, an interrupt,
+/// at most a wake slice later), before another thread of the program runs.
+#[cfg(target_os = "none")]
+pub fn thread_wake_left(me: u32, place: u32) {
+    const LEFT: *mut u32 = (WAKES_VA + 4 * WAKES_LEFT) as *mut u32;
+    if me < PROGRAM_THREADS && place < PROGRAM_THREADS {
+        let may = (WAKES_VA + 4 * (WAKES_MAY + me as usize)) as *const u32;
+        // SAFETY: the kernel maps the page for every program, to write;
+        // whole words of it, by address, never by reference. No other thread
+        // of the program is between the read and the write of `LEFT`: what
+        // is left is taken up before one runs.
+        unsafe {
+            if may.read_volatile() & 1 << place != 0 && LEFT.read_volatile() == 0 {
+                LEFT.write_volatile(place + 1);
+                // (asked again: the kernel may have taken the leave back
+                // just before the word was there, and then no timer runs)
+                if may.read_volatile() & 1 << place != 0 {
+                    return;
+                }
+            }
+        }
+    }
+    thread_wake(place);
+}
+
 /// [`THREAD_URGENCY`].
 #[must_use]
 pub fn thread_urgency(place: u32, urgency: u32) -> bool {
@@ -493,6 +552,12 @@ pub fn tape_write(at: u32, words: &[u32]) -> bool {
     arch::syscall(SYS_PROGRAM, TAPE_WRITE, at, from, 4 * words.len() as u32) == 0
 }
 
+/// [`TAPE_READY`].
+#[must_use]
+pub fn tape_ready() -> bool {
+    arch::syscall(SYS_PROGRAM, TAPE_READY, 0, 0, 0) == 0
+}
+
 /// The top of the stack of an old program's thread at `place`: the first
 /// has [`STACK_SPAN`], the others [`SMALL_STACK`] each below it.
 #[must_use]
@@ -537,6 +602,26 @@ pub fn fault_register(k: u32) -> u32 {
 #[must_use]
 pub fn fault_set(k: u32, v: u32) -> bool {
     program(FAULT_WRITE, k, v)
+}
+
+/// [`VIEW_PUT`]: whether it was done.
+///
+/// # Safety
+/// The caller has the piece at `piece` for itself, and touches it there no
+/// more until [`view_take`].
+#[must_use]
+pub unsafe fn view_put(at: u32, piece: u32, write: bool) -> bool {
+    program(VIEW_PUT, at | u32::from(write), piece)
+}
+
+/// [`VIEW_TAKE`].
+pub fn view_take(at: u32) {
+    let _ = program(VIEW_TAKE, at, 0);
+}
+
+/// [`PICTURE_HELD`].
+pub fn picture_held(way: u32) {
+    let _ = program(PICTURE_HELD, way, 0);
 }
 
 /// [`FAULT_RESUME`].
@@ -761,8 +846,24 @@ pub fn exit(code: u32) -> ! {
 }
 
 /// Where the kernel maps granted device windows in a process (its own
-/// addresses), one 4 KiB page per device in [`Device`] order.
-pub const GRANT_VA: usize = 0x0060_0000;
+/// addresses), one 4 KiB page per device in [`Device`] order: just below the
+/// stacks, so that an old program's own memory (from [`PROGRAM_VA`], in one
+/// piece) may be 21 MB. Quake 3 for Pocket PC wants 6.2, past where they were.
+pub const GRANT_VA: usize = 0x0160_0000;
+/// Where they were until 2026-12-29: a port's file on a card may be from
+/// before, so the kernel shows them there too (not to the program that runs
+/// old ones, which is always the OS's own build's).
+pub const GRANT_VA_BEFORE: usize = 0x0060_0000;
+/// The wakes page, an old program's own to write: where its threads leave a
+/// wake for the kernel to take up at their next way in ([`thread_wake`]).
+/// The kernel trusts nothing in it: a place that isn't one wakes nobody.
+pub const WAKES_VA: usize = GRANT_VA + 14 * 4096;
+/// Its word for the wake left: the place woken and one, 0 none.
+pub const WAKES_LEFT: usize = 0;
+/// Its word for the thread at each place, from here: the places (a bit each)
+/// it may leave a wake for, the kernel's to say.
+pub const WAKES_MAY: usize = 1;
+const _: () = assert!(GRANT_VA + (15 << 12) <= (STACKS_TOP - GAME_THREADS * STACK_SPAN) as usize);
 
 /// The devices a board can grant a process (the kernel's grant table says
 /// which process gets which).

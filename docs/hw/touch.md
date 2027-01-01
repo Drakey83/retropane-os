@@ -354,6 +354,29 @@ compares its first readings with whole ones and goes back to the whole
 way if they differ, and the run log's line "the pen's readings (R813)"
 says which it did.
 
+**It does not work so on the X51v (2026-12-28, the kept run logs).** In all 47
+log files with a pen in them (some may be copies) the line says no spread reading made, 8 not settled,
+the spread way off: the first conversion after the wait lies more than 48 raw
+units from the average of its eight, every time, so every reading since has
+been the whole way, 2 ms of the processor each, and a drag is read every 5 ms
+and not every 3 (196 positions a second, `docs/reports/runs/2026-12-28-drivers-os-3.md`).
+Whether the panel's drivers go off with the chip select high, or only the
+first result after a wait is off, is not shown yet (R1355).
+
+**The port reads by itself (built 2026-12-31, R1355; not yet run on the
+X51v).** Neither question has to be answered: nothing is waited for with the
+clock still. SSP1 takes words of 24 bits (`SSCR0` EDSS, DSS = 7), so a
+conversion is one word at the same 2.6 MHz and 24 clocks as before, and its
+FIFOs ask the DMA controller (`SSCR1` TSRE, RSRE; `DRCMR14` sends,
+`DRCMR13` receives; confirmed, PXA27x manual). A whole reading is 214 words
+with the chip select down throughout: X and Y 76 conversions to settle and 8
+kept, Z1 36 and 8, Z2 last, which powers down and arms the pen line. That
+takes 1.98 ms and settles each channel 9 % longer than the whole reading does
+(702 us for X against 640), while the processor does something else. Each
+reading checks itself as before; one that hasn't settled, or never ends, is
+read again whole, and after eight the older ways are tried
+(`rp_drv_tsc2046::RUN`, `rp_hal_pxa27x::spirun`).
+
 ## How often Windows Mobile reads the pen (2026-12-25)
 
 - Dell's `touch.dll` (`0x23A3518`) sets a one-shot timer after each reading:

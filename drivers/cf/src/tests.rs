@@ -622,6 +622,28 @@ fn an_adopted_card_writes_without_being_reset() {
     assert_eq!(cf.write_blocks(SECTORS, &data), Err(BlockError::OutOfRange));
 }
 
+/// A build that is to leave the card as it is: no write or erase reaches it,
+/// whichever way it is asked for, and it still reads.
+#[test]
+fn a_read_only_build_sends_the_card_no_write() {
+    let (c, attr, common) = card_with_data();
+    let mut cf = init(&c, attr, common).ok().unwrap();
+    cf.read_only = true;
+    let before = c.borrow().commands.len();
+    let disk = c.borrow().disk.clone();
+    let data = [0x6Bu8; SECTOR];
+    let no = Err(BlockError::ReadOnly);
+    assert_eq!(cf.write_blocks(77, &data), no);
+    assert_eq!(cf.write_blocks_marked(77, &data, &mut |_| {}), no);
+    assert_eq!(cf.write_without_erase_marked(77, &data, &mut |_| {}), no);
+    assert_eq!(cf.erase_sectors(77, 1), no);
+    assert_eq!(c.borrow().commands.len(), before, "nothing was sent");
+    assert_eq!(c.borrow().disk, disk);
+    let mut back = [0u8; SECTOR];
+    cf.read_blocks(77, &mut back).unwrap();
+    assert_eq!(back[..], disk[77 * SECTOR..78 * SECTOR]);
+}
+
 #[test]
 fn transfers_past_the_end_are_refused_before_the_card_sees_them() {
     let (c, attr, common) = card();

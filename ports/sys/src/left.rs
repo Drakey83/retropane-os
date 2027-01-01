@@ -1,25 +1,12 @@
-//! A game's last frame made its picture for the ring's Games card (R682,
-//! the pick A): the frame it was left at, small enough for the card to read
-//! in a moment, in the two sizes the page shows.
-//!
-//! Iterate, don't imitate (rule 0). A console keeps a screenshot by
-//! copying the whole screen while the game runs, or has the game's engine
-//! write one (a stutter, or a picture of its quit menu). Ours costs the
-//! game nothing: the frame is still in the 2700G's memory after the game
-//! has let go of the chip, so it is made then, straight from there, one row
-//! of the screen at a time (no copy of the frame in RAM), each pixel the
-//! mean of the ones it stands for, seen through the game's own brightness.
+//! A port's last frame made its picture for the Games card
+//! ([`rp_last_scene`]): how its screen lies in the 2700G's memory.
 
 use crate::gfx::picture_lane;
+pub use rp_last_scene::{BYTES, SIZES};
 
 /// The screen, upright, and a game's picture on it: turned a quarter, its
 /// left edge at the screen's foot (`RP_TURN_RIGHT`).
 const SCREEN: (usize, usize) = (480, 640);
-/// The sizes made, one after the other in the file: the page's large
-/// picture and a game's among all of them (`rp_app_home`'s).
-pub const SIZES: [(usize, usize); 2] = [(448, 280), (144, 84)];
-/// A picture file's bytes, 16 bits a pixel.
-pub const BYTES: usize = 2 * (SIZES[0].0 * SIZES[0].1 + SIZES[1].0 * SIZES[1].1);
 
 /// Pixel (`x`, `y`) of the game's 640 x 480 in the screen's memory.
 fn at(frame: &[u8], x: usize, y: usize) -> u16 {
@@ -30,63 +17,15 @@ fn at(frame: &[u8], x: usize, y: usize) -> u16 {
 }
 
 /// The pictures of `frame` (the screen, 16 bits a pixel, rows with nothing
-/// between them) into `out`, each filled whole and cut alike above and
-/// below, through the game's tone table `tone` if it had one. `false`, and
-/// nothing written, if either is short.
+/// between them) into `out`, through the game's tone table `tone` if it had
+/// one. `false`, and nothing written, if either is short.
 pub fn pictures(frame: &[u8], tone: Option<&[u8; 17]>, out: &mut [u8]) -> bool {
-    let (w, h) = (SCREEN.1, SCREEN.0);
-    if frame.len() < w * h * 2 {
-        return false;
-    }
-    let Some(mut out) = out.get_mut(..BYTES) else {
-        return false;
-    };
-    for (tw, th) in SIZES {
-        // In parts of a pixel: one of the game's is `tw` of them each way,
-        // one of the picture's `w`, so every share is a whole number.
-        let top = (h * tw - th * w) / 2;
-        for ty in 0..th {
-            let mut sum = [[0u32; 3]; SIZES[0].0];
-            let (from, to) = (top + ty * w, top + (ty + 1) * w);
-            for y in from / tw..to.div_ceil(tw) {
-                let tall = to.min((y + 1) * tw) - from.max(y * tw);
-                // (`first` stepped, never divided: the X51v has no divide)
-                let mut first = 0;
-                for x in 0..w {
-                    let p = at(frame, x, y);
-                    let p = [p >> 11, p >> 5 & 0x3F, p & 0x1F].map(u32::from);
-                    // it is in one of the picture's pixels, or in two
-                    let (l, r) = (x * tw, (x + 1) * tw);
-                    if l >= (first + 1) * w {
-                        first += 1;
-                    }
-                    let cut = r.min((first + 1) * w);
-                    for (tx, wide) in [(first, cut - l), (first + 1, r - cut)] {
-                        if let Some(s) = sum.get_mut(tx).filter(|_| wide > 0) {
-                            for (s, c) in s.iter_mut().zip(p) {
-                                *s += c * (wide * tall) as u32;
-                            }
-                        }
-                    }
-                }
-            }
-            let (row, rest) = out.split_at_mut(tw * 2);
-            for (o, s) in row.as_chunks_mut::<2>().0.iter_mut().zip(&sum) {
-                let all = (w * w) as u32;
-                let lane = |k: usize, top: u32| {
-                    // (to 8 bits, through the table, and back)
-                    // (divided first: the whole sum times 255 is past 32
-                    // bits, and lost here is under a 400,000th)
-                    let v = ((s[k] / top * 255 + all / 2) / all).min(255) as u8;
-                    let v = tone.map_or(v, |t| picture_lane(t, v));
-                    ((u32::from(v) * top + 127) / 255) as u16
-                };
-                *o = (lane(0, 31) << 11 | lane(1, 63) << 5 | lane(2, 31)).to_le_bytes();
-            }
-            out = rest;
-        }
-    }
-    true
+    frame.len() >= SCREEN.0 * SCREEN.1 * 2
+        && rp_last_scene::pictures(
+            |x, y| at(frame, x, y),
+            |v| tone.map_or(v, |t| picture_lane(t, v)),
+            out,
+        )
 }
 
 #[cfg(test)]

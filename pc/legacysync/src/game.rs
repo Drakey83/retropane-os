@@ -834,6 +834,7 @@ mod win {
                     let lost = s.lost;
                     s.frame(&mut Regs, mem, &words);
                     s.wait(&mut Regs, mem);
+                    s.copy_by_hand(mem);
                     s.lost == lost
                 })
             })

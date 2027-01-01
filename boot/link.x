@@ -33,6 +33,10 @@ SECTIONS
 {
     .text : {
         KEEP(*(.text.start))
+        /* The busiest code, on pages of its own, for the processor's own
+         * memory (ADR-0006): empty here, filled by an image that has a list
+         * of it (shell/today/build.rs, fast-code.txt). */
+        __fast_start = .; __fast_end = .;
         *(.text .text.*)
     } > SDRAM
 

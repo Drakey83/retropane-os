@@ -63,6 +63,42 @@ desktop.
   `left`): no second picture of the page is kept, which would cost 600 KB.
 - Recordings hold a page part-way with their own tag; older ones still play.
 
+## The cards' games, and an icon where it is let go (2026-12-30, R1466)
+
+Decided 2026-12-30: each game has its own icon on the desktop, as on Windows
+XP's, movable to any page, snapping into place or staying where it is let go.
+
+- **What Windows does (the finding):** an installer writes a shortcut to the
+  desktop; a program copied there has none, and one that is gone leaves a dead
+  one. Auto arrange and Align to grid are ticks in the desktop's menu; with
+  Align to grid off an icon lies wherever it was dropped, over another too, and
+  ticking it sends every icon to the nearest free place.
+- **Ours:** the shell says what is really on the cards. A game new to it gets
+  an icon on the main page or the next with room, once: one he takes off stays
+  off. A game whose card is out isn't drawn, and its place waits for it.
+  Installed programs are in Edit Today > Add icons with the games, not put on
+  the desktop unasked.
+- **Align to grid** (Edit Today, or hold the desktop) is Windows' switch, on as
+  it comes. Off: the icon is left to the pixel (even ones), moves nothing, and
+  is drawn and tapped over what it covers; the arrows carry it 12 px a press.
+  A widget always stands on the grid. A page never holds more than its cells
+  could, so ticking it again always has a place for each.
+- **Added and deleted as on Windows** (decided 2026-12-30): hold a file or a
+  program in File Explorer (or tick it, then the three dots) and "Send to
+  desktop"; Edit Today > Add icons begins with "From File Explorer...". Hold an
+  icon, "Delete": the icon goes, never the file or the program. A file has the
+  icon of the app that opens it, a program its own. What a file's icon opens is
+  looked at as it is tapped, so none opens another file than it was made for
+  ([ADR-0045](../adr/0045-file-explorers-door.md), rule 20).
+- **Names** too long for a cell stand on two lines, the second cut with "..".
+- **Memory:** a game's 48 px icon is a picture the desktop is lent
+  (`Pics::alloc_lent`): a program short of room takes it, and it is asked for
+  again (the shell keeps it on the card, 2.6 ms each on the X51v). Seven are
+  asked for at once. No program has less room for the desktop's games.
+- **Kept** in the same settings record: a game by its number (4 bytes), an icon
+  off the grid by its place (2 more). Were it ever too much for the record,
+  places go to their cells first, then the games are put on anew.
+
 ## The three looks shown
 
 How the pages show themselves: **A (picked)** dots in the softkey bar's middle;

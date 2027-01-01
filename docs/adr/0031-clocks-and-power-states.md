@@ -162,6 +162,83 @@ sleep refuses the last too. Both test runs end at their first BAD.
 code `100`, `PGSR` the same) and back (voltage, 2.46 ms, turbo). It moves the
 voltage pins, so it needs the yes by name.
 
+**The way into standby (amendment, proposed 2026-12-27; Claude's call, the
+owner's delegation 2026-11-30, for writing it and testing it on the PC only;
+R136, R659).** No run on the X51v and no kit is covered: both wait for the
+coordinator's written word and the owner's own yes by name.
+
+*A finding:* Dell never enters standby, and nothing in his system writes the
+three voltage pins' levels asleep (docs/hw/battery.md, "The pins' levels in
+standby"). Before his sleep he drops to `000`, which is what those levels are
+after a reset, so his pins don't move either.
+
+1. **From 208 MHz at `100` (1,163 mV),** the way down the OS already has
+   (`rp_hal_x51v::lowvolt`), not from `000`: 1,050 mV lies 5 mV above Intel's
+   least for standby and nobody has measured the rail.
+2. **The pins' levels asleep first, at the full voltage:** the three pins
+   checked as plain outputs, `PGSR0` and `PGSR1` read, their three bits alone
+   changed to `100`'s, read back. A difference: put back, no standby.
+3. **Then the voltage, then the standby.** Turbo is never on while the voltage
+   is low. A line is on the card before each of the three.
+4. **After the wake** `PSSR` PH is cleared first: the pins then go from the
+   level held to the same level driven. `PGSR` as found after that, then the
+   voltage, its settle, the clock. Pins that don't read the full voltage's
+   code after three tries: the clock is held at 208 MHz, the screen says to press
+   reset, and the program stays there with the watchdog fed. (Corrected
+   2026-12-28, the coordinator's review: it was "goes home so", and the code did
+   worse, a watchdog reset that can end at Dell's restore screen. The loader
+   doesn't know the voltage is low, writes the card and may raise the clock.)
+   Neither card is written in that state. A crash while low
+   raises the voltage before its report goes anywhere, or stays the same way.
+   The OS's own way up (`lowvolt::up`)
+   still ends in the watchdog's reset there.
+5. **The first part of the run is steps 2 and 3 without the standby;** only
+   its PASS lets the standby begin.
+
+*After its first run on the X51v (2026-12-28,
+`docs/reports/runs/2026-12-28-standby-1.md`), three more rules:*
+
+6. **The panel is off before a standby,** light first, then
+   `rp_hal_x51v::panel`'s order, and on again after the voltage is back. The
+   2700G's picture stopped with the processor: the panel stood still with its
+   supplies on, its text fading, until the reset button ended it. A crash or
+   the stuck page brings the panel back first, or nothing could be read.
+7. **An alarm is written at least a second before the chip stops**
+   (`rtc::Alarm::set_ahead`), and the run shows it matching with the chip awake
+   before any standby. Set 3 s ahead and followed at once by the standby, it did
+   not end it in up to 34 s. Dell's kernel never sets his less than 10 s ahead.
+   Whether it never matched, or matched without waking the chip and the reset
+   button then cleared the traces, is not known (rtc.md): `RCSR`, `PWER` and
+   `RTSR` are logged raw on both sides.
+8. **`PSSR`'s STS says whether the chip stood by,** not the 3.25 MHz timer,
+   whose count over that standby makes no sense yet: the clock's three registers
+   and the timer are logged raw on both sides.
+   *(Same day, second run: four standbys, each ended by its alarm on its
+   second. `OSCR` starts again from 0, so after a standby every deadline and
+   the watchdog's match are set again from the RTC before anything reads it.)*
+9. **Every other part on a clock standby stops,** as `rp-power` finds it from
+   the loader. "Once" is the standby of 2026-12-28, which left the memory, the
+   clocks and both cards' log as they were:
+
+   | Part | Before a standby | Why |
+   |---|---|---|
+   | Panel and light | off before | rule 6; the light by its duty, 0, not by a pin's level asleep |
+   | 2700G | harmless with the panel off, by reasoning | nothing draws; its clock stops with the processor's and its memory is not relied on: the picture is this image's own. Its content after a standby is not checked yet |
+   | SD and CF cards | settled before (`cardsink::settle_sd`, `settle_cf`) | no command is left on either as its clock stops; the next writes were taken, once |
+   | Sound chip | off before | this image never starts it |
+   | Wi-Fi, Bluetooth | off before, by this image: it starts neither | what Windows Mobile left on stays as found; how each takes a stopped clock while on is open |
+   | Touch and the battery's meter (SSP1) | harmless | read only when asked, never across a standby |
+   | USB to the PC | not known | the device side stops answering; the loader's link came back after once. The dock stays in |
+
+   For the OS each row is asked again, with the part in use.
+10. **The outputs whose level asleep (`PGSR`) is another than now** are logged
+    for all four words. From the readings of 2026-10-11 and 2026-12-28, of the
+    plain outputs in the first two: GPIO4 (a voltage pin, set by rule 2), GPIO22
+    (the Bluetooth light's, high to low) and GPIO53 (the panel's, low with it off anyway).
+    `PGSR2` and `PGSR3` are read for the first time by the next run. **Whether
+    any pin follows `PGSR` in standby is open:** GPIO16, the light's, has a 0
+    there, and the photo of the first standby shows the light on.
+
 **Idle's turbo (D2 rule 2) built 2026-12-25:** `rt::idle_turbo_off` drops
 turbo around each sleep; in the OS behind `RP_TODAY_IDLE_SLOW` until the
 docked `rp-power` run gives the cost of each wake (R858).
@@ -357,12 +434,209 @@ R659):**
    the battery they come every 15 s after three unanswered.
 4. *The living sky rests* 50 to 55 s after the last touch or button and starts
    again softly at the next (docs/design/weather.md).
+5. *The measuring build* (`RP_DRAW_RUN`) may ask for 208 MHz at Dell's voltage
+   with the home screen lit, and at 104 MHz at Dell's for that (2026-12-28).
+   Each run on the X51v needs its own yes.
+   *The OS's own code for it* (2026-12-28, `RP_LIT_LOW`, off): any lit screen
+   left alone for 2 s, on battery, with no radio, song, recording or PC, rests
+   at the standby clock's speed and voltage. A sleep cut short by a finger, a
+   button or a card brings both up before the pass begins, so nothing is drawn
+   slowly under a finger. In no kit without the owner's yes by name.
+6. *The measuring build's two lines* (2026-12-28): the sound's five I2S lines,
+   and the Wi-Fi chip's reset, held low as Dell's drivers leave them, each only
+   while its chip has no supply by the board's own bits, and put back as found.
+   A daily build does neither until each has its own figure.
+   *The OS's own code for them* (2026-12-28, `RP_LINES_LOW`, off): each chip's
+   driver holds its lines low from its supply's going to its coming, and at the
+   start for a chip not powered since the reset, only with the supply off by the
+   board's own bit. The codec's output line is an input again before its supply
+   comes. Nothing has to be put back on a crash: every way up sets its lines.
+   *The rest of the run's savings as the OS's own code, each off* (2026-12-28):
+   `RP_CLOCKS_OFF`, the three clocks nothing uses, taken away once as the loop
+   begins, each given back by the driver that takes its unit, the first by a
+   crash's report; `RP_STILL_DEEPER`, the 2700G's cores stopped (1) and its PLL
+   off as well (2) in every sleep of its memory. A PLL that does not lock again
+   leaves the chip on the display's clock, and is then never turned off again.
+   *The log's lines gathered* (2026-12-28, `RP_LOG_GATHER`, off): while the
+   voltage is low they wait in RAM and go to the card together, at 16 KB, at a
+   line that says something is wrong, or as the voltage comes up by the OS's
+   own step. Written one by one, a line a minute raised it 2 s and more each
+   time (draws7). A hang the hardware watchdog ends loses what waits; a crash
+   that returns to the loader does not.
+7. *The measuring build docked and alone* (`RP_DRAW_DRY`, 2026-12-28): the same
+   order with no voltage, clock, line or supply switched; only the light, the
+   picture and the 2700G's memory asleep. It cannot be built with the 104 MHz
+   pair. It shows the order and gives no battery figure: docked, the gauge does
+   not read what the device draws. And in every measuring build a reading waits
+   until the memory holds the picture its state asked for.
 
 Rule 0. Windows Mobile's governor samples the load every 250 ms for as long as
 it is on, and Linux's tick-less idle still wakes for each driver's timer. Ours
 has no sampling: the one look left is as rare as Dell's, does the whole OS's
 work, and is what is still to be got rid of (each source given an interrupt).
 What it saves is not measured: 10 to 25 mA expected of the home screen's 431.
+
+**Screen off (amendment, 2026-12-27; the owner asked for it to be built;
+R1400, R659).** Below the light off lies a level ours never had: the panel
+without its supplies and the 2700G with nothing to fetch.
+
+1. *The panel* (`rp_hal_x51v::panel`) goes down and up by Dell's order and
+   waits, a step at a time from the loop, which sleeps in between. A way begun
+   is ended before the other begins. Only the 3.7" Sharp, only if every supply
+   is known to be on and the four pins are plain outputs; else it is left on
+   and the log says so.
+2. *The light first.* It is out before the first step down and stays out until
+   the last step up.
+3. *The picture* (`rp_drv_mbx_display::dark`) is no longer fetched once the
+   panel is dark, and is fetched again before it comes up.
+4. *The memory on the chip* sleeps only inside the loop's own sleep, with
+   nothing able to draw, and its waking is read each time. `ODFBPWR` 2, which
+   keeps the picture; Dell's 3 forgets it.
+5. *A crash* brings all of it back before a word is written on the screen.
+6. *`0x14` bit 3* is moved only inside the panel's whole order, never alone,
+   and never by a run without the owner there until the X51v has shown the way
+   back. It has: down and up in three runs with the owner there, the last
+   2026-12-28 (draws7), and the screen came back each time.
+   *On the way out* (2026-12-31): the loader and a restart get the panel lit,
+   by the whole way up and its waits, before the light. A start that finds
+   every supply off, as the end of the way down leaves them, walks the same way
+   up; some on and some off is still left alone. Until then a run that ended
+   with the screen off left the next one dark (R1498, seen on the X51v).
+7. *The OS's own code* (2026-12-28, `RP_PANEL_OFF`, off): the panel follows
+   the light. Wherever the shell wants no light at all, the supplies go right
+   after it, and come back before it; today that is the empty battery's page
+   alone. Worth 30 mA there, measured (59 to 29, draws7). The memory on the
+   chip stays awake: it was worth 1 more. Whether the clock page gives way to a
+   dark screen after a time is a matter of the look, the owner's.
+
+Rule 0. Windows Mobile waits 60 s by a timer, walks the order inside one call
+that waits 80 ms, shuts both memories and draws everything again. Ours can go
+the moment nothing is to be seen, sleeps through the waits, and keeps the
+picture. It wins nothing until measured; Dell's own screen-off is measured in
+the same visit (`rp-wmstates`).
+
+**The savings in a kit (amendment, 2026-12-28; the owner's yes that day, by
+name for each; R659, R1400).** On in kit 23, if the emulator's run with all of
+them passes: Dell's 1,163 mV at 208 MHz and his 1,050 mV at 104 MHz; the three
+unused clocks off; the 2700G's cores, main PLL and memory asleep on a still
+screen; the sound's and the Wi-Fi chip's lines low while they have no supply;
+the panel off with its light; the low clock under a lit, still screen; the
+log's lines gathered. This replaces "in no kit" above for these and for nothing
+else: processor standby, full sleep, 91 MHz, the panel's serial words, the
+charger and any other voltage stay out. (Since 2026-12-30 two of those words are
+in, register 0 at `0F` and `0D`, for the standby clock alone: "8 colors" below.)
+
+1. *One line of code says which* (`rp_hal_x51v::savings::ALL`); one that fails
+   its check is taken out of it alone. `RP_SAVINGS=0` builds without any, and a
+   measuring build has none, as it switches each by itself.
+2. *None before the OS is up.* All are off at every start until Today is up and
+   still, 8 s and later. The OS then writes a mark on the card
+   (`RetroPane/savings.bin`), and only with it written are they allowed. No
+   card, or a card that refuses the mark: none in that run.
+3. *A start they spoil.* The mark goes 2 minutes later. A start that finds it
+   still there runs without them and says "Battery savings off" on the screen
+   and why in the log; the one after tries again. Two in a row: off for as long
+   as that kit is loaded. A reset by hand in those 2 minutes counts as spoiled:
+   it cannot be told from a hang, and costs one start without them.
+4. *Off by hand, with no new load:* any file named `RetroPane/no-savings.txt`
+   on the card, seen at the next start.
+5. *What must end first.* The voltage never goes down with the card or the
+   sound open for any thread or within 2 s of either, and an opening raises it
+   before the first access; the gathered lines go to the card on a crash, on
+   the empty battery's page and whenever the voltage comes up. A hang the
+   hardware watchdog ends loses the lines that waited, 16 KB at most.
+6. *What it does not catch:* a freeze after the first 2 minutes leaves no mark.
+
+Rule 0. A PC's safe mode waits for a person to hold a key, and Windows Mobile's
+power manager is on from its first instruction, so one that hangs, hangs at
+every start. Here the start itself leaves the evidence, one small write, and the
+next one acts on it with nobody asked.
+
+**8 colors (amendment, 2026-12-28, R136; found and built 2026-12-30, in no kit).** The clock
+page has so far kept the panel in its full 18-bit mode; the 8-color mode is a
+pin (`CO`) whose driver is not known. A build of its own (`RP_EIGHT_COLORS`)
+tries it with **two words** to the panel's timing chip, a color ramp on the
+panel and the battery's meter read for 20 s before and 20 s after each; the
+panel goes off and on by Dell's order in between.
+
+- Register 5 alone (its spare outputs), refused anywhere else in
+  `panel::try_word`: all low, then all high. The panel shows every color today,
+  so `CO` is high; an output that holds it lets it go at "all low", and "all
+  high" puts it back. 3 and 4 switch the supplies in the Zaurus's chip of the
+  same kind, 1, 2 and 7 its phase, light and polarity (docs/hw/cpld.md).
+- Taken out the same day, of thirteen planned: each output by itself (it can say
+  no more than the two), register 0's four unknown bits, and the half
+  resolution, whose lines would run at twice the panel's rated rate.
+- **What it may do to the panel.** `CO` may be high or low by the data sheet,
+  and no supply is touched: those are the CPLD's. Not known: that the chip is
+  that kind (register 6 alone matches), and what else its spare outputs might
+  hang on. An output on the panel's alternating drive would leave a shadow of
+  the picture, which 20 s should not make lasting. Lasting harm is unlikely
+  and can't be ruled out without the board's drawing.
+- Register 5's value at the start can't be read or known. The panel off and on
+  may put it back, the Axim's power gone does.
+- **What it may gain.** The panel's own supplies take 44 mW by the data sheet,
+  95 at most (12 to 30 mA at the battery with the converters' loss, against the
+  18 white and 30 dark measured). The gray levels' amplifiers hang on its 5 V:
+  27 mW, 55 at most, so 8 to 17 mA is the most the mode can take off; the data
+  sheet gives no figure for the mode itself.
+- Only with the owner there, told all of this, on a yes to this test by name.
+- **Run on the X51v 2026-12-28, three times, on the owner's yes each time:
+  neither word does anything** (filmed, twelve turns: the same picture; 656
+  against 652 mA). The panel is as it was. Register 5 is closed.
+- **GPIO106 next (2026-12-30; a search, in no kit).** Of every output of the
+  processor and the board's chip it is the one left high with no owner
+  (docs/hw/cpld.md, "What holds the panel in all its colors"). The same build
+  now puts it low and high, twelve turns of 10 s, the ramp up and the meter
+  read under each; it ends high. The register 5 words are taken out. No supply,
+  voltage or clock is touched. The risk is that the pin is another part's: that
+  part would see its line low for 10 s at a time. It is refused unless found a
+  plain output, high; a crash or any reset puts it high again. The owner there,
+  on his yes to this test by name.
+- **GPIO106 is closed (X51v, 2026-12-30): low, the screen went dark at once and
+  the device needed a reset** (docs/reports/runs/2026-12-30-pin106.md). It is
+  never driven low again; its code is gone from the build.
+- **Register 0's four unknown bits (2026-12-30; a search, in no kit).** Taken out
+  on 2026-12-28 as unknown; back because nothing better known is left and the
+  owner takes the risk to the device. In the Zaurus's chip register 0 picks the
+  resolution, and the panel's pin for that (`MO`, 58) is `CO`'s neighbor (57), so
+  a chip that drives one may drive the other: a guess, at about one in ten. Each bit alone, then none, 10 s each, twice; "none" is a try of its own, as
+  a bit set at the start may hold `CO` high. Bit 0, the resolution, stays 0: its
+  half rate would run the lines at twice the panel's rate. Risk: a dark or torn
+  picture until the next word, and a chip whose start value only the power gone
+  brings back; lasting harm unlikely, not ruled out. The other registers stay
+  shut: 3 and 4 may switch the panel's supplies in the wrong order. The owner
+  there, on his yes to this test by name.
+- **Found (2026-12-30, filmed): register 0 at 0 is the 8-color mode**, at half
+  the size, upside down and mirrored
+  (docs/reports/runs/2026-12-30-register0.md). Bits 2 and 3 turn the picture
+  over, so the start value has both; one of bits 0 and 1 is the size, the other
+  the colors. Next, bit 0 too: `0F`, `0D`, `0E`, `0C`, `1F`, `1D`, 8 s each,
+  then `0F` and `0D` by turns under the meter. The panel off and on at the end
+  brought the usual picture back twice. The owner there, on his yes to bit 0 by
+  name.
+- **Whole and the right way up (X51v, 2026-12-30): register 0 at `0D`**, `0F`
+  with every color (docs/reports/runs/2026-12-30-eight-colors.md). It
+  saves about 2.6 mA, near 1% (docs/reports/runs/2026-12-30-eight-colors-draw.md).
+  Its price is the letters' smooth edges. **The owner picked it for the standby
+  clock** from both pictures (2026-12-30,
+  docs/design/mockups/standby/clock-8-colors.png, B).
+- **Built (2026-12-30):** the clock's page comes first, drawn for 8 colors (all
+  white, nothing fading), then the word; on the way out the word comes first,
+  then the page. So no page made for every color is shown in 8. Every color is
+  sent at each start's first pass, before the panel's supplies go down, on a
+  crash and on the way to the loader, since the panel keeps its word over a
+  warm restart. Not with the picture darkened below full (white would fall
+  under the panel's threshold of a half), nor with the savings refused. Shown
+  in the emulator (`emu-still alarm`), and by the log on the X51v: 39 times in
+  and out in a run by itself (2026-12-31,
+  docs/reports/runs/2026-12-31-clock-soak.md). Not yet seen by eye.
+- Found, it is measured on black and on white before the clock page's colors
+  are settled, and used there only, with a page made for 8 colors.
+
+Rule 0. Dell never uses the mode; a panel that drives each dot on or off needs
+no gray levels made for it, so it can only cost the same or less there. What it
+saves is measured, not assumed.
 
 ### D4: timestamps: CP14 cycle counter where it fits, OS timer as the time base
 

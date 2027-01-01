@@ -24,7 +24,6 @@ functions! {
     cosh(x: f64) -> f64;
     exp(x: f64) -> f64;
     floor(x: f64) -> f64;
-    fmod(x: f64, y: f64) -> f64;
     ldexp(x: f64, n: i32) -> f64;
     log(x: f64) -> f64;
     log10(x: f64) -> f64;

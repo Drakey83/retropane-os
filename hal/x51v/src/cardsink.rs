@@ -7,9 +7,11 @@
 //! [`crate::devices::log_write`]. The loader, which owns both cards, syncs
 //! with its own drivers instead ([`sync_with`]).
 
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+
 use rp_hal_pxa27x::rt;
 
-use crate::cardlog::{CF, Io, SD, SECTOR, State, due, sync};
+use crate::cardlog::{CF, Io, SD, SECTOR, State, due, gathers_on, sync};
 use crate::cardwrite::{Sd, cf_poll, cf_send, sd_poll, sd_send};
 use crate::devices::{self, LOADER_BASE, LOADER_SIZE};
 
@@ -266,6 +268,34 @@ pub fn copy(at: usize, out: &mut [u8]) {
     }
 }
 
+/// Whether lines wait in SDRAM for each other ([`gather`]).
+static GATHERING: AtomicBool = AtomicBool::new(false);
+
+/// The log's length at the line that last ended a gathering: that much goes to
+/// the card whatever is asked since.
+static OWED: AtomicU32 = AtomicU32::new(0);
+
+/// Lines wait in SDRAM and go to the card together (`on`): each write of
+/// the card raises the core's voltage for 2 s and more, and at rest the OS
+/// says something every minute. Ends by itself at a line with `BAD` in it or
+/// at [`crate::cardlog::GATHER`] waiting; then lines go as they come until it
+/// is asked for again. [`flush`] writes at once all the same.
+///
+/// What waits is lost if the hardware watchdog resets the X51v (Windows
+/// Mobile's start clears it), not in a crash that returns to the loader.
+pub fn gather(on: bool) {
+    GATHERING.store(on, Relaxed);
+}
+
+/// Whether the lines wait for a program that writes the log to its own card
+/// ([`sync_owned`]) as well. The OS's worker didn't ask until 2026-12-30: every
+/// line of a rest went to the card, and the voltage up with it.
+#[must_use]
+pub fn gathers() -> bool {
+    current()
+        .is_some_and(|s| crate::cardlog::all_wait(s, GATHERING.load(Relaxed), OWED.load(Relaxed)))
+}
+
 /// After [`crate::devices::log_write`] appended `text`: in a program, the
 /// line goes to a card once it ends.
 pub(crate) fn after_write(text: &[u8]) {
@@ -273,6 +303,13 @@ pub(crate) fn after_write(text: &[u8]) {
         return;
     }
     let Some(s) = current() else { return };
+    if GATHERING.load(Relaxed) {
+        if gathers_on(s, text, len()) {
+            return;
+        }
+        OWED.store(len() as u32, Relaxed);
+        gather(false);
+    }
     if due(s, text, len()) {
         // A program taking the SD controller waits for the card first;
         // what a busy card held back goes on at the next check-in.
@@ -288,7 +325,7 @@ pub(crate) fn after_write(text: &[u8]) {
 // One copy for every caller (ADR-0005 rule 8: size).
 #[inline(never)]
 pub fn catch_up() {
-    if in_loader() {
+    if in_loader() || GATHERING.load(Relaxed) {
         return;
     }
     let Some(s) = current() else { return };
@@ -315,6 +352,13 @@ pub fn arm() {
     if !in_loader() {
         rt::on_mmc_take(sd_taken);
     }
+}
+
+/// The log so far summed into its own next line
+/// ([`crate::cardlog::write_sums`]), as a run ends.
+pub fn sums() {
+    let _ = crate::cardlog::write_sums(devices::log_text(), &mut devices::RunLog);
+    flush();
 }
 
 /// The SD controller's take hook: [`taken`], then [`settle`].

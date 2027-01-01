@@ -6,6 +6,8 @@
 //! two it lies between, and a fade is looked up on the few pixels read, not
 //! on a copy of the whole reference.
 
+use rp_hal_simd::film::{self, Between, From, To};
+
 use crate::Mv;
 
 /// Every other pixel of four, two to a word.
@@ -22,6 +24,34 @@ pub struct Plane<'a> {
     pub tall: usize,
     /// The brightness it is seen through ([`crate::fade`]'s second).
     pub fade: Option<&'a [u8; 256]>,
+}
+
+/// [`predict`]'s block straight into `to`, by the media unit; `false`, with
+/// nothing done, where it can't.
+pub fn laid(from: &Plane<'_>, (x, y): (usize, usize), v: Mv, down: bool, to: &mut To<'_>) -> bool {
+    let left = x as i32 + i32::from(v.x >> 2);
+    let top = y as i32 + i32::from(v.y >> 2);
+    if from.fade.is_some()
+        || left < 0
+        || top < 0
+        || left + 9 > from.wide as i32
+        || top + 9 > from.tall as i32
+    {
+        return false;
+    }
+    let how = match ((v.x & 3) as usize, (v.y & 3) as usize) {
+        (0, 0) => Between::On,
+        at => Between::Mean {
+            at,
+            round: 8 - u32::from(down),
+        },
+    };
+    let from = From {
+        pixels: from.pixels,
+        at: top as usize * from.wide + left as usize,
+        step: from.wide,
+    };
+    film::lay(from, how, 8, to)
 }
 
 /// The 8 x 8 block at `x`, `y` moved by `v`, in quarters of a pixel. Past

@@ -42,6 +42,9 @@ pub(crate) fn inverse(block: &mut [i16; 64], corner: usize, wide: usize, tall: u
         }
         return;
     }
+    if rp_hal_simd::block::inverse(block, corner, wide, tall) {
+        return;
+    }
     for y in 0..tall {
         let row = &mut block[corner + y * 8..][..wide];
         if row.iter().all(|&v| v == 0) {

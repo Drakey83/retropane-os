@@ -12,7 +12,7 @@ unit = "times the light's floor"
 better = "lower"
 noise = 5
 test = "each at its lowest setting: the light's counts read back (rp-wmrest; the run log's look: lines) times the picture's own scale. One count of 216 and one of 432 look the same (2026-10-16), so either is the light's floor, 1"
-note = "the OS goes to an eighth of that floor since 2026-12-26 (the slider at 2%, the picture through the 2700G's gamma table; until then its lowest was 10%, about twice Windows Mobile's dimmest), run there 2026-12-28 (docs/reports/runs/2026-12-28-drivers-os-1.md): the picture at 44 of 256 over the light at its floor. By the registers that works out at 0.17 of the floor, but no line of the log states it, so no figure stands here until one does (R1348). A film darkens with it since 8e2ed4638, not yet seen on the X51v. The slider's night mark is built (4a28df0d9); the evening schedule and the power button coming back no darker than 5% (docs/hw/backlight.md, decided 2026-10-16) are still to build. Missing: ours, the slider from top to bottom in the first kit with this branch"
+note = "the OS goes to an eighth of that floor since 2026-12-26 (the slider at 2%, the picture through the 2700G's gamma table; until then its lowest was 10%, about twice Windows Mobile's dimmest), run there 2026-12-28: the picture at 44 of 256 over the light at its floor, worked out by the test from the registers, not measured with a light meter. A film darkens with it since 8e2ed4638, not yet seen on the X51v. The slider's night mark is built (4a28df0d9); the evening schedule and the power button coming back no darker than 5% (docs/hw/backlight.md, decided 2026-10-16) are still to build."
 
 [[measure.dell]]
 value = 1
@@ -21,6 +21,14 @@ run = "docs/reports/runs/2026-12-26-wmrest-2.md"
 log = "local/rp-wm-rest-20261226.txt"
 quote = "BENCH light_steps 8 levels, the dimmest 1 of 216 counts"
 
+[[measure.ours]]
+value = 0.17
+date = "2026-12-28"
+run = "docs/reports/runs/2026-12-28-drivers-os-3.md"
+log = "local/rp-drivers-20261228-1.txt"
+whole_os = true
+quote = "group: the light has had 94 levels, the dimmest 0.17 of its floor"
+
 [[measure]]
 id = "steps"
 what = "Brightness levels offered"
@@ -28,7 +36,7 @@ unit = "levels"
 better = "higher"
 noise = 5
 test = "every level each one's settings can hold, asked for, the light's register read back: the different ones counted (rp-wmrest; the run log's look: lines)"
-note = "2026-12-28, the slider from 100% to 2%, a point at a time: counted afterwards, the log's look: lines hold 94 different counts of the light, then three darker by the picture (176, 99 and 44 of 256). A count made afterwards is no line of the log, so no figure stands here until the test logs its own (R1348)"
+note = "2026-12-28, the slider from 100% to 2%, a point at a time: counted afterwards, the log's look: lines hold 94 different counts of the light, then three darker by the picture (176, 99 and 44 of 256). The same day's third run counts them itself"
 
 [[measure.dell]]
 value = 8
@@ -36,6 +44,14 @@ date = "2026-12-26"
 run = "docs/reports/runs/2026-12-26-wmrest-2.md"
 log = "local/rp-wm-rest-20261226.txt"
 quote = "BENCH light_steps 8 levels, the dimmest 1 of 216 counts"
+
+[[measure.ours]]
+value = 94
+date = "2026-12-28"
+run = "docs/reports/runs/2026-12-28-drivers-os-3.md"
+log = "local/rp-drivers-20261228-1.txt"
+whole_os = true
+quote = "group: the light has had 94 levels, the dimmest 0.17 of its floor"
 
 [[job]]
 id = "6.1"

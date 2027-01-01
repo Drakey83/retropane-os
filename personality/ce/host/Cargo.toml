@@ -19,6 +19,10 @@ pretend = []
 rp-ce-api = { path = "../api" }
 # Old games' 3D calls, as the 2700G's words.
 rp-ce-gles = { path = "../gles" }
+# A recording's bytes, packed and on their way to the card.
+rp-ce-tape = { path = "../tape" }
+# Its pictures: GIF, JPEG and PNG.
+rp-still = { path = "../../../lib/still" }
 rp-hal-ce = { path = "../../../hal/ce" }
 rp-kernel-pe = { path = "../../../kernel/pe" }
 # The list of files an old program is given (its reader alone).
@@ -44,9 +48,11 @@ rp-drv-pxa-gpio = { path = "../../../drivers/pxa-gpio" }
 rp-drv-pxa-keypad = { path = "../../../drivers/pxa-keypad" }
 rp-drv-pxa-ssp = { path = "../../../drivers/pxa-ssp" }
 rp-drv-tsc2046 = { path = "../../../drivers/tsc2046" }
+rp-last-scene = { path = "../../../lib/last-scene" }
 rp-touch-cal = { path = "../../../drivers/touch-cal" }
 # Its sound: the codec and the OS's own mixer (ADR-0032).
 rp-audio = { path = "../../../services/audio" }
+rp-hal-simd = { path = "../../../hal/simd" }
 rp-audio-x51v = { path = "../../../services/audio-x51v" }
 rp-drv-cpld = { path = "../../../drivers/cpld" }
 rp-drv-wm8750 = { path = "../../../drivers/wm8750" }

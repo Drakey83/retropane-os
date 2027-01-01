@@ -147,7 +147,7 @@ fn battery(shell: &mut Shell, now_ms: u64) -> bool {
         None => false,
         Some(false) => {
             DRAWS.with(|d| *d = Some(true));
-            draws::start(false, now_ms);
+            draws::start(rp_today::draws::Allowed::default(), now_ms);
             true
         }
         Some(true) if draws::over() => {
@@ -449,12 +449,28 @@ pub(super) fn bench(
         return None;
     }
     let what = words.strip_prefix(b"bench ")?;
+    // (the mixer's own run: its rounds and the SD card's, the rest's code
+    // left out, or Game Mode's room is gone)
+    if ONLY && !matches!(what.get(..2)?, b"mi" | b"sd") && !(CF_ONLY && what.starts_with(b"rd")) {
+        return None;
+    }
     let (name, card) = match what.get(..2)? {
         b"sd" => ("SD", sd),
         // (the write order, on the SD card: `order`)
         b"or" => ("SD order", sd),
+        // (R1344's failing round over again: the slow way, then by DMA)
+        b"ov" => ("SD over", sd),
         // (the ordinary files, on the SD card)
         b"fi" => ("SD files", sd),
+        // (a build that may change nothing on the CF card: its round is left
+        // out, and stops none of the SD card's)
+        b"cf" if rp_drv_cf::READ_ONLY => {
+            let _ = rp_logln!(
+                RunLog,
+                "group: files CF: read only in this build, none written"
+            );
+            return Some(Err("the CF card is read only here"));
+        }
         b"cf" => {
             if cf.is_none() {
                 *cf = take_cf_card();
@@ -502,6 +518,13 @@ pub(super) fn bench(
             }));
         }
         b"mi" => {
+            if !MIXER {
+                let _ = rp_logln!(RunLog, "group: mixer left out of this build");
+                return Some(Ok(1));
+            }
+            if ONLY {
+                super::codefetch::time(room);
+            }
             let split = what.last().is_some_and(|b| b & 1 == 0);
             let r = mixer(room, split);
             if let Err(e) = r {
@@ -538,7 +561,9 @@ pub(super) fn bench(
     };
     let start = *start;
     rp_hal_x51v::cardsink::settle();
-    let round = what.last().map_or(0, |b| u32::from(b & 0x0F));
+    // (a digit, or [`WAYS`]'s letters, more than fifteen)
+    let bits = if what.starts_with(b"ov") { 0x1F } else { 0x0F };
+    let round = what.last().map_or(0, |b| u32::from(b & bits));
     if STOPPED.with(|s| *s) {
         let _ = rp_logln!(RunLog, "group: {name}: writes were stopped, none made");
         return Some(Err("writes were stopped"));
@@ -553,15 +578,72 @@ pub(super) fn bench(
     };
     let by_dma = card.dma_runs();
     let before = card.write_runs();
+    // R1344: the round that loses, by the FIFO as the OS writes, one thing
+    // changed at a time.
+    let over = !ONLY && what.starts_with(b"over");
+    let way = if over {
+        WAYS.get((round as usize).wrapping_sub(1)).copied()
+    } else {
+        None
+    };
+    if over {
+        let warm = WARMTH.with(|w| *w);
+        let _ = rp_logln!(
+            RunLog,
+            "group: {name} round {round}, {way:?}: {warm:?} tenths of a degree, ends at {TOO_WARM}, its words' mark {:#010x}",
+            run_mark()
+        );
+        let id = if round == 1 { card.cid() } else { Some([0; 4]) };
+        if round == 1 {
+            // (maker, name, revision and date; never its serial number)
+            if let Some(w) = id {
+                let mut b = [0u8; 8];
+                b[..4].copy_from_slice(&w[0].to_be_bytes());
+                b[4..].copy_from_slice(&w[1].to_be_bytes());
+                for c in &mut b[1..] {
+                    if !c.is_ascii_graphic() {
+                        *c = b'?';
+                    }
+                }
+                let _ = rp_logln!(
+                    RunLog,
+                    "group: {name} the card: maker {:#04x}, {}, {}, revision {}.{}, made {}-{:02}",
+                    b[0],
+                    core::str::from_utf8(&b[1..3]).unwrap_or("?"),
+                    core::str::from_utf8(&b[3..]).unwrap_or("?"),
+                    w[2] >> 28,
+                    w[2] >> 24 & 0xF,
+                    2000 + (w[3] >> 12 & 0xFF),
+                    w[3] >> 8 & 0xF
+                );
+            }
+        }
+        if way.is_none() || id.is_none() || warm.is_some_and(|t| t >= TOO_WARM) {
+            STOPPED.with(|s| *s = true);
+            let _ = rp_logln!(
+                RunLog,
+                "group: {name}: too warm, or the card gave no number: stopped"
+            );
+            return Some(Err("not begun"));
+        }
+    }
     // Never again by DMA once a run fell back.
-    let on = card.writes_by_dma(before.is_some_and(|b| b.fell_back == 0));
-    let done = if what.starts_with(b"fi") {
+    let on = (!over || way == Some(Way::Dma)) && before.is_some_and(|b| b.fell_back == 0);
+    let on = card.writes_by_dma(on);
+    if let Some(way) = way {
+        card.runs_of(way.most());
+    }
+    let done = if !ONLY && what.starts_with(b"fi") {
         everyday(card, start, &mut room[from..])
-    } else if what.starts_with(b"or") {
+    } else if !ONLY && what.starts_with(b"or") {
         order(name, card, start, &mut room[from..])
     } else {
-        files(name, card, start, &mut room[from..], round, on)
+        // (the replay's rounds are odd, as the one that failed, and no two
+        // hold the same words)
+        let n = if over { round * 2 - 1 } else { round };
+        files(name, card, start, &mut room[from..], n, on, way)
     };
+    card.runs_of(rp_drv_sdcard::ANY_RUN);
     // The OS's own writes stay as they were until the proof is read.
     card.writes_by_dma(false);
     if let (Some(a), Some(b)) = (by_dma, card.dma_runs()) {
@@ -586,6 +668,62 @@ pub(super) fn bench(
     }
     if let Err(e) = done {
         let _ = rp_logln!(RunLog, "group: files {name}: {e}");
+    } else if over {
+        let (n, kib) = STRAIGHT.with(|s| *s);
+        let _ = rp_logln!(
+            RunLog,
+            "group: {name} round {round} over, {:?}: straight to the card so far {n} commands, {kib} KiB",
+            way.unwrap_or(Way::Same)
+        );
+        if round as usize == WAYS.len() {
+            // What the rounds are worth: said here, so nobody has to.
+            let lost = LOST.with(|l| *l);
+            let took = TOOK.with(|t| *t);
+            for ((way, lost), t) in WAYS.iter().zip(lost).zip(took) {
+                // (3,840 KiB a pass)
+                let passes = if way.many() { LENGTHS.len() } else { 1 };
+                let kib = (passes * 3840) as u64 * u64::from(rt::TICK_HZ);
+                let _ = rp_logln!(
+                    RunLog,
+                    "group: {name} all rounds: {way:?} over {}, lost {lost:?}, {} KB/s, its remedy's time in it",
+                    if way.many() && !way.long_ground() {
+                        "its own ground"
+                    } else {
+                        "ground of 192 KiB commands"
+                    },
+                    kib / t.max(1)
+                );
+            }
+            let all = WAYS.iter().zip(lost);
+            let bad = all.filter(|(w, l)| **w == Way::Same && l.is_some_and(|l| l > 0));
+            for of in [
+                Way::Real,
+                Way::One,
+                Way::Dma,
+                Way::Capped,
+                Way::Erased,
+                Way::Reselected,
+                Way::Tried,
+            ] {
+                let good = WAYS.iter().zip(lost);
+                let good = good.filter(|(w, l)| **w == of && *l == Some(0));
+                let _ = rp_logln!(
+                    RunLog,
+                    "group: {name} the OS's own lengths, {of:?}: lost nothing in {} of 3",
+                    good.count()
+                );
+            }
+            let _ = rp_logln!(
+                RunLog,
+                "group: {name} the old way lost in {} of 3: {}",
+                bad.clone().count(),
+                if bad.count() == 3 {
+                    "a round that lost nothing means something"
+                } else {
+                    "A ROUND THAT LOST NOTHING PROVES LITTLE"
+                }
+            );
+        }
     }
     *room.first_mut()? = b'k';
     Some(done.map(|()| 1))
@@ -704,6 +842,118 @@ fn own_file(
     Ok(own)
 }
 
+/// The ways [`lengths`] sends its passes in R1344's rounds: one thing
+/// changed in each, the round that loses otherwise the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Way {
+    /// As the OS wrote up to kit 22.1: commands as long as the caller's.
+    Same,
+    /// The same with one command left out on purpose: the test must see it.
+    LeftOut,
+    /// The lengths the OS writes ([`LENGTHS`]), no ceiling.
+    Real,
+    /// The same, no command over 64 KiB, the ground under them neither: the
+    /// first choice, as it costs nothing.
+    One,
+    /// The same as [`Way::One`] by DMA, our fastest way, off in the OS since
+    /// the fault was found: DMA did not cause it.
+    Dma,
+    /// The same under a ceiling of 32 KiB ([`rp_drv_sdcard::LONGEST_RUN`]),
+    /// over the old way's ground.
+    Capped,
+    /// As [`Way::One`] but over the old way's ground, laid anew before each
+    /// pass (a PC or a camera leaves such ground too), the place then erased.
+    Erased,
+    /// The same ground, the card let go and taken again before each pass.
+    Reselected,
+    /// The old way, 4 MB written elsewhere between its two passes: whether
+    /// ground laid long ago loses as ground just laid does.
+    Aged,
+    /// The same ground, each write read back at once and sent again until
+    /// right.
+    Tried,
+}
+/// The rounds. The old way first, in the middle and last: a round that
+/// loses nothing says something only between two that do.
+const WAYS: [Way; 26] = [
+    Way::Same,
+    Way::LeftOut,
+    Way::One,
+    Way::Real,
+    Way::Dma,
+    Way::Capped,
+    Way::Aged,
+    Way::Erased,
+    Way::One,
+    Way::Dma,
+    Way::Reselected,
+    Way::Tried,
+    Way::Same,
+    Way::Real,
+    Way::Capped,
+    Way::One,
+    Way::Erased,
+    Way::Dma,
+    Way::Reselected,
+    Way::Tried,
+    Way::Capped,
+    Way::Real,
+    Way::Erased,
+    Way::Reselected,
+    Way::Tried,
+    Way::Same,
+];
+impl Way {
+    /// Whether it writes the OS's own lengths, a pass each.
+    const fn many(self) -> bool {
+        !matches!(self, Self::Same | Self::LeftOut | Self::Aged)
+    }
+    /// Whether its passes each go over ground of 192 KiB commands.
+    const fn long_ground(self) -> bool {
+        matches!(
+            self,
+            Self::Capped | Self::Erased | Self::Reselected | Self::Tried
+        )
+    }
+    /// The most blocks a command of it may have.
+    const fn most(self) -> u32 {
+        match self {
+            Self::One | Self::Dma | Self::Erased | Self::Reselected | Self::Tried => {
+                (PIECE / BLOCK) as u32
+            }
+            Self::Capped => rp_drv_sdcard::LONGEST_RUN,
+            _ => rp_drv_sdcard::ANY_RUN,
+        }
+    }
+}
+/// What a round of the OS's lengths ([`Way::many`]) writes over its ground, a
+/// pass each: the blocks of the writes that make up every 64 KiB. The order
+/// turns with the round, so each comes after each. (The OS's writers:
+/// settings, folders and the log 1, covers 8 and any length up to 123,
+/// faces and pictures 32, recordings and maps 64, the PC's files 128, an
+/// app's save up to 504 and then its rest: [`SAVE`].)
+const LENGTHS: [&[usize]; 7] = [
+    &SAVE,
+    &[128],
+    &[64, 64],
+    &[1, 1, 1, 1, 1, 1, 1, 1, 32, 23, 57, 8],
+    &[123, 5],
+    &[32, 32, 32, 32],
+    &[8, 16, 64, 7, 1, 32],
+];
+/// An app's save (`cardfiles::put_from`, 252 KiB a piece) of 352 KiB, and a
+/// small one after it: 384 KiB in all, ten of them a pass.
+const SAVE: [usize; 5] = [504, 128, 64, 8, 64];
+/// The most times [`Way::Tried`] sends a command again.
+const TRIES: u32 = 10;
+/// The commands lost of each round's first passes, for the last line; a
+/// round not run has none.
+static LOST: rt::Global<[Option<u32>; WAYS.len()]> = rt::Global::new([None; WAYS.len()]);
+/// The ticks each round's passes over their ground took, the remedy's too.
+static TOOK: rt::Global<[u64; WAYS.len()]> = rt::Global::new([0; WAYS.len()]);
+/// What [`to_card`] has sent this run: commands, KiB.
+static STRAIGHT: rt::Global<(u32, u32)> = rt::Global::new((0, 0));
+
 /// Straight to the card, inside the test's own file only: anything else is
 /// refused and nothing more is written.
 fn to_card(card: &mut Card, own: &Own, lba: u32, data: &[u8]) -> Result<(), &'static str> {
@@ -715,6 +965,10 @@ fn to_card(card: &mut Card, own: &Own, lba: u32, data: &[u8]) -> Result<(), &'st
         );
         return Err("a write outside its own file");
     }
+    STRAIGHT.with(|s| {
+        s.0 += 1;
+        s.1 += (data.len() / 1024) as u32;
+    });
     rp_hal_api::BlockDevice::write_blocks(card, lba, data).map_err(|_| "the card refused a write")
 }
 
@@ -761,54 +1015,260 @@ fn placed(
 /// The same 3,840 KiB in commands of 64 KiB and of 192, twice each and the
 /// turns swapped, in the test's own file (R1340): whether the length of a
 /// command sets the speed. Every byte compared as before.
+///
+/// The second pass of an odd round lost its commands 49 and 52 on the X51v,
+/// by DMA and by the FIFO (R1344). `way`: that round, its two first passes
+/// only, one thing changed; a piece that is wrong is then named, with whose
+/// words it holds, sent once more and read again, and the rounds go on: it
+/// all lies in the test's own file. With none, any wrong byte ends the test.
 fn lengths(
     name: &str,
     card: &mut Card,
     own: &Own,
     room: &mut [u8],
     round: u32,
+    way: Option<Way>,
 ) -> Result<(), &'static str> {
+    use rp_today::cardproof::{Found, fill};
     const LONG: usize = 3 * PIECE;
     const ALL: usize = 20 * LONG;
-    let (Some(lba), Some(room)) = (own.whole(ERASE, 1), room.get_mut(..LONG)) else {
+    const SAVED: usize = 2 * LONG;
+    const { assert!(ALL / PIECE <= 64 && ALL.is_multiple_of(SAVED)) };
+    let (Some(lba), Some(room)) = (own.whole(ERASE, 1), room.get_mut(..SAVE[0] * BLOCK)) else {
         let _ = rp_logln!(RunLog, "group: {name} commands: no room, no figure");
-        return Ok(());
+        return if way.is_some() {
+            Err("no room")
+        } else {
+            Ok(())
+        };
     };
-    for k in 0..4u32 {
-        let long = (k ^ k >> 1 ^ round) & 1 != 0;
-        let piece = if long { LONG } else { PIECE };
-        let area = 256 + round * 8 + k;
-        let (mut worst, mut slow) = (0, 0u32);
-        let mut took = 0u32;
+    let read = |card: &mut Card, at: usize, to: &mut [u8]| {
+        forget_sectors();
+        rp_hal_api::BlockDevice::read_blocks(card, lba + (at / BLOCK) as u32, to)
+            .map_err(|_| "the card could not be read back")
+    };
+    let holds = |got: &[u8], at: usize, area: u32| {
+        let mut f = Found {
+            read: at as u32,
+            ..Found::default()
+        };
+        f.look(got, run_mark(), area);
+        f.wrong == 0
+    };
+    let many = way.is_some_and(Way::many);
+    let passes = match way {
+        Some(_) if many => 1 + LENGTHS.len() as u32,
+        Some(_) => 2,
+        None => 4,
+    };
+    for k in 0..passes {
+        let long = if many {
+            k == 0 && way.is_some_and(Way::long_ground)
+        } else {
+            (k ^ k >> 1 ^ round) & 1 != 0
+        };
+        if let Some(way) = way {
+            // (the old way's ground, laid anew in the first pass's words)
+            if k > 1 && way.long_ground() {
+                card.runs_of(rp_drv_sdcard::ANY_RUN);
+                for at in (0..ALL).step_by(LONG) {
+                    rt::check_in();
+                    let sent = &mut room[..LONG];
+                    fill(sent, run_mark(), 512 + round * 8, at as u32);
+                    to_card(card, own, lba + (at / BLOCK) as u32, sent)?;
+                }
+            }
+            card.runs_of(if long && many {
+                rp_drv_sdcard::ANY_RUN
+            } else {
+                way.most()
+            });
+        }
+        let mixed = many && k > 0;
+        let parts: &[usize] = if mixed {
+            LENGTHS[((k + round / 2) as usize) % LENGTHS.len()]
+        } else {
+            &[LONG / BLOCK]
+        };
+        let save = parts[0] == SAVE[0];
+        let piece = if save {
+            SAVED
+        } else if long {
+            LONG
+        } else {
+            PIECE
+        };
+        let area = 512 + round * 8 + k;
+        // (what a remedy takes is in its speed; [`Way::Aged`]'s is none)
+        let mut before = 0;
+        if k > 0 {
+            let t0 = rt::ticks();
+            let done = match way {
+                Some(Way::Erased) => {
+                    if !own.holds(lba, ALL / BLOCK) {
+                        return Err("an erase outside its own file");
+                    }
+                    Some(card.erase(lba, (ALL / BLOCK) as u32))
+                }
+                Some(Way::Reselected) => Some(card.reselect()),
+                Some(Way::Aged) => {
+                    let more = own.whole(ERASE, 2).filter(|&l| l == lba);
+                    let Some(l) = more else {
+                        return Err("no second erase block in its own file");
+                    };
+                    pieces(round * 8 + 7, &mut room[..PIECE], &mut |at, p| {
+                        to_card(card, own, l + ERASE + at, p)
+                    })?;
+                    Some(true)
+                }
+                _ => None,
+            };
+            if done.is_some() && way != Some(Way::Aged) {
+                before = rt::ticks().wrapping_sub(t0);
+            }
+            if let Some(ok) = done {
+                let _ = rp_logln!(
+                    RunLog,
+                    "group: {name} {way:?} before pass {area}: done {ok}, {} us",
+                    rt::ticks().wrapping_sub(t0) / 13 * 4
+                );
+            }
+        }
+        // (a bit a piece: over 50 ms)
+        let mut slow = 0u64;
+        let (mut worst, mut took) = (0, before);
         for i in 0..ALL / piece {
             rt::check_in();
             let at = i * piece;
-            rp_today::cardproof::fill(&mut room[..piece], run_mark(), area, at as u32);
+            let bit = 1u64 << i;
+            if mixed {
+                // (a write at a time: together they may be longer than the room)
+                let (mut from, mut t) = (at, 0u32);
+                for n in parts.iter().cycle() {
+                    let part = &mut room[..n * BLOCK];
+                    let mut tries = 0;
+                    loop {
+                        fill(part, run_mark(), area, from as u32);
+                        let t0 = rt::ticks();
+                        to_card(card, own, lba + (from / BLOCK) as u32, part)?;
+                        let right = way != Some(Way::Tried) || {
+                            read(card, from, part)?;
+                            holds(part, from, area)
+                        };
+                        t = t.wrapping_add(rt::ticks().wrapping_sub(t0));
+                        if right || tries == TRIES {
+                            break;
+                        }
+                        tries += 1;
+                    }
+                    if tries > 0 {
+                        let _ = rp_logln!(
+                            RunLog,
+                            "group: {name} pass {area}: {n} blocks at byte {from} sent again {tries} times (at most {TRIES})"
+                        );
+                    }
+                    from += n * BLOCK;
+                    if from >= at + piece {
+                        break;
+                    }
+                }
+                took = took.wrapping_add(t);
+                worst = worst.max(t);
+                slow |= if t > rt::TICK_HZ / 20 { bit } else { 0 };
+                continue;
+            }
+            let sent = &mut room[..piece];
+            fill(sent, run_mark(), area, at as u32);
+            if way == Some(Way::LeftOut) && k == 1 && i == 20 {
+                continue;
+            }
             let t0 = rt::ticks();
-            to_card(card, own, lba + (at / BLOCK) as u32, &room[..piece])?;
+            to_card(card, own, lba + (at / BLOCK) as u32, sent)?;
             let t = rt::ticks().wrapping_sub(t0);
             took = took.wrapping_add(t);
             worst = worst.max(t);
-            slow += u32::from(t > rt::TICK_HZ / 20);
+            slow |= if t > rt::TICK_HZ / 20 { bit } else { 0 };
         }
         let _ = rp_logln!(
             RunLog,
-            "group: {name} commands of {} KiB: {} KB/s, the slowest {} us, {slow} over 50 ms",
+            "group: {name} commands of {} KiB: {} KB/s, the slowest {} us, {} over 50 ms",
             piece / 1024,
             kib_s(ALL, took),
-            worst / 13 * 4
+            worst / 13 * 4,
+            slow.count_ones()
         );
-        forget_sectors();
-        let mut found = rp_today::cardproof::Found::default();
+        let _ = rp_logln!(
+            RunLog,
+            "group: {name} pass {area} from sector {lba}, the buffer at {:#x}, the slow ones {slow:#x}",
+            room.as_ptr() as usize
+        );
+        if mixed {
+            let _ = rp_logln!(
+                RunLog,
+                "group: {name} pass {area}: writes of {parts:?} blocks"
+            );
+        }
+        let mut found = Found::default();
+        let mut lost = 0u64;
         for i in 0..ALL / PIECE {
             rt::check_in();
             let to = &mut room[..PIECE];
-            let from = lba + (i * PIECE / BLOCK) as u32;
-            rp_hal_api::BlockDevice::read_blocks(&mut *card, from, to)
-                .map_err(|_| "the card could not be read back")?;
+            read(card, i * PIECE, to)?;
+            let was = found.wrong;
             found.look(to, run_mark(), area);
+            if found.wrong != was {
+                lost |= 1 << i;
+                // which pass's words it holds: this round's, for that place
+                let whose = (area - k..area + passes - k).find(|&a| holds(to, i * PIECE, a));
+                let _ = rp_logln!(
+                    RunLog,
+                    "group: {name} pass {area}: piece {i} at sector {} is wrong, it holds pass {whose:?}'s",
+                    lba + (i * PIECE / BLOCK) as u32
+                );
+            }
         }
-        judge(name, "commands", found, ALL)?;
+        if way.is_some() && k > 0 {
+            TOOK.with(|t| {
+                if let Some(t) = t.get_mut(round as usize / 2) {
+                    *t += u64::from(took);
+                }
+            });
+        }
+        let Some(way) = way else {
+            judge(name, "commands", found, ALL)?;
+            continue;
+        };
+        // One more try at each, and a look at it now and once more after
+        // the others.
+        LOST.with(|l| {
+            if let Some(l) = l.get_mut(round as usize / 2) {
+                *l = Some(l.unwrap_or(0) + lost.count_ones());
+            }
+        });
+        let mut still = [0u64; 2];
+        for (look, still) in still.iter_mut().enumerate() {
+            for i in (0..ALL / PIECE).filter(|i| lost & 1 << i != 0) {
+                let to = &mut room[..PIECE];
+                if look == 0 {
+                    fill(to, run_mark(), area, (i * PIECE) as u32);
+                    to_card(card, own, lba + (i * PIECE / BLOCK) as u32, to)?;
+                }
+                read(card, i * PIECE, to)?;
+                *still |= if holds(to, i * PIECE, area) {
+                    0
+                } else {
+                    1 << i
+                };
+            }
+        }
+        let _ = rp_logln!(
+            RunLog,
+            "group: {name} {way:?} pass {area}: LOST {lost:#x}, {} bytes differ of {}, after one more try {:#x}, then {:#x}",
+            found.wrong,
+            found.read,
+            still[0],
+            still[1]
+        );
     }
     Ok(())
 }
@@ -818,8 +1278,36 @@ static WARMTH: rt::Global<Option<i32>> = rt::Global::new(None);
 pub(super) fn warmth(deci_c: Option<i32>) {
     WARMTH.with(|w| *w = deci_c);
 }
-/// No round of [`order`] begins at this or over it.
-const TOO_WARM: i32 = 450;
+/// Our mixer timed: not in a build that runs alone. It is 31 KB the OS itself
+/// doesn't have, its figure stands (2026-12-28, `sound.cpu`), and with it that
+/// build ended past Game Mode's line (2026-12-30).
+/// Its own run asks for it by name (`RP_DRIVERTEST_ORDER=mixer`, R1339).
+const MIXER: bool = ONLY && !CF_ONLY
+    || option_env!("RP_DRIVERTEST_ALONE").is_none() && option_env!("RP_DRIVERTEST_ORDER").is_none();
+/// That run alone, or the CF card's.
+const ONLY: bool = CF_ONLY
+    || match option_env!("RP_DRIVERTEST_ORDER") {
+        Some(s) => matches!(s.as_bytes(), b"mixer"),
+        None => false,
+    };
+/// The CF card's ways of reading alone ([`cf_reads`], nothing written), with
+/// nobody there (`RP_DRIVERTEST_ORDER=cf`, R1159).
+const CF_ONLY: bool = match option_env!("RP_DRIVERTEST_ORDER") {
+    Some(s) => matches!(s.as_bytes(), b"cf"),
+    None => false,
+};
+
+/// No round of [`order`] begins at this or over it, and an unattended run ends
+/// ([`too_hot`]), in tenths of a degree:
+/// a stop for a fault only. The Axim rests at 39.6 to 40.4 C in its dock
+/// (X51v, 2026-12-28); Dell's driver calls 48.0 hot (docs/hw/battery.md).
+const TOO_WARM: i32 = 480;
+
+/// Whether the run that opened itself ends now, whatever part it is in: the
+/// battery at [`TOO_WARM`] by its last trusted reading.
+pub(super) fn too_hot() -> bool {
+    (ON || clocksoak::ON) && WARMTH.with(|w| w.is_some_and(|c| c >= TOO_WARM))
+}
 
 /// What one order of writing did, over every round.
 #[derive(Clone, Copy, Default)]
@@ -870,7 +1358,10 @@ fn order(name: &str, card: &mut Card, start: u32, room: &mut [u8]) -> Result<(),
     });
     if warm.is_some_and(|t| t >= TOO_WARM) {
         STOPPED.with(|s| *s = true);
-        let _ = rp_logln!(RunLog, "group: {name}: 45 C or over, stopped");
+        let _ = rp_logln!(
+            RunLog,
+            "group: {name}: {TOO_WARM} tenths of a degree or over, stopped"
+        );
         return Err("too warm");
     }
     let (piece, rest) = room.split_at_mut_checked(PIECE).ok_or("no room")?;
@@ -1048,6 +1539,7 @@ fn files(
     room: &mut [u8],
     round: u32,
     on: bool,
+    way: Option<Way>,
 ) -> Result<(), &'static str> {
     let (piece, rest) = room.split_at_mut_checked(PIECE).ok_or("no room")?;
     let work = rest.get_mut(..PIECE).ok_or("no room")?;
@@ -1075,7 +1567,7 @@ fn files(
         placed(name, card, &own, piece, work, round)?;
         Ok(own)
     });
-    let end = end.and_then(|own| lengths(name, card, &own, room, round));
+    let end = end.and_then(|own| lengths(name, card, &own, room, round, way));
     if STOPPED.with(|s| *s) {
         return end;
     }
@@ -1152,7 +1644,7 @@ fn timed(
 static LIGHT: rt::Global<([u32; 14], u32)> = rt::Global::new(([0; 14], u32::MAX));
 
 /// The light's register at `counts` with the picture at `picture`: how many
-/// levels it has had and the dimmest, a line when either changes (R1348: the
+/// levels it has had and the dimmest, a line when either changes (R1488: the
 /// records take what the log states, not what is worked out from it later).
 #[inline(never)]
 #[cfg_attr(target_os = "none", optimize(size))]
@@ -1198,6 +1690,9 @@ pub(super) fn engines(
     shell: &mut Shell,
     room: &mut [u32],
 ) {
+    if ONLY {
+        return;
+    }
     let want = WANT.with(|w| *w) & !4;
     if want == 0 || gfx.busy() || gfx.commit_pending() || !gfx.planes_clear(clock) {
         return;
@@ -1631,6 +2126,9 @@ const DATAGRAM: usize = 1400;
 #[inline(never)]
 #[cfg_attr(target_os = "none", optimize(size))]
 pub(super) fn air(wifi: Option<&mut crate::oswifi::Wifi>, now: u64) {
+    if ONLY {
+        return;
+    }
     use crate::oswifi::queue;
     use rp_app::radio::Ask;
     let up = wifi.as_deref().is_some_and(crate::oswifi::Wifi::is_up);

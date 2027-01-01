@@ -666,10 +666,15 @@ impl<'a> CpuRenderer<'a> {
                 let layer = &mut self.layer;
                 let drawn = pics.read(pic, |words| {
                     // Each row widened to opaque ARGB as the engine widens
-                    // RGB565 (each channel's top bits repeated below).
+                    // RGB565 (each channel's top bits repeated below). Only
+                    // the rows the clip shows: a list draws one at a time,
+                    // and each of them widened the whole picture for it.
                     let w = usize::from(pic.w) * 2;
                     let mut row = [0u32; MAX_W];
-                    for (k, line) in words.chunks_exact(usize::from(pic.w)).enumerate() {
+                    let of = |v: u32| (v as i32 - i32::from(y)).max(0) as usize;
+                    let (first, end) = (of(clip.y), of(clip.bottom()));
+                    let lines = words.chunks_exact(usize::from(pic.w).max(1));
+                    for (k, line) in lines.enumerate().take(end).skip(first) {
                         for (i, &pair) in line.iter().enumerate() {
                             if 2 * i + 1 < MAX_W {
                                 row[2 * i] = from565(pair as u16);

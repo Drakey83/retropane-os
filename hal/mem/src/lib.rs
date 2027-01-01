@@ -429,6 +429,15 @@ pub unsafe fn copy_forward(mut dst: *mut u8, mut src: *const u8, mut n: usize) {
                     n -= 4;
                 }
             }
+        } else if (dst as usize | src as usize) & 3 == 0 {
+            // A word or a few: a program's arguments, a corner. A byte at a
+            // time they were a tenth of Heretic's busy frames (2026-12-29).
+            while n >= 4 {
+                *dst.cast::<u32>() = *src.cast::<u32>();
+                dst = dst.add(4);
+                src = src.add(4);
+                n -= 4;
+            }
         }
         while n > 0 {
             *dst = *src;
@@ -659,6 +668,37 @@ unsafe fn copy_aligned_32(dst: *mut u32, src: *const u32, bytes: usize) {
             *dst.add(i) = *src.add(i);
         }
     }
+}
+
+/// Asks for the cache line item `at` of `s` is in, so it comes from memory
+/// while the code before its use still runs. A hint: nothing is read or
+/// changed, `at` may lie past the end, and code built for Thumb (which has no
+/// such instruction) goes without.
+///
+/// For a line about to be written too: the X51v's cache keeps a store only
+/// where it holds the line, and sends any other to memory by itself, a
+/// half-word as a whole trip.
+#[inline(always)]
+pub fn soon<T>(s: &[T], at: usize) {
+    #[cfg(all(
+        target_arch = "arm",
+        target_os = "none",
+        not(target_feature = "thumb-mode")
+    ))]
+    // SAFETY: `pld` is a hint and never faults, whatever the address.
+    unsafe {
+        core::arch::asm!(
+            "pld [{p}]",
+            p = in(reg) s.as_ptr().wrapping_add(at),
+            options(nostack, readonly, preserves_flags),
+        );
+    }
+    #[cfg(not(all(
+        target_arch = "arm",
+        target_os = "none",
+        not(target_feature = "thumb-mode")
+    )))]
+    let _ = (s, at);
 }
 
 /// The performance gate's C7 sweep: copies `src` into `dst` as the bulk

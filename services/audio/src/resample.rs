@@ -171,7 +171,13 @@ const fn table48() -> Rows48 {
 /// [`T48`].
 const fn wing_coefs(r: &Ratio, start: u32) -> [i32; MAX_TAPS] {
     let mut out = [0i32; MAX_TAPS];
-    let (mut l, mut rem) = (start / r.d, start % r.d);
+    // (by the reciprocal, at most one too few: the PXA270 has no divide, and
+    // the library's took 4% of a slow game's time, X51v, 2026-12-30)
+    let mut l = ((start as i64 * r.inv_d) >> 32) as u32;
+    let mut rem = start - l * r.d;
+    if rem >= r.d {
+        (l, rem) = (l + 1, rem - r.d);
+    }
     let mut i = 0;
     while i < r.taps as usize {
         out[i] = if (l as usize) < POINTS {
@@ -383,6 +389,18 @@ impl Ratio {
 mod tests {
     use super::*;
     use std::f64::consts::PI;
+
+    #[test]
+    fn a_filter_s_first_place_is_the_divide_s() {
+        for d in [44_100u32, 48_000, 64_000, 88_200, 96_000] {
+            let inv = (1i64 << 32) / i64::from(d);
+            for start in 0..=OUT * PHASES as u32 {
+                let l = ((i64::from(start) * inv) >> 32) as u32;
+                let short = start / d - l;
+                assert!(short <= 1, "{start} by {d}");
+            }
+        }
+    }
 
     /// Converts a whole signal (zeros outside it), Q8 out.
     fn convert(x: &[i16], rate: u32) -> Vec<f64> {

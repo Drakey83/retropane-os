@@ -62,8 +62,9 @@ pub const KEPT_SECOND: Range = r(
     16 * 1024,
     "kept log, second copy (rp_hal_x51v::kept)",
 );
-/// More for the kernel (not built yet).
-pub const KERNEL_HIGH: Range = r(0x3_4000, 48 * 1024, "kernel, more (not built)");
+/// The pages a program is busiest in, moved here under it while it runs
+/// (`rp_kernel_os::room_near`: the film decoder's strip and state).
+pub const KERNEL_HIGH: Range = r(0x3_4000, 48 * 1024, "programs' busiest pages (room_near)");
 
 /// The table, in address order.
 pub const MAP: [Range; 7] = [

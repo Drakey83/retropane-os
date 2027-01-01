@@ -110,6 +110,7 @@ pub struct Up {
 
 impl Up {
     /// The key at a place of the glass.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn at(&self, x: i32, y: i32) -> Option<usize> {
         let left = (W as i32 - KEY.0) / 2;
         (0..self.count).find(|&k| {
@@ -119,6 +120,7 @@ impl Up {
     }
 
     /// What the stylus or a key did, `x` and `y` on the glass.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn take(&mut self, i: Input) {
         match i {
             Input::Key(UP | LEFT, true) => self.lit = self.lit.saturating_sub(1),
@@ -141,6 +143,7 @@ impl Up {
 
 /// Whether a box is up, which then takes `i`: the program hears of nothing
 /// pressed on it, and of a key it held already only that it was let go.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 pub fn takes(cx: &Cx<'_>, i: Input) -> bool {
     let wide = cx.m.screen().0.max(1);
     let (taken, wake) = desk(cx, |d| {
@@ -187,6 +190,7 @@ struct Page {
     count: usize,
 }
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn wide(cx: &Cx<'_>, s: &[u16], size: i32) -> i32 {
     desk(cx, |d| {
         let one = |&c| d.letters.get(c, size, false).advance;
@@ -195,6 +199,7 @@ fn wide(cx: &Cx<'_>, s: &[u16], size: i32) -> i32 {
 }
 
 /// `s` as long as it fits, dots after it where it doesn't.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn cut(cx: &Cx<'_>, s: &mut Vec<u16>, size: i32) {
     if wide(cx, s, size) > WIDE {
         while !s.is_empty() && wide(cx, s, size) + wide(cx, &DOTS, size) > WIDE {
@@ -206,6 +211,7 @@ fn cut(cx: &Cx<'_>, s: &mut Vec<u16>, size: i32) {
 const DOTS: [u16; 3] = [0x2E; 3];
 
 /// The text in lines that fit, a word longer than one broken where it must.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn broken(cx: &Cx<'_>, text: &[u16], size: i32) -> Vec<Vec<u16>> {
     let mut all = Vec::new();
     for line in gdi::lines(text, Some(WIDE), &|s| wide(cx, s, size)) {
@@ -224,6 +230,7 @@ fn broken(cx: &Cx<'_>, text: &[u16], size: i32) -> Vec<Vec<u16>> {
 }
 
 /// `s` in the middle, its line's top at `y`.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn put(cx: &Cx<'_>, to: &mut Vec<Put>, s: &[u16], size: i32, y: i32, color: Color) {
     let mut x = (W as i32 - wide(cx, s, size)) / 2;
     for &c in s {
@@ -244,6 +251,7 @@ fn put(cx: &Cx<'_>, to: &mut Vec<Put>, s: &[u16], size: i32, y: i32, color: Colo
 
 /// The glass averaged into cells, a quarter of its pixels read (its memory
 /// is slow to read), softened by 1 2 1 twice each way.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn behind(cx: &Cx<'_>) -> Vec<Color> {
     let mut cells = alloc::vec![[0; 3]; CW * CH];
     let mut row = alloc::vec![0u16; W];
@@ -282,6 +290,7 @@ fn behind(cx: &Cx<'_>) -> Vec<Color> {
 
 /// Where pixel `p` lies between the centers of `n` cells: the first one and
 /// sixteenths of the next.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn between(p: usize, n: usize) -> (usize, usize, u32) {
     let t = (2 * p + 1).saturating_sub(CELL);
     let c = (t / (2 * CELL)).min(n - 1);
@@ -289,6 +298,7 @@ fn between(p: usize, n: usize) -> (usize, usize, u32) {
 }
 
 /// `to` with `color` over it, `a` of 256.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn over(to: &mut Color, color: Color, a: u32) {
     for (t, c) in to.iter_mut().zip(color) {
         *t = (*t * (256 - a) + c * a) >> 8;
@@ -297,6 +307,7 @@ fn over(to: &mut Color, color: Color, a: u32) {
 
 /// How far the far side of pixel (`x`, `y`) lies inside a key, sixteenths of
 /// a pixel (16: the whole pixel is in).
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn inside(x: i32, y: i32) -> i32 {
     let (dx, dy) = (x.min(KEY.0 - 1 - x), y.min(KEY.1 - 1 - y));
     if dx >= RADIUS || dy >= RADIUS {
@@ -312,6 +323,7 @@ const DITHER: [[u32; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15
 
 impl Page {
     /// Rows `from` to `to` drawn, key `lit` lit.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn draw(&self, cx: &Cx<'_>, from: i32, to: i32, lit: usize) {
         let mut row = alloc::vec![[0; 3]; W];
         let mut out = alloc::vec![0u16; W];
@@ -341,6 +353,7 @@ impl Page {
     }
 
     /// The cells large, at half their light.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn ground(&self, y: usize, row: &mut [Color]) {
         let (a, b, f) = between(y, CH);
         let mut line = [[0; 3]; CW];
@@ -356,6 +369,7 @@ impl Page {
 
     /// The key `y` goes through, if any: its glass, and its rim around
     /// that.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn keys(&self, y: i32, lit: usize, row: &mut [Color]) {
         let (k, y) = (
             (y - self.top).div_euclid(APART),
@@ -385,6 +399,7 @@ impl Page {
 }
 
 /// The page laid out in the middle of the glass, all of it on it.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn page(cx: &Cx<'_>, name: Vec<u16>, text: &[u16], keys: &[(&str, u32)]) -> Page {
     let mut name = name;
     let fits = |&s: &i32| wide(cx, &name, s) <= WIDE;
@@ -438,6 +453,7 @@ fn page(cx: &Cx<'_>, name: Vec<u16>, text: &[u16], keys: &[(&str, u32)]) -> Page
 }
 
 /// `MessageBoxW`: a window, the text, the name, the style.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 pub fn message_box(cx: &Cx<'_>) -> u64 {
     let (text, name, style) = (cx.wide(cx.n(1)), cx.n(2), cx.n(3));
     let name = if name == 0 {

@@ -208,6 +208,35 @@ pub fn set_speed<B: RegisterBus>(
     applied
 }
 
+/// The core PLL off (`COREPLL` 0, what Dell's driver writes when it will not
+/// lock); its value, for [`pll_on`], and `PLLSTAT` after it (bit 2 still set:
+/// it did not stop). Only with the system clock on another
+/// source (`SYSCLKSRC` 1): with it on the PLL nothing is done (`None`).
+pub fn pll_off<B: RegisterBus>(bus: &mut B, mut delay_us: impl FnMut(u32)) -> Option<(u32, u32)> {
+    let was = bus.read32(COREPLL);
+    if bus.read32(SYSCLKSRC) != 1 || was == 0 {
+        return None;
+    }
+    write_checked(bus, COREPLL, 0, &mut delay_us, &mut Applied::default());
+    Some((was, bus.read32(PLLSTAT)))
+}
+
+/// The core PLL on again at `pll` and locked, its write read back: the time
+/// that took in us, or `None` if it never locked (the system clock then has to
+/// stay where it is).
+pub fn pll_on<B: RegisterBus>(bus: &mut B, pll: u32, mut delay_us: impl FnMut(u32)) -> Option<u32> {
+    let mut a = Applied::default();
+    write_checked(bus, COREPLL, pll, &mut delay_us, &mut a);
+    for n in 0..LOCK_POLLS {
+        if bus.read32(PLLSTAT) & CORE_LOCKED != 0 && bus.read32(COREPLL) == pll {
+            delay_us(LOCK_SETTLE_US);
+            return Some(n * LOCK_POLL_US);
+        }
+        delay_us(LOCK_POLL_US);
+    }
+    None
+}
+
 /// Writes `value` to `reg`, waits, reads it back; again until it holds.
 fn write_checked<B: RegisterBus>(
     bus: &mut B,
@@ -466,6 +495,45 @@ pub fn put_back_lit<B: RegisterBus>(
     a
 }
 
+/// `step` (a clock step, given the bus) with the picture black, both planes,
+/// and black still until the panel has had two whole frames at the new clock:
+/// a step moves the panel's own timing too, and a lit picture shook and tore
+/// at every start and end of a game (the X51v, 2026-12-30). Windows Mobile
+/// never steps; a phone puts its light out, which here is slower and seen. The
+/// planes' own tables do it, 34 words, as a night level does; they and their
+/// switches go back as they were. (A crash in between: [`put_back_lit`]'s to
+/// light again.)
+pub fn in_the_dark<B: RegisterBus, R>(
+    bus: &mut B,
+    mut delay_us: impl FnMut(u32),
+    step: impl FnOnce(&mut B) -> R,
+) -> R {
+    use crate::reg::{GFXGAM0, GSCTRL, VIDGAM0, VSCTRL};
+    use crate::scanout::GAMMA_ENTRIES;
+    const TABLE_ON: u32 = 1 << 26;
+    const TWO_FRAMES_US: u32 = 36_000;
+    let had = [(GFXGAM0, GSCTRL), (VIDGAM0, VSCTRL)].map(|(table, switch)| {
+        let t: [u32; GAMMA_ENTRIES] = core::array::from_fn(|k| bus.read32(table + 4 * k));
+        (0..GAMMA_ENTRIES).for_each(|k| bus.write32(table + 4 * k, 0));
+        let on = bus.read32(switch);
+        if on & TABLE_ON == 0 {
+            bus.write32(switch, on | TABLE_ON);
+        }
+        (table, switch, t, on)
+    });
+    let r = step(bus);
+    delay_us(TWO_FRAMES_US);
+    for (table, switch, t, on) in had {
+        for (k, v) in t.into_iter().enumerate() {
+            bus.write32(table + 4 * k, v);
+        }
+        if on & TABLE_ON == 0 {
+            bus.write32(switch, on);
+        }
+    }
+    r
+}
+
 /// The MBX clocks stopped (`MBXCLK` enable 0, the divider kept) by
 /// [`stop`]: it holds the register bus, so nothing can read or write an MBX
 /// register while the clocks are off (the bus would hang: C43). Dropped or
@@ -691,6 +759,34 @@ mod tests {
             self.held.insert(at, v);
             self.trace.push((true, at, v));
         }
+    }
+
+    /// A step in the dark: black before it, and all as it was after.
+    #[test]
+    fn a_step_in_the_dark_leaves_the_picture_as_it_was() {
+        use crate::reg::{GSCTRL, VSCTRL};
+        let mut c = Chip {
+            held: [(GSCTRL, 0x8400_0000), (VSCTRL, 7)].into(),
+            stuck: None,
+            tables: 0x0012_3456,
+            trace: Vec::new(),
+        };
+        let mut waited = 0;
+        let r = in_the_dark(
+            &mut c,
+            |us| waited += us,
+            |c| {
+                let dark = |t: &&(bool, usize, u32)| t.0 && a_table(t.1) && t.2 == 0;
+                assert_eq!(c.trace.iter().filter(dark).count(), 2 * GAMMA_ENTRIES);
+                assert_eq!(c.held[&VSCTRL], 7 | 1 << 26, "the table in use");
+                c.trace.clear();
+                5
+            },
+        );
+        assert_eq!((r, c.held[&GSCTRL], c.held[&VSCTRL]), (5, 0x8400_0000, 7));
+        assert!(waited > 33_000);
+        let lit = |t: &&(bool, usize, u32)| a_table(t.1) && t.2 == 0x0012_3456;
+        assert_eq!(c.trace.iter().filter(lit).count(), 2 * GAMMA_ENTRIES);
     }
 
     /// After a crash the clock goes back first and whole, whatever the

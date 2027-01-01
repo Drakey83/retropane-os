@@ -11,17 +11,20 @@
 //! or crooked goes through one buffer of 4 KiB a file, made when first
 //! needed. `ReadFile` and C's streams are the same file underneath.
 
+use alloc::vec::Vec;
 use core::ffi::{c_char, c_int, c_void};
 
 use rp_hal_user::{
-    FILE_BLOCK, FILE_MOST, PROGRAM_VA, file_read, files_list, sleep, space_read, space_write,
+    FILE_BLOCK, FILE_MOST, PROGRAM_VA, VIEWS, VIEWS_END, file_read, files_list, sleep, space_read,
+    space_write, view_put, view_take,
 };
 
-use crate::calls::{free, malloc, set_last_error};
+use crate::calls::{free, malloc, room, set_last_error};
 use crate::lines::{self, How, Mode};
 use crate::maps::{self, Maps, View};
 use crate::strings::{Char, len};
 use crate::threads::Shared;
+use crate::views::{self, Span, Store, Touch, Views};
 
 /// The longest path, and its zero with it (`MAX_PATH`).
 pub const LONGEST: usize = 260;
@@ -334,6 +337,23 @@ impl Open {
     /// `from` is `n` bytes of the program's.
     #[optimize(size)]
     unsafe fn write(&mut self, from: *const u8, n: u32) -> Result<(), u32> {
+        if !paged(from as u32) {
+            // SAFETY: the caller's.
+            return unsafe { self.write_from(from, n) };
+        }
+        through(from as u32, n, false, |memory, n| {
+            // SAFETY: a piece this thread holds.
+            unsafe { self.write_from(memory as *const u8, n) }.map(|()| n)
+        })
+        .map(|_| ())
+    }
+
+    /// The same, from memory that is there.
+    ///
+    /// # Safety
+    /// As [`Self::write`].
+    #[optimize(size)]
+    unsafe fn write_from(&mut self, from: *const u8, n: u32) -> Result<(), u32> {
         if !self.write {
             return Err(DENIED);
         }
@@ -432,6 +452,31 @@ impl Open {
     /// # Safety
     /// `to` is `n` bytes of the program's.
     unsafe fn read(&mut self, to: *mut u8, n: u32) -> Result<u32, u32> {
+        if !paged(to as u32) {
+            // SAFETY: the caller's.
+            return unsafe { self.read_to(to, n) };
+        }
+        through(to as u32, n, true, |memory, n| {
+            // SAFETY: a piece this thread holds.
+            unsafe { self.read_to(memory as *mut u8, n) }
+        })
+    }
+
+    /// Whether nothing was ever written to `from..from + n`: all zeros.
+    #[optimize(size)]
+    fn blank(&self, from: u32, n: u32) -> bool {
+        let page = |at| at / BUFFER;
+        self.work != NONE
+            && !(self.owed && self.held.wrapping_sub(from) < n)
+            && (page(from)..=page(from + n - 1))
+                .all(|p| matches!(disk().page(self.work, p), Where::Zeros))
+    }
+
+    /// The same, to memory that is there.
+    ///
+    /// # Safety
+    /// As [`Self::read`].
+    unsafe fn read_to(&mut self, to: *mut u8, n: u32) -> Result<u32, u32> {
         let all = n.min(self.size.saturating_sub(self.at));
         let mut done = 0;
         while done < all {
@@ -544,7 +589,9 @@ enum What {
     Search(Search),
 }
 
-const OPENS: usize = 32;
+/// The most open at a time: a guard against a program that never closes
+/// one, no more. A place is taken from the heap when it is first needed.
+const OPENS: usize = 1 << 10;
 
 struct Slot {
     what: What,
@@ -552,31 +599,31 @@ struct Slot {
     turn: u8,
 }
 
-static OPEN: Shared<[Slot; OPENS]> = Shared::new(
-    [const {
-        Slot {
-            what: What::Free,
-            turn: 0,
-        }
-    }; OPENS],
-);
+static OPEN: Shared<Vec<Slot>> = Shared::new(Vec::new());
 
 /// Handles here, beside `threads`' own.
 const HANDLES: u32 = 0x4100_0000;
 
 #[optimize(size)]
 fn handle(k: usize, turn: u8) -> u32 {
-    HANDLES | u32::from(turn) << 8 | (k as u32) << 2
+    HANDLES | u32::from(turn) << 14 | (k as u32) << 2
 }
 
 /// A handle for `what`; `None`: too many are open.
 #[optimize(size)]
 fn keep(what: What) -> Option<u32> {
     let h = OPEN.with(|all| {
-        let k = all.iter().position(|s| matches!(s.what, What::Free))?;
-        let turn = all[k].turn.wrapping_add(1);
-        all[k] = Slot { what, turn };
-        Some(handle(k, turn))
+        if let Some(k) = all.iter().position(|s| matches!(s.what, What::Free)) {
+            let turn = all[k].turn.wrapping_add(1);
+            all[k] = Slot { what, turn };
+            return Some(handle(k, turn));
+        }
+        let k = all.len();
+        if k >= OPENS || all.try_reserve(1).is_err() {
+            return None;
+        }
+        all.push(Slot { what, turn: 1 });
+        Some(handle(k, 1))
     });
     if h.is_none() {
         set_last_error(NO_ROOM);
@@ -589,7 +636,7 @@ fn keep(what: What) -> Option<u32> {
 #[inline(never)]
 #[optimize(size)]
 fn borrow(h: u32) -> Option<(usize, What)> {
-    let k = (h >> 2 & 0x3F) as usize;
+    let k = (h >> 2 & 0xFFF) as usize;
     loop {
         let what = OPEN.with(|all| {
             let s = all.get_mut(k).filter(|s| h == handle(k, s.turn))?;
@@ -643,8 +690,14 @@ pub fn close(h: u32) -> Option<bool> {
         let r = MAPS.with(|t| t.close(h));
         return Some(told(Some(r.map(ended))) != 0);
     }
+    if h & 0xFFFF_0000 == STANDARD {
+        return Some(true);
+    }
     if h & 0xFF00_0000 != HANDLES {
         return None;
+    }
+    if MAPS.with(|t| t.holds(h)) {
+        return Some(true);
     }
     let Some((k, what)) = borrow(h) else {
         return Some(false);
@@ -666,22 +719,54 @@ pub fn close(h: u32) -> Option<bool> {
 /// `f` on every open file.
 #[optimize(size)]
 fn every(mut f: impl FnMut(u32)) {
-    for k in 0..OPENS {
-        let h = OPEN.with(|all| {
-            let s = &all[k];
-            (!matches!(s.what, What::Free | What::Search(_))).then(|| handle(k, s.turn))
-        });
+    let mut k = 0;
+    while let Some(h) = OPEN.with(|all| {
+        let s = all.get(k)?;
+        let is = !matches!(s.what, What::Free | What::Search(_));
+        Some(is.then(|| handle(k, s.turn)))
+    }) {
         if let Some(h) = h {
             f(h);
         }
+        k += 1;
     }
 }
 
-/// The program's end: its files closed, as Windows does for it, then `code`.
+/// What the runner closes as the program ends ([`at_exit`]).
+static LAST: Shared<Option<fn()>> = Shared::new(None);
+
+/// `f` once, however the program ends: by its first thread's end, by
+/// `ExitThread`, or by `TerminateProcess`, which is how every program made
+/// with Microsoft's tools does. (Asked only of the runner's own two ways
+/// out, that one went past it until 2026-12-30: no recording was ever
+/// closed, nor the sound and the 2700G given back.)
+pub fn at_exit(f: fn()) {
+    LAST.with(|l| *l = Some(f));
+}
+
+/// The program's end: what the runner has open closed ([`at_exit`]), its
+/// files too, as Windows does for it, then `code`.
 #[optimize(size)]
 pub fn exit(code: u32) -> ! {
-    for n in 0..maps::MOST {
-        let _ = unmap_view(MAPS.with(|t| t.nth(n)));
+    if let Some(f) = LAST.with(Option::take) {
+        f();
+    }
+    SPEECH.with(Speech::end);
+    if crate::trace::TRACING {
+        crate::trace::told(code);
+    }
+    let mut n = 0;
+    while let Some(at) = MAPS.with(|t| t.nth(n)) {
+        n += 1;
+        let (owed, kept) = if paged(at as u32) {
+            long(|all, _| all.owes(at as u32))
+        } else {
+            (0, true)
+        };
+        match MAPS.with(|t| t.at(at)) {
+            Some(v) if !kept && owed > SCRATCH => dropped(at, v),
+            _ => _ = unmap_view(at),
+        }
     }
     every(|h| {
         let _ = close(h);
@@ -781,6 +866,19 @@ unsafe fn entry<T: Char>(s: *const T) -> Option<(u32, About)> {
 /// As `path`.
 #[optimize(size)]
 unsafe fn open<T: Char>(name: *const T, mode: Mode) -> Option<(u32, bool)> {
+    // (a program with no console sends what it says to files of these names
+    // at the device's root: SDL's do. It is the run log's here.)
+    let spoken = |p: &[u8]| match p {
+        [b'\\' | b'/', p @ ..] if p.eq_ignore_ascii_case(b"stdout.txt") => 1,
+        [b'\\' | b'/', p @ ..] if p.eq_ignore_ascii_case(b"stderr.txt") => 2,
+        _ => 0,
+    };
+    // SAFETY: the caller's.
+    if mode.how.write
+        && let Some(which @ 1..) = unsafe { path(name, spoken) }
+    {
+        return Some((STANDARD + which, false));
+    }
     // SAFETY: the caller's.
     let r = unsafe { path(name, |p| disk().open(p, mode.how)) };
     match r.unwrap_or(Err(NO_PATH)) {
@@ -963,8 +1061,14 @@ pub unsafe extern "C" fn write_file(
     done: *mut u32,
     _overlapped: u32,
 ) -> c_int {
-    // SAFETY: the program's own memory.
-    let ok = told(file(h, |o| unsafe { o.write(from, n) }));
+    let ok = if speaks(h) {
+        // SAFETY: the program's own memory.
+        unsafe { say(from, n) };
+        1
+    } else {
+        // SAFETY: as above.
+        told(file(h, |o| unsafe { o.write(from, n) }))
+    };
     if !done.is_null() {
         // SAFETY: the program's own word.
         unsafe { done.write_unaligned(if ok != 0 { n } else { 0 }) };
@@ -1112,20 +1216,182 @@ pub extern "C" fn create_mapping(
     }
 }
 
-/// `v` read from its file, or written back to it, the file's own place left
-/// where it was.
+/// A view this long or longer is brought in piece by piece; a shorter one
+/// is one read.
+const LONG: u32 = 1 << 20;
+/// What a view nothing was ever read from may owe its file when the program
+/// just ends: more is the program's scratch, and the card is spared it.
+const SCRATCH: u32 = 8 << 20;
+
+/// The heap's blocks the pieces are in.
+struct Blocks {
+    all: Vec<usize>,
+    next: u32,
+    left: u32,
+}
+
+/// The long views, and the blocks. Held while the card is read: a thread
+/// that touches another piece then waits its turn for the card anyway.
+static LONG_VIEWS: Shared<(Views, Blocks)> = Shared::new((
+    Views::new((VIEWS, VIEWS_END)),
+    Blocks {
+        all: Vec::new(),
+        next: 0,
+        left: 0,
+    },
+));
+
+/// Whether `at` is where long views are.
+pub(crate) const fn paged(at: u32) -> bool {
+    at >= VIEWS && at < VIEWS_END
+}
+
+/// `f` on the long views and what they are kept with.
+fn long<R>(f: impl FnOnce(&mut Views, &mut Blocks) -> R) -> R {
+    let mut held = LONG_VIEWS.take();
+    let (v, b) = &mut *held;
+    f(v, b)
+}
+
+/// The program touched `at`, and it wasn't there or not to be written.
+#[inline(never)]
+pub(crate) fn touched(at: u32, refused: bool) -> Touch {
+    long(|v, b| v.touch(b, at, refused))
+}
+
+/// `f` on the memory itself behind `n` bytes at `at` in a long view, a part
+/// at a time (its place, how much; how much it did: less ends it); how much
+/// in all. The kernel writes no memory it would have to bring in first.
+#[inline(never)]
 #[optimize(size)]
+fn through(
+    at: u32,
+    n: u32,
+    into: bool,
+    mut f: impl FnMut(u32, u32) -> Result<u32, u32>,
+) -> Result<u32, u32> {
+    let mut done = 0;
+    while done < n {
+        let here = at + done;
+        let (memory, len) = match long(|v, b| v.hold(b, here, into)) {
+            Ok((memory, len)) => (memory, len.min(n - done)),
+            Err(Touch::Later) => {
+                let _ = sleep(crate::calls::HZ / 5_000);
+                continue;
+            }
+            Err(_) => return Err(BAD_PARAMETER),
+        };
+        let r = f(memory, len);
+        long(|v, _| v.done(here));
+        let got = r?;
+        done += got;
+        if got < len {
+            break;
+        }
+    }
+    Ok(done)
+}
+
+impl Store for Blocks {
+    fn more(&mut self, must: bool) -> Option<u32> {
+        /// Pieces a block, and what is left for the program's own blocks.
+        const MANY: u32 = 16;
+        const SPARE: u32 = 8 << 20;
+        if self.left == 0 {
+            self.all.try_reserve(1).ok()?;
+            let block = |n: u32| {
+                // (one more, for a start on a piece)
+                let p = malloc(((n + 1) * views::STEP) as usize) as usize;
+                (p != 0).then_some((p, n))
+            };
+            let got = if room() > SPARE + (MANY + 1) * views::STEP {
+                block(MANY)
+            } else {
+                None
+            };
+            let (p, n) = got.or_else(|| if must { block(1) } else { None })?;
+            self.all.push(p);
+            self.next = (p as u32).next_multiple_of(views::STEP);
+            self.left = n;
+        }
+        let at = self.next;
+        self.next += views::STEP;
+        self.left -= 1;
+        Some(at)
+    }
+
+    fn read(&mut self, h: u32, from: u32, memory: u32, n: u32) -> Option<bool> {
+        let blank = file(h, |o| o.blank(from, n))?;
+        if !blank {
+            carried(h, from, memory as usize, n, false).ok()?;
+        }
+        let has = if blank { 0 } else { n };
+        // SAFETY: the rest of a piece of ours nobody reaches.
+        unsafe {
+            (memory as *mut u8)
+                .add(has as usize)
+                .write_bytes(0, (views::STEP - has) as usize);
+        }
+        Some(!blank)
+    }
+
+    fn nothing(&mut self, h: u32, from: u32, memory: u32, n: u32) -> bool {
+        file(h, |o| o.blank(from, n)) == Some(true)
+            // SAFETY: a piece of ours, whole, which nobody writes now.
+            && unsafe {
+                core::slice::from_raw_parts(memory as usize as *const u32, (n / 4) as usize)
+            }
+            .iter()
+            .all(|&w| w == 0)
+    }
+
+    fn write(&mut self, h: u32, from: u32, memory: u32, n: u32) -> bool {
+        carried(h, from, memory as usize, n, true).is_ok()
+    }
+
+    fn put(&mut self, at: u32, memory: u32, write: bool) -> bool {
+        // SAFETY: a piece of a block of ours, only reached here again after
+        // `take`.
+        unsafe { view_put(at, memory, write) }
+    }
+
+    fn take(&mut self, at: u32) {
+        view_take(at);
+    }
+}
+
+/// The long view at `at` ends; its memory is the heap's again with the last.
+#[optimize(size)]
+fn long_ended(at: u32) {
+    long(|v, b| {
+        if v.close(b, at) {
+            for p in core::mem::take(&mut b.all) {
+                free(p as *mut c_void);
+            }
+            b.left = 0;
+        }
+    });
+}
+
+/// `v` read from its file, or written back to it.
 fn carry(v: View, back: bool) -> Result<(), u32> {
-    file(v.file, |o| {
+    carried(v.file, v.from, v.at, v.len, back)
+}
+
+/// `len` bytes of the file `h` from `from`, to or from memory at `at`, the
+/// file's own place left where it was.
+#[optimize(size)]
+fn carried(h: u32, from: u32, at: usize, len: u32, back: bool) -> Result<(), u32> {
+    file(h, |o| {
         let was = (o.at, o.end);
-        o.at = v.from;
+        o.at = from;
         // SAFETY: a view's memory is `len` long, and the program's.
         let r = unsafe {
             if back {
-                o.write(v.at as *const u8, v.len)
+                o.write(at as *const u8, len)
             } else {
-                let got = o.read(v.at as *mut u8, v.len);
-                got.and_then(|n| if n == v.len { Ok(()) } else { Err(READ_FAULT) })
+                let got = o.read(at as *mut u8, len);
+                got.and_then(|n| if n == len { Ok(()) } else { Err(READ_FAULT) })
             }
         };
         (o.at, o.end) = was;
@@ -1145,14 +1411,23 @@ pub extern "C" fn map_view(h: u32, access: u32, high: u32, low: u32, len: usize)
         }
         let (m, v) = MAPS.with(|t| t.look(h, access & WRITE != 0, low, len as u32))?;
         let whole = m.file == maps::NO_FILE;
+        let long = !whole && v.len >= LONG;
         let at = if whole {
             m.base + low as usize
+        } else if long {
+            let span = Span {
+                file: v.file,
+                from: v.from,
+                len: v.len,
+                write: v.write,
+            };
+            self::long(|all, _| all.open(span)).unwrap_or(0) as usize
         } else {
             malloc(v.len as usize) as usize
         };
         let r = if at == 0 {
             Err(maps::NO_ROOM)
-        } else if !whole {
+        } else if !whole && !long {
             let mut to = v;
             to.at = at;
             carry(to, false)
@@ -1164,7 +1439,9 @@ pub extern "C" fn map_view(h: u32, access: u32, high: u32, low: u32, len: usize)
             kept.then_some(at).ok_or(maps::NO_ROOM)
         });
         if r.is_err() {
-            if !whole {
+            if long && at != 0 {
+                long_ended(at as u32);
+            } else if !whole {
                 free(at as *mut c_void);
             }
             ended(MAPS.with(|t| t.let_go(v)));
@@ -1181,7 +1458,11 @@ pub extern "C" fn map_view(h: u32, access: u32, high: u32, low: u32, len: usize)
 #[optimize(size)]
 fn view_back(at: usize) -> Result<View, u32> {
     let v = MAPS.with(|t| t.at(at)).ok_or(maps::BAD_ADDRESS)?;
-    if v.write && v.file != maps::NO_FILE {
+    if paged(at as u32) {
+        if v.write && !long(|all, b| all.flush(b, at as u32)) {
+            return Err(WRITE_FAULT);
+        }
+    } else if v.write && v.file != maps::NO_FILE {
         carry(v, true)?;
     }
     Ok(v)
@@ -1209,15 +1490,23 @@ pub extern "C" fn unmap_view(at: usize) -> c_int {
         return 0;
     };
     let kept = view_back(at);
+    dropped(at, v);
+    told(Some(kept.map(|_| ())))
+}
+
+/// The view `v` at `at` is none any more, whatever its file hasn't.
+#[optimize(size)]
+fn dropped(at: usize, v: View) {
     let m = MAPS.with(|t| {
         t.drop_view(at);
         t.let_go(v)
     });
-    if v.file != maps::NO_FILE {
+    if paged(at as u32) {
+        long_ended(at as u32);
+    } else if v.file != maps::NO_FILE {
         free(at as *mut c_void);
     }
     ended(m);
-    told(Some(kept.map(|_| ())))
 }
 
 #[optimize(size)]
@@ -1380,6 +1669,145 @@ pub unsafe extern "C" fn wfopen(name: *const u16, mode: *const u16) -> u32 {
     unsafe { stream(name, mode) }
 }
 
+/// A stream shut and another in its place: the program's debug lines sent to
+/// a file is what it is used for, by the answer.
+#[optimize(size)]
+pub unsafe extern "C" fn wfreopen(name: *const u16, mode: *const u16, h: u32) -> u32 {
+    close(h);
+    // SAFETY: the program's strings.
+    unsafe { stream(name, mode) }
+}
+
+/// The program's own three streams ([`standard`]): 0 nothing typed, 1 and 2
+/// what it says, which goes to the run log. Why a program gives up is said
+/// there and nowhere else; on Windows Mobile, with no console, it is lost.
+const STANDARD: u32 = 0xCE05_0000;
+
+/// Whether `h` is one a program speaks on.
+const fn speaks(h: u32) -> bool {
+    h == STANDARD + 1 || h == STANDARD + 2
+}
+
+/// `_getstdfilex`: which; 0: there is none.
+pub extern "C" fn standard(which: u32) -> u32 {
+    if which < 3 { STANDARD + which } else { 0 }
+}
+
+/// What the program says, a line at a time, to the run log.
+struct Speech {
+    line: [u8; 200],
+    n: usize,
+    /// The lines left: a run log is no place for each frame's.
+    left: u32,
+}
+
+static SPEECH: crate::threads::Shared<Speech> = crate::threads::Shared::new(Speech {
+    line: [0; 200],
+    n: 0,
+    left: 200,
+});
+
+impl Speech {
+    fn put(&mut self, c: u8) {
+        if c >= 0x20 && self.n < self.line.len() {
+            self.line[self.n] = if c < 0x7F { c } else { b'?' };
+            self.n += 1;
+        }
+        if c == b'\n' || self.n == self.line.len() {
+            self.end();
+        }
+    }
+    #[optimize(size)]
+    fn end(&mut self) {
+        if self.n > 0 && self.left > 0 {
+            self.left -= 1;
+            rp_hal_user::log(b"ce: it says: ");
+            rp_hal_user::log(&self.line[..self.n]);
+            rp_hal_user::log(b"\n");
+        }
+        self.n = 0;
+    }
+}
+
+/// `n` bytes at `from` said.
+///
+/// # Safety
+/// They are the program's.
+#[optimize(size)]
+unsafe fn say(from: *const u8, n: u32) {
+    for i in 0..n as usize {
+        // SAFETY: the caller's. (Not with the lock held: a bad address
+        // faults here.)
+        let c = unsafe { from.add(i).read() };
+        SPEECH.with(|s| s.put(c));
+    }
+}
+
+/// A stream's number is itself.
+#[optimize(size)]
+pub extern "C" fn file_number(h: u32) -> u32 {
+    h
+}
+
+/// `CopyFileW`: a piece at a time through a small block, `only_new`: not
+/// over one that is there.
+#[optimize(size)]
+pub unsafe extern "C" fn copy_file(from: *const u16, to: *const u16, only_new: u32) -> c_int {
+    const EXISTS: u32 = 80;
+    static READ: [u16; 3] = [b'r' as u16, b'b' as u16, 0];
+    static WRITE: [u16; 3] = [b'w' as u16, b'b' as u16, 0];
+    // SAFETY: the program's strings, and ours.
+    unsafe {
+        if only_new != 0 && entry(to).is_some() {
+            set_last_error(EXISTS);
+            return 0;
+        }
+        let a = stream(from, READ.as_ptr());
+        if a == 0 {
+            return 0;
+        }
+        let b = stream(to, WRITE.as_ptr());
+        let room = malloc(BUFFER as usize).cast::<u8>();
+        let mut whole = b != 0 && !room.is_null();
+        while whole {
+            let n = fread(room, 1, BUFFER, a);
+            if n == 0 {
+                break;
+            }
+            whole = fwrite(room, 1, n, b) == n;
+        }
+        free(room.cast());
+        fclose(a);
+        // (its last page goes to the card as it shuts)
+        whole &= b != 0 && fclose(b) == 0;
+        c_int::from(whole)
+    }
+}
+
+/// `SetFileAttributesW`: none of them is kept; whether there is such a file.
+#[optimize(size)]
+pub unsafe extern "C" fn set_attributes(name: *const u16, _to: u32) -> c_int {
+    // SAFETY: the program's string.
+    c_int::from(unsafe { entry(name) }.is_some())
+}
+
+/// `BY_HANDLE_FILE_INFORMATION` as Windows CE has it: its kind, three times
+/// (not known: 0), the card, its size, its names, its number, its object.
+#[optimize(size)]
+pub unsafe extern "C" fn about_handle(h: u32, to: *mut [u32; 14]) -> c_int {
+    let Some(size) = file(h, |o| o.size) else {
+        return 0;
+    };
+    let mut all = [0; 14];
+    all[0] = ATTRIBUTE_FILE;
+    all[9] = size;
+    all[10] = 1;
+    all[12] = h;
+    // SAFETY: the program's own memory.
+    unsafe { to.write_unaligned(all) };
+    1
+}
+
 const EOF: c_int = -1;
 
 #[optimize(size)]
@@ -1435,6 +1863,11 @@ pub unsafe extern "C" fn fwrite(from: *const u8, each: u32, n: u32, h: u32) -> u
 /// `from` is `n` bytes of the program's.
 #[optimize(size)]
 unsafe fn put_all(from: *const u8, n: u32, h: u32) -> bool {
+    if speaks(h) {
+        // SAFETY: the caller's.
+        unsafe { say(from, n) };
+        return true;
+    }
     let r = file(h, |o| {
         if !o.text {
             // SAFETY: the caller's.
@@ -1458,6 +1891,10 @@ pub unsafe extern "C" fn fputs(s: *const u8, h: u32) -> c_int {
 
 #[optimize(size)]
 pub extern "C" fn fputc(c: c_int, h: u32) -> c_int {
+    if speaks(h) {
+        SPEECH.with(|s| s.put(c as u8));
+        return c & 0xFF;
+    }
     if told(file(h, |o| o.put(c as u8))) != 0 {
         c & 0xFF
     } else {
@@ -1467,6 +1904,9 @@ pub extern "C" fn fputc(c: c_int, h: u32) -> c_int {
 
 /// What `run` puts, to the stream `h`; what it gives, or less than 0.
 pub(crate) fn print(h: u32, run: &mut dyn FnMut(&mut dyn FnMut(u8)) -> i32) -> i32 {
+    if speaks(h) {
+        return run(&mut |c| SPEECH.with(|s| s.put(c)));
+    }
     let mut n = 0;
     let ok = told(file(h, |o| {
         let mut r = Ok(());
@@ -1483,6 +1923,9 @@ pub(crate) fn print(h: u32, run: &mut dyn FnMut(&mut dyn FnMut(u8)) -> i32) -> i
 /// Of no stream: of all.
 #[optimize(size)]
 pub extern "C" fn fflush(h: u32) -> c_int {
+    if speaks(h) {
+        return 0;
+    }
     let mut ok = true;
     if h == 0 {
         every(|h| ok &= flush_file(h) != 0);
@@ -1528,6 +1971,18 @@ pub unsafe extern "C" fn fgets(to: *mut c_char, room: c_int, h: u32) -> *mut c_c
 #[optimize(size)]
 pub extern "C" fn feof(h: u32) -> c_int {
     c_int::from(file(h, |o| o.end).unwrap_or(false))
+}
+
+/// `ungetc`: a character back. It is the one just read, by every use there
+/// is for it: a step back in the file, not a copy kept.
+#[optimize(size)]
+pub extern "C" fn ungetc(c: c_int, h: u32) -> c_int {
+    const FROM_HERE: u32 = 1;
+    if c == EOF || fseek(h, -1, FROM_HERE) != 0 {
+        EOF
+    } else {
+        c & 0xFF
+    }
 }
 
 #[optimize(size)]

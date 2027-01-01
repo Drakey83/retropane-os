@@ -23,15 +23,16 @@ use rp_hal_pxa27x::user::{self, Frame};
 use rp_hal_pxa27x::{cpu, diag, dma_map, iwmmxt, thread};
 use rp_hal_user::{
     BOARD_LARGE_WORD, BOARD_QUIT_WORD, BOARD_VA, DMA_ABORT, DMA_RING_BASE, DMA_RING_END_AT,
-    DMA_RING_START, DMA_RING_STOP, DMA_RING_STOPPED, Device, FAULT_END, FAULT_READ, FAULT_RESUME,
-    FAULT_WRITE, FILE_BLOCK, FILE_LIST, FILE_MOST, FILE_READ, GAME_THREADS, HANDED_MOST,
-    HANDED_READ, HANDED_WORDS, HANDED_WRITE, ICACHE_LOCK_MOST, LOG_MOST, PROFILE_DRAIN,
-    PROFILE_EVENT, PROFILE_STOP, PROFILE_TIMER, PROGRAM_BOTH, PROGRAM_CODE, PROGRAM_CONST,
-    PROGRAM_FAULTS, PROGRAM_PAGES, PROGRAM_TIME, PROGRAM_VA, SLEEP_GPU_LINE, SPACE_READ,
-    SPACE_UNITS, SPACE_WRITE, SYS_CACHE, SYS_CLOCK, SYS_DMA, SYS_DMA_CHAIN, SYS_DMA_CTL, SYS_EXIT,
-    SYS_HANDED, SYS_ICACHE, SYS_LARGE_CACHE, SYS_LOG, SYS_PROFILE, SYS_PROGRAM, SYS_REPORT,
-    SYS_SAVED, SYS_SLEEP, SYS_THREAD, TAPE_BLOCKS, TAPE_WRITE, THREAD_END, THREAD_PARK,
-    THREAD_START, THREAD_URGENCY, THREAD_WAKE, grants,
+    DMA_RING_START, DMA_RING_STOP, DMA_RING_STOPPED, Device, FAULT_END, FAULT_READ, FAULT_REFUSED,
+    FAULT_RESUME, FAULT_UNDEFINED, FAULT_WRITE, FILE_BLOCK, FILE_LIST, FILE_MOST, FILE_READ,
+    GAME_THREADS, GRANT_VA, GRANT_VA_BEFORE, HANDED_MOST, HANDED_READ, HANDED_WORDS, HANDED_WRITE,
+    ICACHE_LOCK_MOST, LOG_MOST, PICTURE_HELD, PROFILE_DRAIN, PROFILE_EVENT, PROFILE_STOP,
+    PROFILE_TIMER, PROGRAM_BOTH, PROGRAM_CODE, PROGRAM_CONST, PROGRAM_FAULTS, PROGRAM_PAGES,
+    PROGRAM_TIME, PROGRAM_VA, SLEEP_GPU_LINE, SPACE_READ, SPACE_UNITS, SPACE_WRITE, SYS_CACHE,
+    SYS_CLOCK, SYS_DMA, SYS_DMA_CHAIN, SYS_DMA_CTL, SYS_EXIT, SYS_HANDED, SYS_ICACHE,
+    SYS_LARGE_CACHE, SYS_LOG, SYS_PROFILE, SYS_PROGRAM, SYS_REPORT, SYS_SAVED, SYS_SLEEP,
+    SYS_THREAD, TAPE_BLOCKS, TAPE_READY, TAPE_WRITE, THREAD_END, THREAD_PARK, THREAD_START,
+    THREAD_URGENCY, THREAD_WAKE, VIEW_PUT, VIEW_STEP, VIEW_TAKE, VIEWS, VIEWS_END, grants,
 };
 use rp_hal_x51v::board::{CF_DETECT, SD_DETECT};
 use rp_hal_x51v::devices;
@@ -182,6 +183,11 @@ const ANSWER_LOOKS: u32 = 5;
 /// the screen recording) closes its files; the 3 s hold stays the person's
 /// way back, and a game that ignores the ask still ends.
 const QUIT_GRACE_MS: u32 = 8_000;
+/// An old program's: what it writes is the kernel's as it is written, so
+/// nothing is lost by a shorter wait. Four of the ten the owner closed on
+/// the X51v (2026-12-30) don't end when asked (they put up a question of
+/// their own), and each kept him 11 s; Heretic, which does, is out in one.
+const OLD_GRACE_MS: u32 = 2_000;
 
 /// What the game is and what it gets.
 pub struct Game<'a> {
@@ -234,20 +240,41 @@ pub struct Game<'a> {
 #[derive(Clone, Copy)]
 pub struct ProgramFiles<'a> {
     /// The list (`rp_kernel_gamemode::files`), copied before the freeze.
-    pub list: &'a [u32],
+    pub list: FileList<'a>,
+    /// The memory its file says the program takes for itself, in bytes: the
+    /// frames kept for it, whatever its heap would like.
+    pub program: u32,
     /// The SD card as the shell drives it, for `cf` 0.
     pub card: Identity,
     /// The CF card's sectors when they are on it.
     pub cf: u32,
+    /// The SD card, when `space` and `tape` are on it and the files are on
+    /// the CF card, which is only read; `None`: all on the one card.
+    pub aside: Option<Identity>,
     /// The space it may write (`rp_kernel_gamemode::space`), on the same
-    /// card: its first block and its units.
+    /// card unless `aside`: its first block and its units.
     pub space: Option<(u32, u32)>,
-    /// The run a recording of it goes in, on the same card: its first block
+    /// The run a recording of it goes in, where `space` is: its first block
     /// and how many. It writes there and never reads.
     pub tape: Option<(u32, u32)>,
     /// What the real-time clock's count is short of the local time in
     /// seconds since 1970; `None`: that isn't known.
     pub clock: Option<u32>,
+}
+
+/// Where the list of an old program's files lies.
+#[derive(Clone, Copy, Debug)]
+pub enum FileList<'a> {
+    /// In the shell's own memory.
+    Own(&'a [u32]),
+    /// In the megabytes lent for the game's file ([`with_game_file`]), past
+    /// it: from word `at`, `words` of them.
+    Lent {
+        /// Its first word.
+        at: usize,
+        /// How many.
+        words: usize,
+    },
 }
 
 /// Where a game's PE file lies for [`run_game`].
@@ -371,6 +398,9 @@ pub struct Costs {
     /// The fewest words never written on a game thread's kernel stack (of
     /// 1024; the test kernel's G7a measured 275 and wants 128).
     pub stack_free: usize,
+    /// Which way an old program's picture was held, as it last said
+    /// (`rp_hal_user::PICTURE_HELD`); 0: it didn't.
+    pub held: u8,
     /// Game Mode's full tier.
     pub tier: TierCosts,
     /// The card as the kernel left it, when it started it afresh to read
@@ -420,6 +450,8 @@ struct Run {
     space: AddressSpace,
     large: AddressSpace,
     large_len: u32,
+    /// Pieces of it may be in the views' window too ([`program_view`]).
+    views: bool,
     /// The bytes at [`PROGRAM_VA`] the game asked for (`SYS_PROGRAM`).
     program: u32,
     /// Where its faults go (0: they end it), and each thread's registers
@@ -429,6 +461,12 @@ struct Run {
     /// What an old program's threads sleep on ([`THREAD_PARK`]), made at
     /// its first thread, kept.
     parks: [Option<Eid>; PLACES],
+    /// The wakes page ([`WAKES_VA`]), and the places whose threads may leave
+    /// a wake there (a bit each).
+    wakes: Option<&'static mut [u32]>,
+    leaves: u8,
+    /// The thread that woke another by a call last, and whom.
+    woke: Option<(Tid, u8)>,
     domains: Domains,
     /// The thread running now, and each thread's slot (0: the kernel's).
     current: Tid,
@@ -436,6 +474,8 @@ struct Run {
     /// O5 P6: each thread's open driver hosts while it isn't running
     /// ([`rp_hal_pxa27x::hosts::switch`]; a byte, [`rp_hal_pxa27x::hosts::pack`]).
     open: [u8; thread::MAX_THREADS + 1],
+    /// Switches between threads made, for the run log ([`shell_counts`]).
+    switches: u32,
     shell: Option<Tid>,
     idle: Option<Tid>,
     done: Option<Eid>,
@@ -449,6 +489,8 @@ struct Run {
     alive: bool,
     /// Its last save is whole on the card, by its own word (`SYS_SAVED`).
     saved: bool,
+    /// [`PICTURE_HELD`].
+    held: u8,
     /// Bytes of its code locked in the I-cache.
     icache: u32,
     /// The clocks and CS3's timing as the game found them.
@@ -483,15 +525,20 @@ static RUN: Global<Run> = Global::new(Run {
     space: AddressSpace::process(0, domains::PARKED),
     large: AddressSpace::large(domains::PARKED),
     large_len: 0,
+    views: false,
     program: 0,
     fault_code: 0,
     faulted: [None; PLACES],
     parks: [None; PLACES],
+    wakes: None,
+    leaves: 0,
+    woke: None,
     // (O5 P6: 10-14 are the driver hosts')
     domains: Domains::up_to(rp_hal_pxa27x::hosts::FIRST_DOMAIN - 1),
     current: Tid(0),
     slots: [0; thread::MAX_THREADS + 1],
     open: [0; thread::MAX_THREADS + 1],
+    switches: 0,
     shell: None,
     idle: None,
     done: None,
@@ -501,6 +548,7 @@ static RUN: Global<Run> = Global::new(Run {
     outcome: None,
     alive: false,
     saved: false,
+    held: 0,
     icache: 0,
     clock: None,
     armed: 0,
@@ -699,9 +747,11 @@ struct Kept {
     list: usize,
     order: usize,
     words: usize,
+    program: u32,
     stage: usize,
     card: Identity,
     cf: u32,
+    aside: Option<Identity>,
     space: Option<(u32, u32)>,
     tape: Option<(u32, u32)>,
     clock: Option<u32>,
@@ -715,7 +765,10 @@ const _: () = assert!(FILE_MOST as usize == 4096 << STAGE_ORDER);
 
 fn keep_files(files: &ProgramFiles<'_>) -> Result<(), &'static str> {
     const NO_ROOM: &str = "no memory for the program's files";
-    let words = files.list.len();
+    let words = match files.list {
+        FileList::Own(l) => l.len(),
+        FileList::Lent { words, .. } => words,
+    };
     if words == 0 {
         return Ok(());
     }
@@ -732,9 +785,11 @@ fn keep_files(files: &ProgramFiles<'_>) -> Result<(), &'static str> {
             list,
             order,
             words,
+            program: files.program,
             stage,
             card: files.card,
             cf: files.cf,
+            aside: files.aside,
             space: files.space,
             tape: files.tape,
             clock: files.clock,
@@ -743,12 +798,22 @@ fn keep_files(files: &ProgramFiles<'_>) -> Result<(), &'static str> {
     KERNEL.with(|k| {
         let to = k.ram.as_mut().and_then(|r| r.run(list, 1 << order));
         let to = to.and_then(|w| w.get_mut(..words)).ok_or(NO_ROOM)?;
-        to.copy_from_slice(files.list);
+        match files.list {
+            FileList::Own(l) => to.copy_from_slice(l),
+            FileList::Lent { at, .. } => TAIL.with(|t| {
+                let from = t.as_deref().and_then(|t| t.get(at..)?.get(..words));
+                to.copy_from_slice(from.ok_or("the program's files aren't where they were lent")?);
+                Ok::<(), &'static str>(())
+            })?,
+        }
         Ok(())
     })
 }
 
 fn files_back() {
+    // (the card free again for whoever is next)
+    stored(true);
+    LOST.with(|l| *l = false);
     if let Some(k) = FILES.with(Option::take) {
         for (first, pages) in [(k.list, 1 << k.order), (k.stage, 1 << STAGE_ORDER)] {
             cpu::clean_invalidate_range(BASE + first as u32 * 4096, pages * 4096);
@@ -777,13 +842,52 @@ fn card_host(mmc: Mmio, dma: Option<Dma>) -> CardHost {
     host
 }
 
-/// `n` of the card's blocks from `lba` into the buffer, or (`write`) the
-/// buffer's into them.
+/// The SD card, given a piece of a recording and left storing it.
+static STORING: Global<Option<Identity>> = Global::new(None);
+/// It couldn't store one.
+static LOST: Global<bool> = Global::new(false);
+
+/// Whether the SD card has stored what it was left with; `wait`: until it has.
+///
+/// Rule 0. Windows Mobile's driver waits out the card's own pauses, 17 to
+/// 471 ms on the X51v's cards (docs/hw/sd.md), with the program standing. The
+/// card needs nobody for them: it is asked, and the program goes on.
 #[inline(never)]
 #[optimize(size)]
-fn blocks(lba: u32, n: usize, write: bool) -> bool {
-    let Some((stage, card, cf)) = FILES.with(|k| k.as_ref().map(|k| (k.stage, k.card, k.cf)))
-    else {
+fn stored(wait: bool) -> bool {
+    let Some(card) = STORING.with(|s| *s) else {
+        return true;
+    };
+    let done = KERNEL.with(|k| {
+        let mmc = k.ram.as_mut()?.lend_mmc()?;
+        let mut sd = SdCard::adopt(card_host(mmc, None), card);
+        if wait {
+            sd.settle().ok().map(|()| true)
+        } else {
+            sd.programmed().ok()
+        }
+    });
+    if done == Some(false) {
+        return false;
+    }
+    if done.is_none() {
+        LOST.with(|l| *l = true);
+    }
+    STORING.with(|s| *s = None);
+    true
+}
+
+/// `n` of the card's blocks from `lba` into the buffer, or (`write`) the
+/// buffer's into them, the card left storing them (`leave`, [`stored`]);
+/// `aside`: of the card the space set aside is on.
+#[inline(never)]
+#[optimize(size)]
+fn blocks(lba: u32, n: usize, write: bool, aside: bool, leave: bool) -> bool {
+    let card = |k: &Kept| match k.aside.filter(|_| aside) {
+        Some(sd) => (k.stage, sd, 0),
+        None => (k.stage, k.card, k.cf),
+    };
+    let Some((stage, card, cf)) = FILES.with(|k| k.as_ref().map(card)) else {
         return false;
     };
     // (a card changed under the program: another in the CF slot answers at
@@ -793,6 +897,8 @@ fn blocks(lba: u32, n: usize, write: bool) -> bool {
     }
     let mut dma = None;
     if cf == 0 {
+        // (the CF card is read while the other stores)
+        stored(true);
         dma = CHANNELS.with(|c| {
             let ch = &mut c[dma_map::SD as usize];
             if ch.is_none() {
@@ -815,12 +921,14 @@ fn blocks(lba: u32, n: usize, write: bool) -> bool {
         };
         let to = ram.run(stage, 1 << STAGE_ORDER)?;
         let to = rp_hal_mem::words_as_bytes_mut(to).get_mut(..n * FILE_BLOCK as usize);
-        let ok = to.is_some_and(|b| {
-            if write {
-                disk.write(lba, b).is_ok()
-            } else {
-                disk.read(lba, b).is_ok()
+        let ok = to.is_some_and(|b| match &mut disk {
+            SwapDisk::Sd(sd) if write && leave => {
+                let ok = sd.send_many(lba, b).is_ok();
+                STORING.with(|s| *s = ok.then_some(card));
+                ok
             }
+            disk if write => disk.write(lba, b).is_ok(),
+            disk => disk.read(lba, b).is_ok(),
         });
         if let SwapDisk::Sd(sd) = &mut disk {
             dma = sd.host_mut().engine_mut().take();
@@ -883,6 +991,9 @@ fn program_files(op: u32, at: u32, va: u32, len: u32) -> u32 {
         let tape = FILES.with(|k| k.as_ref().and_then(|k| k.tape));
         return tape.map_or(0, |(_, blocks)| blocks);
     }
+    if op == TAPE_READY {
+        return if stored(false) { 0 } else { ERR_BUSY };
+    }
     if len == 0 || len > FILE_MOST || (va | len) & 3 != 0 {
         return ERR_BAD_CALL;
     }
@@ -913,9 +1024,7 @@ fn program_files(op: u32, at: u32, va: u32, len: u32) -> u32 {
                 _ => k.space.map(|(first, units)| (first, units * 8)),
             })
         });
-        return run.map_or(ERR_NOT_YOURS, |run| {
-            program_space(run, op != SPACE_READ, at, to, len)
-        });
+        return run.map_or(ERR_NOT_YOURS, |run| program_space(run, op, at, to, len));
     }
     if op & 0xFF != FILE_READ || !at.is_multiple_of(FILE_BLOCK) {
         return ERR_BAD_CALL;
@@ -938,7 +1047,7 @@ fn program_files(op: u32, at: u32, va: u32, len: u32) -> u32 {
             return ERR_BAD_CALL;
         };
         let blocks = run.min((real - done).div_ceil(FILE_BLOCK));
-        if !self::blocks(lba, blocks as usize, false) {
+        if !self::blocks(lba, blocks as usize, false, false, false) {
             return ERR_BUSY;
         }
         // What the last block holds past the file's end is some other
@@ -974,7 +1083,8 @@ fn program_files(op: u32, at: u32, va: u32, len: u32) -> u32 {
 /// `SYS_PROGRAM`'s reads and writes of a run set aside, `room` blocks from
 /// `first`: `len` bytes at its block `at`, to or from `mva`, the program's own
 /// memory (checked).
-fn program_space((first, room): (u32, u32), write: bool, at: u32, mva: u32, len: u32) -> u32 {
+fn program_space((first, room): (u32, u32), op: u32, at: u32, mva: u32, len: u32) -> u32 {
+    let (write, tape) = (op != SPACE_READ, op == TAPE_WRITE);
     let n = len / FILE_BLOCK;
     let inside = at.checked_add(n).is_some_and(|end| end <= room);
     if !len.is_multiple_of(FILE_BLOCK) || !inside {
@@ -983,7 +1093,7 @@ fn program_space((first, room): (u32, u32), write: bool, at: u32, mva: u32, len:
     let Some(lba) = first.checked_add(at) else {
         return ERR_BAD_CALL;
     };
-    if !write && !blocks(lba, n as usize, false) {
+    if !write && !blocks(lba, n as usize, false, true, false) {
         return ERR_BUSY;
     }
     // (each word checked by the processor too, as every other copy)
@@ -1006,7 +1116,11 @@ fn program_space((first, room): (u32, u32), write: bool, at: u32, mva: u32, len:
     if copied.is_none() {
         return ERR_NOT_YOURS;
     }
-    if write && !blocks(lba, n as usize, true) {
+    if write && !blocks(lba, n as usize, true, true, tape) {
+        return ERR_BUSY;
+    }
+    // (what was there before this one is lost: the recording ends)
+    if tape && LOST.with(core::mem::take) {
         return ERR_BUSY;
     }
     0
@@ -1209,6 +1323,7 @@ impl rp_mode::Steps for Steps<'_, '_> {
         self.costs.stack_free = stacks_back();
         unload_image();
         self.costs.game_ticks = rt::ticks().wrapping_sub(self.started);
+        self.costs.held = RUN.with(|r| r.held);
     }
 
     /// The 2700G still shows the game's last frame or the shell's; the
@@ -1363,6 +1478,9 @@ fn watch(m: &mut Manager, s: &mut Steps<'_, '_>, slot: u8) {
             // Ended itself after Power asked it to (R570).
             let o = match o {
                 Outcome::Ended(r) if asked.is_some() => Outcome::Asked(r),
+                // (one that trips over itself while closing is closed: the
+                // person asked for that, and is told of no failure)
+                Outcome::Fault { .. } if asked.is_some() => Outcome::Power,
                 o => o,
             };
             s.outcome = Some(o);
@@ -1383,12 +1501,15 @@ fn watch(m: &mut Manager, s: &mut Steps<'_, '_>, slot: u8) {
         if matches!(m.mode(), Mode::Game { .. }) {
             let force = match asked {
                 // Asked already: the game's time to end itself.
-                Some(at) => since(at) >= QUIT_GRACE_MS,
+                Some(at) => {
+                    let old = s.game.files.is_some();
+                    since(at) >= if old { OLD_GRACE_MS } else { QUIT_GRACE_MS }
+                }
                 None if held.is_some_and(|at| since(at) >= POWER_MS) => {
                     if ask_to_end() {
                         asked = Some(ms);
                         devices::log_append(
-                            b"\nGame Mode: Power held 3 s: the game asked to end (its files closed), the way back forced after 8 s if it hasn't\n",
+                            b"\nGame Mode: Power held 3 s: the game asked to end (its files closed), the way back forced soon if it hasn't\n",
                         );
                         false
                     } else {
@@ -1401,7 +1522,7 @@ fn watch(m: &mut Manager, s: &mut Steps<'_, '_>, slot: u8) {
             if force {
                 if asked.is_some() {
                     devices::log_append(
-                        b"\nGame Mode: the game didn't end in 8 s of being asked: the way back forced\n",
+                        b"\nGame Mode: the game didn't end in its time since it was asked: the way back forced\n",
                     );
                 }
                 s.outcome = Some(Outcome::Power);
@@ -1629,6 +1750,7 @@ fn with_swap_card<R>(
     start: StartCard,
     step: TierStep<'_, R>,
 ) -> Result<(R, Identity), &'static str> {
+    stored(true);
     let (runs, lba) = SWAP_FILE.with(|f| *f);
     // The tail taken and the card's channel the kernel's (the first game
     // takes both), out of its place while the card has it.
@@ -1874,6 +1996,7 @@ fn tier_in(shell_pages: usize) -> Result<(gtier::Moved, Option<Identity>), &'sta
 #[inline(never)]
 #[optimize(size)]
 fn card_restart() -> Option<Identity> {
+    stored(true);
     let mmc = KERNEL.with(|k| k.ram.as_mut().and_then(devices::OsRam::lend_mmc))?;
     let sd = SdCard::try_init(card_host(mmc, None)).ok()?;
     Some(sd.identity())
@@ -1924,6 +2047,7 @@ fn prepare() -> Result<(), &'static str> {
         }
         r.sample_page = pages.next().map(rp_hal_mem::words_as_bytes_mut);
         r.board = pages.next();
+        r.wakes = if OLD_PROGRAMS { pages.next() } else { None };
     });
     user::set_syscall_handler(on_syscall);
     user::set_user_fault_handler(on_user_fault);
@@ -2010,6 +2134,14 @@ fn unload_image() {
     }
 }
 
+/// Where a device's page window at `va` is shown: there, and where a port
+/// built before 2026-12-29 looks for it, unless this is the program that runs
+/// old ones (`host`): what it loads may lie there.
+fn windows(va: u32, host: bool) -> impl Iterator<Item = u32> {
+    let before = va - (GRANT_VA - GRANT_VA_BEFORE) as u32;
+    core::iter::once(va).chain((!host).then_some(before))
+}
+
 /// The game's process: a native slot, its image mapped with its pages'
 /// rights, its stacks, its grants (windows, sections, the board page, their
 /// clocks and channels), its large region in sections, and its first
@@ -2051,7 +2183,11 @@ fn start(entry: u32, large: u32, granted: &[Device]) -> Result<u32, &'static str
     let (tail_at, tail_len) = image_tail();
     let large = if large == LARGE_ALL {
         let free = FRAMES.with(|f| f.free_frames()) as u32 * 4096;
-        (tail_len + (free.saturating_sub(GAME_RESERVE) & !(MIB - 1))).min(room)
+        // (an old program's own memory comes page by page as it is loaded:
+        // Duke Nukem's 3.8 MB ran the reserve dry before it had started)
+        let program = FILES.with(|k| k.as_ref().map_or(0, |k| k.program));
+        let keep = GAME_RESERVE.saturating_add(program);
+        (tail_len + (free.saturating_sub(keep) & !(MIB - 1))).min(room)
     } else if large > room || !large.is_multiple_of(MIB) {
         return Err("the game asks for a large region past its room");
     } else {
@@ -2089,6 +2225,16 @@ fn start(entry: u32, large: u32, granted: &[Device]) -> Result<u32, &'static str
     } else {
         None
     };
+    // (nothing left by the program before it)
+    let wakes = RUN.with(|r| {
+        (r.leaves, r.woke) = (0, None);
+        r.wakes.as_deref_mut().map(|page| {
+            page.fill(0);
+            let at = page.as_ptr() as usize as u32;
+            cpu::clean_invalidate_range(at, 4096);
+            at
+        })
+    });
     let sections = with_vm(|vm, r| -> Result<u32, &'static str> {
         let slot = layout::FIRST_NATIVE_SLOT;
         let a = r.domains.activate(slot);
@@ -2171,38 +2317,59 @@ fn start(entry: u32, large: u32, granted: &[Device]) -> Result<u32, &'static str
                     )
                     .map_err(|e| e.name())?;
                 } else {
+                    for at in windows(g.va(), in_large) {
+                        r.space
+                            .map(
+                                &mut vm.region_pages(),
+                                Region {
+                                    start: base + at,
+                                    len: 4096,
+                                    prot,
+                                    backing: Backing::Phys {
+                                        base: g.phys,
+                                        cache: Cache::Device,
+                                    },
+                                },
+                            )
+                            .map_err(|e| e.name())?;
+                    }
+                }
+            }
+            if let Some(page) = board {
+                // (a game uses the one its build knows: never two at once)
+                for at in windows(BOARD_VA as u32, in_large) {
                     r.space
                         .map(
                             &mut vm.region_pages(),
                             Region {
-                                start: base + g.va(),
+                                start: base + at,
                                 len: 4096,
-                                prot,
+                                prot: Prot::RW,
                                 backing: Backing::Phys {
-                                    base: g.phys,
-                                    cache: Cache::Device,
+                                    base: page,
+                                    cache: Cache::WriteBack,
                                 },
                             },
                         )
                         .map_err(|e| e.name())?;
                 }
             }
-            if let Some(page) = board {
-                r.space
-                    .map(
-                        &mut vm.region_pages(),
-                        Region {
-                            start: base + BOARD_VA as u32,
-                            len: 4096,
-                            prot: Prot::RW,
-                            backing: Backing::Phys {
-                                base: page,
-                                cache: Cache::WriteBack,
-                            },
+        }
+        if let Some(page) = wakes {
+            r.space
+                .map(
+                    &mut vm.region_pages(),
+                    Region {
+                        start: layout::slot_base(slot) + rp_hal_user::WAKES_VA as u32,
+                        len: 4096,
+                        prot: Prot::RW,
+                        backing: Backing::Phys {
+                            base: page,
+                            cache: Cache::WriteBack,
                         },
-                    )
-                    .map_err(|e| e.name())?;
-            }
+                    },
+                )
+                .map_err(|e| e.name())?;
         }
         r.slot = slot;
         r.large_len = large;
@@ -2292,6 +2459,7 @@ fn start(entry: u32, large: u32, granted: &[Device]) -> Result<u32, &'static str
         r.ran[0] = Some(t);
         r.outcome = None;
         r.saved = false;
+        r.held = 0;
     });
     thread::prepare(t.index(), stack, game_thread_start, entry as usize);
     IN_GAME.with(|g| *g = true);
@@ -2339,6 +2507,29 @@ const GPU_LINE: u8 = 85;
 /// Set at each edge of [`GPU_LINE`] while a game runs (R960).
 static GPU_EVENT: Global<Option<Eid>> = Global::new(None);
 
+/// The GPIO whose falls wake a thread of the shell's, and its event
+/// ([`shell_line`]).
+static LINE: Global<Option<(u8, ShellEvent)>> = Global::new(None);
+
+/// GPIO `pin`'s falls set `e` from now on, the edge armed again as each is
+/// seen: a chip's interrupt served by a thread of the shell's, more urgent
+/// than the loop, on the way out of the interrupt itself. One line; whether
+/// it is watched (false: the pin claimed already, or another line is).
+///
+/// Rule 0. Windows CE hands a chip's interrupt to its driver's thread
+/// through an event as well, and leaves the line shut until the thread says
+/// it is done (`InterruptDone`), two trips through the kernel a frame. Ours
+/// arms it at once: a fall while the thread works wakes it once more, and
+/// it says nothing back.
+#[must_use]
+pub fn shell_line(pin: u8, e: ShellEvent) -> bool {
+    if LINE.with(|l| l.is_some()) || rt::take_gpio_irq(pin, rt::Edge::Falling).is_none() {
+        return false;
+    }
+    LINE.with(|l| *l = Some((pin, e)));
+    true
+}
+
 /// The preempt hook: a scheduling point while a game runs, or between
 /// the shell's own threads once they are on (R779 M1b-2).
 fn preempt() {
@@ -2358,6 +2549,23 @@ fn preempt() {
             let _ = s.set_event(e);
         });
     }
+    // a chip's line, for the shell's thread that serves it: the same, and
+    // never under a game (the shell's memory is frozen, its chips off)
+    if let (Some((pin, e)), false) = (LINE.with(|l| *l), IN_GAME.with(|g| *g))
+        && rt::gpio_edge_again(pin, rt::Edge::Falling)
+    {
+        SCHED.with(|s| {
+            let _ = s.set_event(e.0);
+        });
+    }
+    if OLD_PROGRAMS && !take_wake_left() && RUN.with(|r| r.leaves != 0) {
+        let now = rt::switch_ticks();
+        if SCHED.with(|s| s.left_none(now))
+            && let Some(k) = RUN.with(|r| game_thread_place(r))
+        {
+            no_more_leaving(1 << k);
+        }
+    }
     if IN_GAME.with(|g| *g) || SHELL_THREADS.with(|t| *t) {
         reschedule();
     }
@@ -2365,12 +2573,36 @@ fn preempt() {
 
 /// (R779 M1b-2) the preempt hook's calls and the switches between threads
 /// it and the shell's waits made, for the run log.
-static SHELL_COUNTS: Global<[u32; 2]> = Global::new([0; 2]);
+/// (the second one is [`Run::switches`]: the switch holds that table already)
+static SHELL_COUNTS: Global<[u32; 1]> = Global::new([0; 1]);
 
 /// [`SHELL_COUNTS`] read.
 #[must_use]
 pub fn shell_counts() -> [u32; 2] {
-    SHELL_COUNTS.with(|c| *c)
+    [SHELL_COUNTS.with(|c| c[0]), RUN.with(|r| r.switches)]
+}
+
+/// The threads that had the CPU since the last call, the longest first: each
+/// one's number, priority and ticks (a build that measures, [`rp_kernel_sched::RAN`]).
+#[must_use]
+pub fn shell_ran() -> [(u8, u8, u32); 6] {
+    static WAS: Global<[u32; if rp_kernel_sched::RAN { 256 } else { 0 }]> =
+        Global::new([0; if rp_kernel_sched::RAN { 256 } else { 0 }]);
+    let mut top = [(0, 0, 0); 6];
+    reschedule();
+    SCHED.with(|s| {
+        WAS.with(|was| {
+            for (i, (now, was)) in s.ran().iter().zip(was.iter_mut()).enumerate() {
+                let d = now.wrapping_sub(*was);
+                *was = *now;
+                if let Some(at) = top.iter().position(|t| t.2 < d) {
+                    top[at..].rotate_right(1);
+                    top[at] = (i as u8, s.priority(Tid(i as u8)), d);
+                }
+            }
+        });
+    });
+    top
 }
 
 /// R779 M2: the shell's nap: its event, and whether the shell waits on it
@@ -2856,34 +3088,59 @@ fn reschedule() {
     if let Some(at) = deadline {
         rt::set_alarm_from(at, now);
     }
-    let Some(next) = next else {
-        return;
-    };
-    let (cur, slot, was) = RUN.with(|r| {
+    if let Some(next) = next {
+        run_next(next);
+    }
+}
+
+/// `next` has the CPU from here: the switch itself, none if it has it.
+fn run_next(next: Tid) {
+    let masked = rt::Masked::now();
+    run_next_masked(&masked, next);
+    masked.done();
+}
+
+/// [`run_next`] with IRQs masked once for all of it (the switch gives them
+/// back masked too), and the table of threads taken once.
+fn run_next_masked(m: &rt::Masked, next: Tid) {
+    let (cur, slot, was, open) = RUN.with_masked(m, |r| {
         let cur = core::mem::replace(&mut r.current, next);
-        (cur, r.slots[next.index()], r.slots[cur.index()])
+        if cur == next {
+            return (cur, 0, 0, 0);
+        }
+        r.switches = r.switches.wrapping_add(1);
+        // O5 P6: the leaving thread's open hosts kept
+        r.open[cur.index()] = rp_hal_pxa27x::hosts::pack(rp_hal_pxa27x::hosts::open_now());
+        (
+            cur,
+            r.slots[next.index()],
+            r.slots[cur.index()],
+            r.open[next.index()],
+        )
     });
     if cur != next {
-        SHELL_COUNTS.with(|c| c[1] = c[1].wrapping_add(1));
-        // (R779 M1b-2) between the shell's own threads, all in the
-        // kernel's slot, the address space and domains stay as they are
-        if slot != was || slot != 0 {
+        // (R779 M1b-2) between threads of one process, the shell's or a
+        // program's, the address space and domains stay as they are: the
+        // process that runs is the one last made active
+        if slot != was {
             switch_to(u32::from(slot));
         }
-        // O5 P6: the leaving thread's open hosts kept, the next one's set
-        let irq = rt::irqs_enabled_now();
-        rt::irq_disable();
-        let next_open = rp_hal_pxa27x::hosts::unpack(RUN.with(|r| r.open[next.index()]));
-        let now = cpu::dacr();
-        let (mine, dacr) = rp_hal_pxa27x::hosts::switch(host_who(next), next_open, now);
-        RUN.with(|r| r.open[cur.index()] = rp_hal_pxa27x::hosts::pack(mine));
-        if dacr != now {
-            cpu::set_dacr(dacr);
+        // O5 P6: the next one's set. None open on either side of one space
+        // leaves the domains as they are: neither read nor worked out.
+        if slot == was && open == 0 && rp_hal_pxa27x::hosts::open_now() == 0 {
+            rp_hal_pxa27x::hosts::switch_none_open(host_who(next));
+        } else {
+            let next_open = rp_hal_pxa27x::hosts::unpack(open);
+            let now = cpu::dacr();
+            let (_, dacr) = rp_hal_pxa27x::hosts::switch(host_who(next), next_open, now);
+            if dacr != now {
+                cpu::set_dacr(dacr);
+            }
         }
-        if irq {
-            rt::irq_enable();
-        }
-        thread::switch(cur.index(), next.index());
+        rt::lap(6);
+        thread::switch_masked(m, cur.index(), next.index());
+        rt::lap(7);
+        rt::lap_count();
     }
 }
 
@@ -2936,9 +3193,219 @@ fn is_game() -> bool {
     RUN.with(|r| r.slot != 0 && r.threads.contains(&Some(r.current)))
 }
 
+/// A word of the wakes page at the program's own address: the cache goes by
+/// addresses, so the kernel reads and writes it where the program does. Only
+/// while one of its threads runs, and only once `Run::leaves` isn't 0: the
+/// program has read the page by then, so it is mapped and nothing faults.
+const fn wakes_word(k: usize) -> u32 {
+    (rp_hal_user::WAKES_VA + 4 * k) as u32
+}
+
+/// The wake the running thread left ([`rp_hal_user::thread_wake_left`]),
+/// taken: whose event is to be set. IRQs masked.
+#[inline]
+fn wake_left(r: &Run) -> Option<Eid> {
+    if r.leaves == 0 || u32::from(r.slots[r.current.index()]) != r.slot {
+        return None;
+    }
+    let left = user::user_read(wakes_word(rp_hal_user::WAKES_LEFT));
+    if left == 0 {
+        return None;
+    }
+    user::user_write(wakes_word(rp_hal_user::WAKES_LEFT), 0);
+    r.parks.get(left as usize - 1).copied().flatten()
+}
+
+/// The same on every other way into the kernel from an old program's thread,
+/// its event set; whether there was one.
+fn take_wake_left() -> bool {
+    if !OLD_PROGRAMS || RUN.with(|r| r.leaves == 0) {
+        return false;
+    }
+    let m = rt::Masked::now();
+    let left = RUN.with_masked(&m, |r| wake_left(r));
+    if let Some(e) = left {
+        SCHED.with_masked(&m, |s| {
+            let _ = s.set_event(e);
+        });
+    }
+    m.done();
+    left.is_some()
+}
+
+/// The thread at `place` may leave a wake for the one at `whom` from here
+/// on: it woke it and then waited, with nothing between.
+#[inline(never)]
+#[optimize(size)]
+fn may_leave(place: usize, whom: u8) {
+    let threads = RUN.with(|r| (r.threads[place], r.threads[usize::from(whom)]));
+    let (Some(me), Some(it)) = threads else {
+        return;
+    };
+    // (one more urgent runs at once: that wake is a call's)
+    let fair = SCHED.with(|s| {
+        let fair = s.priority(it) >= s.priority(me);
+        if fair {
+            s.set_leaves(me, true);
+        }
+        fair
+    });
+    if fair {
+        RUN.with(|r| r.leaves |= 1 << place);
+        let at = wakes_word(rp_hal_user::WAKES_MAY + place);
+        user::user_write(at, user::user_read(at) | 1 << whom);
+    }
+}
+
+/// No thread in `places` (a bit each) may leave one any more, until it has
+/// shown again that it waits next.
+#[inline(never)]
+#[optimize(size)]
+fn no_more_leaving(places: u8) {
+    let (which, threads) = RUN.with(|r| {
+        let which = r.leaves & places;
+        r.leaves &= !places;
+        (which, r.threads)
+    });
+    for k in (0..PLACES).filter(|&k| which & 1 << k != 0) {
+        user::user_write(wakes_word(rp_hal_user::WAKES_MAY + k), 0);
+        if let Some(t) = threads[k] {
+            SCHED.with(|s| s.set_leaves(t, false));
+        }
+    }
+}
+
+/// An old program's thread waits ([`THREAD_PARK`]) or wakes another
+/// ([`THREAD_WAKE`]): the two calls every event, mutex and semaphore of its
+/// is made of, ahead of everything else a system call may be. Whether it was
+/// one; any it can't serve goes the long way, which says why.
+///
+/// Rule 0. Windows Mobile's own switch takes 5.3 us on this X51v and ours
+/// took 13.9: 2,900 instructions, the same three tables locked 22 times over
+/// and the address space made active again for a thread of the same program
+/// (2026-12-31, counted in the emulator). Here interrupts are off once from
+/// the call to the switch, each table is taken once, and the time comes from
+/// the cycle counter (a read of the timer is 846 ns).
+#[inline(never)]
+fn program_turn(f: &mut Frame) -> bool {
+    let (op, a) = (f.arg(0), f.arg(1));
+    if f.number() != SYS_PROGRAM || !(op == THREAD_WAKE || op == THREAD_PARK) {
+        return false;
+    }
+    // (masked still at the end: the way back to the program masks first)
+    let m = &rt::Masked::from_open();
+    rt::lap(0);
+    // (a pair to be remembered: this thread woke that one and now waits)
+    let mut pair = None;
+    let mut left = None;
+    let park = RUN.with_masked(m, |r| {
+        if r.slot == 0 || r.fault_code == 0 {
+            return None;
+        }
+        // (one of the program's own, whichever: its slot says so)
+        if op == THREAD_WAKE && u32::from(r.slots[r.current.index()]) != r.slot {
+            return None;
+        }
+        left = wake_left(r);
+        if op == THREAD_PARK {
+            let me = game_thread_place(r)?;
+            r.alive = true;
+            if let Some((t, whom)) = r.woke.take()
+                && t == r.current
+            {
+                pair = Some((me, whom));
+            }
+            r.parks[me]
+        } else {
+            r.alive = true;
+            r.woke = (a < PLACES as u32).then_some((r.current, a as u8));
+            r.parks.get(a as usize).copied().flatten()
+        }
+    });
+    if let Some((me, whom)) = pair {
+        may_leave(me, whom);
+    }
+    let Some(e) = park.filter(|_| op == THREAD_WAKE || a > 0 && a <= 3_250_000) else {
+        if let Some(l) = left {
+            SCHED.with_masked(m, |s| {
+                let _ = s.set_event(l);
+            });
+        }
+        rt::irq_enable();
+        return false;
+    };
+    let napping = op == THREAD_PARK && NAP.with_masked(m, |n| n.1 && n.0.is_some());
+    if napping {
+        if let Some(l) = left {
+            SCHED.with_masked(m, |s| {
+                let _ = s.set_event(l);
+            });
+        }
+        // (the shell woken first: `ShellEvent::wait`)
+        let woken = ShellEvent(e).wait(Some(rt::switch_ticks().wrapping_add(a)));
+        f.set_result(u32::from(woken));
+        return true;
+    }
+    rt::lap(1);
+    let now = rt::switch_ticks_masked(m);
+    rt::lap(2);
+    // `Err`: nothing to switch for, and the answer.
+    let mut there = false;
+    let turn = SCHED.with_masked(m, |s| {
+        let mut woke = left.is_some_and(|l| s.set_event(l).is_ok_and(|n| n > 0));
+        if op == THREAD_PARK {
+            match s.wait(e, Some(now.wrapping_add(a))) {
+                Ok(None) => return Ok((s.schedule(now), s.next_deadline())),
+                Ok(Some(_)) => there = true,
+                Err(_) => return Err(0),
+            }
+        } else {
+            woke |= s.set_event(e).is_ok_and(|n| n > 0);
+        }
+        if !woke {
+            return Err(u32::from(there));
+        }
+        if s.keeps(now) {
+            return Ok((None, s.next_deadline()));
+        }
+        Ok((s.schedule(now), s.next_deadline()))
+    });
+    rt::lap(if op == THREAD_PARK { 3 } else { 4 });
+    let (next, deadline) = match turn {
+        Ok(t) => t,
+        Err(answer) => {
+            f.set_result(answer);
+            return true;
+        }
+    };
+    if let Some(at) = deadline {
+        rt::set_alarm_masked(m, at, now);
+    }
+    rt::lap(5);
+    if let Some(next) = next {
+        run_next_masked(m, next);
+    }
+    rt::lap(8);
+    let signalled = there
+        || op == THREAD_PARK
+            && SCHED.with_masked(m, |s| {
+                s.running()
+                    .is_some_and(|t| s.wait_result(t) == rp_kernel_sched::WaitResult::Signalled)
+            });
+    f.set_result(u32::from(signalled));
+    rt::lap(9);
+    true
+}
+
 fn on_syscall(f: &mut Frame) {
+    if OLD_PROGRAMS && program_turn(f) {
+        return;
+    }
     if super::app::on_syscall(f) {
         return;
+    }
+    if take_wake_left() {
+        reschedule_masked();
     }
     RUN.with(|r| r.alive = true);
     match f.number() {
@@ -2960,6 +3427,13 @@ fn on_syscall(f: &mut Frame) {
             RUN.with(|r| r.saved = f.arg(0) == 1);
             f.set_result(0);
         }
+        SYS_PROGRAM if OLD_PROGRAMS && matches!(f.arg(0), VIEW_PUT | VIEW_TAKE) => {
+            f.set_result(program_view(f.arg(0), f.arg(1), f.arg(2)));
+        }
+        SYS_PROGRAM if OLD_PROGRAMS && f.arg(0) == PICTURE_HELD => {
+            RUN.with(|r| r.held = f.arg(1) as u8);
+            f.set_result(0);
+        }
         SYS_PROGRAM if OLD_PROGRAMS && f.arg(0) & 0xFF >= FILE_LIST => {
             f.set_result(program_files(f.arg(0), f.arg(1), f.arg(2), f.arg(3)));
         }
@@ -2977,17 +3451,24 @@ fn on_syscall(f: &mut Frame) {
 
 /// Page faults in the game: demand paging first (its slot's pages, its
 /// large region's megabytes left to pages); anything else ends it.
-fn on_user_fault(f: &mut Frame, kind: rt::Fault, addr: u32) {
+fn on_user_fault(f: &mut Frame, kind: rt::Fault, addr: u32, fsr: u32) {
+    let _ = take_wake_left();
     super::app::end_app_call(f, kind, addr);
     let prefetch = matches!(kind, rt::Fault::PrefetchAbort);
-    let (fsr, _) = cpu::fault_registers();
-    let resolved = access_for(arm::classify(fsr), prefetch)
-        .is_some_and(|access| with_vm(|vm, r| resolve(vm, r, addr, access)));
+    // (an instruction the processor doesn't know touched nothing: the fault
+    // registers tell of an earlier abort)
+    let undefined = kind == rt::Fault::Undefined;
+    let resolved = !undefined
+        && access_for(arm::classify(fsr), prefetch)
+            .is_some_and(|access| with_vm(|vm, r| resolve(vm, r, addr, access)));
     if resolved {
         return;
     }
     if is_game() {
-        if OLD_PROGRAMS && hand_fault(f, addr) {
+        let refused = !undefined
+            && !prefetch
+            && arm::classify(fsr) == rp_kernel_mm::arm::FaultKind::Permission;
+        if OLD_PROGRAMS && hand_fault(f, addr, undefined, refused) {
             return;
         }
         end_outcome(Outcome::Fault { addr, pc: f.pc });
@@ -3311,14 +3792,18 @@ fn game_log(va: u32, len: u32) -> u32 {
 }
 
 const _: () = assert!(PROGRAM_VA == layout::PROCESS_IMAGE_BASE);
+const _: () = assert!(VIEWS >= layout::SHARED_BASE && VIEWS_END <= layout::SHARED_END);
 
 /// A program's registers while its own code serves its fault: `r0`-`r12`,
-/// `sp`, `lr`, `pc`, its CPSR, and the address it touched.
+/// `sp`, `lr`, `pc`, its CPSR, the address it touched, and whether it was
+/// an instruction the processor doesn't know.
 #[derive(Clone, Copy)]
 struct Faulted {
     r: [u32; 16],
     cpsr: u32,
     addr: u32,
+    undefined: bool,
+    refused: bool,
 }
 
 /// The running game thread's place among its threads.
@@ -3392,6 +3877,8 @@ fn program_thread(op: u32, a: u32, b: u32) -> u32 {
             {
                 return ERR_BAD_CALL;
             }
+            // (who is no more urgent than whom may have changed)
+            no_more_leaving(!0);
             reschedule();
             0
         }
@@ -3442,7 +3929,10 @@ fn program_thread_start(entry: u32, arg: u32) -> Option<u32> {
         });
         return None;
     };
+    // (its place was another's, who may have left wakes or been left them)
+    no_more_leaving(!0);
     RUN.with(|r| {
+        r.woke = None;
         r.slots[t.index()] = slot;
         r.threads[k] = Some(t);
         r.ran[k] = Some(t);
@@ -3469,7 +3959,7 @@ fn borrow_stack() -> Option<&'static mut [u32]> {
 /// A fault the paging can't settle, given to the program's own code if it
 /// asked for them (ADR-0043 rule 6) and this thread isn't serving one: `f`
 /// then goes there. Whether it does.
-fn hand_fault(f: &mut Frame, addr: u32) -> bool {
+fn hand_fault(f: &mut Frame, addr: u32, undefined: bool, refused: bool) -> bool {
     // (a fault in the kernel's own code is never the program's)
     if !f.from_user() {
         return false;
@@ -3495,6 +3985,8 @@ fn hand_fault(f: &mut Frame, addr: u32) -> bool {
             r: all,
             cpsr: f.cpsr,
             addr,
+            undefined,
+            refused,
         });
         f.r[..4].copy_from_slice(&[all[15], all[0], all[1], addr]);
         f.sp &= !7;
@@ -3528,6 +4020,12 @@ fn game_fault(f: &mut Frame) {
         };
         match (op, held.r.get_mut(k as usize)) {
             (FAULT_READ, Some(word)) => f.set_result(*word),
+            (FAULT_READ, None) if k == FAULT_UNDEFINED => {
+                f.set_result(u32::from(held.undefined));
+            }
+            (FAULT_READ, None) if k == FAULT_REFUSED => {
+                f.set_result(u32::from(held.refused));
+            }
             (FAULT_WRITE, Some(word)) => {
                 *word = v;
                 f.set_result(0);
@@ -3563,17 +4061,18 @@ fn game_program(op: u32, va: u32, len: u32) -> u32 {
     if !is_game() {
         return ERR_NOT_YOURS;
     }
-    if len == 0 || !len.is_multiple_of(4096) || len > STACKS_TOP - STACKS_LEN - PROGRAM_VA {
+    if len == 0 || !len.is_multiple_of(4096) || len > GRANT_VA as u32 - PROGRAM_VA {
         return ERR_BAD_CALL;
     }
     with_vm(|vm, r| {
         let base = layout::slot_base(r.slot);
         if op == PROGRAM_PAGES {
-            if r.program != 0 {
-                return ERR_BUSY;
+            // (again: right behind the last, for a library it brought)
+            if len > GRANT_VA as u32 - PROGRAM_VA - r.program {
+                return ERR_BAD_CALL;
             }
             let pages = Region {
-                start: base + PROGRAM_VA,
+                start: base + PROGRAM_VA + r.program,
                 len,
                 prot: Prot::RW,
                 backing: Backing::Zero,
@@ -3581,7 +4080,7 @@ fn game_program(op: u32, va: u32, len: u32) -> u32 {
             if r.space.map(&mut vm.region_pages(), pages).is_err() {
                 return ERR_BAD_CALL;
             }
-            r.program = len;
+            r.program += len;
             return 0;
         }
         let prot = match op {
@@ -3604,6 +4103,81 @@ fn game_program(op: u32, va: u32, len: u32) -> u32 {
             Ok(()) => 0,
             Err(_) => ERR_BAD_CALL,
         }
+    })
+}
+
+/// `SYS_PROGRAM`'s calls about views (ADR-0043 rule 8): a piece of the
+/// program's own large region seen at a place in the views' window too, or
+/// no more. The memory stays the region's: no frame is taken or freed here,
+/// only the tables'. The XScale's cache goes by address, so a piece's lines
+/// are written back and dropped where it was before it is anywhere else.
+#[inline(never)]
+#[optimize(size)]
+fn program_view(op: u32, at: u32, piece: u32) -> u32 {
+    if !is_game() || RUN.with(|r| r.fault_code == 0) {
+        return ERR_NOT_YOURS;
+    }
+    let (at, write) = (at & !1, at & 1 != 0);
+    if !at.is_multiple_of(VIEW_STEP) || !(VIEWS..VIEWS_END).contains(&at) {
+        return ERR_BAD_CALL;
+    }
+    with_vm(|vm, r| {
+        let there = vm.tables.translate(vm.mem, at).is_some();
+        if op == VIEW_TAKE {
+            if there {
+                let (mem, frames) = (&mut *vm.mem, &mut *vm.frames);
+                vm.tables
+                    .unmap(mem, frames, vm.mmu, at, VIEW_STEP, |_, _| {});
+            }
+            return 0;
+        }
+        let inside = piece
+            .checked_sub(layout::LARGE_SECTIONS)
+            .and_then(|from| from.checked_add(VIEW_STEP))
+            .is_some_and(|end| end <= r.large_len);
+        if !inside || !piece.is_multiple_of(VIEW_STEP) {
+            return ERR_NOT_YOURS;
+        }
+        let ap = if write { Ap::UserWrite } else { Ap::UserRead };
+        let Some((first, attrs)) = vm.tables.translate(vm.mem, piece) else {
+            return ERR_NOT_YOURS;
+        };
+        if there {
+            // (the same piece only: the program can't make one place two)
+            if vm.tables.translate(vm.mem, at).map(|t| t.0) != Some(first) {
+                return ERR_BAD_CALL;
+            }
+            vm.tables.protect(vm.mem, vm.mmu, at, VIEW_STEP, ap);
+            return 0;
+        }
+        cpu::clean_invalidate_range(piece, VIEW_STEP);
+        let (attrs, domain) = (arm::Attrs { ap, ..attrs }, r.large.domain());
+        r.views = true;
+        // One entry of the processor's for all 64 KiB where the memory is in
+        // one run, which a section's always is; else a page each.
+        let run = vm.tables.translate_run(vm.mem, piece);
+        if first.is_multiple_of(VIEW_STEP) && run.is_some_and(|(_, _, n)| n >= VIEW_STEP) {
+            let done = vm
+                .tables
+                .map_large(vm.mem, vm.frames, at, first, domain, attrs);
+            return done.map_or(ERR_BAD_CALL, |()| 0);
+        }
+        for off in (0..VIEW_STEP).step_by(4096) {
+            let done = vm
+                .tables
+                .translate(vm.mem, piece + off)
+                .is_some_and(|(phys, _)| {
+                    vm.tables
+                        .map_small(vm.mem, vm.frames, at + off, phys, domain, attrs)
+                        .is_ok()
+                });
+            if !done {
+                vm.tables
+                    .unmap(vm.mem, vm.frames, vm.mmu, at, VIEW_STEP, |_, _| {});
+                return ERR_BAD_CALL;
+            }
+        }
+        0
     })
 }
 
@@ -4070,7 +4644,11 @@ fn end_outcome(o: Outcome) -> ! {
 /// wakes the shell. From the shell's own thread (Power held) `keep` is
 /// `None`.
 fn end_threads(keep: Option<Tid>) {
-    let threads = RUN.with(|r| core::mem::replace(&mut r.threads, [None; PLACES]));
+    let threads = RUN.with(|r| {
+        // (its wakes page is never read again)
+        (r.leaves, r.woke) = (0, None);
+        core::mem::replace(&mut r.threads, [None; PLACES])
+    });
     for t in threads.into_iter().flatten().filter(|&t| Some(t) != keep) {
         iwmmxt::release(t.index());
         let _ = SCHED.with(|s| s.exit(t));
@@ -4153,6 +4731,17 @@ fn take_back() {
         let _ = clocks::sdram_auto_power_down(apd);
     }
     with_vm(|vm, r| {
+        if core::mem::take(&mut r.views) {
+            // (before the memory behind them goes)
+            vm.tables.unmap(
+                vm.mem,
+                vm.frames,
+                vm.mmu,
+                VIEWS,
+                VIEWS_END - VIEWS,
+                |_, _| {},
+            );
+        }
         let (len, tail) = (r.large_len, core::mem::take(&mut r.tail));
         // The image's pages there too, if it ran there (nothing else is).
         let _ = vm.unmap(&mut r.large, layout::LARGE_BASE, layout::LARGE_IMAGE_SPAN);

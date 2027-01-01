@@ -36,6 +36,7 @@ pub struct Function {
 /// The function `pc` is in, from the `count` entries at `table` (`.pdata`).
 /// `read`: a word of the program's memory, `None` where there is none.
 #[must_use]
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 pub fn function(
     table: u32,
     count: u32,
@@ -82,6 +83,7 @@ pub fn function(
 /// `r` as it was in the caller of the function it is in: `f`, or `None`, a
 /// function with no entry, which moved nothing.
 #[must_use]
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 pub fn caller(
     r: &Registers,
     f: Option<&Function>,
@@ -107,6 +109,7 @@ pub fn caller(
 
 /// The registers of `list` back from the stack, lowest first. The stack
 /// pointer and `pc` are only stepped over.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn pop(r: &mut Registers, list: u32, read: &impl Fn(u32) -> Option<u32>) -> Option<()> {
     let mut sp = r[SP];
     for k in (0..16).filter(|k| list & 1 << k != 0) {
@@ -125,6 +128,7 @@ const fn constant(op: u32) -> u32 {
     (op & 0xFF).rotate_right((op >> 8 & 15) * 2)
 }
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn undo_arm(
     r: &mut Registers,
     op: u32,
@@ -172,6 +176,7 @@ fn undo_arm(
     Some(())
 }
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn undo_thumb(
     r: &mut Registers,
     at: u32,

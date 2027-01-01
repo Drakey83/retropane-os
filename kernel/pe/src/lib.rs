@@ -263,12 +263,13 @@ impl Image {
         self.header_size = u32_at(headers, opt + 60)?;
         self.subsystem = u16_at(headers, opt + 68)?;
         let table = opt + opt_size;
-        for (i, slot) in self.sections[..count].iter_mut().enumerate() {
+        let mut kept = 0;
+        for i in 0..count {
             let at = table + i * 40;
             let raw = headers.get(at..at + 40).ok_or(Error::Truncated)?;
             let mut name = [0u8; 8];
             name.copy_from_slice(&raw[..8]);
-            *slot = Section {
+            let s = Section {
                 name,
                 virtual_size: u32_at(raw, 8)?,
                 rva: u32_at(raw, 12)?,
@@ -276,10 +277,16 @@ impl Image {
                 raw_offset: u32_at(raw, 20)?,
                 characteristics: u32_at(raw, 36)?,
             };
+            // (one of no bytes is nowhere: a packer leaves its place at 0,
+            // before the others, and Windows CE loads the program)
+            if s.virtual_size != 0 || s.raw_size != 0 {
+                self.sections[kept] = s;
+                kept += 1;
+            }
         }
         // (the slots past them as `EMPTY` has them, whatever was here)
-        self.sections[count..].fill(Section::default());
-        self.count = count;
+        self.sections[kept..].fill(Section::default());
+        self.count = kept;
         let valid = self.validate();
         if valid.is_err() {
             self.count = 0;

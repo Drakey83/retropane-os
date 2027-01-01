@@ -6,7 +6,7 @@
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
-use rp_hal_api::{InputPin, OutputPin, SpiBus};
+use rp_hal_api::{InputPin, OutputPin, SpiBus, SpiLeg};
 
 /// Conversion channels (differential mode).
 pub mod channel {
@@ -185,10 +185,10 @@ pub const CONVERSION_US: u64 = 20;
 /// and the time of the conversions made after the clock was read.
 #[must_use]
 pub const fn settle_us(ch: u8) -> u64 {
-    (settle_for(ch) + AVERAGE + 2) as u64 * CONVERSION_US
+    (settle_for(ch) + AVERAGE + 3) as u64 * CONVERSION_US
 }
 
-/// A spread reading's own check: the first conversion after the wait
+/// A spread reading's own check: the first conversion counted after the wait
 /// further than this from the average of the [`AVERAGE`] means the channel
 /// had not settled (the drivers did not stay on through the wait). Settled
 /// readings differ by 5 raw units at the median and 13 or 14 at the 90th
@@ -207,7 +207,7 @@ pub const SPREAD_CHECKS: u32 = 16;
 /// converter left on (PD = 01) the chip keeps the channel's drivers on
 /// after a conversion, so one conversion turns a channel on, the caller
 /// goes back to its own work, and a later turn averages the channel and
-/// turns the next one on. 28 conversions a reading in place of 105, the
+/// turns the next one on. 31 conversions a reading in place of 105, the
 /// same settling times and the same average.
 ///
 /// What Dell's and Windows Mobile's drivers do, and ours did: every
@@ -217,6 +217,14 @@ pub const SPREAD_CHECKS: u32 = 16;
 /// is read again whole, and the spread way switches itself off when they
 /// keep coming), and the first [`SPREAD_CHECKS`] are each compared with a
 /// whole reading.
+///
+/// On the X51v it failed its check in all 47 kept logs (R1355): the first
+/// conversion after the wait was far off. Either that one alone is off (the
+/// converter's own first after a pause) or the drivers do go off with the
+/// chip select. So the first is clocked and left out ([`WAYS`] 0), and if
+/// that keeps failing too the select stays down through the wait (1); only
+/// then is it given up. What each way read is kept ([`Self::seen`]) for the
+/// log: a run with any pen in it answers what a run made for it would have.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Spread {
     /// The channel whose drivers are on; 0: no reading under way.
@@ -226,6 +234,13 @@ pub struct Spread {
     y: u16,
     /// The whole reading every time (switched off, or never on).
     pub off: bool,
+    /// The way in use, of [`WAYS`].
+    pub way: u8,
+    /// Its readings settled and not.
+    tally: (u32, u32),
+    /// Each way's first X, its conversions in their order: of the first
+    /// reading, or of the first that had not settled (a run keeps one less).
+    pub seen: [[u16; READ]; WAYS],
     /// Readings made the spread way.
     pub made: u32,
     /// Readings whose channel had not settled (read again whole).
@@ -240,6 +255,58 @@ pub struct Spread {
     /// times, the values and the checks not used.
     pub mimic: bool,
 }
+
+/// The ways of a [`Spread`] reading, tried in this order: the whole reading
+/// clocked by the port itself ([`RUN`]), where the bus can; the first
+/// conversion after the wait left out; and the chip select kept down through
+/// the wait as well.
+pub const WAYS: usize = 3;
+
+/// A whole reading as one run of the serial port, 24 clocks a conversion as
+/// ever, the drivers never off and the clock never still: X, Y and Z1 each
+/// settled for as long as [`settle_for`] takes with the processor clocking it
+/// (20 us a conversion there, 9.2 here), [`AVERAGE`] kept, then Z2, which
+/// powers down and arms the pen line.
+///
+/// Rule 0 (R1355). Dell's driver and ours held the processor through each of
+/// a reading's 105 conversions, 2 ms of every 5 in a drag. The waits between
+/// ([`Spread`]'s other ways) never read right on the X51v, where nothing was
+/// clocked through them. Here nothing is waited for: 214 conversions in 1.98
+/// ms by the DMA controller, and the processor comes back for 26 numbers.
+pub const RUN: [SpiLeg; 4] = [
+    leg(channel::X, 76, AVERAGE),
+    leg(channel::Y, 76, AVERAGE),
+    leg(channel::Z1, 36, AVERAGE),
+    SpiLeg {
+        word: (command_pd(channel::Z2, pd::IDLE) as u32) << 16,
+        skip: 0,
+        keep: 2,
+    },
+];
+
+const fn leg(ch: u8, skip: u16, keep: u16) -> SpiLeg {
+    SpiLeg {
+        word: (command_pd(ch, pd::ADC_ON) as u32) << 16,
+        skip,
+        keep,
+    }
+}
+
+/// How long [`RUN`] takes: 24 clocks of 2.6 MHz a conversion, and the
+/// controller's part.
+pub const RUN_US: u64 = {
+    let (mut n, mut i) = (0, 0);
+    while i < RUN.len() {
+        n += (RUN[i].skip + RUN[i].keep) as u64;
+        i += 1;
+    }
+    n * 240 / 26 + 30
+};
+
+/// [`Spread`]'s stage through a run (no channel's number).
+const RUNNING: u8 = 8;
+/// The conversions after a wait: the one left out, and the average's.
+pub const READ: usize = 1 + AVERAGE as usize;
 
 /// What a turn of a [`Spread`] reading gave.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -258,12 +325,27 @@ impl Spread {
         x: 0,
         y: 0,
         off: false,
+        way: 0,
+        tally: (0, 0),
+        seen: [[0; READ]; WAYS],
         made: 0,
         unsettled: 0,
         checked: 0,
         apart: (0, 0),
         mimic: false,
     };
+
+    /// An X's conversions kept for the log: the way's first, or its first
+    /// that had not settled.
+    fn keep_seen(&mut self, got: &[u16], unsettled: bool) {
+        if let Some(seen) = self.seen.get_mut(usize::from(self.way))
+            && (*seen == [0; READ] || unsettled && self.tally.1 == 0)
+        {
+            for (s, &g) in seen.iter_mut().zip(got) {
+                *s = g;
+            }
+        }
+    }
 
     /// Whether a reading is under way (the chip's pen line is off until
     /// it ends).
@@ -275,7 +357,31 @@ impl Spread {
     /// How long the channel now on settles: when the next turn is due.
     #[must_use]
     pub const fn settles_us(&self) -> u64 {
-        settle_us(self.stage)
+        if self.stage == RUNNING {
+            RUN_US
+        } else {
+            settle_us(self.stage)
+        }
+    }
+
+    /// A reading that had not settled, or never ended, counted: a way whose
+    /// readings keep doing so is left for the next.
+    fn failed(&mut self) {
+        self.stage = 0;
+        self.unsettled += 1;
+        self.tally.1 += 1;
+        if self.tally.1 >= 8 && self.tally.1.saturating_mul(4) > self.tally.0 {
+            self.next_way();
+        }
+    }
+
+    fn next_way(&mut self) {
+        self.tally = (0, 0);
+        if usize::from(self.way) + 1 < WAYS {
+            self.way += 1;
+        } else {
+            self.off = true;
+        }
     }
 }
 
@@ -336,13 +442,28 @@ pub struct Tsc2046<S, C, P> {
     spi: S,
     cs: C,
     pen: P,
+    /// The bus runs a whole reading.
+    running: bool,
+}
+
+/// The mean of `got`, and whether its first is far from it: not settled.
+fn mean(got: &[u16]) -> (u16, bool) {
+    let n = got.len() as u32;
+    let sum: u32 = got.iter().map(|&g| u32::from(g)).sum();
+    let v = ((sum + n / 2) / n) as u16;
+    (v, v.abs_diff(got[0]) > UNSETTLED_RAW)
 }
 
 impl<S: SpiBus, C: OutputPin, P: InputPin> Tsc2046<S, C, P> {
     /// Wires up the controller. Deselects it.
     pub fn new(spi: S, mut cs: C, pen: P) -> Self {
         cs.set_high();
-        Self { spi, cs, pen }
+        Self {
+            spi,
+            cs,
+            pen,
+            running: false,
+        }
     }
 
     /// Whether the screen is being touched (pen interrupt is active low).
@@ -391,27 +512,40 @@ impl<S: SpiBus, C: OutputPin, P: InputPin> Tsc2046<S, C, P> {
             if !s.mimic && !self.pen_down() {
                 return Step::Read(None);
             }
+            if !S::RUNS && s.way == 0 {
+                s.next_way();
+            } else if s.way == 0 {
+                self.cs.set_low();
+                self.running = self.spi.run(&RUN);
+                if self.running {
+                    s.stage = RUNNING;
+                    s.since_us = now_us;
+                    return Step::Wait;
+                }
+                self.cs.set_high();
+                s.next_way();
+            }
             return self.drive(s, channel::X, now_us);
+        }
+        if S::RUNS && ch == RUNNING {
+            return self.run_ended(s, now_us);
         }
         if now_us.saturating_sub(s.since_us) < settle_us(ch) {
             return Step::Wait;
         }
-        let first = self.read_pd(ch, pd::ADC_ON);
-        let sum: u32 = (1..AVERAGE)
-            .map(|_| u32::from(self.read_pd(ch, pd::ADC_ON)))
-            .sum::<u32>()
-            + u32::from(first);
-        let n = u32::from(AVERAGE);
-        let v = ((sum + n / 2) / n) as u16;
-        if !s.mimic && v.abs_diff(first) > UNSETTLED_RAW {
-            // not settled: this reading the whole way (it powers down)
-            s.stage = 0;
-            s.unsettled += 1;
-            if s.unsettled >= 8 && s.unsettled.saturating_mul(4) > s.made {
-                s.off = true;
-            }
-            let (t, _) = self.convert_traced();
-            return Step::Read((t.z1 != 0).then_some(t));
+        let mut got = [0u16; READ];
+        for g in &mut got {
+            *g = self.read_pd(ch, pd::ADC_ON);
+        }
+        // (off by its own first counted, or a mean it never came near)
+        let (v, far) = mean(&got[1..]);
+        let unsettled = !s.mimic && far;
+        // (for the OS's log alone, whose port runs by itself)
+        if S::RUNS && ch == channel::X {
+            s.keep_seen(&got, unsettled);
+        }
+        if unsettled {
+            return self.whole_instead(s);
         }
         match ch {
             channel::X => {
@@ -429,18 +563,76 @@ impl<S: SpiBus, C: OutputPin, P: InputPin> Tsc2046<S, C, P> {
                     z1: v,
                     z2: self.read_pd(channel::Z2, pd::IDLE),
                 };
-                s.stage = 0;
-                s.made += 1;
-                if !s.mimic && t.z1 != 0 && s.checked < SPREAD_CHECKS {
-                    let (whole, _) = self.convert_traced();
-                    if whole.z1 != 0 {
-                        s.checked += 1;
-                        s.apart.0 = s.apart.0.max(whole.x.abs_diff(t.x));
-                        s.apart.1 = s.apart.1.max(whole.y.abs_diff(t.y));
-                    }
-                }
-                Step::Read((t.z1 != 0).then_some(t))
+                self.made(s, t)
             }
+        }
+    }
+
+    /// A reading `t` of `s`'s, one of the first compared with a whole one.
+    fn made(&mut self, s: &mut Spread, t: RawTouch) -> Step {
+        s.stage = 0;
+        s.made += 1;
+        s.tally.0 += 1;
+        if !s.mimic && t.z1 != 0 && s.checked < SPREAD_CHECKS {
+            let (whole, _) = self.convert_traced();
+            if whole.z1 != 0 {
+                s.checked += 1;
+                s.apart.0 = s.apart.0.max(whole.x.abs_diff(t.x));
+                s.apart.1 = s.apart.1.max(whole.y.abs_diff(t.y));
+            }
+        }
+        Step::Read((t.z1 != 0).then_some(t))
+    }
+
+    /// `s`'s reading failed: read again now, whole, its conversions clocked
+    /// here.
+    fn whole_instead(&mut self, s: &mut Spread) -> Step {
+        s.failed();
+        let (t, _) = self.convert_traced();
+        Step::Read((t.z1 != 0).then_some(t))
+    }
+
+    /// A turn of a [`RUN`]: over, its numbers taken; never over in four times
+    /// its time, or cut by another user, read otherwise.
+    fn run_ended(&mut self, s: &mut Spread, now_us: u64) -> Step {
+        if !self.running {
+            // (another user had the chip meanwhile: from the start)
+            s.stage = 0;
+            return self.spread(s, now_us);
+        }
+        let ok = match self.spi.ran() {
+            None if now_us.saturating_sub(s.since_us) < 4 * RUN_US => return Step::Wait,
+            over => over == Some(true),
+        };
+        let mut got = [0u16; 3 * AVERAGE as usize + 1];
+        let kept = self.spi.kept();
+        let whole = ok && kept.len() > got.len();
+        for (g, &k) in got.iter_mut().zip(kept) {
+            *g = decode((k >> 8) as u8, k as u8);
+        }
+        self.cut();
+        if !whole {
+            return self.whole_instead(s);
+        }
+        let n = usize::from(AVERAGE);
+        let (x, far_x) = mean(&got[..n]);
+        let (y, far_y) = mean(&got[n..2 * n]);
+        let (z1, far_z) = mean(&got[2 * n..3 * n]);
+        let unsettled = !s.mimic && (far_x || far_y || far_z);
+        s.keep_seen(&got[..n], unsettled);
+        if unsettled {
+            return self.whole_instead(s);
+        }
+        let z2 = got[3 * n];
+        self.made(s, RawTouch { x, y, z1, z2 })
+    }
+
+    /// A run ended, over or not: the bus takes bytes, the chip let go.
+    fn cut(&mut self) {
+        if S::RUNS && self.running {
+            self.running = false;
+            self.spi.end_run();
+            self.cs.set_high();
         }
     }
 
@@ -456,6 +648,10 @@ impl<S: SpiBus, C: OutputPin, P: InputPin> Tsc2046<S, C, P> {
     /// Turns `ch`'s drivers on (one conversion, the converter left on).
     fn drive(&mut self, s: &mut Spread, ch: u8, now_us: u64) -> Step {
         let _ = self.read_pd(ch, pd::ADC_ON);
+        if s.way == 2 {
+            // (every conversion, and the reading's end, puts it up again)
+            self.cs.set_low();
+        }
         s.stage = ch;
         s.since_us = now_us;
         Step::Wait
@@ -508,6 +704,7 @@ impl<S: SpiBus, C: OutputPin, P: InputPin> Tsc2046<S, C, P> {
     }
 
     fn convert(&mut self, control: u8) -> u16 {
+        self.cut();
         self.cs.set_low();
         self.spi.transfer(control);
         let hi = self.spi.transfer(0);
@@ -657,6 +854,8 @@ mod tests {
 
     struct Spi(Rc<RefCell<Chip>>);
     impl SpiBus for Spi {
+        // (asked, and it can't: the ways after the first)
+        const RUNS: bool = true;
         fn transfer(&mut self, b: u8) -> u8 {
             let mut c = self.0.borrow_mut();
             assert!(c.selected, "transfer while deselected");
@@ -781,13 +980,13 @@ mod tests {
             cost[i] = c.borrow().log.len();
         }
         assert_eq!(cost[0], cost[1]);
-        assert_eq!(cost[0], 28 * 3);
+        assert_eq!(cost[0], 31 * 3);
     }
 
     /// A spread reading to its end, a turn every `step_us`; the turns it
     /// took.
-    fn spread_all(
-        ts: &mut Tsc2046<Spi, Cs, Pen>,
+    fn spread_all<S: SpiBus>(
+        ts: &mut Tsc2046<S, Cs, Pen>,
         s: &mut Spread,
         now: &mut u64,
         step_us: u64,
@@ -802,7 +1001,7 @@ mod tests {
     }
 
     #[test]
-    fn a_spread_reading_gives_the_whole_readings_values_in_28_conversions() {
+    fn a_spread_reading_gives_the_whole_readings_values_in_31_conversions() {
         let vals = [0, 1111, 0, 600, 2000, 3333, 0, 0];
         let c = chip(vals);
         let mut ts = Tsc2046::new(Spi(c.clone()), Cs(c.clone()), Pen(false));
@@ -830,14 +1029,14 @@ mod tests {
         assert!(!s.under_way());
         assert_eq!((s.made, s.unsettled), (1, 0));
         let log = &c.borrow().log;
-        // X on, 8 of X, Y on, 8 of Y, Z1 on, 8 of Z1, Z2 powering down
-        assert_eq!(log.len(), 28 * 3);
+        // X on, 9 of X, Y on, 9 of Y, Z1 on, 9 of Z1, Z2 powering down
+        assert_eq!(log.len(), 31 * 3);
         let commands: Vec<&String> = log.iter().step_by(3).collect();
         assert_eq!(commands[0], "tx d1");
-        assert_eq!(commands[8], "tx d1");
-        assert_eq!(commands[9], "tx 91");
-        assert_eq!(commands[18], "tx b1");
-        assert_eq!(commands[27], "tx c0");
+        assert_eq!(commands[9], "tx d1");
+        assert_eq!(commands[10], "tx 91");
+        assert_eq!(commands[20], "tx b1");
+        assert_eq!(commands[30], "tx c0");
         assert!(!c.borrow().selected);
     }
 
@@ -860,26 +1059,28 @@ mod tests {
             c.borrow_mut().log.clear();
             assert!(spread_all(&mut ts, &mut s, &mut now, 1_000).0.is_some());
             let whole = usize::from(k <= SPREAD_CHECKS) * 105;
-            assert_eq!(c.borrow().log.len(), (28 + whole) * 3, "reading {k}");
+            assert_eq!(c.borrow().log.len(), (31 + whole) * 3, "reading {k}");
         }
         assert_eq!((s.checked, s.apart), (SPREAD_CHECKS, (0, 0)));
     }
 
     #[test]
-    fn an_unsettled_channel_is_read_again_whole_and_the_spread_way_ends() {
-        // The drivers went off through the wait: the first conversion
-        // after it starts far off, as a fresh channel does on the X51v.
+    fn an_unsettled_channel_is_read_again_whole_and_each_way_gives_up() {
+        // The drivers went off through the wait: the conversions after it
+        // start far off, as a fresh channel's do on the X51v.
         let vals = [0, 1111, 0, 600, 2000, 3333, 0, 0];
         let c = chip(vals);
         let mut ts = Tsc2046::new(Spi(c.clone()), Cs(c.clone()), Pen(false));
         let mut s = Spread::default();
         let mut now = 0;
-        for k in 1..=8u32 {
+        let ramp = [40, 3000, 3200, 3300, 3320, 3330, 3333, 3333, 3333];
+        for k in 1..=16u32 {
+            assert_eq!(s.way, u8::from(k > 1) + u8::from(k > 8));
             assert_eq!(ts.spread(&mut s, now), Step::Wait);
+            // (the second way's wait has the select down)
+            assert_eq!(c.borrow().selected, k > 8);
             now += 2_000;
-            // X on (served from the values), then the average's first far
-            // off and the rest arriving
-            c.borrow_mut().ramp = vec![40, 3000, 3200, 3300, 3320, 3330, 3333, 3333];
+            c.borrow_mut().ramp = ramp.to_vec();
             let got = ts.spread(&mut s, now);
             // the whole reading's own settled values, never the far-off ones
             let Step::Read(Some(t)) = got else {
@@ -887,14 +1088,187 @@ mod tests {
             };
             assert_eq!((t.x, t.y, t.z1), (3333, 1111, 600));
             assert_eq!(s.unsettled, k);
-            assert!(!s.under_way());
+            assert!(!s.under_way() && !c.borrow().selected);
             now += 4_000;
         }
         assert!(s.off);
+        assert_eq!(s.seen, [[0; READ], ramp, ramp]);
         // from now the whole reading at once, every time
         c.borrow_mut().log.clear();
         assert!(matches!(ts.spread(&mut s, now), Step::Read(Some(_))));
         assert_eq!(c.borrow().log.len(), 105 * 3);
+    }
+
+    /// A bus that runs: the chip clocked at the run's end, or never over.
+    struct Runs {
+        spi: Spi,
+        kept: Vec<u32>,
+        busy: bool,
+        /// Every channel's first kept answer far off.
+        off: bool,
+        runs: Rc<RefCell<(u32, u32)>>,
+    }
+    impl SpiBus for Runs {
+        const RUNS: bool = true;
+        fn transfer(&mut self, b: u8) -> u8 {
+            assert!(!self.busy, "a byte into a run");
+            self.spi.transfer(b)
+        }
+        fn run(&mut self, legs: &[SpiLeg]) -> bool {
+            assert!(!self.busy);
+            self.kept.clear();
+            for l in legs {
+                for n in 0..l.skip + l.keep {
+                    let hi = self.spi.transfer((l.word >> 16) as u8);
+                    let w = u32::from(hi) << 16
+                        | u32::from(self.spi.transfer((l.word >> 8) as u8)) << 8
+                        | u32::from(self.spi.transfer(l.word as u8));
+                    if n >= l.skip {
+                        let far = self.off && n == l.skip;
+                        self.kept.push(if far { 0 } else { w });
+                    }
+                }
+            }
+            self.busy = true;
+            self.runs.borrow_mut().0 += 1;
+            true
+        }
+        fn ran(&mut self) -> Option<bool> {
+            (self.runs.borrow().1 == 0).then_some(true)
+        }
+        fn kept(&self) -> &[u32] {
+            &self.kept
+        }
+        fn end_run(&mut self) {
+            self.busy = false;
+        }
+    }
+    type Runner = Tsc2046<Runs, Cs, Pen>;
+    fn runner(c: &Rc<RefCell<Chip>>, off: bool) -> (Runner, Rc<RefCell<(u32, u32)>>) {
+        let runs = Rc::new(RefCell::new((0, 0)));
+        let bus = Runs {
+            spi: Spi(c.clone()),
+            kept: Vec::new(),
+            busy: false,
+            off,
+            runs: runs.clone(),
+        };
+        (Tsc2046::new(bus, Cs(c.clone()), Pen(false)), runs)
+    }
+
+    #[test]
+    fn a_run_reads_all_in_one_go_and_settles_as_long_as_the_whole_reading() {
+        let c = chip([0, 1111, 0, 600, 2000, 3333, 0, 0]);
+        let (mut ts, runs) = runner(&c, false);
+        let mut s = Spread {
+            checked: SPREAD_CHECKS,
+            ..Spread::default()
+        };
+        assert_eq!(ts.spread(&mut s, 0), Step::Wait);
+        assert!(
+            s.under_way() && c.borrow().selected,
+            "one selection throughout"
+        );
+        assert_eq!(s.settles_us(), RUN_US);
+        assert_eq!(
+            ts.spread(&mut s, RUN_US),
+            Step::Read(Some(RawTouch {
+                x: 3333,
+                y: 1111,
+                z1: 600,
+                z2: 2000
+            }))
+        );
+        assert_eq!((s.made, s.way, runs.borrow().0), (1, 0, 1));
+        assert!(!s.under_way() && !c.borrow().selected);
+        // the pen line armed: the last word sent powers down
+        let log = c.borrow().log.clone();
+        assert_eq!(log.len(), 3 * 214);
+        assert_eq!(log[log.len() - 3], "tx c0");
+        // each channel settled for the time it has with the processor clocking
+        for (l, ch) in RUN.iter().zip([channel::X, channel::Y, channel::Z1]) {
+            let ns = u64::from(l.skip) * 24_000 / 26 * 10;
+            assert!(
+                ns >= u64::from(settle_for(ch)) * CONVERSION_US * 1_000,
+                "{ch}"
+            );
+        }
+        const { assert!(RUN_US < 2_100, "within a drag's 3 ms") };
+    }
+
+    #[test]
+    fn another_user_cuts_a_run_and_the_reading_starts_over() {
+        let c = chip([0, 1111, 0, 600, 2000, 3333, 500, 0]);
+        let (mut ts, runs) = runner(&c, false);
+        let mut s = Spread {
+            checked: SPREAD_CHECKS,
+            ..Spread::default()
+        };
+        assert_eq!(ts.spread(&mut s, 0), Step::Wait);
+        assert_eq!(ts.raw(command_single(single::AUX, PD_REF_ON)), 500);
+        assert_eq!(ts.spread(&mut s, RUN_US), Step::Wait, "begun again");
+        assert!(matches!(ts.spread(&mut s, 2 * RUN_US), Step::Read(Some(t)) if t.x == 3333));
+        assert_eq!((runs.borrow().0, s.made, s.unsettled), (2, 1, 0));
+        // and one ended early leaves the bus taking bytes
+        assert_eq!(ts.spread(&mut s, 0), Step::Wait);
+        ts.spread_end(&mut s);
+        assert!(!s.under_way() && !c.borrow().selected);
+        assert_eq!(ts.read(channel::X), 3333);
+    }
+
+    #[test]
+    fn a_run_that_reads_wrong_or_never_ends_gives_way_to_what_there_was() {
+        for never in [false, true] {
+            let c = chip([0, 1111, 0, 600, 2000, 3333, 0, 0]);
+            let (mut ts, runs) = runner(&c, !never);
+            runs.borrow_mut().1 = u32::from(never);
+            let mut s = Spread::default();
+            let mut now = 0;
+            for k in 1..=8 {
+                assert_eq!((ts.spread(&mut s, now), s.way), (Step::Wait, 0));
+                now += RUN_US;
+                if never {
+                    assert_eq!(ts.spread(&mut s, now), Step::Wait);
+                    now += 3 * RUN_US;
+                }
+                // the whole reading's own values each time
+                let got = ts.spread(&mut s, now);
+                assert!(
+                    matches!(got, Step::Read(Some(t)) if (t.x, t.y, t.z1) == (3333, 1111, 600))
+                );
+                assert_eq!((s.unsettled, s.under_way()), (k, false));
+            }
+            assert_eq!((s.way, s.off, runs.borrow().0), (1, false, 8));
+            assert!(spread_all(&mut ts, &mut s, &mut now, 2_000).0.is_some());
+            assert_eq!(
+                (runs.borrow().0, s.made),
+                (8, 1),
+                "the next way, no more runs"
+            );
+        }
+    }
+
+    /// What the X51v's logs may well be (R1355): the converter's first
+    /// conversion after the pause off, the channel itself settled.
+    #[test]
+    fn a_first_conversion_that_is_off_alone_spoils_nothing() {
+        let c = chip([0, 1111, 0, 600, 2000, 3333, 0, 0]);
+        let mut ts = Tsc2046::new(Spi(c.clone()), Cs(c.clone()), Pen(false));
+        let mut s = Spread {
+            checked: SPREAD_CHECKS,
+            ..Spread::default()
+        };
+        let mut now = 0;
+        for _ in 0..20 {
+            assert_eq!(ts.spread(&mut s, now), Step::Wait);
+            now += 2_000;
+            c.borrow_mut().ramp = vec![40];
+            let (t, _) = spread_all(&mut ts, &mut s, &mut now, 2_000);
+            assert_eq!(t.map(|t| (t.x, t.y, t.z1)), Some((3333, 1111, 600)));
+        }
+        assert_eq!((s.made, s.unsettled, s.way, s.off), (20, 0, 1, false));
+        assert_eq!(s.seen[1][..3], [40, 3333, 3333]);
+        assert_eq!((s.seen[0], s.seen[2]), ([0; READ], [0; READ]));
     }
 
     #[test]
@@ -920,8 +1294,7 @@ mod tests {
         assert_eq!(ts.spread(&mut s, 0), Step::Wait);
         c.borrow_mut().values = [0, 4095, 0, 0, 4095, 0, 0, 0];
         let mut now = 2_000;
-        // X was 3333 at its turning on and reads 0 now: unsettled, the
-        // whole reading finds no pressure
+        // X was 3333 at its turning on and reads 0 now: no pressure
         assert_eq!(spread_all(&mut ts, &mut s, &mut now, 2_000).0, None);
         assert!(!s.under_way());
     }

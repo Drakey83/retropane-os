@@ -47,7 +47,7 @@ rp-drv-cpld = { path = "../../drivers/cpld" }
 rp-drv-sdcard = { path = "../../drivers/sdcard" }
 rp-drv-pxa-mmc = { path = "../../drivers/pxa-mmc" }
 rp-fat = { path = "../../kernel/fat" }
-rp-port = { path = "../sys" }
+rp-port = { path = "../sys", features = ["reference"] }
 rp-audio-x51v = { path = "../../services/audio-x51v" }
 rp-drv-pxa-gpio = { path = "../../drivers/pxa-gpio" }
 rp-drv-wm8750 = { path = "../../drivers/wm8750" }

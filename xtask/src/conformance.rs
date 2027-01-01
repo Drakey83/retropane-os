@@ -65,7 +65,7 @@ fn ctx(light: bool) -> Ctx<'static, 'static> {
 
 /// The right softkey's words (design-language.md, R867): one main action
 /// a screen, or none. A new word joins the page's list first, then here.
-const RIGHT_WORDS: [&str; 15] = [
+const RIGHT_WORDS: [&str; 16] = [
     "",
     "New",
     "Edit",
@@ -81,10 +81,11 @@ const RIGHT_WORDS: [&str; 15] = [
     "Refresh",
     "Full screen",
     "Sync",
+    "Open",
 ];
 
 /// The full-screen apps by their names in `rp_app::system::APPS`.
-const NAMES: [&str; 10] = [
+const NAMES: [&str; 12] = [
     "Calendar",
     "Contacts",
     "Tasks",
@@ -95,6 +96,8 @@ const NAMES: [&str; 10] = [
     "Music",
     "Videos",
     "LegacySync",
+    "File Explorer",
+    "Installer",
 ];
 
 /// Settings' own screens: Settings and Wireless are where settings are
@@ -126,6 +129,8 @@ fn open(name: &str) -> &'static mut dyn Program {
             false,
         )),
         "LegacySync" => kept(rp_app_legacysync::LegacySync::new()),
+        "File Explorer" => rp_app_files::Files::new_in(slot()),
+        "Installer" => rp_app_install::Installer::new_in(slot()),
         "Videos" => rp_app_videos::make_in(slot(), System::DEFAULT),
         "Music" => rp_app_music::MusicApp::make_in(slot(), System::DEFAULT),
         _ => unreachable!("{name}"),
@@ -373,7 +378,8 @@ fn every_full_screen_app_keeps_the_frame_s_rules() {
     // F6: every app with settings listed under YOUR APPS, opening its own
     let listed: Vec<_> = rp_app_settings::your_apps().collect();
     for (k, name) in rp_app::system::APPS.iter().enumerate() {
-        if ["Settings", "Pages", "Wireless"].contains(name) {
+        // (the Installer has none of its own: its Settings are File Explorer's)
+        if ["Settings", "Pages", "Wireless", "Installer"].contains(name) {
             continue;
         }
         let want = rp_app::system::Place::AppSettings(k as u8);

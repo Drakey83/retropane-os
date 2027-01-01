@@ -35,6 +35,7 @@ pub use crate::elapsed::Elapsed;
 pub use crate::global::{Global, Slot};
 
 use rp_hal_user as sys;
+use rp_hal_user::grants;
 
 /// The image's entry: the kernel starts the game's first thread at
 /// `_start` with its stack set; the runner's `main` runs from there.
@@ -145,6 +146,8 @@ fn give() {
     LOCK.set(0);
 }
 
+pub(crate) use irq_save as irq_mask;
+
 /// Masks: true if this thread hadn't (so [`irq_restore`] unmasks).
 pub(crate) fn irq_save() -> bool {
     if mine() {
@@ -223,8 +226,23 @@ impl Elapsed {
 pub fn ticks() -> u32 {
     // SAFETY: OSCR0 in the OS timer's granted page (read only); a read
     // has no side effects.
-    unsafe { (va(OSCR0) as *const u32).read_volatile() }
+    unsafe { (OSCR0_VA as *const u32).read_volatile() }
 }
+
+/// Where the game has `OSCR0`, worked out as it is built.
+///
+/// Iterate: every look at the clock searched the grants for it, 9% of an old
+/// game's processor time (Heretic, 11,968 samples on the X51v, 2026-12-29).
+const OSCR0_VA: usize = {
+    let mut k = 0;
+    loop {
+        // (past the end: not granted, and the build stops)
+        if let Some(at) = grants::RUNNER[k].grant().va_of(OSCR0 as u32) {
+            break at as usize;
+        }
+        k += 1;
+    }
+};
 
 /// Busy-waits at least `us` microseconds.
 pub fn delay_us(us: u32) {
@@ -501,6 +519,14 @@ impl Fault {
 /// A fault in a game ends it in the kernel, which logs where: nothing to
 /// install.
 pub fn set_fault_handler(_: fn(Fault, u32) -> !) {}
+
+/// None in a game: the kernel reports its faults, so a crash here is the
+/// game's own, on its own stack.
+#[cfg(not(rp_frame_pointers))]
+#[must_use]
+pub fn fault_stack() -> u32 {
+    0
+}
 
 /// Not kept in a game (the kernel's fault line has it).
 #[must_use]

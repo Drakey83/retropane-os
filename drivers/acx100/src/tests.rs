@@ -777,18 +777,18 @@ fn the_rings_fit_the_queue_area_and_shrink_when_it_is_small() {
     };
     let r = Rings::plan(&map).expect("fits");
     assert_eq!((r.tx, r.tx_n, r.rx_n), (0xB000, TX_WANT, RX_WANT));
-    assert_eq!(r.rx, 0xB000 + 16 * TX_STRIDE);
-    assert_eq!(r.end, r.rx + 32 * RX_STRIDE);
+    assert_eq!(r.rx, 0xB000 + 8 * TX_STRIDE);
+    assert_eq!(r.end, r.rx + 16 * RX_STRIDE);
     assert!(r.end + POOL_RECORDS <= map.queue_end);
-    assert_eq!(r.tx_desc(16), r.tx, "wraps");
-    assert_eq!(r.rx_desc(33), r.rx + RX_STRIDE);
+    assert_eq!(r.tx_desc(8), r.tx, "wraps");
+    assert_eq!(r.rx_desc(17), r.rx + RX_STRIDE);
     // a small area: both halved until they fit
     let small = MemoryMap {
-        queue_end: 0xB000 + 8 * TX_STRIDE + 16 * RX_STRIDE + POOL_RECORDS,
+        queue_end: 0xB000 + 4 * TX_STRIDE + 8 * RX_STRIDE + POOL_RECORDS,
         ..map
     };
     let s = Rings::plan(&small).expect("fits halved");
-    assert_eq!((s.tx_n, s.rx_n), (8, 16));
+    assert_eq!((s.tx_n, s.rx_n), (4, 8));
     assert_eq!(
         Rings::plan(&MemoryMap {
             queue_end: 0xB010,
@@ -804,14 +804,14 @@ fn the_rings_fit_the_queue_area_and_shrink_when_it_is_small() {
         None,
         "backwards"
     );
-    assert_eq!(r.tx_buf, 0x14000 - 16 * TX_BLOCK, "the pool's end");
+    assert_eq!(r.tx_buf, 0x14000 - TX_MOST * BLOCK, "the pool's end");
     // a small pool: fewer transmit blocks
     let tight = Rings::plan(&MemoryMap {
-        pool_end: 0xC000 + 16 * TX_BLOCK,
+        pool_end: 0xC000 + 2 * TX_MOST * BLOCK - BLOCK,
         ..map
     })
     .unwrap();
-    assert_eq!(tight.tx_n, 8);
+    assert_eq!(tight.tx_n, 4);
 }
 
 #[test]
@@ -848,7 +848,7 @@ fn the_rings_are_laid_linked_and_configured_as_windows_mobile_does() {
     assert_eq!(p[0], 0x001C_0003, "type 3, one queue's 0x1C bytes");
     assert_eq!(
         p[1],
-        16 * TX_STRIDE + 32 * RX_STRIDE + POOL_RECORDS,
+        8 * TX_STRIDE + 16 * RX_STRIDE + POOL_RECORDS,
         "area size"
     );
     assert_eq!(p[2], r.rx);
@@ -1196,12 +1196,10 @@ fn the_send_area_is_on_the_chip_s_32_byte_grid() {
         for tx_n in [2u16, 4, 8] {
             let start = tx_area_start(end, tx_n);
             assert_eq!(start % BLOCK_ALIGN, 0, "end {end:#X} tx_n {tx_n}");
-            assert!(start + u32::from(tx_n) * TX_BLOCK <= end, "inside the pool");
-            assert!(
-                end - (start + u32::from(tx_n) * TX_BLOCK) < BLOCK_ALIGN,
-                "loses under 32 bytes"
-            );
-            for b in (start..start + u32::from(tx_n) * TX_BLOCK).step_by(BLOCK as usize) {
+            let area = tx_blocks(tx_n) * BLOCK;
+            assert!(start + area <= end, "inside the pool");
+            assert!(end - (start + area) < BLOCK_ALIGN, "loses under 32 bytes");
+            for b in (start..start + area).step_by(BLOCK as usize) {
                 assert_eq!(linked(link(b)), Some(b));
                 assert_eq!(((b + tx::FRAME_AT) >> 5) << 5, b);
             }
@@ -1216,7 +1214,12 @@ fn the_send_area_is_on_the_chip_s_32_byte_grid() {
     };
     let rings = Rings::plan(&map).expect("the X51v's map fits");
     assert_eq!(rings.tx_buf % BLOCK_ALIGN, 0);
+    // its queue area is these slots to the byte, and the pool's rest is
+    // eight full frames coming in and two going out
+    assert_eq!((rings.tx_n, rings.rx_n), (TX_WANT, RX_WANT));
+    assert_eq!((rings.tx_buf - map.pool_start) / BLOCK, 51);
     let area = TxArea::new(&rings);
+    assert_eq!(area.free_blocks(), 12);
     for i in 0..area.free_blocks() {
         assert_eq!(area.block(i) % BLOCK_ALIGN, 0);
     }
@@ -1263,4 +1266,35 @@ fn the_lights_pin_alone_is_made_an_output() {
     let mut w = Window::new(Chip::new(0x400), 0x400);
     assert_eq!(w.light_out(), 0);
     assert_eq!(w.read(reg::GPIO_OE), reg::LIGHT, "no other pin is touched");
+}
+
+/// The interrupt line falls once and stays low while a wanted bit is set:
+/// a look for it takes a send's bit for the thread that serves sends, says
+/// when the ring has more, and leaves a restarted chip alone.
+#[test]
+fn the_line_s_look_takes_every_bit_it_would_stay_low_for() {
+    let r = small_rings(4);
+    let mut chip = Chip::new(0x20);
+    free_descs(&mut chip, &r);
+    let mut w = Window::new(chip, 0x20);
+    w.wait_for_interrupts(true);
+    assert_eq!(w.rx_take(r.rx_desc(0), &mut || {}), Ok(None), "drained");
+    assert!(!w.line_more(&mut || {}), "nothing waits");
+    let mut chip = w.into_inner();
+    chip.irq = IRQ_TX_DONE;
+    let mut w = Window::new(chip, 0x20);
+    w.wait_for_interrupts(true);
+    (w.rx_work, w.tx_work) = (false, false);
+    assert!(!w.line_more(&mut || {}), "a send's end is no frame in");
+    assert!(w.tx_work, "kept for the sends' own look");
+    let mut chip = w.into_inner();
+    assert_eq!(chip.irq & IRQ_WAKE, 0, "the line is let up");
+    chip.irq = IRQ_RX | IRQ_FW_READY;
+    let mut w = Window::new(chip, 0x20);
+    assert!(!w.line_more(&mut || {}), "restarted: its ring isn't read");
+    let mut chip = w.into_inner();
+    chip.irq = 0x0008;
+    let mut w = Window::new(chip, 0x20);
+    w.rx_work = false;
+    assert!(w.line_more(&mut || {}), "a frame came");
 }

@@ -233,7 +233,10 @@ impl Shell {
             s.unseen_frame(f);
             s.backdrop_key()
         });
-        self.warm[k] = g.map(|g| (g, day));
+        self.warm[k] = g.map(|mut g| {
+            g.left();
+            (g, day)
+        });
         // (stopped as it drew: it opens fresh next time)
         if self.warm[k].as_ref().is_some_and(|(g, _)| g.fault()) {
             self.drop_warm(n);

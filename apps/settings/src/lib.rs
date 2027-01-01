@@ -110,7 +110,7 @@ struct Applet {
 const GROUPS: [&[u8]; 4] = [b"PERSONAL", b"SYSTEM", b"CONNECTIONS", b"YOUR APPS"];
 
 /// Every applet (docs/design/core-apps-list.md batches 3, 4 and 7).
-const APPLETS: [Applet; 23] = [
+const APPLETS: [Applet; 24] = [
     Applet {
         name: b"Wallpaper",
         note: b"Your picture under the glass",
@@ -273,6 +273,13 @@ const APPLETS: [Applet; 23] = [
         group: 3,
         page: None,
         opens: Some(Place::AppSettings(rp_app::system::LEGACYSYNC)),
+    },
+    Applet {
+        name: b"File Explorer",
+        note: b"Lists, hidden files",
+        group: 3,
+        page: None,
+        opens: Some(Place::AppSettings(rp_app::system::FILES)),
     },
 ];
 

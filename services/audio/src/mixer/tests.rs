@@ -592,6 +592,47 @@ fn a_rewrite_sounds_exactly_as_if_the_sound_had_been_known_all_along() {
     );
 }
 
+/// A lone stream to the speaker takes the one pass (R1339), and a click over
+/// it, a volume moved and put back, and a pause sound exactly as they do the
+/// block way.
+#[test]
+fn a_lone_streams_one_pass_is_heard_as_the_block_way() {
+    let play = |reference: bool| {
+        let mut sim = Sim::new(true);
+        sim.m.set_reference_chain(reference);
+        let mut f = music(&mut sim, 7, 24_000, 4);
+        sim.run(5_000, &mut |m, now| {
+            let mut acted = f.feed(m, now);
+            match now {
+                900 => {
+                    let cfg = StreamConfig::new(Role::System, OUT, 1, 441);
+                    let id = m
+                        .open(cfg, leak(min_ring_bytes(&cfg).unwrap()), now)
+                        .unwrap();
+                    let s: Vec<i16> = (0..441).map(|n| noise(1, n, 0, 30_000)).collect();
+                    m.write(id, &s, now).unwrap();
+                    m.end(id);
+                    acted = true;
+                }
+                1_700 => m.set_volume(f.id, UNITY / 3),
+                2_100 => m.set_volume(f.id, UNITY),
+                2_600 => m.pause(f.id),
+                2_900 => m.resume(f.id),
+                _ => return acted,
+            }
+            true
+        });
+        let s = sim.m.stats();
+        (sim.heard, s.lone, s.late, s.starved)
+    };
+    let (one, lone, late, starved) = play(false);
+    let (block, none, ..) = play(true);
+    assert_eq!((late, starved, none), (0, 0, 0));
+    assert!(lone > 1_000, "the one pass ran only {lone} times");
+    assert_eq!(one.len(), block.len());
+    assert_eq!(one.iter().zip(&block).position(|(a, b)| a != b), None);
+}
+
 #[test]
 fn an_interactive_stream_shortens_the_interval_and_it_returns_after_the_hold() {
     let mut sim = Sim::new(false);

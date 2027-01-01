@@ -359,13 +359,22 @@ impl Pipe for UsbPipe<'_> {
     }
 }
 
-/// The port as `layout`, seen by the PC as a fresh plug-in (~155 ms).
+/// The port as `layout`, seen by the PC as a fresh plug-in (~155 ms). The
+/// USB host is borrowed for it with its clock on: the kit's savings turn that
+/// off (`unused`), and the X51v stopped dead here (R1505).
 #[inline(never)]
 #[optimize(size)]
 fn present(udc: &mut Udc<Mmio>, uhc: Option<&mut Mmio>, layout: UsbLayout) -> bool {
     match uhc {
         Some(u) => {
-            udc.unplug(u, &mut rt::delay_us);
+            let off = rt::clock_enables() & 1 << rt::CKEN_UHC == 0;
+            rt::with_clock(rt::CKEN_UHC, || udc.unplug(u, &mut rt::delay_us));
+            if off {
+                let _ = rp_logln!(
+                    RunLog,
+                    "pc cards: the USB host's clock lent for the plug-in"
+                );
+            }
         }
         None => udc.disable(),
     }
@@ -607,6 +616,7 @@ pub(super) fn pass(
         rp_fat::card_left();
         for k in 0..2 {
             games::card_moved(k, true);
+            files::card_moved(k);
         }
         if let Some((c, start)) = card.as_mut() {
             let _ = find_places(c, *start);

@@ -1,6 +1,6 @@
 title = "The radios' button"
 dell = ["WirelessButton.exe", "WirelessOnOff.exe", "WirelessIcon.exe"]
-code = ["shell/today/src/osradio.rs"]
+code = ["shell/core/src/wireless_key.rs", "shell/today/src/image/radios.rs"]
 
 [[measure]]
 id = "off"
@@ -8,7 +8,7 @@ what = "From the second press to both radios off"
 unit = "ms"
 better = "lower"
 test = "both radios on, the second press to the CPLD showing both without power, ten times, the median"
-note = "Never timed on either. `WirelessOnOff.exe` sleeps a fixed 2,000 ms in two of its switching paths (read with its calls named, 2026-12-27); which of them the second press takes is not read"
+note = "Dell's was tried on 2026-12-28: one round of three, from Wi-Fi alone on, 129 ms from the last press (docs/reports/runs/2026-12-28-wmgroup.md). That is what stands for Dell's: his side is not run again, ours is timed the same way, from one radio on. Again on 2026-12-31: Bluetooth off 4,944 and 5,032 ms after the last press, Wi-Fi 3,577 (docs/reports/runs/2026-12-31-wm-visit.md). Ours in kit logs of 2026-12-27 (today-0303): off about 0.15 to 0.2 s after a press, but that log doesn't say whether it was the button or a tap, so not booked; the log names the button's own since 2026-12-31. `WirelessOnOff.exe` sleeps a fixed 2,000 ms in two of its switching paths (read with its calls named, 2026-12-27); which of them the second press takes is not read"
 
 [[job]]
 id = "21.1"

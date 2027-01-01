@@ -250,6 +250,10 @@ fn capture(args: &[String]) -> Result<(), String> {
         );
         return Ok(());
     }
+    // (the old programs' own recordings, beside it: R1351)
+    let dir = input.parent().unwrap_or(std::path::Path::new("."));
+    let olds = rp_legacysync::oldgame::beside(dir, &rp_legacysync::capture::games(&file)?);
+    let mut sounds: Vec<_> = olds.iter().map(|o| o.1.sound.clone()).collect();
     let pics = rp_legacysync::capture::new_pics();
     let format = rp_legacysync::capture::Format::for_path(&out, quality);
     let video = rp_legacysync::capture::video_as(
@@ -258,7 +262,7 @@ fn capture(args: &[String]) -> Result<(), String> {
         pics,
         fps,
         format,
-        &mut |_| None,
+        &mut |name| rp_legacysync::oldgame::span(&olds, &mut sounds, name),
         &|p| rp_legacysync::recordings::song_file(None, p),
     )?;
     std::fs::write(&out, &video).map_err(|e| format!("{}: {e}", out.display()))?;

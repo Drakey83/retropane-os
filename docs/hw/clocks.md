@@ -139,8 +139,49 @@ the level (0 = on to 4 = off) every device goes to:
 | Reboot, cold reboot | 4 | | | |
 
 A program can hold one device at a level (`SetPowerRequirement`), and a state
-can't take the device below it. The time to suspend: 3 minutes on battery,
-never on the dock, 15 s in "resuming" on either; the screen after 60 s.
+can't take the device below it. **The time to suspend: 2 minutes on battery**,
+never on the dock, 15 s in "resuming" on either; the screen after 60 s
+(`ScreenPowerOff`, a name in `gwes.exe` and `shell32.exe`). Corrected 2026-12-27: this said 3 minutes, from
+`boot.rgu`; the registry the system runs on (`default.hv`) has
+`BattSuspendTimeout` 120, and `BattUserIdle` and `ACUserIdle` 0 (that state is
+never entered by itself). An owner's own Settings can differ.
+
+**What `pm.dll` does itself (REA, 2026-12-27):** a table and a queue. A thread
+waits on activity events and their time-outs (100 ms after the last touch or
+key the user counts as inactive), then calls every device in turn with its
+level. It touches no clock, voltage or register, and measures nothing.
+
+**"Screen" at 4 is far more than the light off** (`ddi_2700g.dll`, REA):
+
+| Step | What | Where |
+|---|---|---|
+| The panel's sequence down, its supplies off | board `0x12` bits 2, 1, 0, 3 in turn, with the waits between, and `0x14` bit 3 on the way up (cpld.md has both orders) | `0x02110568` |
+| The light's enable off | board `0x18` bit 2 | `0x02110a80` |
+| `ODFBPWR` = 3 | the frame buffer's own power | `0x021211f0` |
+| `LMPWR` = 3, `SDCLK` = 0 | the memory's deepest rest | `0x0211fd74` |
+| `SYSCFG` low byte only on the way back | the units' clocks | `0x021215d8` |
+
+**Who asks for it** (`gwes.exe`, REA): its message thread, woken every 5 s,
+adds up the time without input and compares it with `ScreenPowerOff`
+(`0x45250`). A program's display escape 6147 with level 4 becomes the power
+manager's state "screen off", level 1 its "on" (`0x70098`), which is what
+`rp-wmstates`' screen-off step uses.
+
+Every surface is marked lost and those that must live are copied to main memory
+first (`0x021134e4`, `0x02114774`), so **the memory forgets at `LMPWR` 3**
+(inferred). Levels 1 and 2 only drop the 2700G's interrupts.
+
+**So the 47 mA of `rp-wmstates` is not Windows Mobile's lowest:** it held the
+light alone at 4, the panel and the 2700G still up. Its "screen off" was never
+measured; the program has that state now (built, not run). And left alone on the
+battery Windows Mobile is asleep after 2 minutes, where RetroPane keeps its
+clock lit at about 235 mA: for a device lying on the table, our own sleep counts
+for more than any mA saved awake.
+
+**Ours against it (rule 0).** Dell's states are a fixed table by time alone. The
+shell knows what is on: the panel and the 2700G can go off the moment nothing
+is to be seen, with a song still playing, and the clock can show by the light it
+needs. Both need the screen-off level in our own driver: open.
 
 **Standby (`PWRMODE` 2), from Linux's working PXA27x code (facts only, read
 2026-12-25: `mach-pxa/standby.S`, `pxa27x.c`, `pxa2xx-regs.h`; Intel's manual
@@ -174,7 +215,26 @@ could not be fetched that night).** Dell never uses it.
 - Not found: the Developer's Manual's own words on this. Its copies could not
   be opened that day.
 
-Ours: `rp_hal_pxa27x::standby`. **Not run on the X51v:** attended.
+Ours: `rp_hal_pxa27x::standby`, entered from 208 MHz and 1163 mV by
+`rp_hal_x51v::lowstandby` (ADR-0031, the proposed amendment of 2026-12-27; who
+sets the pins' levels in Dell's system: battery.md, "The pins' levels in
+standby").
+
+**Run once on the X51v (2026-12-28, `docs/reports/runs/2026-12-28-standby-1.md`):**
+
+- `PSSR` read `08` after it: STS, a real standby. The core went on at the next
+  instruction; memory, clocks, voltage pins and power registers were as before.
+- `PGSR0` `01300004`, `PGSR1` `00CF0002` as found: the voltage's code asleep is
+  `000`. Reading them did no harm.
+- That one did not end by its alarm, but by the reset button (rtc.md).
+
+**Four more the same day, all ended by the alarm on its second** (3, 5, 20, 20 s;
+`docs/reports/runs/2026-12-28-standby-2.md`): `PEDR` `80000000`, `RCSR` 0.
+**`OSCR` starts again from 0 in standby** (`0x170` at the first look), so the
+watchdog's match and every deadline must be set again from the RTC. `PGSR2`
+`0003C000`, `PGSR3` `006005C0`. A wake by the power button is not shown yet.
+
+- The 2700G's picture stops with the processor, so the panel must be off first.
 
 ## 4. Policy
 | Fact | Value | Where | Conf. |
@@ -248,7 +308,7 @@ and waits 25 ms. So do we (`rp_hal_pxa27x::sleep`):
 | The watchdog | no: the OS timer's 3.25 MHz clock is off asleep | the manual |
 | The reset button | yes, with a hand: Windows Mobile. No restore prompt seen after it so far, not proven never | done on the X51v many times |
 | GPIO99 (`reboot-wm`) | awake only: it takes running code | X51v, 2026-10-17 |
-| Standby first (`PWRMODE` 2) | tries the same alarm line without the bootloader; needs the clock and the voltage down first (section 3); itself not run here yet | the manual, Linux |
+| Standby first (`PWRMODE` 2) | tries the same alarm line without the bootloader; needs the clock and the voltage down first (section 3); done on the X51v 2026-12-28: its alarm ended four, on their second | the manual, Linux |
 
 **Dell's restore prompt** is in the bootloader, which no image we hold
 contains, so what it tests is not known from code. What is seen so far, not proven: it comes

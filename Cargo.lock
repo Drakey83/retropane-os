@@ -186,6 +186,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-app-files"
+version = "0.0.0"
+dependencies = [
+ "rp-app",
+ "rp-draw",
+ "rp-hal-mem",
+ "rp-hal-user",
+ "rp-lz4",
+ "rp-pim",
+]
+
+[[package]]
 name = "rp-app-home"
 version = "0.0.0"
 dependencies = [
@@ -195,6 +207,18 @@ dependencies = [
  "rp-hal-mem",
  "rp-hal-user",
  "rp-pim",
+]
+
+[[package]]
+name = "rp-app-install"
+version = "0.0.0"
+dependencies = [
+ "rp-app",
+ "rp-cab",
+ "rp-ce-setup",
+ "rp-draw",
+ "rp-hal-mem",
+ "rp-hal-user",
 ]
 
 [[package]]
@@ -536,6 +560,7 @@ dependencies = [
  "rp-audio-x51v",
  "rp-ce-api",
  "rp-ce-gles",
+ "rp-ce-tape",
  "rp-drv-blit2d",
  "rp-drv-cpld",
  "rp-drv-mbx-display",
@@ -551,11 +576,14 @@ dependencies = [
  "rp-hal-mem",
  "rp-hal-mock",
  "rp-hal-pxa27x",
+ "rp-hal-simd",
  "rp-hal-user",
  "rp-hal-x51v",
  "rp-kernel-gamemode",
  "rp-kernel-pe",
+ "rp-last-scene",
  "rp-mbx3d-render",
+ "rp-still",
  "rp-touch-cal",
 ]
 
@@ -569,6 +597,7 @@ version = "0.0.0"
 dependencies = [
  "rp-drv-mbx3d",
  "rp-hal-cabi",
+ "rp-hal-mem",
 ]
 
 [[package]]
@@ -576,6 +605,13 @@ name = "rp-ce-setup"
 version = "0.0.0"
 dependencies = [
  "rp-cab",
+]
+
+[[package]]
+name = "rp-ce-tape"
+version = "0.0.0"
+dependencies = [
+ "rp-hal-mem",
 ]
 
 [[package]]
@@ -983,6 +1019,7 @@ dependencies = [
 name = "rp-film-program"
 version = "0.0.0"
 dependencies = [
+ "rp-hal-simd",
  "rp-hal-user",
  "rp-video",
 ]
@@ -1298,6 +1335,10 @@ name = "rp-kernel-trace"
 version = "0.0.0"
 
 [[package]]
+name = "rp-last-scene"
+version = "0.0.0"
+
+[[package]]
 name = "rp-legacysync"
 version = "0.0.0"
 dependencies = [
@@ -1536,6 +1577,7 @@ name = "rp-mpeg4"
 version = "0.0.0"
 dependencies = [
  "rp-hal-mem",
+ "rp-hal-simd",
 ]
 
 [[package]]
@@ -1664,6 +1706,7 @@ dependencies = [
  "rp-fat",
  "rp-hal-api",
  "rp-hal-cabi",
+ "rp-last-scene",
  "rp-touch-cal",
 ]
 
@@ -1911,6 +1954,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp-still"
+version = "0.0.0"
+dependencies = [
+ "rp-inflate",
+]
+
+[[package]]
 name = "rp-storfast"
 version = "0.0.0"
 dependencies = [
@@ -2033,6 +2083,7 @@ dependencies = [
  "rp-kernel-gamemode",
  "rp-kernel-os",
  "rp-kernel-pe",
+ "rp-last-scene",
  "rp-log-macro",
  "rp-mbx-render",
  "rp-mbx3d-render",
@@ -2142,6 +2193,7 @@ dependencies = [
  "rp-drv-mved",
  "rp-flv",
  "rp-hal-mem",
+ "rp-hal-simd",
  "rp-mjpeg",
  "rp-mkv",
  "rp-mp3",
@@ -2198,6 +2250,7 @@ dependencies = [
  "rp-fat",
  "rp-hal-api",
  "rp-hal-pxa27x",
+ "rp-hal-x51v",
  "rp-wifi",
  "rp-wlan",
 ]
@@ -2271,6 +2324,7 @@ dependencies = [
 name = "rp-wma"
 version = "0.0.0"
 dependencies = [
+ "rp-hal-mem",
  "rp-mdct",
 ]
 
@@ -2280,6 +2334,7 @@ version = "0.0.0"
 dependencies = [
  "rp-asf",
  "rp-hal-mem",
+ "rp-hal-simd",
  "rp-mpeg4",
 ]
 
@@ -2490,7 +2545,9 @@ dependencies = [
  "rp-app-calendar",
  "rp-app-classic",
  "rp-app-contacts",
+ "rp-app-files",
  "rp-app-home",
+ "rp-app-install",
  "rp-app-legacysync",
  "rp-app-music",
  "rp-app-notes",

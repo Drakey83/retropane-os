@@ -117,6 +117,9 @@ pub struct Guarded {
     /// The questions ([`Poll`]) it had nothing to say to, a bit each: once
     /// since its last other call, and twice.
     quiet: Cell<[u8; 2]>,
+    /// The title and softkeys of an app left ([`Guarded::left`]), in the
+    /// shell's memory: the app's own goes when it is put away.
+    own: [Text<32>; 3],
 }
 
 /// The questions the shell asks again and again, most of them answered with
@@ -146,7 +149,25 @@ impl Guarded {
             dead: Cell::new(false),
             face: Cell::new(None),
             quiet: Cell::new([0; 2]),
+            own: [Text::EMPTY; 3],
         }
+    }
+
+    /// It is left, and may be put away with its memory: its words copied
+    /// out, and nothing of it pointed at any more (R1508: a card flicked
+    /// aside showed the next app's bar with words read from memory given
+    /// back, a data abort). Its next call says them anew.
+    pub fn left(&mut self) {
+        let mut face = self.face();
+        self.own = face.words.map(|w| Text::of(w.as_bytes()));
+        face.words = [""; 3];
+        self.face.set(Some(face));
+    }
+
+    /// The title and softkeys it had when [`Self::left`].
+    #[must_use]
+    pub fn left_words(&self) -> [&str; 3] {
+        [0, 1, 2].map(|i| core::str::from_utf8(self.own[i].get()).unwrap_or(""))
     }
 
     /// Whether the program has faulted (the shell closes it and says so).
@@ -332,6 +353,7 @@ impl GuardedDesk {
             dead: Cell::new(false),
             face: Cell::new(None),
             quiet: Cell::new([0; 2]),
+            own: [Text::EMPTY; 3],
         })
     }
 

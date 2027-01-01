@@ -113,7 +113,7 @@ pub fn mocks() -> Vec<Mock> {
     const LIB: &[u8] = b"0|Blue Hour|Northwind|Harbor Lights|1|214\n1|Coastline|Northwind|Harbor Lights|2|188\n2|Driftwood|Juniper Lane|Open Roads|1|240\n";
     const PLAYER: &[u8] = b"P 1 61 188 1 1 1 220\nQ 0 000102\n";
     type Prep = fn(&mut rp_shell::Shell);
-    let pages: [(&str, Prep); 7] = [
+    let pages: [(&str, Prep); 9] = [
         ("k23-add-game", |s| games(s, true)),
         ("k23-games", |s| games(s, false)),
         ("k23-contacts", |s| {
@@ -139,6 +139,23 @@ pub fn mocks() -> Vec<Mock> {
             open(s, p);
         }),
         ("k23-open-apps", |s| s.preview_home(Some(stack))),
+        ("k23-weather-settings", |s| {
+            s.open_place(rp_app::system::Place::WeatherSettings);
+        }),
+        // (two places kept: the page at its fullest)
+        ("k23-weather-settings-two", |s| {
+            use rp_weather::{Name, settings, store};
+            let mut w = settings::Settings {
+                appearance: s.appearance(),
+                sky_keeps: true,
+                ..settings::Settings::DEFAULT
+            };
+            let mut other = w.place();
+            other.name = Name::new("Portland");
+            assert!(w.add_place(other));
+            s.settings_from_card(&store::encode(&w));
+            s.open_place(rp_app::system::Place::WeatherSettings);
+        }),
     ];
     let mut all = Vec::new();
     for (tail, look) in [

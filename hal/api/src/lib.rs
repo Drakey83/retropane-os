@@ -20,6 +20,13 @@ pub trait RegisterBus {
     /// Writes `value` to the register at `offset`.
     fn write32(&mut self, offset: usize, value: u32);
 
+    /// `values` to the registers from `offset` on, one after another.
+    fn write_run(&mut self, offset: usize, values: &[u32]) {
+        for (k, &v) in values.iter().enumerate() {
+            self.write32(offset + 4 * k, v);
+        }
+    }
+
     /// Read-modify-write: replaces the bits of `field` in the register at
     /// `offset` with `value`, leaving all other bits untouched.
     fn modify(&mut self, offset: usize, field: Field, value: u32) {
@@ -96,6 +103,11 @@ pub trait DmaEngine {
     fn done(&mut self) -> Option<bool>;
     /// Stops the armed transfer (the device failed, say) and disarms.
     fn abort(&mut self);
+    /// The bytes the armed transfer still has to move; `None` for an engine
+    /// that can't say, or with nothing armed.
+    fn left(&mut self) -> Option<usize> {
+        None
+    }
 }
 
 /// A device FIFO a DMA engine serves: the device's request line, the
@@ -332,8 +344,74 @@ pub trait InputPin {
 
 /// A full-duplex byte-wide SPI bus (chip select handled separately).
 pub trait SpiBus {
+    /// Whether [`Self::run`] can ever do it: a driver on a bus that can't
+    /// carries none of its code (an old program's layer is held to a size).
+    const RUNS: bool = false;
+
     /// Sends `byte` and returns the byte received in the same frame.
     fn transfer(&mut self, byte: u8) -> u8;
+
+    /// Starts `legs` one behind the other with no gap in the clock, by
+    /// itself: the caller goes on, and asks [`Self::ran`]. `false`: this bus
+    /// can't (then nothing was sent, and bytes go as ever).
+    fn run(&mut self, _legs: &[SpiLeg]) -> bool {
+        false
+    }
+
+    /// Whether the run is over: `None` not yet, `Some(false)` it failed.
+    fn ran(&mut self) -> Option<bool> {
+        Some(false)
+    }
+
+    /// The answers the last run kept, leg after leg.
+    fn kept(&self) -> &[u32] {
+        &[]
+    }
+
+    /// Ends a run, over or not: the bus takes bytes again.
+    fn end_run(&mut self) {}
+}
+
+/// Part of a run of 24-bit words ([`SpiBus::run`]): `word` (its first byte
+/// in bits 23-16) sent `skip + keep` times, the last `keep` answers kept.
+/// Both even.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpiLeg {
+    /// What is sent, over and over.
+    pub word: u32,
+    /// Answers dropped first.
+    pub skip: u16,
+    /// Answers kept then.
+    pub keep: u16,
+}
+
+/// What moves a port's words both ways by itself (the DMA controller).
+pub trait SpiRunner {
+    /// As [`SpiBus::RUNS`].
+    const RUNS: bool = true;
+    /// Ready to move `legs` as the port asks; `false` if it can't.
+    fn start(&mut self, legs: &[SpiLeg]) -> bool;
+    /// As [`SpiBus::ran`].
+    fn done(&mut self) -> Option<bool>;
+    /// As [`SpiBus::kept`].
+    fn kept(&self) -> &[u32];
+    /// Stopped, whatever was moving.
+    fn stop(&mut self);
+}
+
+/// No such thing: bytes alone.
+impl SpiRunner for () {
+    const RUNS: bool = false;
+    fn start(&mut self, _: &[SpiLeg]) -> bool {
+        false
+    }
+    fn done(&mut self) -> Option<bool> {
+        Some(false)
+    }
+    fn kept(&self) -> &[u32] {
+        &[]
+    }
+    fn stop(&mut self) {}
 }
 
 /// An I2C bus master (7-bit addresses).

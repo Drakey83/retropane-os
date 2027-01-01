@@ -12,6 +12,7 @@ rp-wifi = { path = "../wifi" }
 rp-wlan = { path = "../wlan" }
 rp-crypto = { path = "../../lib/crypto" }
 rp-drv-acx100 = { path = "../../drivers/acx100" }
+rp-hal-x51v = { path = "../../hal/x51v" }
 
 [target.'cfg(target_os = "none")'.dependencies]
 rp-hal-api = { path = "../../hal/api" }

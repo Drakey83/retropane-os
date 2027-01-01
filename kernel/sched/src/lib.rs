@@ -36,6 +36,10 @@ pub const LOWEST: u8 = 255;
 /// from 128 (the vote, 2026-10-15, docs/research/process-limit.md): the OS's
 /// own processes take a few dozen. 24 bytes a thread.
 pub const MAX_THREADS: usize = 255;
+/// Whether each thread's time on the CPU is kept ([`Scheduler::ran`]): only
+/// in the build that measures it (`RP_SOUND_COST`), a switch pays nothing
+/// for it in any other.
+pub const RAN: bool = option_env!("RP_SOUND_COST").is_some();
 /// The default quantum: 20 ms, in OS-timer ticks (3.25 MHz). Measured on
 /// the X51v (`rp-quantum`, ADR-0010 amendment): a program that draws in a
 /// loop without blocking gets the CPU back within 25 ms of a busy peer
@@ -216,46 +220,55 @@ fn reached(a: u32, b: u32) -> bool {
     a.wrapping_sub(b) < u32::MAX / 2
 }
 
-/// The scheduler state.
+/// The scheduler state, laid out as it stands here: what every switch asks
+/// comes first, inside the reach of one load (the compiler put the bytes
+/// past the tables, two more instructions each time, some 25 times a
+/// switch), the big tables after it.
+#[repr(C)]
 pub struct Scheduler {
-    /// Slot 0 is the sentinel; threads are 1..=MAX_THREADS.
-    threads: [Thread; MAX_THREADS + 1],
+    running: u8,
+    /// The thread to charge for the CPU time since `charged_from`.
+    charged: u8,
+    /// Sleepers, sorted by deadline.
+    sleepers: u8,
+    /// Bit `7 - w` set when word `w` of the map is non-zero.
+    summary: u8,
+    /// When the running thread's quantum ends.
+    quantum_end: u32,
+    charged_from: u32,
+    /// Quantum in ticks; 0 means [`DEFAULT_QUANTUM`] (keeps `new` all-zero).
+    quantum_setting: u32,
+    /// Wake slice in ticks; 0 means [`DEFAULT_WAKE_SLICE`], `u32::MAX` off
+    /// (CE's behaviour).
+    wake_setting: u32,
+    cut_burst: u32,
+    /// A thread of the running thread's priority woke (and went to the
+    /// front of its queue): the running thread's quantum is cut at the next
+    /// `schedule`. `cut_burst` is the shortest last burst among them.
+    cut: bool,
     /// Ready map: word `p / 32`, bit `31 - p % 32` set when priority `p` has
     /// ready threads (so `CLZ` finds the most urgent).
     map: [u32; 8],
-    /// Bit `7 - w` set when word `w` of the map is non-zero.
-    summary: u8,
     /// Per priority: FIFO of ready threads.
     head: [u8; 256],
     tail: [u8; 256],
-    /// Sleepers, sorted by deadline.
-    sleepers: u8,
-    /// Slot 0 is the sentinel; events are 1..=MAX_EVENTS.
-    events: [Event; MAX_EVENTS + 1],
     /// Bit `k` set: event `k + 1` is in use.
     events_used: u64,
     /// The mutexes someone holds, a bit each as `events_used`'s: what a
     /// thread holds is asked before every guarded unit (an app's call).
     owned: u64,
-    running: u8,
-    /// When the running thread's quantum ends.
-    quantum_end: u32,
-    /// Quantum in ticks; 0 means [`DEFAULT_QUANTUM`] (keeps `new` all-zero).
-    quantum_setting: u32,
-    /// The thread to charge for the CPU time since `charged_from`.
-    charged: u8,
-    charged_from: u32,
-    /// A thread of the running thread's priority woke (and went to the
-    /// front of its queue): the running thread's quantum is cut at the next
-    /// `schedule`. `cut_burst` is the shortest last burst among them.
-    cut: bool,
-    cut_burst: u32,
-    /// Wake slice in ticks; 0 means [`DEFAULT_WAKE_SLICE`], `u32::MAX` off
-    /// (CE's behaviour).
-    wake_setting: u32,
+    /// Slot 0 is the sentinel; events are 1..=MAX_EVENTS.
+    events: [Event; MAX_EVENTS + 1],
+    /// Slot 0 is the sentinel; threads are 1..=MAX_THREADS.
+    threads: [Thread; MAX_THREADS + 1],
     /// Frozen process slots: bit `s % 32` of word `s / 32` (all zero:
     /// none, so `new` stays all-zero).
     frozen: [u32; 8],
+    /// The threads whose wakes may lie where the scheduler hasn't seen them
+    /// ([`Scheduler::set_leaves`]): bit `t % 32` of word `t / 32`.
+    leaves: [u32; 8],
+    /// Each thread's ticks on the CPU, wrapping ([`RAN`]).
+    ran: [u32; if RAN { MAX_THREADS + 1 } else { 0 }],
 }
 
 impl Default for Scheduler {
@@ -287,6 +300,8 @@ impl Scheduler {
             cut_burst: 0,
             wake_setting: 0,
             frozen: [0; 8],
+            leaves: [0; 8],
+            ran: [0; if RAN { MAX_THREADS + 1 } else { 0 }],
         }
     }
 
@@ -373,6 +388,7 @@ impl Scheduler {
             }
         }
         self.threads[usize::from(i)] = EMPTY;
+        self.set_leaves(Tid(i), false);
         Ok(())
     }
 
@@ -395,6 +411,14 @@ impl Scheduler {
         self.threads
             .get(usize::from(t.0))
             .map_or(State::Free, |th| th.state)
+    }
+
+    /// Each thread's ticks on the CPU so far, by its number, wrapping; what
+    /// it slept in place and the interrupts it met are in it. Empty but in
+    /// the build that measures ([`RAN`]).
+    #[must_use]
+    pub fn ran(&self) -> &[u32] {
+        &self.ran
     }
 
     /// A thread's process slot.
@@ -518,6 +542,9 @@ impl Scheduler {
             } else {
                 ran
             };
+            if let Some(r) = self.ran.get_mut(usize::from(self.charged)) {
+                *r = r.wrapping_add(ran);
+            }
             let units = ran.div_ceil(BURST_UNIT);
             th.burst = th
                 .burst
@@ -576,6 +603,28 @@ impl Scheduler {
         self.running = next;
         self.charged = next;
         Some(Tid(next))
+    }
+
+    /// Whether the running thread plainly keeps the CPU after it woke
+    /// another, so no [`schedule`](Self::schedule) is needed: the woken one
+    /// is no more urgent and the quantum, cut for it as `schedule` would,
+    /// isn't over. Half of an old program's switch is this question (its
+    /// `SetEvent`), and `schedule` answered it with 120 instructions. The
+    /// time used is charged at the next `schedule`, and a sleeper that is
+    /// due comes by the alarm's own interrupt.
+    pub fn keeps(&mut self, now: u32) -> bool {
+        let cur = self.running;
+        if cur == NONE {
+            return false;
+        }
+        let cp = self.threads[usize::from(cur)].priority;
+        if self.best_ready().is_some_and(|bp| bp < cp) {
+            return false;
+        }
+        if core::mem::take(&mut self.cut) {
+            self.cut_quantum(now);
+        }
+        !reached(now, self.quantum_end)
     }
 
     /// A peer of the running thread woke: its quantum ends a wake slice from
@@ -677,16 +726,52 @@ impl Scheduler {
         self.quantum_end = now;
     }
 
+    /// Thread `t` may wake others by a word it leaves, taken up at its next
+    /// way into the kernel, or no more. While it runs the timer fires a wake
+    /// slice after the last scheduling point, so whom it woke waits no longer
+    /// than a wake the scheduler sees makes it wait.
+    pub fn set_leaves(&mut self, t: Tid, on: bool) {
+        let (w, bit) = (&mut self.leaves[usize::from(t.0 / 32)], 1 << (t.0 % 32));
+        if on {
+            *w |= bit;
+        } else {
+            *w &= !bit;
+        }
+    }
+
+    /// Whether the running thread leaves its wakes and has run a wake slice
+    /// since the last [`schedule`](Self::schedule): with none left by now it
+    /// is one that works on, and the timer isn't worth its while.
+    #[must_use]
+    pub fn left_none(&self, now: u32) -> bool {
+        self.running != NONE && self.leaving(self.running) && reached(now, self.left_by())
+    }
+
+    /// Whether thread `t` leaves its wakes.
+    fn leaving(&self, t: u8) -> bool {
+        self.leaves[usize::from(t / 32)] & 1 << (t % 32) != 0
+    }
+
+    /// When a wake the running thread left is taken up at the latest.
+    fn left_by(&self) -> u32 {
+        self.charged_from
+            .wrapping_add(self.wake_slice().unwrap_or(DEFAULT_WAKE_SLICE))
+    }
+
     /// When the timer must next fire: the running thread's quantum end (only
-    /// if another thread of its priority could take over) or the earliest
-    /// sleeper. `None`: nothing time-based is pending; sleep until an
-    /// interrupt.
+    /// if another thread of its priority could take over), a wake slice for
+    /// one that leaves its wakes, or the earliest sleeper. `None`: nothing
+    /// time-based is pending; sleep until an interrupt.
     #[must_use]
     pub fn next_deadline(&self) -> Option<u32> {
         let quantum = (self.running != NONE)
             .then(|| {
-                let p = usize::from(self.threads[usize::from(self.running)].priority);
-                (self.head[p] != NONE).then_some(self.quantum_end)
+                let th = &self.threads[usize::from(self.running)];
+                if self.head[usize::from(th.priority)] != NONE {
+                    Some(self.quantum_end)
+                } else {
+                    self.leaving(self.running).then(|| self.left_by())
+                }
             })
             .flatten();
         let sleeper =
@@ -973,7 +1058,14 @@ impl Scheduler {
         self.set_owner(e.0, NONE);
         let woke = self.events[usize::from(e.0)].head != NONE;
         self.hand_over(e.0);
-        self.update_priority(me);
+        // Letting go can only lower it, to its own at the lowest: a thread
+        // nobody raised (nearly every release) has nothing to work out, and
+        // the walk of all events took 460 instructions each time.
+        let th = &self.threads[usize::from(me)];
+        if th.priority != th.base {
+            self.update_priority(me);
+        }
+        debug_assert_eq!(self.threads[usize::from(me)].priority, self.inherited(me));
         Ok(woke)
     }
 

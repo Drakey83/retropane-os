@@ -1,7 +1,8 @@
 # The drivers' tests: one for RetroPane, one for Windows Mobile
 
-R740, R1330. Everything that can be measured, in two tests run the same day: **test 1 inside RetroPane, test 2 under Windows Mobile**. What each one measures, and what neither can: [two-tests.md](two-tests.md). The few steps that could freeze come last, when every other result is
-saved. **The hands-off part of ours ran twice on 2026-12-28; Dell's side has not run.** Loads wait for the ready. About an hour and ten minutes, half an hour of it with something to do.
+R740, R1330. Everything that can be measured, in two tests run the same day: **test 1 inside RetroPane,
+test 2 under Windows Mobile**. What each one measures, and what neither can: [two-tests.md](two-tests.md). The few steps that could freeze come last, when every other result is saved. **Both sides ran on 2026-12-28: [ours](../reports/runs/2026-12-28-drivers-os-3.md), [Dell's](../reports/runs/2026-12-28-wmgroup.md), which says what is still owed of his.** Loads wait for the
+owner's "ready". About an hour and ten minutes, half an hour of it with something to do.
 
 **Before any load:** the emulator has run this very test through, the three old test files are off the SD card and this
 test's own app files on it, each read back, and the user has said yes to it, the SD writes included.
@@ -83,7 +84,7 @@ Claude goes back to Windows Mobile and starts `rp-wmgroup`. Untouched for 30 sec
 | 11 | TAKE IT OUT, then DELL'S WI-FI | Wi-Fi on and joined, tap IT IS JOINED. Without an open network tap SKIP | 3 min | Dell's Wi-Fi sending, joining, and what it takes from the battery, the same hour as ours |
 | 12 | HOLD SWITCH | Hold on, 20 presses, Hold off | 1 min | The same as step 6 |
 | 13 | WIRELESS BUTTON, then IN and OUT | Two presses each time it says PRESS TWICE. Then in and out of the dock twice | 2 min | The same as step 7 |
-| 14 | YOUR HEADSET | Connect it in Bluetooth Manager, tap the bar four times as it says, one minute of a song. Then walk away until it breaks up, counting your steps | 5 min | Dell's search, connection and skips |
+| 14 | YOUR HEADSET (**done 2026-12-28, not asked again**) | Connect it in Bluetooth Manager, tap the bar four times as it says, one minute of a song. Then walk away until it breaks up, counting your steps | 5 min | Dell's search, connection and skips |
 
 Write "all done". Claude puts Calculator back and reads both logs before the last part begins.
 

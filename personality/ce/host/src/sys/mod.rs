@@ -11,13 +11,22 @@ pub mod ask;
 pub mod clock;
 pub mod crt;
 pub mod desk;
+pub mod dialog;
 pub mod draw;
+pub mod few;
+mod fps;
 pub mod gdi;
 pub mod gles;
 pub mod gx;
+pub mod images;
 mod letter_art;
 pub mod letters;
+mod lists;
+pub mod menu;
+pub mod more;
 pub mod net;
+mod pictures;
+pub mod play;
 pub mod reg;
 pub mod res;
 pub mod scan;
@@ -29,7 +38,7 @@ use alloc::vec::Vec;
 
 use rp_ce_api::{Dll, Entry, Key, Library};
 
-use self::desk::{Desk, Input, Screen};
+use self::desk::{Input, Screen};
 use self::wave::Heard;
 use crate::windows::Rect;
 
@@ -61,10 +70,13 @@ pub enum Sys {
     Event,
     LocalTime,
     FlushCode,
+    WaitMany,
+    FindFirst,
+    FindClose,
 }
 
 /// Their names.
-pub const SYSTEM: [&str; 23] = [
+pub const SYSTEM: [&str; 26] = [
     "fgetc",
     "fseek",
     "ftell",
@@ -88,6 +100,9 @@ pub const SYSTEM: [&str; 23] = [
     "EventModify",
     "GetLocalTime",
     "FlushInstructionCache",
+    "WaitForMultipleObjects",
+    "FindFirstFileW",
+    "FindClose",
 ];
 
 /// What a function here may ask of the program and the device. An address is
@@ -95,6 +110,20 @@ pub const SYSTEM: [&str; 23] = [
 pub trait Machine {
     /// Bytes from the program's memory.
     fn read(&self, at: u32, to: &mut [u8]);
+    /// The word there: an argument, which a game's thousand calls a frame
+    /// each have a few of.
+    fn word(&self, at: u32) -> u32 {
+        let mut b = [0; 4];
+        self.read(at, &mut b);
+        u32::from_le_bytes(b)
+    }
+    /// `f` with bytes of it to read, where they lie if they can be lent
+    /// (a recording is told of them, so it has a copy).
+    fn lend(&self, at: u32, len: usize, f: &mut dyn FnMut(&[u8])) {
+        let mut b = alloc::vec![0; len];
+        self.read(at, &mut b);
+        f(&b);
+    }
     /// Bytes into it.
     fn write(&self, at: u32, from: &[u8]);
     /// `f` with a stretch of it: a picture's, a sound's. `f` asks nothing
@@ -115,8 +144,16 @@ pub trait Machine {
     }
     /// The place of the thread that asks.
     fn thread(&self) -> usize;
-    /// `f`, once, with what the windows remember; other threads wait.
-    fn desk(&self, f: &mut dyn FnMut(&mut Desk));
+    /// What the windows remember, held; other threads wait.
+    fn desk(&self) -> desk::Held<'_>;
+    /// The place of the thread whose number (`GetCurrentThreadId`) is `n`.
+    fn numbered(&self, _n: u32) -> Option<usize> {
+        None
+    }
+    /// The number of the thread at `place`.
+    fn number_of(&self, _place: usize) -> Option<u32> {
+        None
+    }
     /// The thread at `place` need not sleep on.
     fn wake(&self, place: usize);
     /// This one sleeps, `ms` at most.
@@ -125,8 +162,25 @@ pub trait Machine {
     fn input(&self) -> Option<Input>;
     /// How wide and high the program's screen is.
     fn screen(&self) -> (i32, i32);
-    /// `part` of its screen put on the glass.
+    /// `part` of its screen put on the glass, or sent on its way there.
     fn show(&self, s: Screen, part: Rect);
+    /// Waits until it is there: the program may draw over it.
+    fn down(&self) {}
+    /// Which way its picture is held (`rp_hal_user::PICTURE_HELD`).
+    fn held(&self, _way: u32) {}
+    /// The way last said.
+    fn way(&self) -> u32 {
+        1
+    }
+    /// `n` pixels of the glass itself from (`x`, `y`) on, over the program's
+    /// screen: the frame counter's. No recording has them.
+    fn tag(&self, _x: i32, _y: i32, _row: &[u16]) {}
+    /// What the counter shows from now on: a recording has the number, and
+    /// the PC draws the tag.
+    fn counted(&self, _fps: u32) {}
+    /// All of a picture is on the glass, the tag too: a recording may take its
+    /// time now.
+    fn seen(&self) {}
     /// A stream of sound: `rate` frames a second of 1 or 2 `channels`.
     fn voice(&self, rate: u32, channels: u32) -> Option<u32>;
     /// It ends, whatever of it wasn't heard yet.
@@ -152,9 +206,27 @@ pub trait Machine {
     fn texels(&self, at: u32, texels: &[u16]);
     /// Texels read back from there.
     fn texels_back(&self, at: u32, to: &mut [u16]);
+    /// Whether what is read is put on a tape, or comes from one: every
+    /// reading the same then, whatever the answer needs of it.
+    fn told(&self) -> bool {
+        false
+    }
     /// A 3D frame's words (`ports/include/retropane.h`), drawn and shown
     /// while the program goes on; the one before is drawn already.
     fn frame(&self, words: &[u32]);
+    /// Whether the frames a second are to be on the program's picture.
+    fn shows_fps(&self) -> bool {
+        false
+    }
+    /// At its top left, not its top right.
+    fn fps_left(&self) -> bool {
+        false
+    }
+    /// The next words of the frame being made to the chip, as many as go
+    /// without a wait: how many went ([`Self::frame`] is given the rest).
+    fn pour(&self, _words: &[u32]) -> usize {
+        0
+    }
     /// Waits until the last frame is drawn.
     fn drawn(&self);
     /// Row `y` of the program's picture on the glass, in the glass's pixels.
@@ -230,9 +302,7 @@ impl<'a> Cx<'a> {
     /// The word at `at`.
     #[must_use]
     pub fn word(&self, at: u32) -> u32 {
-        let mut b = [0; 4];
-        self.m.read(at, &mut b);
-        u32::from_le_bytes(b)
+        self.m.word(at)
     }
 
     /// The half word at `at`.
@@ -320,6 +390,18 @@ impl<'a> Cx<'a> {
 /// The names are checked against the published list and stay out of the
 /// device.
 macro_rules! library {
+    // Those a program calls now and then, not each frame: built small, or
+    // the runner is past its room (520,192 bytes loaded on the X51v).
+    (small $dll:expr, $list:ident, $funs:ident, $from:expr, { $($name:literal => $f:expr,)+ }) => {
+        $crate::sys::library!($dll, $list, $funs, $from, { $($name => {
+            #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
+            fn small(c: &$crate::sys::Cx<'_>) -> u64 {
+                let f: $crate::sys::Fun = $f;
+                f(c)
+            }
+            small
+        },)+ });
+    };
     ($dll:expr, $list:ident, $funs:ident, $from:expr, { $($name:literal => $f:expr,)+ }) => {
         /// What finds each.
         pub static $list: [rp_ce_api::Entry<u16>; [$($name),+].len()] = {
@@ -340,7 +422,20 @@ pub(crate) use library;
 
 /// Every library here: which, what finds its functions, and they.
 type Part = (Dll, &'static [Entry<u16>], &'static [Fun]);
-static PARTS: [Part; 15] = [
+static PARTS: [Part; 42] = [
+    (Dll::Imgdecmp, &pictures::LIST, &pictures::FUNS),
+    (Dll::Coredll, &pictures::files::LIST, &pictures::files::FUNS),
+    (
+        Dll::Aygshell,
+        &pictures::files::shell::LIST,
+        &pictures::files::shell::FUNS,
+    ),
+    (Dll::Wininet, &pictures::none::LIST, &pictures::none::FUNS),
+    (
+        Dll::Sms,
+        &pictures::none::sms::LIST,
+        &pictures::none::sms::FUNS,
+    ),
     (Dll::Coredll, &crt::LIST, &crt::FUNS),
     (Dll::Coredll, &user::LIST, &user::FUNS),
     (Dll::Coredll, &gdi::LIST, &gdi::FUNS),
@@ -349,13 +444,39 @@ static PARTS: [Part; 15] = [
     (Dll::Coredll, &wave::LIST, &wave::FUNS),
     (Dll::Gx, &gx::LIST, &gx::FUNS),
     (Dll::Aygshell, &gx::shell::LIST, &gx::shell::FUNS),
+    (Dll::Commctrl, &gx::controls::LIST, &gx::controls::FUNS),
     (Dll::Ceshell, &gx::folder::LIST, &gx::folder::FUNS),
     (Dll::Gles, &gles::LIST, &gles::FUNS),
     (Dll::Coredll, &clock::LIST, &clock::FUNS),
+    (Dll::Coredll, &dialog::LIST, &dialog::FUNS),
     (Dll::Ws2, &net::LIST, &net::FUNS),
     (Dll::Winsock, &net::winsock::LIST, &net::winsock::FUNS),
     (Dll::Coredll, &answers::LIST, &answers::FUNS),
     (Dll::Mmtimer, &answers::timer::LIST, &answers::timer::FUNS),
+    (Dll::Coredll, &menu::LIST, &menu::FUNS),
+    (
+        Dll::Coredll,
+        &gx::folder::known::LIST,
+        &gx::folder::known::FUNS,
+    ),
+    (Dll::Coredll, &play::LIST, &play::FUNS),
+    (Dll::Coredll, &images::LIST, &images::FUNS),
+    (Dll::Aygshell, &menu::shell::LIST, &menu::shell::FUNS),
+    (Dll::Ole32, &answers::ole::LIST, &answers::ole::FUNS),
+    (Dll::NotePrj, &answers::note::LIST, &answers::note::FUNS),
+    (Dll::Coredll, &more::LIST, &more::FUNS),
+    (Dll::Aygshell, &more::shell::LIST, &more::shell::FUNS),
+    (Dll::Commctrl, &more::bars::LIST, &more::bars::FUNS),
+    (Dll::Wininet, &more::web::LIST, &more::web::FUNS),
+    (Dll::Cellcore, &more::phone::LIST, &more::phone::FUNS),
+    (Dll::Urlmon, &more::urls::LIST, &more::urls::FUNS),
+    (Dll::Iphlpapi, &more::net::LIST, &more::net::FUNS),
+    (Dll::Toolhelp, &more::others::LIST, &more::others::FUNS),
+    (Dll::Oleaut32, &more::strings::LIST, &more::strings::FUNS),
+    (Dll::Coredll, &few::LIST, &few::FUNS),
+    (Dll::Commctrl, &few::bars::LIST, &few::bars::FUNS),
+    (Dll::Wininet, &few::web::LIST, &few::web::FUNS),
+    (Dll::Ole32, &few::names::LIST, &few::names::FUNS),
 ];
 
 /// Which function `key` of `dll` is, for [`answer`].

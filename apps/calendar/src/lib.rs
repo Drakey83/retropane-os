@@ -5415,6 +5415,12 @@ impl Program for Calendar {
                 self.show_settings();
                 true
             }
+            // (File Explorer's file: on the import page, a tap reads it in)
+            rp_app::INTENT_FILE => {
+                self.set_focus = None;
+                self.ask_handed();
+                true
+            }
             _ => false,
         }
     }

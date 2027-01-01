@@ -175,6 +175,12 @@ pub const EARLY_BUILD: bool = match option_env!("RP_DRIVERTEST_ORDER") {
     None => false,
 };
 
+/// A build that can end a multi-block write as Dell's driver does: the
+/// stop only once the controller says the card has programmed the data
+/// (`STAT` bit 12), where ours stops as soon as the data is sent. Only the
+/// loader's card test (`card test`, R1438) compares the two.
+pub const STOP_TEST_BUILD: bool = option_env!("RP_SD_WRITE_TEST").is_some();
+
 /// Multi-block writes begun ([`PxaMmc::write_runs`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WriteRuns {
@@ -201,6 +207,10 @@ pub struct PxaMmc<B, D = NoDma> {
     dma_writes: bool,
     /// Writes' DMA started before the command ([`EARLY_BUILD`]).
     early: bool,
+    /// Multi-block writes wait for the programming before their stop, and
+    /// how many came to it still programming ([`STOP_TEST_BUILD`]).
+    late_stop: bool,
+    unprogrammed: u32,
     /// Transfers that went by DMA (for benchmarks and the run log).
     dma_transfers: u32,
     /// Multi-block writes begun: by DMA, by the FIFO, and how often a
@@ -220,7 +230,20 @@ pub struct PxaMmc<B, D = NoDma> {
     /// A free-running counter and its rate (the OS timer), for the card's
     /// timed waits ([`SdHost::clock`]).
     clock: Option<(fn() -> u32, u32)>,
+    /// Lets the calling thread rest so many us ([`PxaMmc::set_rest`]), and
+    /// whether the read under way may.
+    rest: Option<fn(u32)>,
+    may_rest: bool,
 }
+
+/// A block on the four data lines at 19.5 MHz: 1,024 clocks of data and 18
+/// around them. No card gives one sooner.
+pub const BLOCK_NS: u32 = 53_400;
+/// A rest shorter than this isn't worth its two thread switches (us).
+const REST_LEAST: u32 = 100;
+/// Rests in a row in which nothing came: then the wait is by polls, which its
+/// limit counts, so a card that has stopped still ends the read.
+const REST_IDLE: u32 = 4;
 
 impl<B: RegisterBus + RegisterBus8> PxaMmc<B> {
     /// Takes the controller's registers. Its clock must already be enabled.
@@ -230,6 +253,23 @@ impl<B: RegisterBus + RegisterBus8> PxaMmc<B> {
 }
 
 impl<B: RegisterBus + RegisterBus8, D: DmaEngine> PxaMmc<B, D> {
+    /// `rest` lets the calling thread rest for so many us, others or none
+    /// running meanwhile; `None`: a read's wait is spent polling, as ever.
+    ///
+    /// Rule 0. Dell's driver and Linux's sleep to the controller's interrupt,
+    /// two trips through the kernel for each transfer's end; ours polled, the
+    /// processor at full power for every byte a song or a film was read by.
+    /// The controller says how far it is and the wires' speed is known, so
+    /// the earliest end is too: rest until then, and look.
+    pub fn set_rest(&mut self, rest: Option<fn(u32)>) {
+        self.rest = rest;
+    }
+
+    /// The rest a transfer with `left` bytes to come allows, us.
+    fn rest_us(left: usize) -> u32 {
+        (left / BLOCK) as u32 * (BLOCK_NS / 100) / 10
+    }
+
     /// Takes the controller's registers (its clock enabled) and a DMA
     /// engine for multi-block transfers.
     pub fn with_dma(mut regs: B, dma: D) -> Self {
@@ -242,6 +282,8 @@ impl<B: RegisterBus + RegisterBus8, D: DmaEngine> PxaMmc<B, D> {
             dma_reads: true,
             dma_writes: true,
             early: false,
+            late_stop: false,
+            unprogrammed: 0,
             dma_transfers: 0,
             write_runs: WriteRuns::default(),
             wide: false,
@@ -250,6 +292,8 @@ impl<B: RegisterBus + RegisterBus8, D: DmaEngine> PxaMmc<B, D> {
             data_cmd: 0,
             blklen: BLOCK as u32,
             clock: None,
+            rest: None,
+            may_rest: false,
         }
     }
 
@@ -292,6 +336,19 @@ impl<B: RegisterBus + RegisterBus8, D: DmaEngine> PxaMmc<B, D> {
     /// answer; nothing but in an [`EARLY_BUILD`].
     pub fn set_early(&mut self, on: bool) {
         self.early = EARLY_BUILD && on;
+    }
+
+    /// Whether multi-block writes wait for the programming before their
+    /// stop; nothing but in a [`STOP_TEST_BUILD`].
+    pub fn set_late_stop(&mut self, on: bool) {
+        self.late_stop = STOP_TEST_BUILD && on;
+    }
+
+    /// Multi-block writes whose data had gone while the controller still
+    /// waited for the card's programming (counted in a [`STOP_TEST_BUILD`]).
+    #[must_use]
+    pub fn unprogrammed(&self) -> u32 {
+        self.unprogrammed
     }
 
     /// The multi-block writes begun so far.
@@ -456,6 +513,10 @@ impl<B: RegisterBus + RegisterBus8, D: DmaEngine> SdHost for PxaMmc<B, D> {
         true
     }
 
+    fn resting(&mut self, on: bool) {
+        self.may_rest = on;
+    }
+
     fn read_blocks(&mut self, cmd: Command, buf: &mut [u8]) -> Result<u32, HostError> {
         self.read_blocks_while(cmd, buf, &mut || {})
     }
@@ -556,6 +617,17 @@ impl<B: RegisterBus + RegisterBus8, D: DmaEngine> SdHost for PxaMmc<B, D> {
         } else {
             self.transmit(buf)?;
         }
+        if STOP_TEST_BUILD && blocks > 1 {
+            let s = self.regs.read32(reg::STAT);
+            self.unprogrammed += u32::from(s & STAT_PRG_DONE == 0);
+            if self.late_stop {
+                match self.wait_stat_for(STAT_PRG_DONE | STAT_REFUSED, WRITE_SPIN_LIMIT) {
+                    Ok(s) if s & STAT_REFUSED != 0 => return Err(self.data_failure(s)),
+                    Ok(_) => {}
+                    Err(_) => return Err(HostError::Data),
+                }
+            }
+        }
         Ok(status)
     }
 }
@@ -585,8 +657,18 @@ impl<B: RegisterBus + RegisterBus8, D: DmaEngine> PxaMmc<B, D> {
         limit: u32,
         wait: &mut dyn FnMut(),
     ) -> Result<(), HostError> {
+        let (mut last, mut idle) = (usize::MAX, 0);
         for _ in 0..limit {
             wait();
+            if self.may_rest
+                && let (Some(rest), Some(left)) = (self.rest, self.dma.left())
+            {
+                (last, idle) = (left, if left == last { idle + 1 } else { 0 });
+                let us = Self::rest_us(left);
+                if us >= REST_LEAST && idle <= REST_IDLE {
+                    rest(us);
+                }
+            }
             for k in 0..POLL_SPIN {
                 core::hint::black_box(k);
             }
@@ -1025,6 +1107,9 @@ mod tests {
         /// Made ready and not started yet; how many were started.
         held: bool,
         gone: u32,
+        /// What is left at each look, the last of them for good; none: this
+        /// engine can't say.
+        lefts: Vec<usize>,
     }
 
     impl FakeDma {
@@ -1077,6 +1162,12 @@ mod tests {
             self.held = false;
             self.aborted += 1;
         }
+        fn left(&mut self) -> Option<usize> {
+            if self.lefts.len() > 1 {
+                return Some(self.lefts.remove(0));
+            }
+            self.lefts.first().copied()
+        }
     }
 
     fn fake() -> FakeDma {
@@ -1084,6 +1175,49 @@ mod tests {
             polls: 3,
             ..FakeDma::default()
         }
+    }
+
+    std::thread_local! {
+        static RESTS: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    fn rest(us: u32) {
+        RESTS.with_borrow_mut(|r| r.push(us));
+    }
+
+    #[test]
+    fn a_read_rests_until_the_earliest_its_blocks_can_be_there() {
+        let read = |may: bool, polls: u32, lefts: &[usize]| {
+            RESTS.with_borrow_mut(Vec::clear);
+            let mut bus = MockBus::new();
+            bus.preset(reg::STAT, STAT_END_CMD_RES | STAT_DATA_DONE);
+            let dma = FakeDma {
+                polls,
+                lefts: lefts.to_vec(),
+                ..FakeDma::default()
+            };
+            let mut mmc = PxaMmc::with_dma(bus, dma);
+            mmc.set_rest(Some(rest));
+            mmc.resting(may);
+            let mut buf = vec![0u8; 32 * BLOCK];
+            mmc.read_blocks(Command::new(18, 0, Response::R1), &mut buf)
+                .unwrap();
+            // a write never rests, whatever its engine says
+            let reads = RESTS.with_borrow(Vec::clone);
+            mmc.resting(false);
+            mmc.write_blocks(Command::new(25, 8, Response::R1), &buf[..2 * BLOCK])
+                .unwrap();
+            assert_eq!(RESTS.with_borrow(Vec::len), reads.len());
+            reads
+        };
+        let all = 32 * BLOCK;
+        // 32 blocks at 53.4 us, then what the card's own wait left over, the
+        // last bit polled
+        assert_eq!(read(true, 3, &[all, 8 * BLOCK, BLOCK]), [1708, 427]);
+        // a caller with work of its own, or an engine that can't say
+        assert!(read(false, 3, &[all]).is_empty());
+        assert!(read(true, 3, &[]).is_empty());
+        // a card that has stopped: a few rests, then polls to the limit
+        assert_eq!(read(true, 50, &[all]).len(), 1 + REST_IDLE as usize);
     }
 
     /// The PXA27x's erratum 91 (docs/hw/sd.md): a write's DMA starts once

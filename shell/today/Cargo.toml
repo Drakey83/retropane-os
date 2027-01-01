@@ -40,6 +40,7 @@ rp-drv-blit2d = { path = "../../drivers/blit2d" }
 rp-drv-mbx3d = { path = "../../drivers/mbx3d" }
 rp-inflate = { path = "../../lib/inflate" }
 rp-drawn-by = { path = "../../lib/drawn-by" }
+rp-last-scene = { path = "../../lib/last-scene" }
 # The radar map kept on the card (R184 step 3, `kept`): also on the host,
 # where its tests write and read a card image.
 rp-fat = { path = "../../kernel/fat" }
@@ -66,6 +67,11 @@ rp-flac = { path = "../../lib/flac" }
 rp-aac = { path = "../../lib/aac" }
 rp-vorbis = { path = "../../lib/vorbis" }
 rp-opus = { path = "../../lib/opus" }
+
+# ADR-0029's generator for pairing (a keyboard's PIN, the device key, each
+# bond file's nonce), seeded from source A on first need; and the seals of
+# File Explorer's tickets (`filedoor`, ADR-0045), tested on the PC too
+rp-crypto = { path = "../../lib/crypto" }
 
 [build-dependencies]
 rp-draw = { path = "../../drivers/draw" }
@@ -123,9 +129,6 @@ rp-devdb = { path = "../../services/devdb" }
 rp-usbhost = { path = "../../services/usbhost" }
 rp-drv-pxa-uhc = { path = "../../drivers/pxa-uhc" }
 rp-hid = { path = "../../services/hid" }
-# ADR-0029's generator for pairing (a keyboard's PIN, the device key, each
-# bond file's nonce), seeded from source A on first need
-rp-crypto = { path = "../../lib/crypto" }
 rp-wifi-x51v = { path = "../../services/wifi-x51v" }
 # The OS's Wi-Fi (ADR-0041 S3, R681): the session and the chip
 rp-wifi = { path = "../../services/wifi" }

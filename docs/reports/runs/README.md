@@ -74,3 +74,9 @@ copied from the log.
 | drivers visit 2, loader part | 2026-12-26 | R1151, R1220: the scaler's places and weights read whole; Half-Life's clock draws wrong pixels in small triangles; the microphone's four boosts heard | [2026-12-26-drivers-visit-2.md](2026-12-26-drivers-visit-2.md) |
 | rp-wmrest, second version | 2026-12-26 | R1219: Windows Mobile still and dark 47 mA against our 165; Dell's small triangles 7% ahead; 8 light levels; Bluetooth 55 mA; the wake refused by our own check | [2026-12-26-wmrest-2.md](2026-12-26-wmrest-2.md) |
 | rp-wmwake | 2026-12-26 | R1219: Windows Mobile wakes in 498 ms, alarm to lit and drawn on; still at full light 196 mA; what is missing on our side | [2026-12-26-wmwake.md](2026-12-26-wmwake.md) |
+| draws | 2026-12-27 | R659: the whole OS state by state: light off 83 mA against 47, home screen 254 against 196; not met | [2026-12-27-draws.md](2026-12-27-draws.md) |
+| rp-wmstates | 2026-12-27 | R659: Windows Mobile with its screen off 30 mA, light off 48; its gauge takes about 20 s to settle | [2026-12-27-wmstates.md](2026-12-27-wmstates.md) |
+| drawsdry | 2026-12-28 | R659: the next battery run's eleven states in order, docked and alone; no readings, no figure | [2026-12-28-drawsdry.md](2026-12-28-drawsdry.md) |
+| draws3 | 2026-12-28 | R659: screen off 30 mA against 30, light off 55 against 48, home screen 217 against 196; level once, not better | [2026-12-28-draws3.md](2026-12-28-draws3.md) |
+| draws2 | 2026-12-28 | R659: screen off 39 mA against 30, light off 78 against 48, home screen 234 against 196 at 104 MHz; not met | [2026-12-28-draws2.md](2026-12-28-draws2.md) |
+| rp-sdcause | 2026-12-28 | R1344: 14 rounds on two SD cards: one loses the same two write commands and says it kept them, the other loses none | [2026-12-28-sdcause.md](2026-12-28-sdcause.md) |

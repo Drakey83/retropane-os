@@ -11,7 +11,8 @@
 //! `docked` module's docs): no draw, the times and wake-ups the power
 //! policy needs, on the dock with nobody there. Built with
 //! `RP_POWER_STANDBY` it is the standby and clock-wake run (the `standby`
-//! module's docs), attended.
+//! module's docs), with the owner present; with `RP_POWER_SLEEP` the first
+//! sleeps (the `asleep` module's docs), the same.
 
 #![cfg_attr(target_os = "none", no_std, no_main)]
 #![forbid(unsafe_code)]
@@ -35,19 +36,25 @@ const WITH_104: bool = option_env!("RP_POWER_104").is_some();
 /// the program's first line (`rt::owner_present`).
 #[cfg(target_os = "none")]
 const _: () = {
-    assert!(
-        option_env!("RP_POWER_SLEEP").is_none(),
-        "the full sleep is on the branch claude/battery-sleep until its run (docs/design/sleep.md)"
-    );
-    let sleeps = option_env!("RP_POWER_STANDBY").is_some();
+    let sleeps =
+        option_env!("RP_POWER_SLEEP").is_some() || option_env!("RP_POWER_STANDBY").is_some();
     assert!(
         sleeps == rp_hal_pxa27x::rt::OWNER_PRESENT,
-        "RP_OWNER_PRESENT goes with RP_POWER_STANDBY, and only with it"
+        "RP_OWNER_PRESENT goes with RP_POWER_SLEEP and RP_POWER_STANDBY, and only with them"
     );
 };
 
 #[cfg(target_os = "none")]
+// (the full sleep's run and `rp_hal_pxa27x::sleep` are held back until they
+// have run on the X51v: R1490)
+const _: () = assert!(
+    option_env!("RP_POWER_SLEEP").is_none(),
+    "the full sleep isn't in this copy yet (R1490)"
+);
+#[cfg(target_os = "none")]
 mod docked;
+#[cfg(target_os = "none")]
+mod draw;
 #[cfg(target_os = "none")]
 mod parts;
 #[cfg(target_os = "none")]
@@ -133,6 +140,8 @@ mod image {
     /// them first, and nothing is done where none did (R969: a loader left
     /// at a crashed image's slower clock).
     fn put_back() {
+        // the voltage before anything else: the clock, the report, a card
+        crate::standby::rescue();
         crate::parts::rescue();
         rt::idle_turbo_off(false);
         let _ = clocks::restore_saved();
@@ -159,7 +168,7 @@ mod image {
             plane.stride,
             (0, 0),
             (480, 640),
-            2,
+            if crate::standby::BUTTON { 3 } else { 2 },
             (0xFFFF, 0x0000),
         );
         let mut out = Tee(&mut con);
@@ -186,9 +195,26 @@ mod image {
             crate::docked::run(&mut out, m, ram);
             finish()
         }
+        if option_env!("RP_POWER_STANDBY_DRAW").is_some() {
+            crate::draw::run(&mut out, cpld, Gpio::new(gpio_bus), ssp, pwm);
+            finish()
+        }
         if option_env!("RP_POWER_STANDBY").is_some() {
             if let Some(ram) = devices::take_scratch() {
-                crate::standby::run(&mut out, ram);
+                let gpio = Gpio::new(gpio_bus);
+                if crate::standby::BUTTON {
+                    // a page is all there is on the screen: 26 lines of it
+                    let page = |t: &str| {
+                        let _ = write!(
+                            out,
+                            "{}{t}{}",
+                            "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n", "\n\n\n\n\n\n"
+                        );
+                    };
+                    crate::standby::run(&mut devices::RunLog, ram, cpld, gpio, pwm, page);
+                } else {
+                    crate::standby::run(&mut out, ram, cpld, gpio, pwm, |_| {});
+                }
             }
             finish()
         }
@@ -206,6 +232,7 @@ mod image {
     }
 
     fn finish() -> ! {
+        rp_hal_x51v::cardsink::sums();
         let _ = writeln!(devices::RunLog, "{MARKER}");
         if devices::loader_present() {
             rt::delay_us(3_000_000);

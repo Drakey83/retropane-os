@@ -221,6 +221,51 @@ pub fn counts() -> [u32; 7] {
     s
 }
 
+/// Reads rest while the card's data comes ([`rest`]): in the sound's cost run
+/// and the drivers' test, off elsewhere until the X51v has read right so.
+pub const RESTS: bool = option_env!("RP_TODAY_SD_REST").is_some()
+    || option_env!("RP_SOUND_COST").is_some()
+    || option_env!("RP_TODAY_DRIVERS").is_some();
+
+/// Never set: what [`rest`] waits on, until its time.
+static NEVER: rt::Global<Option<ShellEvent>> = rt::Global::new(None);
+/// The rests and their time (ticks), for the run log.
+static RESTED: rt::Global<[u32; 2]> = rt::Global::new([0; 2]);
+
+/// The calling thread rests `us` while the controller moves its blocks
+/// (`rp_drv_pxa_mmc::PxaMmc::set_rest`): the others run, or the core sleeps.
+/// At once back where nothing can wait: before the shell's threads are on, or
+/// with interrupts off.
+///
+/// The card keeps its one owner: the read's caller holds it, so whoever runs
+/// meanwhile finds none ([`LENT`] empty, or its lock taken), and the card
+/// log's own writes stopped when the OS took the controller.
+#[inline(never)]
+pub fn rest(us: u32) {
+    if !rp_kernel_os::shell_threads_on() || !rt::irqs_enabled_now() {
+        return;
+    }
+    let Some(never) = NEVER.with(|n| {
+        if n.is_none() {
+            *n = ShellEvent::new();
+        }
+        *n
+    }) else {
+        return;
+    };
+    let t0 = rt::ticks();
+    let _ = never.wait(Some(t0.wrapping_add(us * 13 / 4)));
+    let took = rt::ticks().wrapping_sub(t0);
+    RESTED.with(|r| *r = [r[0].wrapping_add(1), r[1].wrapping_add(took)]);
+}
+
+/// Reads' rests so far, and their time in ms.
+#[must_use]
+pub fn rested() -> (u32, u32) {
+    let r = RESTED.with(|r| *r);
+    (r[0], r[1] / 3_250)
+}
+
 extern "C" fn worker(_: usize) -> ! {
     let Some((wake, resume, parked)) = EVENTS.with(|e| *e) else {
         crash(format_args!("storage's worker without its events"))
@@ -237,12 +282,18 @@ extern "C" fn worker(_: usize) -> ! {
         rp_hal_pxa27x::hosts::close();
         // (the voltage's check alone: never in a kit)
         if let Some(ticks) = crate::image::holds_card() {
-            let _ = wake.wait(Some(rt::ticks().wrapping_add(ticks)));
+            // (every sleep of the loop's wakes this: one wait was over after a
+            // single pass, not the ten seconds asked for, 2026-12-28)
+            let t0 = rt::ticks();
+            while rt::ticks().wrapping_sub(t0) < ticks {
+                let _ = wake.wait(Some(t0.wrapping_add(ticks)));
+            }
             rp_hal_pxa27x::hosts::close();
-            crate::image::card_let_go();
+            crate::image::card_let_go(rt::ticks().wrapping_sub(t0));
         }
         // (untimed while the OS is calm: every sleep of the loop's wakes this)
-        let look = (!crate::image::calm()).then(|| rt::ticks().wrapping_add(200 * 3250));
+        let look = (!crate::image::calm() || crate::image::hold_due())
+            .then(|| rt::ticks().wrapping_add(200 * 3250));
         let woke = wake.wait(look);
         STATS.with(|s| s[5] = s[5].wrapping_add(u32::from(woke)));
         let Some(job) = STATE.with(|s| s.0) else {

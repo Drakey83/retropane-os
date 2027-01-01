@@ -12,11 +12,11 @@
 use alloc::vec::Vec;
 
 /// Posted messages that may wait.
-pub const POSTED: usize = 64;
+pub const POSTED: usize = 1024;
 /// Input that may wait.
 pub const INPUT: usize = 32;
 /// Timers a thread may have.
-pub const TIMERS: usize = 16;
+pub const TIMERS: usize = 256;
 
 /// A window is to be painted.
 pub const WM_PAINT: u32 = 0x000F;
@@ -120,7 +120,7 @@ pub struct Queue {
     posted: Line<POSTED>,
     input: Line<INPUT>,
     quit: Option<u32>,
-    timers: [Option<Timer>; TIMERS],
+    timers: Vec<Timer>,
 }
 
 impl Default for Queue {
@@ -143,7 +143,7 @@ impl Queue {
             posted: Line::new(),
             input: Line::new(),
             quit: None,
-            timers: [None; TIMERS],
+            timers: Vec::new(),
         }
     }
 
@@ -175,19 +175,23 @@ impl Queue {
     /// there was room.
     pub fn set_timer(&mut self, window: u32, id: u32, every: u32, call: u32, now: u32) -> bool {
         let every = every.clamp(SHORTEST, LONGEST);
-        let same = |t: &Option<Timer>| t.is_some_and(|t| (t.window, t.id) == (window, id));
-        let at = self.timers.iter().position(same);
-        let Some(at) = at.or_else(|| self.timers.iter().position(Option::is_none)) else {
-            return false;
-        };
-        self.timers[at] = Some(Timer {
+        let new = Timer {
             window,
             id,
             every,
             call,
             due: now.wrapping_add(every),
-        });
-        true
+        };
+        let same = |t: &&mut Timer| (t.window, t.id) == (window, id);
+        if let Some(t) = self.timers.iter_mut().find(same) {
+            *t = new;
+            return true;
+        }
+        let room = self.timers.len() < TIMERS && self.timers.try_reserve(1).is_ok();
+        if room {
+            self.timers.push(new);
+        }
+        room
     }
 
     /// A number no timer without a window has (`SetTimer` picks it).
@@ -195,29 +199,23 @@ impl Queue {
     pub fn free_id(&self) -> u32 {
         let taken = |id| {
             let is = |t: &Timer| (t.window, t.id) == (0, id);
-            self.timers.iter().flatten().any(is)
+            self.timers.iter().any(is)
         };
         (1..).find(|&id| !taken(id)).unwrap_or(0)
     }
 
     /// `KillTimer`: whether there was one.
     pub fn kill_timer(&mut self, window: u32, id: u32) -> bool {
-        let same = |t: &&mut Option<Timer>| t.is_some_and(|t| (t.window, t.id) == (window, id));
-        self.timers
-            .iter_mut()
-            .find(same)
-            .is_some_and(|t| t.take().is_some())
+        let same = |t: &Timer| (t.window, t.id) == (window, id);
+        let at = self.timers.iter().position(same);
+        at.map(|k| self.timers.remove(k)).is_some()
     }
 
     /// A window is gone: its messages and timers with it.
     pub fn forget(&mut self, window: u32) {
         self.posted.forget(window);
         self.input.forget(window);
-        for t in &mut self.timers {
-            if t.is_some_and(|t| t.window == window) {
-                *t = None;
-            }
-        }
+        self.timers.retain(|t| t.window != window);
     }
 
     /// `PeekMessage`: the next message `f` wants at `now`, taken out if
@@ -264,7 +262,6 @@ impl Queue {
         let t = self
             .timers
             .iter_mut()
-            .flatten()
             .filter(|t| ripe(t).is_some())
             .max_by_key(|t| ripe(t))?;
         if take {
@@ -282,7 +279,7 @@ impl Queue {
             Some(_) => 0,
             None => t.due.wrapping_sub(now),
         };
-        self.timers.iter().flatten().map(left).min()
+        self.timers.iter().map(left).min()
     }
 }
 
@@ -406,9 +403,9 @@ mod tests {
         for id in 1..TIMERS as u32 {
             assert!(q.set_timer(0, id, 10, 0, now));
         }
-        assert!(!q.set_timer(0, 99, 10, 0, now), "no more");
+        assert!(!q.set_timer(0, 999, 10, 0, now), "no more");
         assert_eq!(q.free_id(), TIMERS as u32);
         q.forget(1);
-        assert!(q.set_timer(0, 99, 10, 0, now));
+        assert!(q.set_timer(0, 999, 10, 0, now));
     }
 }

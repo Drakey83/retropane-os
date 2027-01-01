@@ -49,6 +49,8 @@ impl Recording {
 pub(super) struct RecLive {
     pub(super) staged: Option<rp_fat::Staged>,
     pub(super) name: [u8; 64],
+    /// The games it has been through: each has a name of its own.
+    pub(super) games: u8,
     pub(super) t0: u64,
     pub(super) light: Option<(bool, u8)>,
     pub(super) window: Option<Option<rp_app::aurora::Backdrop>>,
@@ -104,6 +106,7 @@ impl RecLive {
         Self {
             staged,
             name,
+            games: 0,
             t0: now,
             light: None,
             window: None,
@@ -231,7 +234,7 @@ pub(super) fn rec_with_dyn(
     card: &mut Option<(Card, u32)>,
     f: &mut dyn FnMut(&mut rp_capture::Recorder<'static>, &mut dyn rp_capture::Sink),
 ) {
-    let Some(st) = r.live.as_ref().map(|l| l.staged) else {
+    let Some((mut st, name)) = r.live.as_ref().map(|l| (l.staged, l.name)) else {
         return;
     };
     if st.is_some() && card.is_none() {
@@ -239,10 +242,10 @@ pub(super) fn rec_with_dyn(
     }
     // (a stream's ring full is the stream's end: the link takes it piece by
     // piece, a frame never waits for it)
-    let mut w = |at: u32, d: &[u8]| match (&st, card.as_mut()) {
+    let mut w = |at: u32, d: &[u8]| match (&mut st, card.as_mut()) {
         (Some(st), Some((c, start))) => {
             rp_hal_x51v::cardsink::settle_sd();
-            rp_today::rec::piece(&mut *c, *start, st, at, d)
+            rp_today::rec::piece(&mut *c, *start, (st, rp_today::rec::path(&name)), at, d)
         }
         _ => false,
     };
@@ -253,6 +256,7 @@ pub(super) fn rec_with_dyn(
     let t0 = rt::ticks();
     f(&mut r.rec, &mut sink);
     if let Some(l) = r.live.as_mut() {
+        l.staged = st;
         let us = rt::ticks().wrapping_sub(t0) / 13 * 4;
         l.rec_us = l.rec_us.saturating_add(us);
         l.rec_worst = l.rec_worst.max(us);
@@ -397,7 +401,7 @@ pub(super) fn wall_split_line(t: rp_today::WallSplit) {
 #[inline(never)]
 #[optimize(size)]
 pub(super) fn rec_flush(r: &mut Recording, card: &mut Option<(Card, u32)>, most: usize) {
-    let Some(st) = r.live.as_ref().and_then(|l| l.staged) else {
+    let Some((Some(mut st), name)) = r.live.as_ref().map(|l| (l.staged, l.name)) else {
         return;
     };
     if let Some((c, start)) = card.as_mut() {
@@ -406,11 +410,13 @@ pub(super) fn rec_flush(r: &mut Recording, card: &mut Option<(Card, u32)>, most:
         let _ = r.ring.flush(
             &mut |at, d| {
                 rp_hal_x51v::cardsink::settle_sd();
-                rp_today::rec::piece(&mut *c, start, &st, at, d)
+                let to = (&mut st, rp_today::rec::path(&name));
+                rp_today::rec::piece(&mut *c, start, to, at, d)
             },
             most,
         );
         if let Some(l) = r.live.as_mut() {
+            l.staged = Some(st);
             l.card_us = l
                 .card_us
                 .saturating_add(rt::ticks().wrapping_sub(t0) / 13 * 4);
@@ -559,10 +565,11 @@ pub(super) fn rec_into_game(
 ) -> bool {
     // (the live page looks on after the game)
     super::live::let_go(r, now_ms, false);
-    let Some((name, Some(st))) = r.live.as_ref().map(|l| (l.name, l.staged)) else {
+    let Some((name, games, Some(mut st))) = r.live.as_ref().map(|l| (l.name, l.games, l.staged))
+    else {
         return false;
     };
-    let Some((demo, len)) = rp_today::rec::demo_name(&name) else {
+    let Some((demo, len)) = rp_today::rec::demo_name(&name, games) else {
         return false;
     };
     let mut words = [0u8; 40];
@@ -592,7 +599,8 @@ pub(super) fn rec_into_game(
         let start = *start;
         r.ring.sync(&mut |at, d| {
             rp_hal_x51v::cardsink::settle_sd();
-            rp_today::rec::piece(&mut *c, start, &st, at, d)
+            let to = (&mut st, rp_today::rec::path(&name));
+            rp_today::rec::piece(&mut *c, start, to, at, d)
         })
     });
     let _ = rp_logln!(
@@ -607,6 +615,10 @@ pub(super) fn rec_into_game(
         },
         rt::ticks().wrapping_sub(t0) / 13 * 4
     );
+    if let Some(l) = r.live.as_mut() {
+        l.games = l.games.saturating_add(1);
+        l.staged = Some(st);
+    }
     true
 }
 
@@ -681,7 +693,7 @@ pub(super) fn tape_after_game(r: &Recording, card: &mut Option<(Card, u32)>, scr
     let word = r
         .live
         .as_ref()
-        .and_then(|l| rp_today::rec::demo_name(&l.name));
+        .and_then(|l| rp_today::rec::demo_name(&l.name, l.games.checked_sub(1)?));
     let (Some((word, n)), Some((c, start))) = (word, card.as_mut()) else {
         return;
     };
@@ -746,7 +758,7 @@ pub(super) fn rec_stop(
     let Some(live) = r.live.take() else {
         return;
     };
-    let Some(st) = live.staged else {
+    let Some(mut st) = live.staged else {
         return;
     };
     let len = r.ring.len() as usize;
@@ -755,7 +767,10 @@ pub(super) fn rec_stop(
     let ok = card.as_mut().is_some_and(|(c, start)| {
         let start = *start;
         rp_hal_x51v::cardsink::settle_sd();
-        let flushed = ring.finish(&mut |at, d| rp_today::rec::piece(&mut *c, start, &st, at, d));
+        let flushed = ring.finish(&mut |at, d| {
+            let to = (&mut st, rp_today::rec::path(&live.name));
+            rp_today::rec::piece(&mut *c, start, to, at, d)
+        });
         flush = rt::ticks().wrapping_sub(t_end);
         // Cut to what it wrote either way (the run's rest freed).
         let cut = rp_today::cardread::with(|scratch| {

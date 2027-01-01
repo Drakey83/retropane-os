@@ -292,6 +292,21 @@ fn a_break_in_the_sound_and_a_late_picture_are_counted() {
     assert_eq!(r.film.steady(), Steady::default(), "said once");
 }
 
+/// The test film holds a picture for three pictures' time in 31 places, and
+/// the X51v's log called them ours (2026-12-31): its own gaps are none, the
+/// same gap with a picture left out in it is one, and so is a late one.
+#[test]
+fn a_gap_the_film_has_itself_is_not_a_picture_up_too_long() {
+    let mut w = Watch::default();
+    w.picture(1_000_000, 0, 33_000, 0);
+    w.picture(1_100_000, 100_000, 33_000, 0);
+    assert_eq!(w.so_far.pictures.count, 0, "the film's own");
+    w.picture(1_200_000, 200_000, 33_000, 1);
+    assert_eq!(w.so_far.pictures.count, 1, "one left out");
+    w.picture(1_400_000, 300_000, 33_000, 1);
+    assert_eq!(w.so_far.pictures.count, 2, "100 ms late");
+}
+
 /// The user on the X51v, kit 21. Every move of a drag began its seek over,
 /// so with the X51v's 6 ms a picture none was shown while the stylus
 /// moved.

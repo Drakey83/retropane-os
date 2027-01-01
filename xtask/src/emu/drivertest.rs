@@ -32,7 +32,7 @@ pub fn drivertest(root: &Path, build: bool) -> Result<(), String> {
     // battery's run is in it too (R659): the 2700G's memory asleep and the
     // lower voltage have a card of their own.
     let battery = std::env::var_os("RP_DRIVERTEST_BATTERY").is_some();
-    let mut envs = vec![("RP_TODAY_FILM_TWIN", "1"), ("RP_TODAY_DRIVERS", "1")];
+    let mut envs = vec![("RP_TODAY_DRIVERS", "1")];
     if battery {
         envs.extend([
             ("RP_DRAW_RUN", "1"),
@@ -48,18 +48,42 @@ pub fn drivertest(root: &Path, build: bool) -> Result<(), String> {
     let order = std::env::var("RP_DRIVERTEST_ORDER").ok();
     let both = match order.as_deref() {
         None | Some("new") => false,
+        // (the failing round over again, the slow way first)
+        Some("over") => false,
+        // (the sound mixer timed, then the SD card's rounds: R1339, R1494)
+        Some("mixer") => false,
+        // (the CF card read each way, nothing written: R1159)
+        Some("cf") => false,
         Some("both") => true,
-        Some(o) => return Err(format!("RP_DRIVERTEST_ORDER={o}: both or new")),
+        Some(o) => {
+            return Err(format!(
+                "RP_DRIVERTEST_ORDER={o}: both, new, over, mixer or cf"
+            ));
+        }
     };
+    let over = order.as_deref() == Some("over");
+    let mixer = order.as_deref() == Some("mixer");
+    let cf_reads = order.as_deref() == Some("cf");
     // `RP_DRIVERTEST_UNMARKED`: the card not marked: nothing may be written.
     let unmarked = std::env::var_os("RP_DRIVERTEST_UNMARKED").is_some();
     let order = order.is_some();
     if order {
-        envs.push(("RP_DRIVERTEST_ORDER", if both { "both" } else { "new" }));
+        let which = match (over, both) {
+            _ if mixer => "mixer",
+            _ if cf_reads => "cf",
+            (true, _) => "over",
+            (_, true) => "both",
+            _ => "new",
+        };
+        envs.push(("RP_DRIVERTEST_ORDER", which));
     }
     let alone = order || std::env::var_os("RP_DRIVERTEST_ALONE").is_some();
     if alone {
         envs.push(("RP_TODAY_AUTO_APP", "4"));
+    } else {
+        // The film chip's stand-in (21 KB), for the film part with somebody
+        // there: the X51v has the chip itself, and nobody opens a film alone.
+        envs.push(("RP_TODAY_FILM_TWIN", "1"));
     }
     // `RP_DRIVERTEST_CARDS=<image>`: the cards' part alone, of an image built
     // before (the very bytes that go to the X51v), begun by a tap on the list.
@@ -74,7 +98,7 @@ pub fn drivertest(root: &Path, build: bool) -> Result<(), String> {
     }
     // `RP_DRIVERTEST_NEW`: the last key alone ("New speeds"), with a CF card
     // of known bytes in: nothing may be written to it.
-    let new = std::env::var_os("RP_DRIVERTEST_NEW").is_some();
+    let new = std::env::var_os("RP_DRIVERTEST_NEW").is_some() || cf_reads;
     let cf = scratch(root, "drivertest-cf.img")?;
     let mut x = 0x9E37_79B9u32;
     let noise: Vec<u8> = (0..if new { 6u32 << 20 } else { 0 })
@@ -224,6 +248,70 @@ pub fn drivertest(root: &Path, build: bool) -> Result<(), String> {
                 Ok(())
             };
         }
+        if over {
+            wait_replay(&log)?;
+            return shot("over-done");
+        }
+        if mixer {
+            // (R1339: six rounds, then the SD card's three; the figures here are
+            // the PC's, only that each round is timed clean is checked)
+            for _ in 0..120 {
+                if log()?.contains("rounds done") {
+                    break;
+                }
+                std::thread::sleep(Duration::from_secs(5));
+            }
+            need("rounds done")?;
+            let l = log()?;
+            for line in l.lines().filter(|l| l.contains("group: ")) {
+                println!("{line}");
+            }
+            let n = |w: &str| l.lines().filter(|l| l.contains(w)).count();
+            let got = (
+                n("group: mixer ") - n("group: mixer by stage"),
+                n("group: mixer by stage"),
+            );
+            if got != (6, 1)
+                || n("group: code fetch: ") != 1
+                || n("not timed") + n("mixer left out") + n("READ BACK WRONG") + n("REFUSED") != 0
+            {
+                return Err(format!(
+                    "drivertest: the mixer's run gave {got:?} rounds whole, by stage"
+                ));
+            }
+            if n("group: SD write 4096 KiB: ") == 0
+                || n("group: SD read 4096 KiB: ") != n(" KB/s, 0 bytes differ")
+            {
+                return Err("drivertest: the SD card's rounds not read back right".into());
+            }
+            return shot("mixer-done");
+        }
+        if cf_reads {
+            for _ in 0..120 {
+                if log()?.contains("rounds done") {
+                    break;
+                }
+                std::thread::sleep(Duration::from_secs(5));
+            }
+            need("rounds done")?;
+            let l = log()?;
+            let cf: Vec<&str> = l.lines().filter(|l| l.contains("group: CF")).collect();
+            for l in &cf {
+                println!("{l}");
+            }
+            let n = |w: &str| cf.iter().filter(|l| l.contains(w)).count();
+            let got = (
+                n("by 16-bit port"),
+                n("again, the card reads the same"),
+                n("NOT "),
+            );
+            if got != (6, 3, 0) {
+                return Err(format!(
+                    "drivertest: the CF card's ways gave {got:?}, not 6 by the port, 3 back, none wrong"
+                ));
+            }
+            return shot("cf-done");
+        }
         if order {
             // Four of its 31 rounds, both turns' orders twice: every byte
             // moved here costs the PC far more than the guest's clock says,
@@ -316,8 +404,7 @@ pub fn drivertest(root: &Path, build: bool) -> Result<(), String> {
                 "light done",
                 "group: 3D small triangles: ",
                 "group: 3D textured",
-                "of the processor, ",
-                "group: mixer by stage",
+                "group: mixer left out",
                 "group: thread switch",
                 "group: SD order round 14 over",
                 "group: SD transfers by DMA",
@@ -769,4 +856,68 @@ fn all_by_dma(log: &str) -> Result<(), String> {
     } else {
         Err(format!("drivertest: {rounds} rounds of the SD card, not 3"))
     }
+}
+
+/// R1344's failing round over again: watched by its log until it is over,
+/// then [`replay`]'s judgement.
+fn wait_replay(log: &dyn Fn() -> Result<String, String>) -> Result<(), String> {
+    let mut seen = (0, std::time::Instant::now());
+    let l = loop {
+        let l = log()?;
+        if l.contains("rounds done") {
+            break l;
+        }
+        let n = l.lines().filter(|l| l.contains("group: SD over")).count();
+        if n != seen.0 {
+            seen = (n, std::time::Instant::now());
+        } else if seen.1.elapsed() > Duration::from_secs(300) {
+            return Err(format!("drivertest: the replay stands still, {n} lines"));
+        }
+        std::thread::sleep(Duration::from_secs(3));
+    };
+    for line in l.lines().filter(|l| {
+        l.contains("SD over write runs")
+            || l.contains("SD over round")
+            || l.contains("LOST")
+            || l.contains("writes of [")
+            || l.contains("before pass")
+            || l.contains("sent again")
+            || l.contains("lost nothing in")
+            || l.contains("the card: maker")
+            || l.contains("all rounds")
+            || l.contains("old way lost")
+    }) {
+        println!("{line}");
+    }
+    replay(&l)
+}
+
+/// What its log says where no write is ever lost: twenty-six rounds of two
+/// passes or eight, none lost but the one command left out on purpose, which is
+/// seen, holds the pass before's words and is right after one more try.
+fn replay(l: &str) -> Result<(), String> {
+    let lines = |w: &str| l.lines().filter(|l| l.contains(w)).count();
+    let got = (
+        lines(": LOST 0x0, 0 bytes differ of 3932160, after one more try 0x0, then 0x0"),
+        lines(
+            "LeftOut pass 537: LOST 0x100000, 65536 bytes differ of 3932160, after one more try 0x0, then 0x0",
+        ),
+        lines("piece 20 at sector"),
+        lines("it holds pass Some(536)'s"),
+        lines("SD over write runs: 0 by DMA (not allowed)")
+            + 100 * lines(" by DMA (allowed), 2 by the FIFO, fell back 0 times"),
+        lines(": done true, "),
+        lines(": lost nothing in 3 of 3"),
+        lines("the card: maker 0x"),
+        lines("the old way lost in 0 of 3: A ROUND THAT LOST NOTHING PROVES LITTLE"),
+    );
+    if got != (177, 1, 1, 1, 323, 43, 7, 1, 1) {
+        return Err(format!("drivertest: the rounds gave {got:?}"));
+    }
+    for bad in ["READ BACK WRONG", "still there", "REFUSED", "stopped"] {
+        if l.lines().any(|l| l.contains("group: ") && l.contains(bad)) {
+            return Err(format!("drivertest: {bad:?} in the run log"));
+        }
+    }
+    Ok(())
 }

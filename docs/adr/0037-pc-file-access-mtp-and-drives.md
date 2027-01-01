@@ -1,7 +1,7 @@
 # ADR-0037: Files to the PC: MTP for Windows (and Linux), drives kept for every other computer
 
-- **Status:** Accepted (2026-10-25: the defaults for Q1-Q5 (Q1 A,
-  Q2 A, Q3 A, Q4 "Axim X51v", Q5 the PDA icon); steps 1-5
+- **Status:** Accepted (2026-10-25: choice A for the first three
+  questions, the name "Axim X51v" and a PDA as the icon; steps 1-5
   to be built, each device run approved on its own). Not yet
   built; nothing works until proven on the X51v. Its first layer for the
   loader is built (ADR-0014 rule 3: the PC's view of the boot files).

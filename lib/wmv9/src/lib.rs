@@ -52,6 +52,7 @@ mod tables;
 mod tests;
 mod transform;
 
+use rp_hal_simd::Differences;
 use rp_mpeg4::bits::Bits;
 pub use rp_mpeg4::{Error, Kind, Mv, Refused, Report};
 
@@ -304,7 +305,7 @@ pub struct Macroblock<'a> {
     pub sizes: [Size; 6],
     /// The residuals, in rows of 8; one neither intra nor with parts has none
     /// (stale).
-    pub residuals: &'a [[i16; 64]; 6],
+    pub residuals: &'a [Differences; 6],
 }
 
 /// Who takes the macroblocks.
@@ -315,6 +316,10 @@ pub trait Sink {
     fn start(&mut self, picture: &Picture) -> Result<(), Self::Error>;
     /// Takes one; they come in raster order, each once.
     fn macroblock(&mut self, mb: &Macroblock<'_>) -> Result<(), Self::Error>;
+    /// Told a few times while the next one's words are read: the moment to
+    /// ask for memory it will want.
+    #[inline(always)]
+    fn soon(&mut self) {}
 }
 
 /// The stream is damaged here.
@@ -423,7 +428,18 @@ fn index(look: &mut [u16], lengths: impl Iterator<Item = u32>) {
 #[cfg_attr(target_os = "none", optimize(size))]
 fn place(next: u32, look: &[u16], length: impl Fn(usize) -> Option<u32>) -> Option<(usize, u32)> {
     let bits = look.len().trailing_zeros();
-    let mut k = usize::from(*look.get((next >> (32 - bits)) as usize)?);
+    let k = usize::from(*look.get((next >> (32 - bits)) as usize)?);
+    walked(next, bits, k, length)
+}
+
+/// The code `next` begins with, from its first `bits`' place `k` on.
+#[inline(always)]
+fn walked(
+    next: u32,
+    bits: u32,
+    mut k: usize,
+    length: impl Fn(usize) -> Option<u32>,
+) -> Option<(usize, u32)> {
     let mut n = length(k)?;
     if n > bits {
         // A long code: its book is walked from its prefix's first.
@@ -436,6 +452,38 @@ fn place(next: u32, look: &[u16], length: impl Fn(usize) -> Option<u32>) -> Opti
     }
     Some((k, n))
 }
+
+/// The lookup of coefficients' book `k`: for a code of nine bits or less its
+/// word and, from bit 16 on, its length, so one load tells all; [`SLOW`] and
+/// the code's place in the book for a longer one (the prefix's first) and
+/// for the escape.
+#[cfg_attr(target_os = "none", optimize(size))]
+fn quick(look: &mut [u32; 512], k: usize) {
+    let book = usize::from(WORDS_AT[k])..usize::from(WORDS_AT[k + 1]);
+    let mut at = 0u32;
+    for (k, (&e, &n)) in WORDS[book.clone()]
+        .iter()
+        .zip(&WORDS_BITS[book])
+        .enumerate()
+    {
+        let (first, n) = ((at >> 23) as usize, u32::from(n));
+        let slow = SLOW | k as u32;
+        if n <= 9 {
+            let v = if e & 63 == 0 {
+                slow
+            } else {
+                u32::from(e) | n << 16
+            };
+            look[first..first + (1 << (9 - n))].fill(v);
+        } else if at & ((1 << 23) - 1) == 0 {
+            look[first] = slow;
+        }
+        at = at.wrapping_add(1 << (32 - n));
+    }
+}
+
+/// See [`quick`].
+const SLOW: u32 = 1 << 31;
 
 /// A symbol of `book`, by its lookup.
 #[inline(always)]
@@ -533,15 +581,16 @@ pub struct Decoder {
     /// The last anchor's, one a macroblock.
     anchor: [Mv; MOST],
     /// Lookups of luma's coefficients and of the rest's.
-    words: [[u16; 512]; 2],
-    /// Which books those are.
+    words: [[u32; 512]; 2],
+    /// Which books those are, and which the lookups were made of.
     sets: [usize; 2],
+    made: [usize; 2],
     coded: [u16; 256],
     difference: [u16; 256],
     first: [[u16; 128]; 2],
     /// Bits of the longest escape's level and run, once told.
     escape: Option<(u32, u32)>,
-    residuals: [[i16; 64]; 6],
+    residuals: [Differences; 6],
     parts: [u8; 6],
     sizes: [Size; 6],
     intra: u8,
@@ -564,11 +613,12 @@ impl Decoder {
             anchor: [Mv { x: 0, y: 0 }; MOST],
             words: [[0; 512]; 2],
             sets: [0; 2],
+            made: [usize::MAX; 2],
             coded: [0; 256],
             difference: [0; 256],
             first: [[0; 128]; 2],
             escape: None,
-            residuals: [[0; 64]; 6],
+            residuals: [Differences([0; 64]); 6],
             parts: [0; 6],
             sizes: [Size::Whole; 6],
             intra: 0,
@@ -592,11 +642,12 @@ impl Decoder {
             anchor: @each STILL,
             words: @each [0; 512],
             sets: [0; 2],
+            made: [usize::MAX; 2],
             coded: @each 0,
             difference: @each 0,
             first: @each [0; 128],
             escape: None,
-            residuals: @each [0; 64],
+            residuals: @each Differences([0; 64]),
             parts: [0; 6],
             sizes: [Size::Whole; 6],
             intra: 0,
@@ -887,9 +938,12 @@ impl Decoder {
             return Err(Error::Header);
         }
         self.sets = [set(luma), set(rest) + 1];
-        for (look, &k) in self.words.iter_mut().zip(&self.sets) {
-            let at = usize::from(WORDS_AT[k])..usize::from(WORDS_AT[k + 1]);
-            index(look, WORDS_BITS[at].iter().map(|&n| u32::from(n)));
+        for ((look, &k), made) in self.words.iter_mut().zip(&self.sets).zip(&mut self.made) {
+            // (most pictures name the books the one before did)
+            if *made != k {
+                quick(look, k);
+                *made = k;
+            }
         }
         for (k, look) in self.first.iter_mut().enumerate() {
             let from = book(&FIRST, &FIRST_AT, h.first * 2 + k);
@@ -972,8 +1026,8 @@ impl Decoder {
                 if !lost {
                     let made = match self.header.kind {
                         Kind::I => self.i_macroblock(&mut b, col, row),
-                        Kind::P => self.p_macroblock(&mut b, col, row),
-                        Kind::B => self.b_macroblock(&mut b, col, row),
+                        Kind::P => self.p_macroblock(&mut b, col, row, sink),
+                        Kind::B => self.b_macroblock(&mut b, col, row, sink),
                     };
                     match made {
                         Ok(p) if !b.over() => prediction = p,
@@ -1046,9 +1100,15 @@ impl Decoder {
 
     #[inline(always)]
     #[cfg_attr(target_os = "none", optimize(size))]
-    fn word(b: &mut Bits, from: usize, look: &[u16; 512]) -> Result<u16, Bad> {
+    fn word(b: &mut Bits, from: usize, look: &[u32; 512]) -> Result<u16, Bad> {
+        let next = b.peek(32);
+        let e = look[(next >> 23) as usize];
+        if e & SLOW == 0 {
+            b.skip(e >> 16);
+            return Ok(e as u16);
+        }
         let lengths = |k: usize| WORDS_BITS.get(from + k).map(|&n| u32::from(n));
-        let (k, n) = place(b.peek(32), look, lengths).ok_or(Bad)?;
+        let (k, n) = walked(next, 9, (e & 0xFFFF) as usize, lengths).ok_or(Bad)?;
         b.skip(n);
         Ok(WORDS[from + k])
     }
@@ -1227,7 +1287,8 @@ impl Decoder {
             }
         }
         let set = usize::from(n > 3);
-        let mut block = [0i16; 64];
+        let mut own = Differences([0; 64]);
+        let block = &mut own.0;
         let mut any = predict;
         if coded {
             any = true;
@@ -1269,13 +1330,13 @@ impl Decoder {
             }
         }
         block[0] = (first * scale) as i16;
-        inverse(&mut block, 0, 8, 8, !any);
+        inverse(block, 0, 8, 8, !any);
         if !centred {
-            for v in &mut block {
+            for v in block {
                 *v = v.wrapping_sub(128);
             }
         }
-        self.residuals[n] = block;
+        self.residuals[n] = own;
         self.parts[n] = if coded { 15 } else { 0 };
         self.intra |= 1 << n;
         Ok(())
@@ -1321,13 +1382,16 @@ impl Decoder {
         }
         let q = quant.abs();
         let step = q * 2 + if quant < 0 { 0 } else { self.header.half };
+        let more = if self.header.uniform { 0 } else { q };
         let (size, wide, tall, scan): (_, usize, usize, &[u8]) = match kind {
             0 => (Size::Whole, 8, 8, &SCANS[..64]),
             1..=3 => (Size::Wide, 8, 4, &SCAN_8X4),
             4..=6 => (Size::Tall, 4, 8, &SCAN_4X8),
             _ => (Size::Quarters, 4, 4, &SCAN_4X4),
         };
-        let mut block = [0i16; 64];
+        // (made where they stay: a copy and a clearing on the stack were 256
+        // bytes a block more to write)
+        self.residuals[n].0 = [0; 64];
         let many = 64 / (wide * tall);
         let mut parts = 0;
         for part in 0..many {
@@ -1349,20 +1413,35 @@ impl Decoder {
             let corner = y * 8 + x;
             let mut at = 0;
             loop {
-                let (last, run, level) = self.coefficient(b, 1)?;
+                let next = b.peek(32);
+                let e = self.words[1][(next >> 23) as usize];
+                let (last, run, v) = if e & SLOW == 0 {
+                    // The code, its level's sign and the level's step at once.
+                    let n = e >> 16;
+                    b.skip(n + 1);
+                    let minus = (next << n) as i32 >> 31;
+                    let v = (e & 63) as i32 * step + more;
+                    (
+                        e >> 12 & 1 != 0,
+                        (e >> 6 & 63) as usize,
+                        ((v ^ minus) - minus) as i16,
+                    )
+                } else {
+                    let (last, run, level) = self.coefficient(b, 1)?;
+                    (last, run, self.scaled(level, step, q))
+                };
                 at += run;
                 let Some(&place) = scan.get(at) else {
                     break;
                 };
-                block[corner + usize::from(place)] = self.scaled(level, step, q);
+                self.residuals[n].0[(corner + usize::from(place)) & 63] = v;
                 at += 1;
                 if last {
                     break;
                 }
             }
-            inverse(&mut block, corner, wide, tall, at == 1);
+            inverse(&mut self.residuals[n].0, corner, wide, tall, at == 1);
         }
-        self.residuals[n] = block;
         self.parts[n] = parts;
         self.sizes[n] = size;
         Ok(())
@@ -1614,8 +1693,13 @@ impl Decoder {
     }
 
     /// The six blocks: those in `coded` (bit 0 the first) have words.
-    fn blocks(
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the macroblock's words, each read by another step"
+    )]
+    fn blocks<S: Sink>(
         &mut self,
+        sink: &mut S,
         b: &mut Bits,
         (col, row): (usize, usize),
         coded: u8,
@@ -1626,6 +1710,7 @@ impl Decoder {
         let intra = self.cells[self.cell(0)].intra;
         let mut first = true;
         for n in 0..6 {
+            sink.soon();
             let has = coded >> n & 1 != 0;
             if intra >> n & 1 != 0 {
                 let beside = self.beside(n, col, row);
@@ -1658,7 +1743,13 @@ impl Decoder {
     }
 
     #[cfg_attr(target_os = "none", optimize(size))]
-    fn p_macroblock(&mut self, b: &mut Bits, col: usize, row: usize) -> Result<Prediction, Bad> {
+    fn p_macroblock<S: Sink>(
+        &mut self,
+        b: &mut Bits,
+        col: usize,
+        row: usize,
+        sink: &mut S,
+    ) -> Result<Prediction, Bad> {
         let place = (col, row);
         let here = self.cell(0);
         let four = self.marked(b, FOUR);
@@ -1704,7 +1795,7 @@ impl Decoder {
             if intra {
                 self.cells[here].intra = 63;
             }
-            self.blocks(b, place, coded, told, quant, size)?;
+            self.blocks(sink, b, place, coded, told, quant, size)?;
             return Ok(made);
         }
 
@@ -1782,7 +1873,7 @@ impl Decoder {
         } else {
             self.header.size
         };
-        self.blocks(b, place, coded, told, quant, size)?;
+        self.blocks(sink, b, place, coded, told, quant, size)?;
         Ok(made)
     }
 
@@ -1862,7 +1953,13 @@ impl Decoder {
     }
 
     #[cfg_attr(target_os = "none", optimize(size))]
-    fn b_macroblock(&mut self, b: &mut Bits, col: usize, row: usize) -> Result<Prediction, Bad> {
+    fn b_macroblock<S: Sink>(
+        &mut self,
+        b: &mut Bits,
+        col: usize,
+        row: usize,
+        sink: &mut S,
+    ) -> Result<Prediction, Bad> {
         let place = (col, row);
         let here = self.cell(0);
         let direct = self.marked(b, DIRECT);
@@ -1925,7 +2022,7 @@ impl Decoder {
         } else {
             self.size(b)?
         };
-        self.blocks(b, place, coded, told, quant, size)?;
+        self.blocks(sink, b, place, coded, told, quant, size)?;
         Ok(made)
     }
 }

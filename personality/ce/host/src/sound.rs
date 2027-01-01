@@ -22,8 +22,13 @@ use rp_hal_pxa27x::{cpu, dma_map, rt};
 use rp_hal_x51v::devices;
 
 /// The codec's own level, as Half-Life has it: a program's loudness is its
-/// to set.
-const LEVEL: u32 = 100;
+/// to set. A build for runs nobody watches (`RP_KIT_QUIET`) plays at the
+/// tests' level, 5% of full (the codec's taper: 22 is 4.8%).
+const LEVEL: u32 = if option_env!("RP_KIT_QUIET").is_some() {
+    22
+} else {
+    100
+};
 /// A stream holds this much past what the mixer reads ahead, ms.
 const REFILL_MS: u32 = 40;
 /// The headphone jack is looked at every so often, ms.
@@ -65,6 +70,7 @@ fn mixer(mem: &'static mut [u8], speaker: bool) -> Box<Mixer<'static>> {
 
 /// The codec up and the mixer running, at the first sound.
 #[inline(never)]
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn start(gpio: &'static SharedGpio) -> Option<(Codec, (Box<Mixer<'static>>, Dma))> {
     let cpld: Option<BoardCpld> = devices::take_cpld().map(|(b, t)| Cpld::adopt(b, t).0);
     let board = found(cpld.as_ref());
@@ -74,6 +80,9 @@ fn start(gpio: &'static SharedGpio) -> Option<(Codec, (Box<Mixer<'static>>, Dma)
         return None;
     };
     let mut dma = rt::take_dma(dma_map::AUDIO)?;
+    // (the mixer's sums by the media unit: the kernel gives a thread its
+    // registers when it first uses them, `iwmmxt::enable_lazy`)
+    rp_hal_simd::set_unit(true);
     // (two tries: the engine reads one stretch of memory that no megabyte's
     // edge cuts; a block that one cuts is followed by one that none does)
     let speaker = up.output == Output::Speaker;

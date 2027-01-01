@@ -42,8 +42,28 @@ const BACK: u32 = rp_app::kit::keep(0xFF00_0000);
 const TIME: u32 = rp_app::kit::keep(0xFFF0_F2F4);
 /// The date's and battery's dim white, kept.
 const DIM: u32 = rp_app::kit::keep(0xFF8C_96A0);
+/// Every word's white where the panel shows its 8 colors: it takes a color's
+/// top bit alone, so a gray is black there or white.
+const LIT: u32 = rp_app::kit::keep(0xFFFF_FFFF);
 /// The time's line on the face (its baseline).
 const TIME_Y: u16 = 380;
+
+/// How far the face moves from the middle at most, px each way (R1495, the
+/// owner's pick 2026-12-30, A of `mockups/standby/clock-moves.png`).
+///
+/// The panel's data sheet (LCP-04006A, 13-5 (7)) wants no still picture for
+/// over 5 minutes. **The usual saver** shifts by a dot or two, less than a
+/// stroke, so a stroke's middle never goes dark. **Ours** takes 25 spots 8 px
+/// apart in an order that leaves a stroke at once, with the minute's own
+/// frame: no wake, no frame more.
+pub(crate) const MOVES: u16 = 16;
+
+/// The face's place in minute `m` of the day: px right and down of its
+/// leftmost, topmost spot, 0 to twice [`MOVES`].
+pub(crate) const fn spot(m: u16) -> (u16, u16) {
+    let i = (m % 1440) * 7 % 25;
+    (i % 5 * 8, i / 5 * 8)
+}
 
 /// The line of what plays: its baseline, the sides kept clear and the fade
 /// a longer name ends in, px.
@@ -226,11 +246,36 @@ impl Shell {
         }
     }
 
+    /// Whether the panel can show the face in its 8 colors, about 2.6 mA less
+    /// (the X51v, 2026-12-30; the owner's pick, B of
+    /// `mockups/standby/clock-8-colors.png`): its words are then drawn for it.
+    pub fn set_eight(&mut self, on: bool) {
+        if core::mem::replace(&mut self.eight, on) == on {
+            return;
+        }
+        // (the glyph's white differs: drawn again)
+        if let Some((p, _)) = self.standby_sky.get() {
+            self.standby_sky.set(Some((p, 0)));
+        }
+        if self.standby.is_some() {
+            self.dirty(Rect::new(0, 0, W, H));
+        }
+    }
+
     /// The device on again from [`Shell::power_off`] (the power button, or
     /// an alarm ringing); the idle time starts afresh.
     pub fn power_on(&mut self) {
         self.last_input = self.now;
         self.leave_standby();
+    }
+
+    /// Back from a game: its player was there all the while, though no touch
+    /// of it came this way. The idle time begins at the next tick, with the
+    /// time that has gone by (the X51v's own log, 2026-12-30: the clock face
+    /// up within 40 ms of the end of every game longer than a minute, and
+    /// the lock was as due).
+    pub fn back_from_game(&mut self) {
+        self.played = true;
     }
 
     /// Whether the power button put the device off.
@@ -343,28 +388,62 @@ impl Shell {
         self.playing[..n].copy_from_slice(name);
         self.playing_n = n as u8;
         if self.standby.is_some() {
-            self.dirty(Rect::new(0, NAME_Y - 30, W, 44));
+            // (its own rows, wherever this minute has them)
+            let y = NAME_Y - 30 - MOVES + self.face_at().1;
+            self.dirty(Rect::new(0, y, W, 44));
         }
         true
     }
 
+    /// The face's [`spot`], of the minute it was drawn for: a line drawn again
+    /// alone (what plays) lands where the rest of it stands.
+    fn face_at(&self) -> (u16, u16) {
+        let t = self.time;
+        let now = u16::from(t.hour) * 60 + u16::from(t.minute);
+        spot(self.standby.and_then(|s| s.drawn).unwrap_or(now))
+    }
+
+    /// Words of the face, centred. For the panel's 8 colors white, and twice:
+    /// a dot half covered is then three quarters lit, so the edge falls where
+    /// a thin stroke keeps its whole width, not only its middle.
+    fn face_words(
+        &self,
+        f: &mut Frame,
+        r: Rect,
+        y: u16,
+        font: &'static super::Font,
+        color: u32,
+        text: &[u8],
+    ) {
+        let (color, times) = if self.eight { (LIT, 2) } else { (color, 1) };
+        for _ in 0..times {
+            self.centred(f, r, y, font, color, text);
+        }
+    }
+
     /// The line of what plays: centred, a name longer than its room fading
     /// out at the right.
-    fn standby_name(&self, f: &mut Frame, all: Rect) {
+    fn standby_name(&self, f: &mut Frame, all: Rect, down: u16) {
         let name = &self.playing[..usize::from(self.playing_n)];
         // (the empty battery's words are alone there)
         if name.is_empty() || self.battery_empty() {
             return;
         }
         let (ui, room) = (self.fonts.ui, W - 2 * NAME_SIDE);
+        let (left, y) = (NAME_SIDE - MOVES + all.x, NAME_Y - MOVES + down);
         if ui.width(name) <= room {
-            self.centred(f, all, NAME_Y, ui, DIM, name);
+            self.face_words(f, all, y, ui, DIM, name);
             return;
         }
         let n = rp_app::words::fit(ui, name, room);
-        f.text(NAME_SIDE, NAME_Y, ui, DIM, &name[..n]);
+        if self.eight {
+            // (no gray to fade through: it ends with a whole letter)
+            self.face_words(f, all, y, ui, DIM, name[..n].trim_ascii_end());
+            return;
+        }
+        f.text(left, y, ui, DIM, &name[..n]);
         f.push(Cmd::HGradient {
-            r: Rect::new(NAME_SIDE + room - NAME_FADE, NAME_Y - 30, NAME_FADE, 44),
+            r: Rect::new(left + room - NAME_FADE, y - 30, NAME_FADE, 44),
             left: rp_app::kit::keep(0),
             right: BACK,
         });
@@ -373,7 +452,8 @@ impl Shell {
     /// The face: the weather (its outline glyph and the temperature) over
     /// the time, the time large in the middle, the date under it, the
     /// battery's level at the foot; black elsewhere. The look's own fonts
-    /// (Modern's and Classic's).
+    /// (Modern's and Classic's). All of it moves a little each minute
+    /// ([`spot`]).
     pub(crate) fn standby_scene(&self, f: &mut Frame) {
         let all = Rect::new(0, 0, W, H);
         // twice: a kept colour's alpha is 0xFD, a 1% veil over what lies
@@ -385,19 +465,29 @@ impl Shell {
             });
         }
         let t = self.time;
+        let (right, down) = self.face_at();
+        let all = Rect::new(right, 0, W - 2 * MOVES, H);
+        let at = |y: u16| y - MOVES + down;
         let now = self.region.time(t.hour, t.minute, true);
-        self.centred(f, all, TIME_Y, self.fonts.big, TIME, now.as_bytes());
+        self.face_words(f, all, at(TIME_Y), self.fonts.big, TIME, now.as_bytes());
         let mut buf = [0u8; 32];
         let date = super::date_line(&mut buf, t, true);
-        self.centred(f, all, TIME_Y + 40, self.fonts.label, DIM, date);
-        self.standby_weather(f);
-        self.standby_name(f, all);
+        self.face_words(f, all, at(TIME_Y + 40), self.fonts.label, DIM, date);
+        self.standby_weather(f, all, down);
+        self.standby_name(f, all, down);
         if self.battery_empty() {
-            self.centred(f, all, H - 40, self.fonts.ui, TIME, EMPTY_WORDS.as_bytes());
+            self.face_words(
+                f,
+                all,
+                at(H - 40),
+                self.fonts.ui,
+                TIME,
+                EMPTY_WORDS.as_bytes(),
+            );
         } else if let Some(b) = self.battery {
             let mut line = [0u8; 24];
             let words = battery_words(&mut line, b);
-            self.centred(f, all, H - 40, self.fonts.ui, DIM, words);
+            self.face_words(f, all, at(H - 40), self.fonts.ui, DIM, words);
         }
     }
 }
@@ -406,7 +496,7 @@ impl Shell {
     /// The sky now and the temperature over the time, centred as a pair:
     /// the glyph at the left, the degrees at its right (only once a
     /// forecast or the station has given them).
-    fn standby_weather(&self, f: &mut Frame) {
+    fn standby_weather(&self, f: &mut Frame, all: Rect, down: u16) {
         let live = self.smart_station();
         // a forecast come (or kept from the card), or the station: never
         // the built-in sample's weather passed off as the sky outside
@@ -431,7 +521,8 @@ impl Shell {
                 return Some(p);
             }
             let p = pics.renew(p)?;
-            let drawn = crate::standby_sky::draw(pics, p, icon, TIME);
+            let white = if self.eight { LIT } else { TIME };
+            let drawn = crate::standby_sky::draw(pics, p, icon, white);
             self.standby_sky
                 .set(Some((p, if drawn { icon.id() } else { 0 })));
             drawn.then_some(p)
@@ -442,36 +533,31 @@ impl Shell {
         let side = crate::standby_sky::SIDE;
         // the glyph large, the degrees centred under it, the pair over the
         // time (2026-12-11)
-        let top = 72;
+        let top = 72 - MOVES + down;
         // 2026-12-24: the place's name centred over the glyph, cut to
         // the face's width
         let place = self.wx.place.as_bytes();
         let mut k = place.len();
-        while k > 0 && ui.width(&place[..k]) > W - 32 {
+        while k > 0 && ui.width(&place[..k]) > all.w - 32 {
             k -= 1;
         }
-        let all = Rect::new(0, 0, W, H);
-        self.centred(
-            f,
-            all,
-            top as u16 - 14,
-            ui,
-            DIM,
-            place[..k].trim_ascii_end(),
-        );
+        self.face_words(f, all, top - 14, ui, DIM, place[..k].trim_ascii_end());
         if let Some(p) = pic {
             f.push(Cmd::Pic {
-                x: (W - side) / 2,
-                y: top,
+                x: all.x + (all.w - side) / 2,
+                y: top as i16,
                 pic: p,
             });
         }
         let tw = num.width(digits.as_bytes()) + ui.width(&[rp_weather::DEG]);
-        let tx = W.saturating_sub(tw) / 2;
-        let base = top as u16 + side + 46;
-        f.text(tx, base, num, TIME, digits.as_bytes());
+        let tx = all.x + all.w.saturating_sub(tw) / 2;
+        let base = top + side + 46;
+        let (color, times) = if self.eight { (LIT, 2) } else { (TIME, 1) };
         let dx = tx + num.width(digits.as_bytes());
-        f.text(dx, base - 22, ui, TIME, &[rp_weather::DEG]);
+        for _ in 0..times {
+            f.text(tx, base, num, color, digits.as_bytes());
+            f.text(dx, base - 22, ui, color, &[rp_weather::DEG]);
+        }
     }
 }
 

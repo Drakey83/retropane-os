@@ -24,7 +24,7 @@ use crate::{Ctx, Event, Field, Frame, NetAsk, Pic, Rect, Reply};
 
 /// The most bytes a desktop keeps of its own arrangement with the
 /// system's settings ([`Home::keep`]): Classic's five pages, every cell a
-/// widget (R1146), are 387. The rest of the settings' sector is other
+/// widget (R1146), are 389. The rest of the settings' sector is other
 /// records' (`syscard.rs`).
 pub const KEEP: usize = 392;
 

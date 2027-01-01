@@ -534,7 +534,9 @@ impl Keeping {
         }
         let n = sectors(SIDES[self.k]);
         let all = n as usize * 512;
-        let to = all.min(self.done + (most / 512).max(1) * 512);
+        // (all the rest, asked for in the middle, wrapped round here until
+        // 2026-12-30: no program's icon was ever kept if another came next)
+        let to = all.min(self.done.saturating_add((most / 512).max(1) * 512));
         let part = room.get(self.done..to).ok_or("no room")?;
         let first = self.lba + begins(self.k) + n * self.at as u32;
         card.write_blocks(first + (self.done / 512) as u32, part)
@@ -708,6 +710,12 @@ mod tests {
         }
         assert_eq!(passes, ROOM.div_ceil(4096));
         let n = get(&mut c, lba, 176, 5, &mut out).unwrap();
+        assert!(out[..n] == p[..]);
+        // the rest in one go, as when the next one comes
+        let mut job = begin(&mut c, &mut room, 15);
+        assert_eq!(job.step(&mut c, &room, 4096), Ok(false));
+        assert_eq!(job.step(&mut c, &room, usize::MAX), Ok(true));
+        let n = get(&mut c, lba, 176, 15, &mut out).unwrap();
         assert!(out[..n] == p[..]);
         // another took the slot between two pieces: left whole
         let mut job = begin(&mut c, &mut room, 6);

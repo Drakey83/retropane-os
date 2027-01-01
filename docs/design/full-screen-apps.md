@@ -31,6 +31,7 @@ commit that adds it.
 | Settings | its program (`apps/settings`) | the conformance test |
 | Wireless | its program (`apps/wireless`) | the conformance test |
 | Music | its program (`apps/music`) | the conformance test |
+| File Explorer | its program (`apps/files`) | the conformance test |
 | Weather, and its screens (Settings, Places, Add a place, Your station, Alert, About) | the shell's own screens (`shell/core`, ROADMAP O11e moves it to a program) | the shell's tests (`weather_has_the_minimize_and_x_every_full_screen_app_has`, `back_goes_up_a_screen_by_header_softkey_or_home`) |
 
 Not full-screen apps: Today and the ring's pages (cards on the home), the
@@ -84,6 +85,8 @@ the games (Game Mode owns the screen, R-ports).
 | Weather | in the shell | its own sky (the user's) | yes | yes | Reveal, not Depth (ROADMAP O11e); minimize and X, Back/Refresh since 2026-12-18 |
 | Settings | yes | yes | none (Settings' own, section 4) | (it is Settings) | |
 | Wireless | yes | yes | none (Settings' own, section 4) | (Settings' rows open it) | |
+| File Explorer | yes | yes | yes | yes | built 2026-12-28 (R1352), not in a kit yet |
+| Installer | yes | yes | yes | (its Settings are File Explorer's) | built 2026-12-30 (R1452), its look a draft for the owner to judge |
 | Music | yes | yes (alone, `over_wallpaper` false; the ring's page stays over the wallpaper as a card) | yes | yes (R775) | |
 
 ## 4. Making it impossible to drift (the build checks it)

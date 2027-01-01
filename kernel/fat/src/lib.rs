@@ -259,7 +259,8 @@ impl Error {
 /// ([`AnyVolume::for_each_found`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Found {
-    first: u32,
+    /// Its first cluster: what tells it from every other file.
+    pub first: u32,
     /// Its bytes.
     pub size: u64,
     /// Its clusters one after the other, the map not kept (exFAT).
@@ -332,6 +333,17 @@ pub struct DirEntry<'a> {
     pub is_dir: bool,
     /// The day it came onto the card ([`came`]).
     pub day: u16,
+}
+
+impl DirEntry<'_> {
+    const fn found(&self) -> Found {
+        Found {
+            first: self.first_cluster,
+            size: self.size as u64,
+            contiguous: false,
+            written: true,
+        }
+    }
 }
 
 /// The day a file came onto the card, as FAT's date word (a later day is a
@@ -484,6 +496,24 @@ impl Staged {
         } else {
             Err(Error::Fragmented)
         }
+    }
+
+    /// This run again, if it was linked as a file and `now`, where that
+    /// file lies today, is still it: files were written, moved or deleted
+    /// since ([`card_left`]), and none of that touched it.
+    #[must_use]
+    pub fn still(self, now: Reserved) -> Option<Self> {
+        (now.lba == self.lba && now.sectors >= self.sectors).then(|| Self {
+            left: left(),
+            ..self
+        })
+    }
+
+    /// Whether a write of it would be refused: what is on the cards may be
+    /// other than when it was made.
+    #[must_use]
+    pub fn stale(&self) -> bool {
+        self.left != left()
     }
 
     /// The file's length as staged (or shortened).
@@ -1730,12 +1760,14 @@ impl<D: BlockDevice> Volume<D> {
     /// Calls `f` for every file and subdirectory in the directory at `path`
     /// (`""` or `"/"`: the root; `.` and `..` entries skipped).
     #[optimize(size)]
-    pub fn for_each_in(
-        &mut self,
-        path: &str,
-        mut f: impl FnMut(&DirEntry<'_>),
-    ) -> Result<(), Error> {
+    pub fn for_each_in(&mut self, path: &str, f: impl FnMut(&DirEntry<'_>)) -> Result<(), Error> {
         let dir = self.resolve_dir(path)?;
+        self.for_each_at(dir, f)
+    }
+
+    /// ... in the directory that starts at cluster `dir`.
+    #[optimize(size)]
+    fn for_each_at(&mut self, dir: u32, mut f: impl FnMut(&DirEntry<'_>)) -> Result<(), Error> {
         let kind = self.kind;
         self.walk_dir(dir, &mut |_, _, e, lfn| {
             if e[0] == b'.' {
@@ -2841,6 +2873,21 @@ impl<D: BlockDevice> AnyVolume<D> {
         }
     }
 
+    /// [`Self::mount`] for `f` alone: the volume is on the stack once, in
+    /// this frame, and not in the caller's (whose own had two or three
+    /// copies of it, 5 KB and more; the image's stack rule).
+    ///
+    /// # Errors
+    /// [`Self::mount`]'s.
+    #[inline(never)]
+    #[optimize(size)]
+    pub fn with<R>(dev: D, base: u32, f: impl FnOnce(&mut Self) -> R) -> Result<R, Error> {
+        match &mut Self::mount(dev, base) {
+            Ok(vol) => Ok(f(vol)),
+            Err(e) => Err(*e),
+        }
+    }
+
     /// Whether the boot sector at `base` names exFAT. Its own frame: the
     /// sector it reads is gone before either volume is made.
     #[inline(never)]
@@ -3038,16 +3085,32 @@ impl<D: BlockDevice> AnyVolume<D> {
         f: &mut dyn FnMut(&[u8], bool, Found),
     ) -> Result<(), Error> {
         match self {
-            Self::Fat(v) => v.for_each_in(path, |e| {
-                let at = Found {
-                    first: e.first_cluster,
-                    size: u64::from(e.size),
-                    contiguous: false,
-                    written: true,
-                };
-                f(e.name, e.is_dir, at);
-            }),
+            Self::Fat(v) => v.for_each_in(path, |e| f(e.name, e.is_dir, e.found())),
             Self::ExFat(v) => v.for_each_in(path, |name, e| f(name, e.is_dir, e.found())),
+        }
+    }
+
+    /// As [`Self::for_each_found`], in the folder `at` that it gave: no
+    /// search for it either (an old game of 1,814 files in 252 folders was
+    /// 12.9 s in the listing on the X51v, 2026-12-30, most of it the way
+    /// from the card's root to each folder).
+    ///
+    /// # Errors
+    /// `at` is no folder of this card's, or the card can't be read.
+    #[optimize(size)]
+    pub fn for_each_under(
+        &mut self,
+        at: &Found,
+        f: &mut dyn FnMut(&[u8], bool, Found),
+    ) -> Result<(), Error> {
+        match self {
+            Self::Fat(v) => {
+                if !v.valid_cluster(at.first) {
+                    return Err(Error::Corrupt);
+                }
+                v.for_each_at(at.first, |e| f(e.name, e.is_dir, e.found()))
+            }
+            Self::ExFat(v) => v.for_each_under(at, |name, e| f(name, e.is_dir, e.found())),
         }
     }
 

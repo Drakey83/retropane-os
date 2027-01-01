@@ -113,7 +113,7 @@ Which of the four sync is not a setting: LegacySync keeps all four the same.
 | The PC's name | sheet | built | pc/legacysync/src/stream/link.rs, shell/player/src/stream.rs |
 | Sync as things change, or only by hand | sheet | built | apps/legacysync/src/lib.rs |
 | An icon on Applications, Classic's desktop and Start (B, the green arrows) | 2026-12-26 | built | apps/home/src/lib.rs, apps/classic/src/lib.rs |
-| The VPN page (R1145, A) | 2026-12-25 | pending | |
+| The VPN page (R1145, A) | 2026-12-25 | blocked: owner 2026-12-31 put off: the drivers and the battery come first; its look is decided (R1145) | |
 
 ## WM parity
 
@@ -132,15 +132,15 @@ ADR-0028's.
 | Connected or not | ActiveSync's screen | built | apps/legacysync/src/lib.rs |
 | When it last synced | ActiveSync's screen | built | apps/legacysync/src/lib.rs |
 | Sync now | ActiveSync's screen | built | apps/legacysync/src/lib.rs |
-| Stop a sync under way (ours stops syncing by itself, in Settings, but not one that has begun) | ActiveSync's screen | pending | |
+| Stop a sync under way (ours stops syncing by itself, in Settings, but not one that has begun) | ActiveSync's screen | blocked: owner 2026-12-31 put off: the drivers and the battery come first | |
 | Each kind with its own state * | ActiveSync's screen | built | apps/legacysync/src/lib.rs |
 | Calendar, contacts, tasks and notes synced | What syncs | built | shell/pim/src/store.rs, shell/player/src/live.rs |
-| Which kinds sync, a check box each; Favorites and Files only from the PC | Menu > Options | pending | |
-| Files synced (R828, built on its own branch, not joined) | What syncs | pending | |
-| The browser's favorites synced (no browser yet) | What syncs | pending | |
+| Which kinds sync, a check box each; Favorites and Files only from the PC | Menu > Options | blocked: owner 2026-12-31 put off: the drivers and the battery come first | |
+| Files synced (R828, built on its own branch, not joined) | What syncs | blocked: owner 2026-12-31 put off: built on its own branch, not joined; the drivers and the battery come first | |
+| The browser's favorites synced (no browser yet) | What syncs | blocked: owner 2026-12-31 put off: there is no browser yet | |
 | E-mail synced | What syncs | blocked: owner 2026-12-11 mail waits on the turnkey sign-in work (R642's TLS needs the yes) | |
 | A company's Exchange server as the source * | Menu | blocked: owner 2026-11-15 sign off without it: Exchange and online accounts need an app registration and accounts only the user can create, and a server to test against | |
 | Sync by itself, as items arrive | Schedule | built | apps/legacysync/src/lib.rs |
 | Sync by hand only | Schedule | built | apps/legacysync/src/lib.rs |
 | Every so many minutes, peak and off-peak hours apart (ours sends a change as it happens, with nothing to time) | Schedule | built | shell/player/src/live.rs |
-| Connect over Bluetooth | Menu | pending | |
+| Connect over Bluetooth | Menu | blocked: owner 2026-12-31 put off: the drivers and the battery come first | |

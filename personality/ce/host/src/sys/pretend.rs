@@ -174,6 +174,12 @@ impl Machine for Pretend {
                 a[0]
             }
             Sys::Clock => self.clock.get(),
+            Sys::LocalTime => {
+                // 1970-01-01, a Thursday
+                let t = [1970u16, 1, 4, 1, 0, 0, 0, 0];
+                self.write(a[0], &t.map(u16::to_le_bytes).concat());
+                0
+            }
             Sys::OwnPath => {
                 let own = b"\\Game\\game.exe\0";
                 for (k, &c) in own.iter().enumerate() {
@@ -206,6 +212,7 @@ impl Machine for Pretend {
                 a[2]
             }
             Sys::CloseFile => 0,
+            Sys::Lower => (a[0] as u8).to_ascii_lowercase().into(),
             Sys::Event => (self.script)(self, a[0], [a[1], 0, 0, 0]),
             Sys::Fgetc => {
                 let mut f = self.file.borrow_mut();
@@ -228,11 +235,17 @@ impl Machine for Pretend {
     fn exit(&self, code: u32) -> ! {
         panic!("the program ended: {code}")
     }
+    fn numbered(&self, n: u32) -> Option<usize> {
+        Some(n.checked_sub(0x100)? as usize).filter(|&k| k < 4)
+    }
+    fn number_of(&self, place: usize) -> Option<u32> {
+        Some(place as u32 + 0x100)
+    }
     fn thread(&self) -> usize {
         0
     }
-    fn desk(&self, f: &mut dyn FnMut(&mut Desk)) {
-        f(&mut self.desk.borrow_mut());
+    fn desk(&self) -> super::desk::Held<'_> {
+        self.desk.borrow_mut()
     }
     fn wake(&self, _: usize) {}
     fn nap(&self, ms: u32) {

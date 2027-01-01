@@ -10,6 +10,20 @@ better = "higher"
 test = "4 MB of the built-in flash read in order: rp-flashlook's time a page; rp-wmbench, a file of Windows Mobile's own in ROM, not cached"
 note = "The emulator's ~110 us a page says nothing of the X51v's; rp-flashlook waits for its run"
 
+[[measure.dell]]
+value = 3400
+date = "2026-12-28"
+run = "docs/reports/runs/2026-12-28-wmgroup.md"
+log = "local/wmgroup-20261228/repeats/rp-wm-group.txt"
+quote = "BENCH flash_files 3400 KB/s, 4261 KB of ROM files read once each"
+
+[[measure.dell]]
+value = 3271
+date = "2026-12-28"
+run = "docs/reports/runs/2026-12-28-wmgroup.md"
+log = "local/wmgroup-20261228/repeats/rp-wm-group.txt"
+quote = "BENCH flash_files 3271 KB/s, 4261 KB of ROM files read once each"
+
 [[job]]
 id = "14.1"
 what = "Find and identify the chips"

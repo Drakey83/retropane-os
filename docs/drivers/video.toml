@@ -12,8 +12,30 @@ what = "Pictures decoded a second, the same 320 x 240 clip"
 unit = "pictures/s"
 better = "higher"
 noise = 5
-test = "the same silent pictures (clip-mute, tools/wmbench/make-clip.ps1) with nothing pacing them: WMV9 through Dell's decoder, MPEG-4 through ours by rp-film built with RP_FILM=clip; each over the pictures it really decoded"
-note = "Dell's side has no test yet: this ROM gives his decoder to Windows Media Player's own engine only, DirectShow can't render the film (0x80040218, docs/reports/runs/2026-12-26-wmrest.md); his library's own CreateCodecDMO, fed the pictures by hand (rp-wmdec, written 2026-12-26, not run), is the way left. Dell's way also puts each picture on the screen, ours checks it and leaves the screen out: the check's time is taken off, the screen's must be added before anything says ahead. Ours 2026-12-26: 4,097 us a picture, 244 a second (docs/reports/runs/2026-12-26-drivers-visit-1.md)"
+test = "the same silent pictures (clip-mute, tools/wmbench/make-clip.ps1) with nothing pacing them: the same WMV9 file through both, Dell's decoder in a program of its own fed from memory (rp-wmdec), ours in Videos in the whole system, the card's reads in its time (RP_TODAY_FILM_RACE); each over the pictures it really decoded"
+note = "Dell's own decoder fed the pictures by hand (rp-wmdec) did 84 and 82 a second on 2026-12-28, none of them on the screen; Windows Media Player's engine and DirectShow can't be used for it (docs/reports/runs/2026-12-26-wmrest.md). No picture of ours is shown in this test either, but each is sent to the 2700G's memory in its time. Ours before the decoder's new plan, in the whole OS with Dell's WMV9 file, not booked (paced, with sound, the pictures sent to the 2700G): the film's thread took 9,766 ms for 509 pictures on 2026-12-31, 19 ms each, some 52 a second, against Dell's 12 ms: probably behind, to be run unpaced with clip-mute.wmv and to be mended. Ours 2026-12-26: 4,097 us a picture, 244 a second (docs/reports/runs/2026-12-26-drivers-visit-1.md)"
+
+[[measure.dell]]
+value = 84
+date = "2026-12-28"
+run = "docs/reports/runs/2026-12-28-wmgroup.md"
+log = "local/wmgroup-20261228/rp-wm-decoder.txt"
+quote = "BENCH decode 84 pictures/s: 725 pictures, 11796 us each, the longest 18770 us"
+
+[[measure.dell]]
+value = 82
+date = "2026-12-28"
+run = "docs/reports/runs/2026-12-28-wmgroup.md"
+log = "local/wmgroup-20261228/rp-wm-decoder.txt"
+quote = "BENCH decode 82 pictures/s: 725 pictures, 12114 us each, the longest 19765 us"
+
+[[measure.ours]]
+value = 76
+date = "2026-12-31"
+run = "docs/reports/runs/2026-12-31-film-alone.md"
+log = "local/rp-race-whole5-20261231-read.txt"
+whole_os = true
+quote = "BENCH decode_whole_os 76 pictures/s: 725 pictures, 13008 us each, the longest turn 18828 us; 0 left out"
 
 [[measure]]
 id = "cpu"
@@ -21,7 +43,7 @@ what = "Processor used playing that clip at its own rate"
 unit = "%"
 better = "lower"
 noise = 5
-test = "the same 30 s of pictures, WMV9 for Dell's, MPEG-4 for ours (tools/wmbench/make-clip.ps1), 500 kbit/s: rp-wmdrivers video_cpu, what an idle-priority counter loses over 20 s in Windows Media Player; RetroPane's run log, films: the thread's and the loop's time of the time seen"
+test = "the same 30 s of pictures, WMV9 for Dell's, MPEG-4 for ours until 2026-12-30 and Dell's own WMV9 file since (tools/wmbench/make-clip.ps1), 500 kbit/s: rp-wmdrivers video_cpu, what an idle-priority counter loses over 20 s in Windows Media Player; RetroPane's run log, films: the thread's and the loop's time of the time seen"
 note = "rp-film alone, without the OS round it, took 13.8% on 2026-12-26 (docs/reports/runs/2026-12-26-drivers-visit-1.md): not booked, the OS's own figure comes with kit 22. Dell's 81 % is the CPU's own drawing: his decoder gives the chip no Windows Media 9 film of this clip's shape (read 2026-12-27, docs/adr/0042-video-playback.md). Kit 22.1 plays the same WMV9 clip through ours, the CPU's drawing too: the log's films: FILM WMV3 line has its share, the like for like figure"
 
 [[measure.dell]]
@@ -30,6 +52,22 @@ date = "2026-12-25"
 run = "docs/reports/runs/2026-12-25-wmdrivers.md"
 log = "local/rp-wm-drivers-20261225.txt"
 quote = "BENCH video_cpu 81 %"
+
+[[measure.ours]]
+value = 82.3
+date = "2026-12-31"
+run = "docs/reports/runs/2026-12-31-film-alone.md"
+log = "local/rp-filmreads-20261231-read.txt"
+whole_os = true
+quote = "films: the processor not asleep 82.3 % of 20018 ms, 2058 sleeps"
+
+[[measure.ours]]
+value = 67.5
+date = "2026-12-31"
+run = "docs/reports/runs/2026-12-31-film-alone.md"
+log = "local/rp-film-sleeps-20261231-read.txt"
+whole_os = true
+quote = "films: the processor not asleep 67.5 % of 20014 ms, 3347 sleeps"
 
 [[job]]
 id = "11.1"

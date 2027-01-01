@@ -19,14 +19,19 @@
 #![cfg_attr(not(test), no_std)]
 #![feature(optimize_attribute)]
 
+extern crate alloc;
+
+pub mod beats;
 pub mod format;
 pub mod lines;
 pub mod maps;
 pub mod math;
 pub mod numbers;
 pub mod regions;
+pub mod returns;
 pub mod strings;
 pub mod text;
+pub mod views;
 
 // The device's own copies, fills and unaligned reads: an old program's
 // `memcpy` is the fast one too.
@@ -35,6 +40,8 @@ use rp_hal_mem as _;
 
 #[cfg(target_os = "none")]
 mod calls;
+#[cfg(target_os = "none")]
+mod cpp;
 #[cfg(target_os = "none")]
 mod edge;
 #[cfg(target_os = "none")]
@@ -50,24 +57,35 @@ mod pages;
 #[cfg(target_os = "none")]
 mod print;
 #[cfg(target_os = "none")]
+mod raise;
+#[cfg(target_os = "none")]
 mod threads;
+#[cfg(target_os = "none")]
+mod timers;
+#[cfg(target_os = "none")]
+mod trace;
 #[cfg(target_os = "none")]
 mod ways;
 
 #[cfg(target_os = "none")]
-pub use calls::{At, COREDLL, HZ, set_last_error, ticks};
+pub use calls::{At, COREDLL, HZ, MMTIMER, set_last_error, ticks};
 #[cfg(target_os = "none")]
 pub use faults::serve as serve_faults;
 #[cfg(target_os = "none")]
 pub use files::{
-    About, Block, Change, Disk, Heap, LONGEST, Opened, Reader, Where, exit, list_word, take_list,
+    About, Block, Change, Disk, Heap, LONGEST, Opened, Reader, Where, at_exit, exit, list_word,
+    take_list,
 };
 #[cfg(target_os = "none")]
 pub use floats::FLOATS;
 #[cfg(target_os = "none")]
-pub use pages::{Pages, start};
+pub use pages::{Pages, begin, set_up, start};
 #[cfg(target_os = "none")]
-pub use threads::{PLACES, Shared, go, nap, stir};
+pub use raise::{block, block_over, fault_left, fault_raised};
+#[cfg(target_os = "none")]
+pub use threads::{PLACES, Shared, Taken, go, nap, number_at, place_numbered, stir};
+#[cfg(target_os = "none")]
+pub use trace::{TRACING, door, stack_said, told};
 #[cfg(target_os = "none")]
 pub use ways::{Program, WAYS, way};
 
@@ -95,28 +113,29 @@ macro_rules! program {
     };
 }
 
-/// Names what an import with no function of ours calls: `fn(u32) -> !`,
-/// given the import's place in the program's import table (0 the first).
+/// Names what an import with no function of ours calls: `fn(u32) -> u32`,
+/// given the import's place in the program's import table (0 the first), or
+/// [`LOOKED_UP`] and what [`looked_up`] was; what it gives is the answer.
 #[macro_export]
 macro_rules! missing {
     ($f:path) => {
         #[unsafe(no_mangle)]
-        extern "C" fn rp_ce_missing(which: u32) -> ! {
+        extern "C" fn rp_ce_missing(which: u32) -> u32 {
             $f(which)
         }
     };
 }
 
-/// Names what `LoadLibrary` and `GetProcAddress` ask: `fn(&[u8]) -> u32`, a
-/// library's handle by its file name, and `fn(u32, u16, &[u8]) -> u32`, a
+/// Names what `LoadLibrary` and `GetProcAddress` ask: `fn(&[u8], bool) -> u32`,
+/// a library's handle by its path or name, loaded first if asked to be, and `fn(u32, u16, &[u8]) -> u32`, a
 /// function's address by its library's handle and its number, or its name
 /// when that is 0. 0: there is none.
 #[macro_export]
 macro_rules! libraries {
     ($library:path, $function:path) => {
         #[unsafe(no_mangle)]
-        fn rp_ce_library(name: &[u8]) -> u32 {
-            $library(name)
+        fn rp_ce_library(path: &[u8], load: bool) -> u32 {
+            $library(path, load)
         }
         #[unsafe(no_mangle)]
         fn rp_ce_function(library: u32, number: u16, name: &[u8]) -> u32 {
@@ -149,6 +168,19 @@ macro_rules! calls {
     };
 }
 
+/// Names what walks a program's error (`personality/ce/host`'s `catch`):
+/// `fn(u32, u32, u32, &[u32]) -> bool`, given where its registers are, its
+/// code, its flags and its words; whether the program caught it.
+#[macro_export]
+macro_rules! raised {
+    ($f:path) => {
+        #[unsafe(no_mangle)]
+        fn rp_ce_walk(at: u32, code: u32, flags: u32, args: &[u32]) -> bool {
+            $f(at, code, flags, args)
+        }
+    };
+}
+
 /// Names what a fault that isn't a careful read's goes to:
 /// `fn(pc, r0, r1, address) -> !`, on the thread that made it.
 #[macro_export]
@@ -164,7 +196,7 @@ macro_rules! faulted {
 #[cfg(target_os = "none")]
 unsafe extern "C" {
     /// [`missing!`]'s function, defined by the program.
-    safe fn rp_ce_missing(which: u32) -> !;
+    safe fn rp_ce_missing(which: u32) -> u32;
 }
 
 /// Where [`missing!`]'s function is, for [`guard`].
@@ -172,6 +204,59 @@ unsafe extern "C" {
 #[must_use]
 pub fn missing_at() -> u32 {
     rp_ce_missing as *const () as usize as u32
+}
+
+/// The bit in [`missing!`]'s number that says it is [`looked_up`]'s.
+pub const LOOKED_UP: u32 = 1 << 31;
+
+#[cfg(target_os = "none")]
+const LOOKED: usize = 28;
+
+/// What each of the ready guards stands for.
+#[cfg(target_os = "none")]
+#[unsafe(no_mangle)]
+static RP_CE_LOOKED: [core::sync::atomic::AtomicU32; LOOKED] =
+    [const { core::sync::atomic::AtomicU32::new(0) }; LOOKED];
+
+#[cfg(target_os = "none")]
+core::arch::global_asm!(
+    r#"
+    .section .text.rp_ce_looked_up, "ax"
+    .arm
+    .balign 4
+    .global rp_ce_looked_up
+    .type   rp_ce_looked_up, %function
+rp_ce_looked_up:
+    .set    n, 0
+    .rept   {n}
+    mov     r0, #n
+    b       1f
+    .set    n, n + 1
+    .endr
+1:  ldr     r1, 2f
+    ldr     r0, [r1, r0, lsl #2]
+    ldr     pc, 3f
+2:  .word   RP_CE_LOOKED
+3:  .word   rp_ce_missing
+    "#,
+    n = const LOOKED,
+);
+
+/// A function to give a program that looked `what` up (under
+/// [`LOOKED_UP`]) where there is none: [`missing!`]'s, told so. 28 of them,
+/// written ahead: no code is made while the program runs.
+#[cfg(target_os = "none")]
+#[must_use]
+pub fn looked_up(what: u32) -> Option<u32> {
+    use core::sync::atomic::Ordering::Relaxed;
+    unsafe extern "C" {
+        safe fn rp_ce_looked_up();
+    }
+    let what = what | LOOKED_UP;
+    let k = RP_CE_LOOKED.iter().position(|w| {
+        w.load(Relaxed) == what || w.compare_exchange(0, what, Relaxed, Relaxed).is_ok()
+    })?;
+    Some(rp_ce_looked_up as *const () as usize as u32 + 8 * k as u32)
 }
 
 /// A guard's length in the program's pages ([`guard`]).

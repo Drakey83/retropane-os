@@ -6,16 +6,27 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use rp_hal_pxa27x::clocks;
-use rp_hal_x51v::lowvolt;
+use rp_hal_x51v::{lowvolt, savings};
 
-/// Built in only when asked for, until the run attended, and only with the
-/// crash path that raises it ([`CLOCK_TOP`]'s).
-pub(super) const ON: bool = option_env!("RP_LOW_VOLTS").is_some() && CLOCK_TOP;
+/// Asked for by its own switch, whatever the card says of the last start.
+const FORCED: bool = option_env!("RP_LOW_VOLTS").is_some();
+/// Built in only with the crash path that raises it ([`CLOCK_TOP`]'s).
+pub(super) const ON: bool = savings::built(savings::VOLTS, FORCED) && CLOCK_TOP;
 /// The test run's build (`RP_LOW_VOLTS=2`): [`WAYS`] ways down and up at
 /// the first standby, each timed and the RAM summed after it.
 const CHECK: bool =
     ON && matches!(option_env!("RP_LOW_VOLTS"), Some(v) if v.len() == 1 && v.as_bytes()[0] == b'2');
 const WAYS: u32 = 1_000;
+/// The log's lines gathered while the voltage is low (`RP_LOG_GATHER`, off):
+/// one line a minute held it up 2 s each time (draws7, 2026-12-28).
+const GATHER_FORCED: bool = option_env!("RP_LOG_GATHER").is_some();
+const GATHER: bool = ON && savings::built(savings::LOG, GATHER_FORCED);
+/// A lit screen left alone rests low too (`RP_LIT_LOW`, off): 30 mA on the
+/// home screen by the measuring run (draws2, 264 to 234, 2026-12-28).
+const LIT_FORCED: bool = option_env!("RP_LIT_LOW").is_some();
+const LIT: bool = ON && savings::built(savings::LIT, LIT_FORCED);
+/// The loop's last sleep was a still screen's, slept to its end ([`woke`]).
+static STILL: rt::Global<bool> = rt::Global::new(false);
 /// The emulator's check (`cargo xtask emu-volts`): its X51v has no battery,
 /// so the face is played from [`TEST_FROM_MS`] on, and the run limit's
 /// seconds name what goes wrong while the voltage is low.
@@ -45,6 +56,13 @@ struct Rest {
     checked: bool,
     /// Refused once: the voltage stays up for the whole run.
     given_up: bool,
+    /// This rest is a lit screen's ([`LIT`]): counted, not logged. Each line
+    /// is a card write, and there is a rest after every touch.
+    lit: bool,
+    /// The lit rests since they were last said: how many, their ms.
+    lit_sum: (u32, u32),
+    /// The lit screen's passes held up by the card and by the sound.
+    lit_held: [u32; 2],
 }
 
 static REST: rt::Global<Rest> = rt::Global::new(Rest {
@@ -55,6 +73,9 @@ static REST: rt::Global<Rest> = rt::Global::new(Rest {
     held: [0; 2],
     checked: false,
     given_up: false,
+    lit: false,
+    lit_sum: (0, 0),
+    lit_held: [0; 2],
 });
 
 /// [`TEST`]'s run 25: the real standby clock on a played battery (half full
@@ -73,6 +94,13 @@ pub(super) fn play(shell: &mut Shell, now_ms: u64) {
     }
 }
 
+/// Whether a PC is on the cable, `here`. [`WAKES`] plays it as out: the
+/// emulator's sets the port up and its count then never moves, which is taken
+/// for a PC that is there, so the voltage rightly stayed up.
+pub(super) fn pc(here: bool) -> bool {
+    here && !(TEST && limit() == WAKES) && !wakes::NO_PC
+}
+
 /// [`TEST`]: a chime has just started: the pins as it sounds.
 pub(super) fn rings() {
     if TEST {
@@ -85,14 +113,92 @@ pub(super) fn rings() {
     }
 }
 
+/// The loop's sleep over: `still`, a screen nobody touches with nothing to
+/// answer (`naps::look_ms`), and `cut` short, by a finger, a button or a card.
+/// Then the clock and voltage are up here, before the pass looks at what woke
+/// it, so its frame is drawn at full speed. `face`: the standby clock is up,
+/// which has its own way back.
+///
+/// Rule 0: Dell's comes down a step a quarter second and up only as his load
+/// average sees the work. Ours comes up at the touch's own interrupt.
+pub(super) fn woke(still: bool, cut: bool, face: bool, now_ms: u64) {
+    if !LIT {
+        return;
+    }
+    let rests = still && !cut;
+    let did = STILL.with(|s| core::mem::replace(s, rests));
+    if did && !rests && !face && !played(now_ms) {
+        up(now_ms);
+    }
+}
+
+/// The time low between two steps of the sky, ticks ([`between`]).
+static BETWEEN: rt::Global<u64> = rt::Global::new(0);
+/// A rest shorter than this (ms) isn't worth the way down and up.
+const LEAST_MS: u32 = 10;
+
+/// About to sleep `ms` to the sky's next step, a state of the measuring run
+/// ([`draws::between`]): down for it. Whether it went, for [`stepped`].
+pub(super) fn between(sky: bool, ms: u32) -> Option<u32> {
+    if !rp_today::draws::SKY || !sky || ms < LEAST_MS || !draws::between() {
+        return None;
+    }
+    rp_hal_pxa27x::hosts::close();
+    let at = rt::ticks();
+    match lowvolt::down(lowvolt::Level::Low) {
+        Ok(()) => Some(at),
+        Err(lowvolt::Refused::Busy { .. }) => None,
+        Err(why) => {
+            let _ = rp_logln!(RunLog, "volts: BAD between the sky's steps: {why:?}");
+            None
+        }
+    }
+}
+
+/// Awake for the step: up again before anything is drawn.
+pub(super) fn stepped(at: Option<u32>) {
+    if let Some(at) = at {
+        lowvolt::up();
+        BETWEEN.with(|b| *b += u64::from(rt::ticks().wrapping_sub(at)));
+        // (each way checked by its own code; a line for each would be a write)
+        clocks::orders_taken(|_| {});
+    }
+}
+
+/// The time low between the sky's steps so far, ms.
+pub(super) fn between_ms() -> u32 {
+    (BETWEEN.with(|b| *b) / u64::from(TICKS_MS)) as u32
+}
+
+/// Whether the lit screen may rest low now.
+pub(super) fn lit() -> bool {
+    LIT && savings::on(savings::LIT, LIT_FORCED) && STILL.with(|s| *s)
+}
+
+/// The lit screen's rests since the start, their ms, and its passes held up
+/// by the card and by the sound (a check's build says them; a kit says the
+/// first two when the clock comes).
+pub(super) fn lit_rests() -> (u32, u32, [u32; 2]) {
+    REST.with(|r| (r.lit_sum.0, r.lit_sum.1, r.lit_held))
+}
+
 /// How far down: Dell's 104 MHz only in a build that has it, and as the
 /// user does only with both radios off.
 fn level() -> lowvolt::Level {
-    if lowvolt::DEEP_BUILT && power::RADIOS.load(core::sync::atomic::Ordering::Relaxed) == 0 {
+    let quiet = power::RADIOS.load(core::sync::atomic::Ordering::Relaxed) == 0;
+    let deep = option_env!("RP_LOW_VOLTS_104").is_some();
+    if lowvolt::DEEP_BUILT && savings::on(savings::DEEP, deep) && draws::deep(quiet) {
         lowvolt::Level::Deep
     } else {
         lowvolt::Level::Low
     }
+}
+
+/// Whether [`TEST`] plays the face now. It counts as the real one: a rest
+/// taken for a lit screen's says nothing in the log, and the check reads it
+/// there (it failed so once the lit screen rested low too, 2026-12-28).
+fn played(now_ms: u64) -> bool {
+    TEST && limit() != WAKES && (TEST_FROM_MS..TEST_FROM_MS + for_ms()).contains(&now_ms)
 }
 
 /// How long the played face stays up: run 26's holds the card for part of it.
@@ -108,25 +214,47 @@ fn for_ms() -> u64 {
 /// [`HELD`], in the storage worker: the card's host opened by a touch and
 /// kept while the thread waits, as a long transfer would be: how long to
 /// wait so, once.
+///
+/// Asked for by the face's own pass ([`HOLD`]), not by a clock of its own:
+/// the timer has run since the loader began, so 20 s by it came seconds
+/// before the face's 20 s and the hold could be over by then (2026-12-28).
 pub(crate) fn holds_card() -> Option<u32> {
-    static DONE: rt::Global<bool> = rt::Global::new(false);
-    if !TEST || limit() != HELD || rt::ticks() / TICKS_MS < TEST_FROM_MS as u32 {
+    if !TEST || HOLD.with(|h| *h != Hold::Asked) {
         return None;
     }
-    if DONE.with(|d| core::mem::replace(d, true)) {
-        return None;
-    }
+    HOLD.with(|h| *h = Hold::Taken);
+    let _ = rp_logln!(RunLog, "volts: test: the worker holds the card from now");
     // (the SD controller's status: its read changes nothing)
     rp_hal_pxa27x::hosts::touch(0x4110_0004);
     HOLDING.with(|h| *h = true);
     Some(HELD_FOR_MS as u32 * TICKS_MS)
 }
 
+/// Whether this run is [`HELD`]'s: its worker has to look by itself. It
+/// sleeps untimed on a still screen since 32705d06c, and a hold nobody woke it
+/// for never came (2026-12-28).
+pub(crate) fn hold_due() -> bool {
+    TEST && limit() == HELD
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Hold {
+    No,
+    Asked,
+    Taken,
+}
+
+/// Where [`HELD`]'s one hold is.
+static HOLD: rt::Global<Hold> = rt::Global::new(Hold::No);
+
 /// The worker holds the card now ([`holds_card`]).
 static HOLDING: rt::Global<bool> = rt::Global::new(false);
+/// How long it held it, ticks, once it let go.
+static HELD_TICKS: rt::Global<u32> = rt::Global::new(0);
 
 /// The worker's hold over, its host closed.
-pub(crate) fn card_let_go() {
+pub(crate) fn card_let_go(held: u32) {
+    HELD_TICKS.with(|h| *h = held);
     HOLDING.with(|h| *h = false);
 }
 
@@ -149,7 +277,8 @@ fn held_look() {
     let (looks, low, _) = SEEN.with(|s| *s);
     let _ = rp_logln!(
         RunLog,
-        "volts: test: another thread held the card open: low in {low} of {looks} looks"
+        "volts: test: another thread held the card open: low in {low} of {looks} looks, for {} ms",
+        HELD_TICKS.with(|h| *h) / TICKS_MS
     );
     rp_hal_pxa27x::hosts::touch(0x4110_0004);
     let own = lowvolt::down(level());
@@ -215,16 +344,15 @@ fn orders() {
 
 /// Once a pass, before the light and the frame: the voltage down if it `may`
 /// be, else up. Nothing is logged between the two ways: a line is a card
-/// write, and that raises it.
+/// write, and that raises it. `face`: the standby clock is up.
 #[inline(never)]
 #[cfg_attr(target_os = "none", optimize(size))]
-pub(super) fn step(may: bool, now_ms: u64) {
+pub(super) fn step(may: bool, face: bool, now_ms: u64) {
     if !ON {
         return;
     }
-    let played =
-        TEST && limit() != WAKES && (TEST_FROM_MS..TEST_FROM_MS + for_ms()).contains(&now_ms);
-    let may = may || played;
+    let played = played(now_ms);
+    let may = (may || played) && savings::on(savings::VOLTS, FORCED);
     if played && lowvolt::is_low() {
         test_fault();
     }
@@ -233,16 +361,45 @@ pub(super) fn step(may: bool, now_ms: u64) {
         return;
     }
     if TEST && limit() == HELD {
+        // (not down before the worker has it: that is what is looked at)
+        if HOLD.with(|h| {
+            if *h == Hold::No {
+                *h = Hold::Asked;
+            }
+            *h == Hold::Asked
+        }) {
+            return;
+        }
         held_look();
     }
     if TEST && limit() == RING {
         ring_look(now_ms);
     }
+    let lit = LIT && !face && !played;
+    if REST.with(|r| core::mem::replace(&mut r.lit, lit)) != lit && lowvolt::is_low() {
+        // (the face comes up over a lit rest, or goes: each counted as its own)
+        REST.with(|r| r.lit = !lit);
+        up(now_ms);
+        REST.with(|r| r.lit = lit);
+    }
     let level = level();
     if REST.with(|r| r.given_up) || lowvolt::at() == Some(level) {
         return;
     }
-    if !REST.with(|r| core::mem::replace(&mut r.said, true)) {
+    // The log's lines wait from the rest's start, not from the way down: one
+    // in its first seconds is a card write, and that put the way down off by
+    // another 2 s (R659; `up` lets them go).
+    if GATHER && savings::on(savings::LOG, GATHER_FORCED) {
+        rp_hal_x51v::cardsink::gather(true);
+    }
+    if !lit && !REST.with(|r| core::mem::replace(&mut r.said, true)) {
+        let (n, ms) = REST.with(|r| core::mem::take(&mut r.lit_sum));
+        if n > 0 {
+            let _ = rp_logln!(
+                RunLog,
+                "volts: a lit screen left alone rested low {n} times, {ms} ms in all"
+            );
+        }
         REST.with(|r| (r.from, r.raises) = (now_ms, lowvolt::raises()));
         let _ = lowvolt::low_ms();
         let _ = rp_logln!(
@@ -271,8 +428,9 @@ pub(super) fn step(may: bool, now_ms: u64) {
             REST.with(|r| r.downs += 1);
         }
         Err(lowvolt::Refused::Busy { card, sound }) => REST.with(|r| {
-            r.held[0] += u32::from(card);
-            r.held[1] += u32::from(sound);
+            let held = if lit { &mut r.lit_held } else { &mut r.held };
+            held[0] = held[0].wrapping_add(u32::from(card));
+            held[1] = held[1].wrapping_add(u32::from(sound));
         }),
         Err(why) => {
             REST.with(|r| r.given_up = true);
@@ -281,12 +439,28 @@ pub(super) fn step(may: bool, now_ms: u64) {
     }
 }
 
+/// A check's build: what raised the voltage since the last time, a line each.
+pub(super) fn raisers() {
+    lowvolt::raisers(|ago, who| {
+        let _ = match who {
+            Some((pc, addr)) => rp_logln!(
+                RunLog,
+                "volts: raised {ago} ms ago by the code at {pc:#010x}, address {addr:#010x}"
+            ),
+            None => rp_logln!(RunLog, "volts: raised {ago} ms ago by a faster clock"),
+        };
+    });
+}
+
 /// Up, if down: before anything that needs the full clock.
 pub(super) fn up(now_ms: u64) {
     if !ON {
         return;
     }
     lowvolt::up();
+    if GATHER {
+        rp_hal_x51v::cardsink::gather(false);
+    }
     let (said, downs, from, raises, [card, sound]) = REST.with(|r| {
         (
             core::mem::take(&mut r.said),
@@ -311,6 +485,18 @@ pub(super) fn up(now_ms: u64) {
             "volts: BAD {late} switches to a thread with the card or the sound open while low"
         );
     }
+    if REST.with(|r| r.lit) {
+        if downs > 0 {
+            let ms = lowvolt::low_ms();
+            REST.with(|r| {
+                r.lit_sum.0 = r.lit_sum.0.wrapping_add(downs);
+                r.lit_sum.1 = r.lit_sum.1.wrapping_add(ms);
+            });
+            // (its steps up are the face's own, checked there)
+            clocks::orders_taken(|_| {});
+        }
+        return;
+    }
     if downs > 0 {
         let _ = rp_logln!(
             RunLog,
@@ -320,12 +506,16 @@ pub(super) fn up(now_ms: u64) {
             lowvolt::raises().wrapping_sub(raises),
             clocks::read().point().turbo_khz() / 1000
         );
+        raisers();
         orders();
     }
 }
 
 /// On a crash or a stopped run: up before anything else.
 pub(super) fn rescue() {
+    if GATHER {
+        rp_hal_x51v::cardsink::gather(false);
+    }
     if ON && lowvolt::is_low() {
         lowvolt::up();
         let _ = rp_logln!(

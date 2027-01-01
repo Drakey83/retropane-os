@@ -25,6 +25,8 @@ use rp_drv_acx100::frame::{Bss, Protection};
 use rp_drv_acx100::{Image, MAX_FRAME, Window, reg};
 use rp_hal_pxa27x::{Mmio, rt};
 use rp_hal_x51v::devices::RunLog;
+use rp_kernel_os::{ShellEvent, ShellMutex, ShellShared};
+use rp_wifi::pool::Pool;
 use rp_wifi::radio::{self, Beacons, Counts, Event, Out, Radio};
 use rp_wifi::session::{Secret, Session};
 use rp_wifi_x51v as board;
@@ -41,6 +43,9 @@ const TEST: bool = option_env!("RP_TODAY_DRIVERS").is_some();
 /// The last join's channel first (ADR-0041 R16, R1343). Off until the X51v
 /// has joined right three times of three.
 const LAST_FIRST: bool = TEST || option_env!("RP_TODAY_WIFI_LAST_FIRST").is_some();
+/// The radio's own thread (R20). Off until the X51v has shown its line
+/// wakes it; the emulator's build has it on, by the clock ([`LOOK`]).
+pub const THREAD: bool = TEST || LOOK.is_some() || option_env!("RP_TODAY_WIFI_THREAD").is_some();
 /// The goodbye waited for before the power goes (R17). Off until the X51v
 /// has shown it heard.
 const GOODBYE_WAITS: bool = TEST || option_env!("RP_TODAY_WIFI_GOODBYE").is_some();
@@ -77,6 +82,10 @@ const HEARD: usize = 24;
 /// The room the service takes from the OS's scratch: the two firmwares,
 /// the download's read-back, the network file and the frames.
 pub const ROOM: usize = 160 * 1024;
+/// The end of it, for the frames the radio's thread takes off the chip
+/// ([`rp_wifi::pool`]): never used before by anything but the store of
+/// saved networks as it is read.
+const POOL: usize = 64 * 1024;
 const MAC_ROOM: usize = 64 * 1024;
 const RADIO_ROOM: usize = 8 * 1024;
 const BACK_WORDS: usize = 1024;
@@ -141,6 +150,8 @@ pub struct Wifi {
     best: Option<(Bss, u8)>,
     phase: Phase,
     room: &'static mut [u8],
+    /// The frames' room while the radio is down (the radio has it else).
+    pool: Option<Pool>,
     /// The saved networks' names (never a passphrase): `network.txt`'s,
     /// then the sealed store's (the app's JOIN).
     saved: [u32; SAVED],
@@ -354,12 +365,206 @@ fn open_store(files: &mut dyn Files, room: &mut [u8]) -> Option<board::saved::St
     got
 }
 
+/// More urgent than the loop (90) and the startup screen (88), less than a
+/// film (86), the pen (85) and the sound (80): a frame waits on the chip for
+/// a few milliseconds without harm, a picture's or a sound's time doesn't.
+const PRIORITY: u8 = 87;
+const _: () = assert!(rp_kernel_os::shell_priority_ok(PRIORITY));
+/// The thread's stack: a frame's copy and nothing deeper.
+pub const STACK_WORDS: usize = 1024;
+/// The most frames the thread takes before it lets go of the lock.
+const A_GO: u32 = 8;
+/// The emulator's chip raises no line: its build looks this often instead,
+/// so the thread, the pool and the lock run there as on the X51v.
+const LOOK: Option<u32> = if option_env!("RP_TODAY_FILM_TWIN").is_some() {
+    Some(rt::TICK_HZ / 200)
+} else {
+    None
+};
+
+/// The service, the loop's and its thread's by turns.
+static SHARED: ShellShared<&'static mut Wifi> = ShellShared::new();
+/// Whether the thread runs.
+static RUNS: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// The thread's wakes, and the frames it took off the chip.
+static WOKEN: rt::Global<(u32, u32)> = rt::Global::new((0, 0));
+
+/// Frames wait in the pool the loop hasn't been called for, and when the
+/// loop last found some (ticks; `None`: not since the radio came up).
+static NEWS: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static SERVED: rt::Global<Option<u32>> = rt::Global::new(None);
+/// While frames keep coming the loop is back this often (ms), and goes on so
+/// for [`FLOWS_MS`] after the last.
+///
+/// Rule 0. Windows CE wakes its network stack for each packet. Ours is woken
+/// at once by the first after a quiet spell, so an answer isn't kept
+/// waiting, and in a transfer takes what 5 ms brought in one round: one to
+/// two full frames, the rate a window's acknowledgements go out at anyway.
+/// Until 2026-12-31 it looked every 50 ms, where the chip holds 16 ms of a
+/// download.
+const FLOW_MS: u32 = 5;
+const FLOWS_MS: u32 = 20;
+
+/// Whether frames have come within [`FLOWS_MS`].
+fn flows() -> bool {
+    SERVED
+        .with(|s| *s)
+        .is_some_and(|at| rt::ticks().wrapping_sub(at) < FLOWS_MS * (rt::TICK_HZ / 1000))
+}
+
+/// Joined and dozing with nothing under way, its thread listening: the loop
+/// needn't look for frames ([`still`]).
+static STILL: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Whether a joined Wi-Fi leaves the loop alone: a frame calls it
+/// ([`calls`]), and the timers left (the beacon wanted every 1.4 s, the
+/// address's renewal) are long.
+///
+/// Rule 0. The loop looked every 50 ms while Wi-Fi was on, 3 to 4 ms of the
+/// processor each, for frames that mostly weren't there: Windows Mobile's
+/// loop sleeps to the interrupt, and drew 33 mA less joined and idle. With a
+/// line that calls it ours looks as seldom as with the radio off.
+#[must_use]
+pub fn still() -> bool {
+    STILL.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// The loop looking at what came, by itself or called: whether anything had.
+fn seen() -> bool {
+    let any = NEWS.swap(false, core::sync::atomic::Ordering::Relaxed);
+    if any {
+        SERVED.with(|s| *s = Some(rt::ticks()));
+    }
+    any
+}
+
+/// Whether the loop's sleep ends for a frame just come in: said once, so a
+/// loop that can't serve it (Wi-Fi's turn resting after a fault) sleeps on.
+#[must_use]
+pub fn calls() -> bool {
+    !flows() && seen()
+}
+
+/// How soon the loop is wanted back for frames (ms).
+#[must_use]
+pub fn soon() -> u32 {
+    if flows() { FLOW_MS } else { u32::MAX }
+}
+
+/// The thread's looks a fault ended, and the last one's kind and pc (R847).
+static FAULTED: rt::Global<(u32, Option<(rt::Fault, u32)>)> = rt::Global::new((0, None));
+
+/// [`FAULTED`].
+#[must_use]
+pub fn faulted() -> (u32, Option<(rt::Fault, u32)>) {
+    FAULTED.with(|f| *f)
+}
+
+/// The service put in, before its thread starts.
+pub fn put(w: &'static mut Wifi) {
+    let _ = SHARED.put(w);
+}
+
+/// `f` with the service (`None`: a device without it), its thread kept out
+/// meanwhile. Never from inside itself.
+#[inline(always)]
+pub fn with<R>(f: impl FnOnce(&mut Option<&mut Wifi>) -> R) -> R {
+    let mut f = Some(f);
+    match SHARED.with(|w| f.take().map(|f| f(&mut Some(&mut **w)))) {
+        Some(Some(r)) => r,
+        _ => match f.take() {
+            Some(f) => f(&mut None),
+            None => rp_image::crash(format_args!("wi-fi's service asked for twice")),
+        },
+    }
+}
+
+/// The radio's thread started on `stack`: woken by the chip's line, it takes
+/// what has come in off the chip while the loop draws. Why not, when a part
+/// is missing: the loop takes the frames itself, as before.
+pub fn start(stack: &'static mut [u32]) -> Result<(), &'static str> {
+    if !rp_kernel_os::shell_threads_on() {
+        return Err("the shell's threads aren't on");
+    }
+    let (Some(m), Some(line)) = (ShellMutex::new(), ShellEvent::new()) else {
+        return Err("no events for it");
+    };
+    SHARED.attach(m);
+    LINE.with(|l| *l = Some(line));
+    if !rp_kernel_os::shell_line(board::WIFI_IRQ, line) {
+        return Err("its line is taken");
+    }
+    rp_kernel_os::shell_spawn(
+        PRIORITY,
+        thread,
+        0,
+        stack,
+        // its host: the radios' alone (the chip's socket)
+        1 << rp_hal_pxa27x::hosts::Host::Radios as u8,
+    )
+    .map(|_| RUNS.store(true, core::sync::atomic::Ordering::Relaxed))
+    .ok_or("no thread for it")
+}
+
+/// The chip's line, as its thread waits for it.
+static LINE: rt::Global<Option<ShellEvent>> = rt::Global::new(None);
+
+extern "C" fn thread(_: usize) -> ! {
+    let Some(line) = LINE.with(|l| *l) else {
+        rp_image::crash(format_args!("the radio's thread without its line"))
+    };
+    loop {
+        // (a guarded unit, R847: a fault ends this look, not the thread; the
+        // frames then wait for the loop)
+        let n = match SHARED.with_guarded(|w| w.fetch()) {
+            Some(Some(n)) => n,
+            Some(None) => {
+                let what = rt::guarded_fault();
+                FAULTED.with(|f| *f = (f.0.wrapping_add(1), Some(what)));
+                0
+            }
+            None => 0,
+        };
+        rp_hal_pxa27x::hosts::close();
+        WOKEN.with(|w| *w = (w.0.wrapping_add(1), w.1.wrapping_add(n)));
+        if n > 0 {
+            NEWS.store(true, core::sync::atomic::Ordering::Relaxed);
+        }
+        if n < A_GO {
+            let _ = line.wait(LOOK.map(|t| rt::ticks().wrapping_add(t)));
+        }
+    }
+}
+
 impl Wifi {
+    /// What has come in, off the chip and into the pool: how many frames.
+    fn fetch(&mut self) -> u32 {
+        self.radio.as_mut().map_or(0, |r| r.fetch(A_GO))
+    }
+
+    /// What the radio's thread did since the last line, for the run log.
+    #[inline(never)]
+    #[optimize(size)]
+    fn tell_pool(r: &Radio<Mmio>) {
+        let Some(p) = r.pool() else {
+            return;
+        };
+        let (woken, took) = WOKEN.with(core::mem::take);
+        let _ = rp_logln!(
+            RunLog,
+            "wi-fi: its thread woke {woken} times and took {took} frames; the pool held {} at most, {} looks found it full",
+            p.most,
+            p.full
+        );
+    }
+
     /// The service, the chip down, with `room` ([`ROOM`] bytes) and the
     /// chip's window `bus`.
     #[optimize(size)]
     pub fn new(room: &'static mut [u8], bus: Mmio) -> Self {
+        let (room, pool) = room.split_at_mut(room.len().saturating_sub(POOL));
         Self {
+            pool: Pool::new(pool),
             bus: Some(bus),
             radio: None,
             session: None,
@@ -1021,6 +1226,9 @@ impl Wifi {
                     c.read(0x288)
                 );
                 self.light = (now + LIGHT_WATCH_MS, out, LIGHT_LINES);
+                if let Some(p) = self.pool.take() {
+                    r.keep_in(p);
+                }
                 self.radio = Some(r);
                 // its option word as the bring-up left it: combo off
                 self.bt_air = Some(false);
@@ -1136,7 +1344,8 @@ impl Wifi {
             board::power_down(gpio, cpld);
             let _ = rp_logln!(RunLog, "wi-fi: its power-up stopped, powered down");
         }
-        if let Some(r) = self.radio.take() {
+        if let Some(mut r) = self.radio.take() {
+            self.pool = r.pool_back();
             self.bus = Some(r.into_chip().into_inner());
             board::power_down(gpio, cpld);
             let _ = rp_logln!(RunLog, "wi-fi: powered down");
@@ -1333,6 +1542,8 @@ impl Wifi {
         note: &mut dyn FnMut(Note),
     ) {
         let mut draw = draw;
+        let _ = seen();
+        STILL.store(false, core::sync::atomic::Ordering::Relaxed);
         self.light_watch(now);
         if self.radio.as_mut().is_some_and(Radio::restarted) {
             self.revive(now, "its firmware restarted itself");
@@ -1801,6 +2012,9 @@ impl Wifi {
     #[optimize(size)]
     pub fn trial_answer(&mut self, (to, port): ([u8; 4], u16), now: u64) {
         use rp_wifi::radio::Air as _;
+        if let Some(r) = &self.radio {
+            Self::tell_pool(r);
+        }
         let at = self.room.len() - 2 * MAX_FRAME;
         let (rx, out) = self.room[at..].split_at_mut(MAX_FRAME);
         let (Some(r), Some(s), Some(l)) = (self.radio.as_mut(), self.session.as_mut(), self.lease)
@@ -1984,6 +2198,12 @@ impl Wifi {
         };
         let streaming = !busy.is_empty();
         let checking = self.check.is_some() || self.ping.is_some();
+        STILL.store(
+            RUNS.load(core::sync::atomic::Ordering::Relaxed)
+                && r.dozing()
+                && !(streaming || checking || crate::osradio::active()),
+            core::sync::atomic::Ordering::Relaxed,
+        );
         if checking || streaming {
             self.busy_at = now;
         }
@@ -2084,6 +2304,7 @@ impl Wifi {
                     taken.wrapping_sub(t.taken),
                     t.ticks / 13 * 4
                 );
+                Self::tell_pool(r);
                 (self.tally.last, self.tally.taken) = (now, taken);
             }
         }

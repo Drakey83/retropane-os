@@ -1,21 +1,24 @@
 //! A picture's pixels, made by the CPU in cached memory and handed on once,
 //! finished, in rows (ADR-0042 amendment B6).
 //!
-//! Two pictures are kept, those others are built on; a new one of those is
-//! drawn over the older. One nothing is built on is drawn in a band of two
-//! rows of macroblocks. The smoothings follow the drawing a row of blocks
+//! Every picture is drawn in a band of a row and a half of macroblocks that
+//! stays in the cache. Two pictures are kept, those others are built on: a
+//! new one's finished lines go over the older's, each once and in order (it
+//! was drawn there until 2026-12-31: half the processor's reads from memory
+//! were that picture's own pixels coming back to be smoothed). The smoothings follow the drawing a row of blocks
 //! behind, while its pixels are still in the cache, in an order that gives
 //! what smoothing the whole picture afterwards does: an edge changes one
 //! pixel each side, so all it needs is that the edges before it in the
 //! format's order that touch its eight are done.
 
+use rp_hal_simd::film::To;
 use rp_mpeg4::rows::{BAND, Now};
 pub use rp_mpeg4::rows::{Out, Stopped};
 
 use crate::{
     COLS, Kind, MOST, Macroblock, Picture, Prediction, Sink, Vectors, color, fade,
     filter::{self, Edges},
-    motion::{Luma, moved},
+    motion::{Luma, laid, moved},
 };
 
 /// The bytes a film of `cols` x `rows` macroblocks is drawn in; none for
@@ -30,9 +33,22 @@ pub const fn room(cols: usize, rows: usize) -> Option<usize> {
     Some(2 * 384 * cols * rows + cols * (BAND + RESIDUALS + TAIL))
 }
 
+/// Where in [`room`]'s bytes the band lies that every picture is drawn and
+/// smoothed in: its few kilobytes are written over and over, so they gain
+/// the most from memory nearer than the rest.
+#[must_use]
+pub const fn band(cols: usize, rows: usize) -> core::ops::Range<usize> {
+    let at = 2 * 384 * cols * rows;
+    at..at + cols * BAND
+}
+
 /// Bytes a macroblock's width of each: six blocks of 16 bits; two lines of all three.
 const RESIDUALS: usize = 6 * 128;
 const TAIL: usize = 2 * 2 * 32;
+
+// (the pictures lie at the end of the memory lent, so they start on a cache
+// line, as the media unit asks, only if what they take is whole lines)
+const _: () = assert!((BAND + RESIDUALS + TAIL).is_multiple_of(32));
 
 /// What stays from picture to picture, beside the pixels.
 pub struct Canvas {
@@ -80,6 +96,59 @@ pub struct Painter<'a> {
     out: &'a mut dyn Out,
     size: (usize, usize),
     picture: Option<Picture>,
+    ahead: Ahead,
+}
+
+/// Lines of the picture built on that the next macroblock most likely
+/// wants: the ones this one's vectors would take there. They are asked for a
+/// few at a time while its words are read, as the processor has four under
+/// way at most and waits for a fifth; a line comes in 238 ns on the X51v,
+/// and a wrong guess costs only itself.
+#[derive(Clone, Copy, Default)]
+struct Ahead {
+    /// Each plane's next line in the work memory, how many are left, and
+    /// how far apart they are.
+    planes: [(usize, usize, usize); 3],
+}
+
+impl Ahead {
+    /// Those of the macroblock at `at` moved by `v`, in the picture of
+    /// `size` that starts at `base`.
+    fn of(base: usize, (cols, rows): (usize, usize), at: (usize, usize), v: &Vectors) -> Self {
+        let mut planes = [(0, 0, 0); 3];
+        for (n, to) in planes.iter_mut().enumerate() {
+            let (v, side, start) = match n {
+                0 => (v.luma[usize::from(v.four)], 16, 0),
+                _ => (v.chroma, 8, (n + 3) * 64 * cols * rows),
+            };
+            let (wide, tall) = ((cols * side) as i32, (rows * side) as i32);
+            let left = (at.0 * side) as i32 + i32::from(v.x >> 2);
+            let (right, top) = (
+                left + side as i32 + 2,
+                (at.1 * side) as i32 + i32::from(v.y >> 2) - 1,
+            );
+            let from = top.clamp(0, tall);
+            let end = (top + side as i32 + 3).clamp(from, tall);
+            // (its left part came with the macroblock before)
+            if right < wide && left >= 0 && (right >> 5) != (right - side as i32) >> 5 {
+                let first = base + start + (from * wide + right) as usize;
+                *to = (first, (end - from) as usize, wide as usize);
+            }
+        }
+        Self { planes }
+    }
+
+    /// The next few.
+    #[inline]
+    fn ask(&mut self, work: &[u8]) {
+        let mut some = 4;
+        for (at, left, step) in &mut self.planes {
+            while *left > 0 && some > 0 {
+                rp_hal_simd::lines::soon(work, *at);
+                (*at, *left, some) = (*at + *step, *left - 1, some - 1);
+            }
+        }
+    }
 }
 
 /// The work memory's parts.
@@ -87,6 +156,8 @@ struct Parts<'a> {
     now: Now<'a>,
     /// The two references: a P picture's in both.
     from: [&'a [u8]; 2],
+    /// Where the finished lines of a picture others are built on stay.
+    keep: Option<&'a mut [u8]>,
     residuals: &'a mut [u8],
     tail: &'a mut [u8],
 }
@@ -138,14 +209,15 @@ fn parts(
     let (residuals, rest) = rest.split_at_mut(cols * RESIDUALS);
     let tail = &mut rest[..cols * TAIL];
     let (newest, older) = if newest == 0 { (a, b) } else { (b, a) };
-    let (now, from): (_, [&[u8]; 2]) = if kind == Kind::B {
-        (Now::band(band, cols, row), [older, newest])
+    let (keep, from): (_, [&[u8]; 2]) = if kind == Kind::B {
+        (None, [older, newest])
     } else {
-        (Now::whole(older, cols, rows), [newest, newest])
+        (Some(older), [newest, newest])
     };
     Parts {
-        now,
+        now: Now::band(band, cols, row),
         from,
+        keep,
         residuals,
         tail,
     }
@@ -174,6 +246,7 @@ impl<'a> Painter<'a> {
             out,
             size,
             picture: None,
+            ahead: Ahead::default(),
         }
     }
 
@@ -198,7 +271,8 @@ impl<'a> Painter<'a> {
     fn predict(&mut self, picture: &Picture, mb: &Macroblock<'_>) {
         let (cols, rows) = self.size;
         let at = (mb.col as usize, mb.row as usize);
-        let fade = self.canvas.fade;
+        // (borrowed: a copy of its 512 bytes was made for every macroblock)
+        let fade = &self.canvas.fade;
         let faded = picture.fade.is_some();
         let Parts { mut now, from, .. } =
             parts(self.work, self.size, self.canvas.newest, picture.kind, at.1);
@@ -221,15 +295,31 @@ impl<'a> Painter<'a> {
             if v.four {
                 for (n, &one) in v.luma.iter().enumerate() {
                     let (_, x, y) = place(at, n);
-                    let mut block = [[0; 2]; 8];
-                    moved::<2, 3, 8>(&luma, (x, y), one, picture, &mut block);
+                    if laid(
+                        &luma,
+                        (x, y),
+                        one,
+                        picture,
+                        8,
+                        &mut spot(&mut now, 0, (x, y), mean),
+                    ) {
+                        continue;
+                    }
+                    // (without the unit alone: a quarter of a whole one, so
+                    // that this is there once)
+                    let mut whole = [[0; 4]; 16];
+                    moved::<4, 5, 16>(&luma, (x, y), one, picture, &mut whole);
+                    let block: [[u32; 2]; 8] = core::array::from_fn(|k| [whole[k][0], whole[k][1]]);
                     into(&mut now, 0, (x, y), &block, mean);
                 }
             } else {
                 let (x, y) = (at.0 * 16, at.1 * 16);
-                let mut block = [[0; 4]; 16];
-                moved::<4, 5, 16>(&luma, (x, y), v.luma[0], picture, &mut block);
-                into(&mut now, 0, (x, y), &block, mean);
+                let to = &mut spot(&mut now, 0, (x, y), mean);
+                if !laid(&luma, (x, y), v.luma[0], picture, 16, to) {
+                    let mut block = [[0; 4]; 16];
+                    moved::<4, 5, 16>(&luma, (x, y), v.luma[0], picture, &mut block);
+                    into(&mut now, 0, (x, y), &block, mean);
+                }
             }
             for plane in 0..2 {
                 let one = wide * tall;
@@ -240,8 +330,12 @@ impl<'a> Painter<'a> {
                     fade: seen.then_some(&fade[1]),
                 };
                 let to = (at.0 * 8, at.1 * 8);
-                let block = color::predict(&plane_of, to, v.chroma, picture.round_down);
-                into(&mut now, plane + 1, to, &block, mean);
+                let down = picture.round_down;
+                let spot = &mut spot(&mut now, plane + 1, to, mean);
+                if !color::laid(&plane_of, to, v.chroma, down, spot) {
+                    let block = color::predict(&plane_of, to, v.chroma, down);
+                    into(&mut now, plane + 1, to, &block, mean);
+                }
             }
         }
     }
@@ -260,8 +354,9 @@ impl<'a> Painter<'a> {
                 self.smooth(picture, plane, row, last);
             }
         }
-        let mut now = parts(self.work, self.size, self.canvas.newest, picture.kind, row).now;
-        now.finished(self.out, row, last)
+        let Parts { mut now, keep, .. } =
+            parts(self.work, self.size, self.canvas.newest, picture.kind, row);
+        now.finished_kept(self.out, keep, row, last)
     }
 
     /// Smooths between intra blocks in their residuals: this row's edges,
@@ -364,19 +459,17 @@ impl<'a> Painter<'a> {
     fn smooth(&mut self, picture: &Picture, plane: usize, row: usize, last: bool) {
         // In rows and columns of blocks.
         let per = if plane == 0 { 2 } else { 1 };
-        let across = self.size.0 * per;
-        let edges = self.canvas.edges;
-        let first = self.canvas.first;
-        let kind = picture.kind;
-        let now = parts(self.work, self.size, self.canvas.newest, kind, row).now;
+        let cols = self.size.0;
+        // (borrowed: 45 copies a picture, 2 KB each, went through the cache)
+        let edges = &self.canvas.edges;
+        let all = self.canvas.first.intra & 1 != 0;
+        let some = picture.kind == Kind::P;
+        let now = parts(self.work, self.size, self.canvas.newest, picture.kind, row).now;
         let wide = now.wide(plane);
-        let of = |c: usize, r: usize| {
-            let n = if plane == 0 {
-                r % 2 * 2 + c % 2
-            } else {
-                plane + 3
-            };
-            (&edges[r / per % 2 * COLS + c / per], n)
+        // The macroblocks of a row of blocks, and the first block's number.
+        let of = |r: usize| {
+            let n = if plane == 0 { r % 2 * 2 } else { plane + 3 };
+            (&edges[r / per % 2 * COLS..][..cols], n)
         };
         // The rows of blocks whose lower edge was reached with this row.
         let begin = (row * per).saturating_sub(1);
@@ -390,61 +483,91 @@ impl<'a> Painter<'a> {
             }
         };
         for r in begin..whole {
-            for c in 0..across {
-                let parts = filter::outer(kind, &first, of(c, r), of(c, r + 1), true);
-                line(
-                    now.pixels,
-                    parts,
-                    now.place(plane, c * 8, r * 8 + 8),
-                    wide,
-                    1,
-                );
+            let ((above, n), (below, m)) = (of(r), of(r + 1));
+            let mut at = now.place(plane, 0, r * 8 + 8);
+            for (a, b) in above.iter().zip(below) {
+                if some && !all && filter::still(a, b) {
+                    at += 8 * per;
+                    continue;
+                }
+                for side in 0..per {
+                    let parts = if some {
+                        filter::outer(all, (a, n + side), (b, m + side), true)
+                    } else {
+                        3
+                    };
+                    line(now.pixels, parts, at, wide, 1);
+                    at += 8;
+                }
             }
         }
         for r in begin..end {
-            if kind == Kind::P {
-                for c in 0..across {
-                    let (e, n) = of(c, r);
-                    if e.inside >> n & 1 == 0 {
+            let (row, n) = of(r);
+            let first = now.place(plane, 0, r * 8);
+            if some {
+                let mut at = first + 4 * wide;
+                for e in row {
+                    if filter::still(e, e) {
+                        at += 8 * per;
                         continue;
                     }
-                    let parts = filter::inner(kind, e, n, true);
-                    line(
-                        now.pixels,
-                        parts,
-                        now.place(plane, c * 8, r * 8 + 4),
-                        wide,
-                        1,
-                    );
+                    for side in 0..per {
+                        line(now.pixels, filter::inner(e, n + side, true), at, wide, 1);
+                        at += 8;
+                    }
                 }
             }
-            for c in 0..across - 1 {
-                let parts = filter::outer(kind, &first, of(c, r), of(c + 1, r), false);
-                line(
-                    now.pixels,
-                    parts,
-                    now.place(plane, c * 8 + 8, r * 8),
-                    1,
-                    wide,
-                );
+            let mut at = first;
+            for (k, e) in row.iter().enumerate() {
+                if some
+                    && !all
+                    && row.get(k + 1).is_none_or(|next| filter::still(e, next))
+                    && filter::still(e, e)
+                {
+                    at += 8 * per;
+                    continue;
+                }
+                for side in 0..per {
+                    at += 8;
+                    let next = if side + 1 < per {
+                        (e, n + side + 1)
+                    } else if let Some(next) = row.get(k + 1) {
+                        (next, n)
+                    } else {
+                        break;
+                    };
+                    let parts = if some {
+                        filter::outer(all, (e, n + side), next, false)
+                    } else {
+                        3
+                    };
+                    line(now.pixels, parts, at, 1, wide);
+                }
             }
-            if kind == Kind::P {
-                for c in 0..across {
-                    let (e, n) = of(c, r);
-                    if e.inside >> n & 1 == 0 {
+            if some {
+                let mut at = first + 4;
+                for e in row {
+                    if filter::still(e, e) {
+                        at += 8 * per;
                         continue;
                     }
-                    let parts = filter::inner(kind, e, n, false);
-                    line(
-                        now.pixels,
-                        parts,
-                        now.place(plane, c * 8 + 4, r * 8),
-                        1,
-                        wide,
-                    );
+                    for side in 0..per {
+                        line(now.pixels, filter::inner(e, n + side, false), at, 1, wide);
+                        at += 8;
+                    }
                 }
             }
         }
+    }
+}
+
+/// Where a block at `x`, `y` of `plane` goes.
+fn spot<'a>(now: &'a mut Now<'_>, plane: usize, (x, y): (usize, usize), mean: bool) -> To<'a> {
+    To {
+        at: now.place(plane, x, y),
+        step: now.wide(plane),
+        pixels: now.pixels,
+        mean,
     }
 }
 
@@ -480,6 +603,11 @@ impl Sink for Painter<'_> {
         Ok(())
     }
 
+    #[inline]
+    fn soon(&mut self) {
+        self.ahead.ask(self.work);
+    }
+
     fn macroblock(&mut self, mb: &Macroblock<'_>) -> Result<(), Stopped> {
         let Some(picture) = self.picture else {
             return Ok(());
@@ -491,6 +619,19 @@ impl Sink for Painter<'_> {
             self.canvas.first = e;
         }
         self.predict(&picture, mb);
+        self.ahead = Ahead::default();
+        if let Prediction::Past(v) = &mb.prediction
+            && at.0 + 1 < self.size.0
+        {
+            let which = if picture.kind == Kind::B {
+                self.canvas.newest ^ 1
+            } else {
+                self.canvas.newest
+            };
+            let base = which * 384 * self.size.0 * self.size.1;
+            self.ahead = Ahead::of(base, self.size, (at.0 + 1, at.1), v);
+            self.ahead.ask(self.work);
+        }
         let Parts { now, residuals, .. } =
             parts(self.work, self.size, self.canvas.newest, picture.kind, at.1);
         for (n, r) in mb.residuals.iter().enumerate() {
@@ -498,7 +639,7 @@ impl Sink for Painter<'_> {
             if intra && picture.overlap {
                 // Drawn once the row's are smoothed.
                 let to = &mut residuals[(at.0 * 6 + n) * 128..][..128];
-                for (to, v) in to.as_chunks_mut::<2>().0.iter_mut().zip(r) {
+                for (to, v) in to.as_chunks_mut::<2>().0.iter_mut().zip(&r.0) {
                     *to = v.to_le_bytes();
                 }
                 continue;
@@ -507,12 +648,8 @@ impl Sink for Painter<'_> {
                 continue;
             }
             let (plane, x, y) = place(at, n);
-            for (line, r) in r.as_chunks::<8>().0.iter().enumerate() {
-                let p = now.place(plane, x, y + line);
-                for (to, &r) in now.pixels[p..p + 8].iter_mut().zip(r) {
-                    *to = cut(i32::from(r) + if intra { 128 } else { i32::from(*to) });
-                }
-            }
+            let p = now.place(plane, x, y);
+            rp_hal_simd::add_block(now.pixels, p, now.wide(plane), r, intra);
         }
         if at.0 + 1 == self.size.0 {
             self.row(&picture, at.1)?;

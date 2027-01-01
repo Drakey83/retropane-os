@@ -223,6 +223,11 @@ fn classic_asks_the_card_for_its_icons_only_when_no_app_asks() {
             s.card_answer(false, b"no player");
             continue;
         }
+        if what == b"CARDGAMESNEW" {
+            // (the cards' games, for an icon each: no card)
+            s.card_answer(false, b"no card");
+            continue;
+        }
         assert_eq!(what, b"CARDPACK");
         asked.push(arg.get().to_vec());
         s.card_answer(false, b"not on the card");
@@ -255,7 +260,7 @@ fn the_d_pad_goes_from_the_desktop_to_start_and_back() {
 fn an_arrangement_changed_is_handed_out_to_keep_and_modern_comes_back() {
     let mut s = classic();
     assert!(s.desk_kept(&mut [0u8; rp_app::desktop::KEEP]).is_none());
-    // Hold Notes (place 2): its menu; Remove from desktop by the keys.
+    // Hold Notes (place 2): its menu; Delete by the keys.
     let c = cell(2);
     let (x, y) = (c.x + c.w / 2, c.y + c.h / 2);
     s.tick(1000);
@@ -271,9 +276,9 @@ fn an_arrangement_changed_is_handed_out_to_keep_and_modern_comes_back() {
     s.input(Input::Key(Key::Enter));
     let mut b = [0u8; rp_app::desktop::KEEP];
     let n = s.desk_kept(&mut b).expect("changed");
-    // (after the version, flags, the recent six, fourteen counts and how
-    // many pages)
-    assert_eq!(b[23], 13, "eleven icons and two widgets ({n} bytes)");
+    // (after the version, flags, the recent six, fourteen counts, how many
+    // of the cards' own, none, and how many pages)
+    assert_eq!(b[24], 13, "eleven icons and two widgets ({n} bytes)");
     assert!(s.desk_kept(&mut b).is_none(), "once");
     // Restored into a new copy, as at the next start.
     s.set_desktop(Some(Box::leak(Box::new(rp_app_classic::Classic::new(
@@ -839,4 +844,60 @@ fn the_desktop_is_told_when_no_one_looks_at_it() {
     s.leave_standby();
     let _ = s.card_ask();
     assert!(s.desk_looked);
+}
+
+/// A file File Explorer sent to the desktop (ADR-0045 rule 20): its icon
+/// tapped, the shell asked for it, and its app opened by the answer, once;
+/// one that is there no more says so.
+#[test]
+fn a_file_s_icon_opens_its_app_by_the_answer() {
+    use rp_app::system::{GONE, NOTES};
+    let mut s = classic();
+    // Calendar's icon deleted, so the main page has room.
+    let c = cell(0);
+    let (x, y) = (c.x + c.w / 2, c.y + c.h / 2);
+    s.tick(1000);
+    s.input(Input::PenDown { x, y });
+    for t in [1040, 1200, 1400, 1600] {
+        s.tick(t);
+    }
+    s.input(Input::PenUp { x, y });
+    drawn(&mut s);
+    for _ in 0..4 {
+        s.input(Input::Key(Key::Down));
+    }
+    s.input(Input::Key(Key::Enter));
+    // What the desktop asks, answered; how often for the file.
+    let asks = |s: &mut Shell, file: &[u8], ok: bool| {
+        for _ in 0..30 {
+            let now = s.now;
+            s.tick(now + 50);
+            drawn(s);
+            let Some((what, arg, _)) = s.card_ask() else {
+                continue;
+            };
+            let word = arg.get();
+            if what == b"CARDGAMESNEW" && word.ends_with(b" all") {
+                s.card_answer(true, b"0 1\n000000a1 D My words|My words.txt\n");
+            } else if word == b"=000000a1" {
+                s.card_answer(ok, file);
+                return 1;
+            } else {
+                s.card_answer(false, b"no");
+            }
+        }
+        0
+    };
+    assert_eq!(asks(&mut s, b"", true), 0);
+    for (ok, body, want) in [
+        (true, [NOTES], Action::OpenProgram(NOTES)),
+        (false, [GONE], Action::Redraw),
+    ] {
+        tap(&mut s, cell(0));
+        assert_eq!(asks(&mut s, &body, ok), 1);
+        let now = s.now;
+        assert_eq!(s.tick(now + 1), want);
+        assert_ne!(s.tick(now + 2), Action::OpenProgram(NOTES), "once");
+        s.go_today();
+    }
 }

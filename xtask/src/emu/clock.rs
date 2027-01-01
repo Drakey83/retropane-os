@@ -12,7 +12,9 @@
 use super::apps::{Hands, tap};
 use super::game::{below_bar_differ, ram_log};
 use super::happy::{card, music_opened, song_long, tap_at};
-use super::radio::{Desk, KEY, Pc, STATIONS, legacysync, place, relay};
+use super::radio::{Desk, KEY, Pc, STATIONS, legacysync, relay};
+use super::rings::{RANG, grows, loudest};
+use super::spots::place;
 use super::videos::{LONG, colors, differ};
 #[allow(clippy::wildcard_imports)]
 use super::*;
@@ -51,22 +53,6 @@ fn is_clock(rgb: &[u8]) -> bool {
 fn lined(rgb: &[u8]) -> bool {
     differ(rgb, &vec![0; rgb.len()], Rect::new(0, 476, 480, 32)) > 60
         && colors(rgb, Rect::new(0, 476, 480, 32)) > 1
-}
-
-/// The loudest sample in the last `secs` seconds the sound chip was given
-/// so far (`wav`: 16-bit stereo at 48 kHz at most, still being written).
-fn loudest(wav: &Path, secs: usize) -> Result<u16, String> {
-    let b = std::fs::read(wav).map_err(|e| format!("{}: {e}", wav.display()))?;
-    let b = b.get(44..).unwrap_or(&[]);
-    let whole = &b[..b.len() & !3];
-    let from = whole.len().saturating_sub(secs * 48_000 * 4);
-    Ok(whole[from..]
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|s| i16::from_le_bytes(*s).unsigned_abs())
-        .max()
-        .unwrap_or(0))
 }
 
 /// Until the run log has `n` of `what`, `secs` of the image's time at most.
@@ -289,7 +275,6 @@ fn apps(root: &Path) -> Result<(), String> {
 
 /// An alarm due while the clock is over an open app: lit, seen and heard.
 fn alarm(root: &Path) -> Result<(), String> {
-    const RANG: &str = "% played from";
     let release = crate::arm_release(root);
     let loader = raw_image(root, "rp-loader")?;
     let image = variant_image_envs(root, "rp-today", &ENVS)?;
@@ -324,6 +309,7 @@ fn alarm(root: &Path) -> Result<(), String> {
         // it rings on, the clock staying away
         hands.hold(12_000)?;
         let text = ram_log(root, hands.wsl)?;
+        grows(&text)?;
         let (rings, came) = (text.matches(RANG).count(), text.matches(CAME).count());
         if rings < 3 || came != 1 {
             return Err(format!(

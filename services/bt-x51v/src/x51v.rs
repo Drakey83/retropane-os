@@ -1189,6 +1189,24 @@ pub fn bring_up_script(
 /// no log of ours has ever counted one of its sleep bytes.
 const SLEEP: Option<u16> = rp_drv_brf6150::sleep::timer(option_env!("RP_BT_SLEEP"));
 
+/// Whether the next bring-up sends the sleep words, and whether the last one
+/// had them all taken.
+static MAY_SLEEP: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(SLEEP.is_some());
+static SLEPT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// The battery's run alone: from the next bring-up on the radio is told it may
+/// sleep, or not (one build measures both, R679).
+pub fn may_sleep(may: bool) {
+    MAY_SLEEP.store(may, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the radio took every sleep word at its last bring-up.
+#[must_use]
+pub fn slept_last() -> bool {
+    SLEPT.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 /// [`rp_drv_brf6150::sleep`]'s commands sent. A radio that refuses one
 /// works on, awake, as before.
 #[inline(never)]
@@ -1206,6 +1224,7 @@ fn let_it_sleep(out: &mut dyn Write, port: &mut Uart, timer: u16) {
             }
         }
     }
+    SLEPT.store(true, core::sync::atomic::Ordering::Relaxed);
 }
 
 /// TI's script being run, a step at a time (R805).
@@ -1260,7 +1279,10 @@ impl SetUp {
                     "  set up: {n} commands answered as the script waits, in {} us",
                     us_since(self.t0)
                 );
-                if let Some(timer) = SLEEP {
+                SLEPT.store(false, core::sync::atomic::Ordering::Relaxed);
+                if let Some(timer) = SLEEP
+                    && MAY_SLEEP.load(core::sync::atomic::Ordering::Relaxed)
+                {
                     let_it_sleep(out, port, timer);
                 }
                 Some(true)
@@ -1395,6 +1417,28 @@ impl Write for Path {
     }
 }
 
+/// The card taken and started, and where its first partition begins. Apart
+/// from [`with_card`]: the frame it is made in, a kilobyte and more, is gone
+/// again before the volume is mounted and read on top.
+#[inline(never)]
+fn start_card(card: &mut Option<(Sd, u32)>, fat: &mut [u8]) -> Result<(), &'static str> {
+    let (mmc, dma) = (
+        rt::take_mmc().ok_or("no SD controller")?,
+        rt::take_dma(rp_hal_pxa27x::dma_map::SD).ok_or("no DMA channel")?,
+    );
+    let mut sd = SdCard::try_init(PxaMmc::with_dma(mmc, dma).with_clock(rt::ticks, rt::TICK_HZ))
+        .map_err(|_| "no SD card")?;
+    let block = fat
+        .first_chunk_mut::<{ rp_drv_sdcard::BLOCK }>()
+        .ok_or("no room for a sector")?;
+    sd.read(0, block).map_err(|_| "card read")?;
+    let start = mbr_partitions(block)
+        .and_then(|p| p[0])
+        .map_or(0, |p| p.start);
+    *card = Some((sd, start));
+    Ok(())
+}
+
 /// `f` with the card's volume mounted (the card taken on first use: the
 /// controller can be taken only once a run, so [`Uart`] keeps it).
 fn with_card<R>(
@@ -1402,30 +1446,14 @@ fn with_card<R>(
     fat: &mut [u8],
     f: impl FnOnce(&mut AnyVolume<Fed<'_>>, &mut [u8]) -> Result<R, &'static str>,
 ) -> Result<R, &'static str> {
-    {
-        if card.is_none() {
-            let (mmc, dma) = (
-                rt::take_mmc().ok_or("no SD controller")?,
-                rt::take_dma(rp_hal_pxa27x::dma_map::SD).ok_or("no DMA channel")?,
-            );
-            let mut sd =
-                SdCard::try_init(PxaMmc::with_dma(mmc, dma).with_clock(rt::ticks, rt::TICK_HZ))
-                    .map_err(|_| "no SD card")?;
-            let block = fat
-                .first_chunk_mut::<{ rp_drv_sdcard::BLOCK }>()
-                .ok_or("no room for a sector")?;
-            sd.read(0, block).map_err(|_| "card read")?;
-            let start = mbr_partitions(block)
-                .and_then(|p| p[0])
-                .map_or(0, |p| p.start);
-            *card = Some((sd, start));
-        }
-        let Some((sd, start)) = card.as_mut() else {
-            return Err("no SD card");
-        };
-        let mut vol = AnyVolume::mount(Fed(sd), *start).map_err(|_| "not FAT or exFAT")?;
-        f(&mut vol, fat)
+    if card.is_none() {
+        start_card(card, fat)?;
     }
+    let Some((sd, start)) = card.as_mut() else {
+        return Err("no SD card");
+    };
+    let mut vol = AnyVolume::mount(Fed(sd), *start).map_err(|_| "not FAT or exFAT")?;
+    f(&mut vol, fat)
 }
 
 /// The SD card as the bond store's files (ADR-0033 R6): [`Uart::card`].

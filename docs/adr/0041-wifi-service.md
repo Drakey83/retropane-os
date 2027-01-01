@@ -197,6 +197,29 @@ access points) wherever the one it knows isn't already good.
   its run on the X51v decides each: the joins right three times of three, the
   goodbye heard, and what staying awake brings and costs. R17's other half,
   a headset's call taking turns with a join, is on in every build.
+- **R20. The radio has a thread of its own, woken by the chip's line**
+  (R1346, 2026-12-31, Claude's call.) The chip holds eight full frames, 16
+  ms of a full-speed download. The loop took them off itself: every 50 ms
+  with the screen still, and never while it drew, 42 to 102 ms. What came
+  between was lost. Now GPIO107's fall wakes a thread more urgent than the
+  loop (`oswifi::start`, priority 87: after the sound, the pen and a film),
+  which moves every waiting frame into 64 KB of the service's own room
+  (`rp_wifi::pool`), memory it already had and used only while bringing the
+  chip up. The loop still opens and answers them, in order: called at once
+  by the first after a quiet spell, every 5 ms while they flow. One lock
+  holds the service, the loop's for its turn and the thread's for eight
+  frames at most. The send area gives a quarter of its blocks to receive
+  (12, still two full frames). *Dell's and Linux's way:* an interrupt thread
+  that allocates and queues a packet for each frame, and wakes the stack for
+  each. *Why ours:* no allocation and no queue, one copy off the chip, and
+  one round of the loop for what 5 ms brought. PC tests hold the pool's
+  order through 120,000 uneven steps and the line's look letting the line
+  up. Off outside the drivers' test (`RP_TODAY_WIFI_THREAD`) until the X51v
+  shows it: the emulator's chip has no line, so there a clock wakes it.
+  With the line calling the loop, a joined, dozing and idle Wi-Fi no longer
+  keeps its 50 ms look: four looks a second, as with the radio off
+  (`oswifi::still`), and never the low voltage (ADR-0031 proved that with
+  both radios off).
 
 ## Rule 0
 

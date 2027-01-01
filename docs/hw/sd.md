@@ -21,6 +21,13 @@
   tab on GPIO27, and switches the slot's power (CPLD `0x16` bit 0) off when it
   is empty or the device sleeps | D (code)
 - An SDIO card's interrupt comes on GPIO109 | D (code)
+- With the power off it also stops the controller's clock and drives the six bus
+  pins (GPIO32, 92, 109 to 112) low as outputs, so none feeds an unpowered
+  card (`0x0204A998`, `0x0204DA50`, `0x0204D9DC`) | D (code), read 2026-12-27
+- **The slot's power is no difference between the two with a card in**
+  (2026-12-27): his goes off only with the card gone or asleep, ours never, so
+  our pins never feed a card without power. When ours learns to take it off
+  (an empty slot, the sleep) the six pins go low first
 - 82 saved start logs of the X51v: GPIO12 low in 78 and high in 4; GPIO27 low in
   79 and high in 3 | P
 - **Ours:** both lines watched while the OS runs (200 ms for the contacts). With
@@ -335,6 +342,108 @@ The controller took the blocks as good after 735 ms, so that time is the
 card's, not the controller's longest wait. The loader writes by the FIFO
 from now on, as the OS does.
 
+### Blocks that go bad after they read back right (X51v, the 4 GB card, 2026-12-28)
+
+Read one block at a time with `card peek`, nothing written:
+
+| Fact | Confidence |
+|---|---|
+| Three ranges of 128 blocks (182016, 189056, 239744) fail; each holds the first blocks of a game file (`E1M1_spr2`, `E1M3_spr1`, `E1M8_spr2.pvr`) | confirmed (the good blocks between match the files) |
+| All three files went on by `put`, with the FIFO, and **each was read back and hashed right at once**. They went bad within about 10 minutes, while more was written; the loader was also started again in that time | confirmed; which of the two did it: not known |
+| Bad blocks come in runs of 16 KiB (32 blocks), answer after about 0.7 s, and the blocks between them read normally | likely (every 16th block looked at) |
+| **The damage is not noise.** Four blocks at three places that should hold the same bytes came back with the same wrong ones | confirmed |
+| Bit by bit, where a place was seen with both a 0 and a 1 wanted: 42 follow the data, 42 are stuck (16 at 0, 26 at 1), none is inverted, 21 fit no fixed rule | 8 samples of 16 bytes |
+
+Half following and half stuck is what is left when a page is read mixed with a second one: two pages
+in one row of cells, or a page programmed over another. A worn cell gives other errors each time.
+So the card's own later work on the row (the second page, or moving data out of its fast area) is
+where it goes wrong (**likely**). Why it goes wrong is not known: the card, its supply, or
+what we send while it works. **A read-back straight after a write can't find this:** a write's test
+has to read again after much more has been written.
+
+### When a block goes bad (X51v, the 4 GB card, round 1 of the card test, 2026-12-28 23:26 to 00:02)
+
+One file of 384 MB, 96 pieces of 4 MiB, 16 KiB a command, four ways mixed (stop as ours or as
+Dell's, FIFO or DMA). Loader `a4cd730f` from RAM. 0 errors said while writing.
+
+| Fact | Confidence |
+|---|---|
+| **Pieces 0 to 88 bad, 89 to 95 good**, read 5 minutes and again 25 minutes after the last write | confirmed |
+| So it is not time, and not our reading: of 24 pieces never read before, 20 were bad, and the good 4 are the last ones written | confirmed |
+| A piece goes bad once about seven more (28 MiB) have been written after it | confirmed for this order of writing |
+| All four ways alike: DMA, the FIFO and the moment of the stop are not what does it. `STAT` bit 12 was not yet set at the end of the data in all 24,576 commands | confirmed |
+| The first bad block is number 1728 of the piece in all 89. Two pieces looked at whole, one block in 32: bad at 1728, 1792, 1920 and 1984, nothing else | confirmed; the other pieces' later spots not looked at |
+| Data on the card that matches no file of ours: 0 of 12 pieces bad at 1728. It has damaged places elsewhere (blocks 7396256, 7405296, about 700000) | confirmed; whose data it is: not known |
+| A blank area reads a block in 0.8 ms, a written one in 4.2 ms | confirmed |
+
+The card moves data from a fast area to its lasting place once the fast area is full, by itself,
+while it is sent something else. The damage comes with that move (**likely**), at the same four pages
+of each erase block. Our bytes don't pass the bus again then, so the fault is in the card's own copy,
+or in what the card gets from us while it copies: supply, clock, commands (**open**; round 2).
+
+### The same four pages, whoever wrote them (X51v, the 4 GB card, round 2 and the old data, 2026-12-29)
+
+Round 2, loader `ee3c2b34` from RAM: 16 pieces of 4 MiB in a row for each change. The last seven
+pieces written are not counted (nothing had pushed them on).
+
+| Fact | Confidence |
+|---|---|
+| Bad: as round 1 16 of 16; no ACMD23 16 of 16; 64 KiB a command 16 of 16; both 16 of 16; clock at 9.75 MHz 16 of 16; 30 ms of rest after each command 9 of 9 | confirmed |
+| Bad 32-block groups lie 2, 4 and 2 groups apart (32 blocks, one block looked at in each): from block 1728 of each piece in round 1, from 7328 in round 2 (two pieces looked at closely in each round) | confirmed |
+| **Data on the card that matches no file of ours has the same 2, 4, 2** at 1700256 and at 7396256 and 7405216 | confirmed |
+| It is the project's spare 4 GB card of October (its logs loader-0001 to storfast-0002), not a new one. Who wrote the old data, and in what device: not known | confirmed; open |
+| Damage shows only after about 28 MiB more is written. The first Windows "bad block" event came minutes after the first 200 MB copy to it, 2026-12-28 | confirmed |
+
+**So the card is at fault, very likely:** the same few pages of every erase block don't hold what the
+card moves into them. Four ways of writing and five changes made no difference, and noise from the
+supply would not pick the same four pages each time. **Not proven:** that needs the same test on
+another card, and the supply was not measured. The 32 GB card's fault is another one (R1344: two
+writes never kept, at once, no bad block); its cause is still open.
+
+### The same writing on a new brand-name card (X51v, a 32 GB PNY SDHC, 2026-12-29)
+
+The same X51v, dock, slot and test file as the two damaged cards. The card was empty and clean at
+55 places of 512 KiB before the first write.
+
+| What was written | Read back | Confidence |
+|---|---|---|
+| 384 MB by today's DMA order (after the answer), half in 64 KiB commands, half in 16 | 96 of 96 pieces right | confirmed |
+| 384 MB by the DMA order every build used until 2026-12-28 (before the command), 64 KiB: 6,144 commands, none refused | 96 of 96 right, twice | confirmed |
+| Heretic's 800 files, 200 MB, copied by the PC through the loader's drive, by today's DMA order, and RetroPane's app files | every byte right | confirmed |
+
+- **The 4 GB card's fault doesn't show here:** 89 of 96 pieces were bad there after the same file.
+- At the 32 GB card's rate (2 of 1,376) about 9 of the 6,144 old-order commands would have been lost.
+- Writing: 5,714 KiB/s in 64 KiB commands, 5,054 in 16 (today's order); 5,705 by the old order.
+
+**What set the other two off, done on this card the same day** (every byte read back and compared;
+write errors 0, commands refused 0 in all of it; confirmed on the X51v):
+
+| What was done | Pieces of 4 MB wrong |
+|---|---|
+| 64 KiB commands over ground laid by 128 and 192 KiB ones, by the FIFO: **what the 32 GB card lost 3 times of 3** | 0 of 24, and 0 of 24 later |
+| The same by DMA, today's order; the same by the old order | 0 of 24 each, and 0 of 24 later |
+| The loader started again the moment a write ends, as was done to the 4 GB card, 5 times | 0 of 60, and 0 of 60 once more |
+| 16 KiB commands by DMA (the old order, then today's), the FIFO, the stop as Dell's | 0 of 24 each |
+
+- **No way we wrote to the two damaged cards damages this one.** So our writing doesn't break a healthy
+  card on this X51v, and the likeliest cause is the two cards themselves. Not proven: nobody has
+  written them in another device, and the slot's supply was never measured.
+- **Speed by the command's length** (DMA, today's order, KiB/s, the middle of three; 0 wrong):
+
+| | 16 KiB | 64 | 128 | 192 | 1,024 | 2,048 |
+|---|---|---|---|---|---|---|
+| Write | 5,794 | 6,646 | 6,785 | 7,152 | 7,338 | 7,362 |
+| Read | 6,863 | 7,402 | 7,454 | 7,502 | 7,597 | 7,608 |
+
+- Of 18 writes three were slower, one each of 128, 192 and 1,024 KiB (3,419, 2,785 and 6,166 KiB/s,
+  the slowest command 79 ms or longer): the card tidying up, by the look of it.
+- **The loader can take a minute to answer the PC, or not answer,** soon after it starts (twice, reading
+  only; the same spot read right six times after). Not explained; Windows reads both drives over the
+  same cable just then.
+
+What it asks of us: a copy checked straight after says nothing on such a card. A check has to write
+some 40 MB more before it reads back.
+
 ### DMA (M; emulator-verified; reads confirmed on the device 2026-10-15)
 
 Multi-block transfers can move by DMA instead of byte-wide FIFO reads:
@@ -537,6 +646,16 @@ From `sdmemory.dll` (A08, all 89 functions decompiled) and `pxa27x_sdhc.dll`. Fa
 DMA. On the same card the same 64 KiB commands gave 1,905 KiB/s by the CPU and 2,900 by DMA
 (docs/research/storage-speed.md, B4). On from then until 2026-12-28, when two write commands of 64 KiB by
 DMA were lost without a word (R1344); off again until a run on the X51v has every byte right.
+**The CPU's way loses the same two (2026-12-28, `docs/reports/runs/2026-12-28-sdreplay.md`),** so
+the switch protects nothing. Both ways send the same commands: 64 KiB or more each, and ACMD23
+before every one, which Dell's driver never sends.
+
+**It is not every card (2026-12-28, `docs/reports/runs/2026-12-28-sdcause.md`).** The same 14 rounds on
+two cards: a 32 GB one lost the same two commands in every way that sent 64 KiB over ground a longer
+command had just laid, and told us it had kept them (ACMD22 128 blocks, CMD13 0x900); a 4 GB one lost
+none. Neither the announcement, the DMA, haste nor the place sets it off. 32 KiB a command lost nothing
+on either, one round of each kind only: not a cure yet. It costs 23 to 32% of the writing speed on the
+32 GB card and 1 to 6% on the 4 GB one.
 
 **Where the rest of the time is.** Of a 64 KiB command by DMA (B4) 20.3 ms are the data, the card holding
 the bus busy between blocks, and 1.5 ms the wait after the stop. So the stops are about 7%, less than
@@ -563,3 +682,11 @@ finds room made is a fast one. Two of those writes were lost (R1344), so none of
 - After a sleep the whole start is done again, from the reset command on, and the card's old place is kept.
 - SDHC cards are handled (the high-capacity bit is asked for), so 32 GB is no limit of Dell's driver.
 - A request that fails is tried again as `RequestRetryCount` says.
+
+**A read's wait rested, not polled (worked out 2026-12-31, not yet run on the X51v).** A 512-byte block takes 1,024
+clocks on the four data lines and some 18 more around them: 53.4 us at 19.5 MHz, so 32 KB is there after 3.4 ms at the
+soonest and nothing the processor does makes it sooner. Our driver polled the channel all that time: 129 reads of a song
+in 10 s, 1.76 MB, are some 220 ms of the 585 the song keeps the processor awake (docs/reports/runs/2026-12-31-sound-cost.md). `DTADR` says how many
+bytes are still to come; the thread rests for the least time they can take, looks, and rests again for what the card's
+own wait left over; under 100 us it polls as before. Four rests in a row with nothing moved and it polls to its limit,
+so a card that has stopped ends as it always did.

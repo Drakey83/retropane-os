@@ -19,6 +19,8 @@
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
 pub mod handles;
 pub mod numbers;
 pub mod traps;
@@ -44,7 +46,159 @@ pub enum Dll {
     Ws2,
     /// `winsock.dll`: the older sockets.
     Winsock,
+    /// `ole32.dll`: the component library.
+    Ole32,
+    /// `note_prj.dll`: a file to open or save under, asked for.
+    NotePrj,
+    /// `imgdecmp.dll`: pictures out of files.
+    Imgdecmp,
+    /// `sms.dll`: text messages.
+    Sms,
+    /// `wininet.dll`: the web, and the browser's store.
+    Wininet,
+    /// `cellcore.dll`: the phone's data link.
+    Cellcore,
+    /// `urlmon.dll`: files off the web.
+    Urlmon,
+    /// `iphlpapi.dll`: the network's addresses.
+    Iphlpapi,
+    /// `toolhelp.dll`: the programs that run.
+    Toolhelp,
+    /// `oleaut32.dll`: components' strings and values.
+    Oleaut32,
 }
+
+/// `imgdecmp.dll`'s, by name.
+const IMGDECMP: &[(&str, u16)] = &[("DecompressImageIndirect", 1)];
+
+/// `sms.dll`'s that programs looked at import.
+const SMS: &[(&str, u16)] = &[("SmsClose", 0), ("SmsOpen", 0), ("SmsSendMessage", 0)];
+
+/// `wininet.dll`'s, the same.
+const WININET: &[(&str, u16)] = &[
+    ("FindCloseUrlCache", 0),
+    ("FindFirstUrlCacheEntryExW", 0),
+    ("FindFirstUrlCacheEntryW", 0),
+    ("FindNextUrlCacheEntryExW", 0),
+    ("FindNextUrlCacheEntryW", 0),
+    ("HttpAddRequestHeadersW", 0),
+    ("HttpEndRequestW", 0),
+    ("HttpOpenRequestW", 0),
+    ("HttpQueryInfoA", 0),
+    ("HttpQueryInfoW", 0),
+    ("HttpSendRequestExA", 0),
+    ("HttpSendRequestExW", 0),
+    ("HttpSendRequestW", 0),
+    ("InternetCanonicalizeUrlW", 0),
+    ("InternetCloseHandle", 0),
+    ("InternetConnectW", 0),
+    ("InternetCrackUrlW", 0),
+    ("InternetErrorDlg", 0),
+    ("InternetGetCookieW", 0),
+    ("InternetGetLastResponseInfoW", 0),
+    ("InternetOpenA", 0),
+    ("InternetOpenUrlW", 0),
+    ("InternetOpenW", 0),
+    ("InternetQueryDataAvailable", 0),
+    ("InternetQueryOptionW", 0),
+    ("InternetReadFile", 0),
+    ("InternetSetCookieA", 0),
+    ("InternetSetCookieW", 0),
+    ("InternetSetFilePointer", 0),
+    ("InternetSetOptionW", 0),
+    ("InternetSetStatusCallback", 0),
+    ("InternetSetStatusCallbackW", 0),
+    ("InternetTimeToSystemTimeW", 0),
+    ("InternetWriteFile", 0),
+];
+
+/// `cellcore.dll`'s, which programs import by number: the phone's data link.
+const CELLCORE: &[(&str, u16)] = &[
+    ("#120", 120),
+    ("#121", 121),
+    ("#122", 122),
+    ("#123", 123),
+    ("#124", 124),
+    ("#125", 125),
+    ("#128", 128),
+    ("#129", 129),
+    ("#130", 130),
+    ("#131", 131),
+    ("#132", 132),
+    ("#45", 45),
+    ("#47", 47),
+];
+
+/// `urlmon.dll`'s that programs looked at import.
+const URLMON: &[(&str, u16)] = &[
+    ("CreateURLMoniker", 0),
+    ("IsValidURL", 0),
+    ("ObtainUserAgentString", 0),
+    ("URLDownloadToCacheFileW", 0),
+    ("URLDownloadToFileW", 0),
+];
+
+/// `iphlpapi.dll`'s, the same.
+const IPHLPAPI: &[(&str, u16)] = &[
+    ("GetAdaptersInfo", 0),
+    ("GetInterfaceInfo", 0),
+    ("GetIpAddrTable", 0),
+    ("GetNetworkParams", 0),
+    ("IcmpCloseHandle", 0),
+    ("IcmpCreateFile", 0),
+    ("IcmpSendEcho", 0),
+    ("IpRenewAddress", 0),
+];
+
+/// `toolhelp.dll`'s, the same.
+const TOOLHELP: &[(&str, u16)] = &[
+    ("CloseToolhelp32Snapshot", 0),
+    ("CreateToolhelp32Snapshot", 0),
+    ("Heap32First", 0),
+    ("Heap32ListFirst", 0),
+    ("Heap32ListNext", 0),
+    ("Heap32Next", 0),
+    ("Process32First", 0),
+    ("Process32Next", 0),
+];
+
+/// `oleaut32.dll`'s strings, and a value's start and end.
+const OLEAUT32: &[(&str, u16)] = &[
+    ("SysAllocString", 0),
+    ("SysAllocStringByteLen", 0),
+    ("SysAllocStringLen", 0),
+    ("SysFreeString", 0),
+    ("SysReAllocStringLen", 0),
+    ("SysStringByteLen", 0),
+    ("SysStringLen", 0),
+    ("VariantClear", 0),
+    ("VariantInit", 0),
+];
+
+/// `ole32.dll`'s that a program may need with no component of its own.
+const OLE32: &[(&str, u16)] = &[
+    ("CLSIDFromProgID", 0),
+    ("CLSIDFromString", 0),
+    ("CoCreateGuid", 0),
+    ("CoCreateInstance", 0),
+    ("CoFreeUnusedLibraries", 0),
+    ("CoInitializeEx", 0),
+    ("CoTaskMemAlloc", 0),
+    ("CoTaskMemFree", 0),
+    ("CoUninitialize", 0),
+    ("OleRun", 0),
+    ("StringFromCLSID", 0),
+    ("StringFromGUID2", 0),
+];
+
+/// `note_prj.dll`'s, which programs import by number: each is given one
+/// `OPENFILENAME`. No program looked at says which is which by name.
+const NOTE_PRJ: &[(&str, u16)] = &[
+    ("#7", 7),
+    ("#8", 8),
+    ("FindFirstFlashCard", 0),
+    ("FindNextFlashCard", 0),
+];
 
 /// `gx.dll`'s functions: programs import them by name, so they have no
 /// number here (the names as programs' own import tables hold them).
@@ -55,9 +209,11 @@ const GX: &[(&str, u16)] = &[
     ("?GXEndDraw@@YAHXZ", 0),
     ("?GXGetDefaultKeys@@YA?AUGXKeyList@@H@Z", 0),
     ("?GXGetDisplayProperties@@YA?AUGXDisplayProperties@@XZ", 0),
+    ("?GXIsDisplayDRAMBuffer@@YAHXZ", 0),
     ("?GXOpenDisplay@@YAHPAUHWND__@@K@Z", 0),
     ("?GXOpenInput@@YAHXZ", 0),
     ("?GXResume@@YAHXZ", 0),
+    ("?GXSetViewport@@YAHKKKK@Z", 0),
     ("?GXSuspend@@YAHXZ", 0),
 ];
 
@@ -89,6 +245,8 @@ const SOCKETS: &[(&str, u16)] = &[
     ("gethostbyaddr", 0),
     ("gethostbyname", 0),
     ("gethostname", 0),
+    ("getsockname", 0),
+    ("getsockopt", 0),
     ("htonl", 0),
     ("htons", 0),
     ("inet_addr", 0),
@@ -109,7 +267,7 @@ const SOCKETS: &[(&str, u16)] = &[
 
 impl Dll {
     /// Every library here.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 19] = [
         Self::Coredll,
         Self::Aygshell,
         Self::Commctrl,
@@ -119,6 +277,16 @@ impl Dll {
         Self::Gles,
         Self::Ws2,
         Self::Winsock,
+        Self::Ole32,
+        Self::NotePrj,
+        Self::Imgdecmp,
+        Self::Sms,
+        Self::Wininet,
+        Self::Cellcore,
+        Self::Urlmon,
+        Self::Iphlpapi,
+        Self::Toolhelp,
+        Self::Oleaut32,
     ];
 
     /// Its file name, lower case.
@@ -134,6 +302,16 @@ impl Dll {
             Self::Gles => "libgles_cl.dll",
             Self::Ws2 => "ws2.dll",
             Self::Winsock => "winsock.dll",
+            Self::Ole32 => "ole32.dll",
+            Self::NotePrj => "note_prj.dll",
+            Self::Imgdecmp => "imgdecmp.dll",
+            Self::Sms => "sms.dll",
+            Self::Wininet => "wininet.dll",
+            Self::Cellcore => "cellcore.dll",
+            Self::Urlmon => "urlmon.dll",
+            Self::Iphlpapi => "iphlpapi.dll",
+            Self::Toolhelp => "toolhelp.dll",
+            Self::Oleaut32 => "oleaut32.dll",
         }
     }
 
@@ -164,6 +342,16 @@ impl Dll {
             Self::Mmtimer => MMTIMER,
             Self::Gles => numbers::LIBGLES_CL,
             Self::Ws2 | Self::Winsock => SOCKETS,
+            Self::Ole32 => OLE32,
+            Self::NotePrj => NOTE_PRJ,
+            Self::Imgdecmp => IMGDECMP,
+            Self::Sms => SMS,
+            Self::Wininet => WININET,
+            Self::Cellcore => CELLCORE,
+            Self::Urlmon => URLMON,
+            Self::Iphlpapi => IPHLPAPI,
+            Self::Toolhelp => TOOLHELP,
+            Self::Oleaut32 => OLEAUT32,
         }
     }
 
@@ -367,7 +555,12 @@ mod tests {
     #[test]
     fn the_published_numbers_are_whole() {
         let counts = Dll::ALL.map(|d| d.functions().len());
-        assert_eq!(counts, [1867, 425, 67, 77, 10, 6, 102, 31, 31]);
+        assert_eq!(
+            counts,
+            [
+                1867, 425, 67, 77, 12, 6, 102, 33, 33, 12, 4, 1, 3, 34, 13, 5, 8, 8, 9
+            ]
+        );
         // Numbers the project's own scan of the ROM shows too
         // (docs/research/api-backlog.md).
         for (name, number) in [

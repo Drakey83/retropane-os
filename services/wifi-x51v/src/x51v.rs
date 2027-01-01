@@ -82,6 +82,18 @@ pub fn power_up(gpio: &mut rp_drv_pxa_gpio::Gpio<Mmio>, cpld: &mut BoardCpld) ->
 #[inline(never)]
 pub fn power_down(gpio: &mut rp_drv_pxa_gpio::Gpio<Mmio>, cpld: &mut BoardCpld) {
     play(&crate::POWER_DOWN, gpio, cpld);
+    rest(gpio, cpld);
+}
+
+/// The reset of a chip without a supply low ([`crate::LINE_LOW`]): after the
+/// power-down, and at the start for one never powered since the reset.
+pub fn rest(gpio: &mut rp_drv_pxa_gpio::Gpio<Mmio>, cpld: &BoardCpld) {
+    if crate::LINE_LOW
+        && rp_hal_x51v::savings::on(rp_hal_x51v::savings::LINES, crate::LINE_FORCED)
+        && crate::unpowered(|r| cpld.shadow(r))
+    {
+        gpio.make_output(crate::WIFI_RESET, false);
+    }
 }
 
 /// The card read only, each block a watchdog check-in.

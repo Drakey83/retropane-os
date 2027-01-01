@@ -16,6 +16,9 @@
 pub const COLS: u8 = 4;
 /// Cells down a page.
 pub const ROWS: u8 = 6;
+/// A cell, in pixels.
+pub const CW: u16 = 120;
+pub const CH: u16 = 94;
 /// Cells on a page, so the most things on one.
 pub const CELLS: usize = COLS as usize * ROWS as usize;
 
@@ -94,10 +97,21 @@ pub struct Tile {
     pub size: Size,
     /// A widget's options.
     pub opt: u8,
+    /// An icon let go off the grid (Windows' desktop with Align to grid
+    /// off): its left and top on the page, in pixels, both even. It takes
+    /// no cell then, moves for nothing and may lie over another; [`at`]
+    /// is the cell nearest it. Kept by twos of pixels ([`free`]).
+    ///
+    /// [`at`]: Self::at
+    /// [`free`]: Self::free
+    pub(super) off: [u8; 2],
 }
 
 /// The bit of [`Tile::id`] that says widget.
 pub const WIDGET: u8 = 0x40;
+
+/// The bit of [`Tile::id`] that says a game or a program of the cards'.
+pub const OWN: u8 = 0x80;
 
 impl Tile {
     const NONE: Self = Self {
@@ -105,7 +119,12 @@ impl Tile {
         at: 0,
         size: Size::One,
         opt: 0,
+        off: Self::ON,
     };
+    /// On the grid. A place's second is one more than its twos of pixels, so
+    /// this is no place, and an empty page is all zeros: no copy of one is
+    /// kept in the program (1.7 KB).
+    const ON: [u8; 2] = [0; 2];
 
     /// Item `id`'s icon.
     #[must_use]
@@ -119,8 +138,42 @@ impl Tile {
         self.id & WIDGET != 0
     }
 
+    /// Its place off the grid, if it is.
+    #[must_use]
+    pub fn free(&self) -> Option<(u16, u16)> {
+        let [x, y] = self.off;
+        (y != 0).then(|| (u16::from(x) * 2, (u16::from(y) - 1) * 2))
+    }
+
+    /// Put off the grid with its left and top at `x`, `y`, or as near as
+    /// keeps all of it on the page.
+    pub fn let_go(&mut self, x: u16, y: u16) {
+        let x = x.min(CW * (COLS as u16 - 1)) & !1;
+        let y = y.min(CH * (ROWS as u16 - 1)) & !1;
+        self.off = [(x / 2) as u8, (y / 2) as u8 + 1];
+        self.at = ((y + CH / 2) / CH) as u8 * COLS + ((x + CW / 2) / CW) as u8;
+    }
+
+    /// The cells it takes on the grid.
     fn mask(&self) -> u32 {
-        self.size.mask(self.at).unwrap_or(0)
+        match self.free() {
+            Some(_) => 0,
+            None => self.size.mask(self.at).unwrap_or(0),
+        }
+    }
+
+    /// The cells it covers any of.
+    fn covers(&self) -> u32 {
+        let Some((x, y)) = self.free() else {
+            return self.mask();
+        };
+        let (c, r) = ((x / CW) as u8, (y / CH) as u8);
+        let (c2, r2) = (x.div_ceil(CW) as u8, y.div_ceil(CH) as u8);
+        [(c, r), (c2, r), (c, r2), (c2, r2)]
+            .iter()
+            .fold(0, |m, &(c, r)| {
+                m | Size::One.mask(r * COLS + c).unwrap_or(0)
+            })
     }
 }
 
@@ -159,8 +212,7 @@ impl Desk {
     /// The things in reading order: `(row, column)` of their top left.
     pub fn in_order(&self) -> impl Iterator<Item = u8> + '_ {
         (0..CELLS as u8)
-            .filter_map(|c| self.tiles().iter().position(|t| t.at == c))
-            .map(|k| k as u8)
+            .flat_map(move |c| (0..self.n).filter(move |&k| self.t[usize::from(k)].at == c))
     }
 
     /// The items whose icons are on it, in reading order.
@@ -194,6 +246,25 @@ impl Desk {
         self.tiles().iter().fold(0, |m, t| m | t.mask())
     }
 
+    /// Whether every icon off the grid has a cell to go to, so Align to
+    /// grid never has one too many.
+    fn holds(&self) -> bool {
+        let free = self.tiles().iter().filter(|t| t.free().is_some()).count();
+        self.taken().count_ones() as usize + free <= CELLS
+    }
+
+    /// Every icon off the grid put on the free cell nearest it (Align to
+    /// grid).
+    pub fn align(&mut self) {
+        for j in 0..usize::from(self.n) {
+            if self.t[j].free().is_some()
+                && let Some(at) = Self::nearest(Size::One, self.t[j].at, self.taken())
+            {
+                (self.t[j].at, self.t[j].off) = (at, Tile::ON);
+            }
+        }
+    }
+
     /// The free place for `size` nearest cell `to` (equally near: the
     /// first), with the cells of `taken` in use.
     fn nearest(size: Size, to: u8, taken: u32) -> Option<u8> {
@@ -217,10 +288,20 @@ impl Desk {
     /// `t` put in the first free place it fits; its number, or `None` with
     /// no room (the page as it was).
     pub fn add(&mut self, mut t: Tile) -> Option<u8> {
-        t.at = Self::first(t.size, self.taken())?;
+        // (beside the icons off the grid while there is room beside them)
+        let covered = self.tiles().iter().fold(0, |m, t| m | t.covers());
+        t.at = Self::first(t.size, covered).or_else(|| Self::first(t.size, self.taken()))?;
+        t.off = Tile::ON;
+        if usize::from(self.n) == CELLS {
+            return None;
+        }
         let k = self.n;
         self.t[usize::from(k)] = t;
         self.n += 1;
+        if !self.holds() {
+            self.n -= 1;
+            return None;
+        }
         Some(k)
     }
 
@@ -263,6 +344,17 @@ impl Desk {
         d.room(k, Some((t.at, dc, dr)))
     }
 
+    /// The page with icon `k` let go where `t` is, off the grid: nothing
+    /// else moves.
+    #[must_use]
+    pub fn let_go(&self, k: u8, t: Tile) -> Self {
+        let mut d = *self;
+        if k < d.n {
+            d.t[usize::from(k)] = t;
+        }
+        d
+    }
+
     /// The page with `t` from elsewhere at its cell, and its number there.
     #[must_use]
     pub fn entered(&self, t: Tile) -> Option<(Self, u8)> {
@@ -295,6 +387,12 @@ impl Desk {
     fn room(self, k: u8, from: Option<(u8, i32, i32)>) -> Option<Self> {
         let n = usize::from(self.n);
         let me = self.t[usize::from(k)];
+        if !self.holds() {
+            return None;
+        }
+        if me.free().is_some() {
+            return Some(self);
+        }
         let mine = me.size.mask(me.at)?;
         let mut under = 0u32;
         let mut small = true;
@@ -358,7 +456,8 @@ impl Desk {
             Some(d)
         };
         settle(self, under, still, true).or_else(|| {
-            let all = ((1u64 << n) - 1) as u32 & !(1 << k);
+            let on = |&j: &usize| j != usize::from(k) && self.t[j].free().is_none();
+            let all = (0..n).filter(on).fold(0, |m, j| m | 1 << j);
             settle(self, all, mine, false)
         })
     }
@@ -371,7 +470,8 @@ impl Desk {
         let run = |back: bool| -> Option<Self> {
             let mut d = self;
             let mut c = at;
-            let mut hand = (0..self.n).find(|&j| j != k && self.t[usize::from(j)].at == at)?;
+            let mut hand =
+                (0..self.n).find(|&j| j != k && self.t[usize::from(j)].mask() & 1 << at != 0)?;
             loop {
                 c = if back { c.checked_sub(1)? } else { c + 1 };
                 if usize::from(c) >= CELLS {
@@ -395,9 +495,9 @@ impl Desk {
         run(back).or_else(|| run(!back))
     }
 
-    /// The icons put in the order `less` says, on the cells the widgets
-    /// leave, first to last.
-    pub fn sort(&mut self, key: impl Fn(u8) -> (u32, &'static [u8])) {
+    /// The icons put in `order`, on the cells the widgets leave, first to
+    /// last.
+    pub fn sort(&mut self, order: impl Fn(u8, u8) -> core::cmp::Ordering) {
         let widgets = self
             .tiles()
             .iter()
@@ -407,9 +507,9 @@ impl Desk {
         for c in (0..CELLS as u8).filter(|&c| widgets & 1 << c == 0) {
             let next = (0..usize::from(self.n))
                 .filter(|&j| done & 1 << j == 0 && !self.t[j].widget())
-                .min_by_key(|&j| key(self.t[j].id));
+                .min_by(|&a, &b| order(self.t[a].id, self.t[b].id));
             let Some(j) = next else { return };
-            self.t[j].at = c;
+            (self.t[j].at, self.t[j].off) = (c, Tile::ON);
             done |= 1 << j;
         }
     }
@@ -417,17 +517,35 @@ impl Desk {
     // ---- kept ----
 
     /// The most bytes a page is kept in.
-    pub const KEPT: usize = 1 + 3 * CELLS;
+    pub const KEPT: usize = 1 + 4 * CELLS;
+    /// The size's place in a kept icon that is off the grid.
+    const OFF: u8 = 5;
 
     /// The page as kept, into `out`: how many things, then an icon's item
-    /// and cell, or a widget's kind, cell and size, and options. Its bytes.
-    pub fn write(&self, out: &mut [u8; Self::KEPT]) -> usize {
-        out[0] = self.n;
+    /// and cell (one off the grid: its place by twos of pixels too), or a
+    /// widget's kind, cell and size, and options. Its bytes. `free` not:
+    /// each at the cell nearest its place; `own` not: without the cards'.
+    pub fn write(&self, out: &mut [u8; Self::KEPT], free: bool, own: bool) -> usize {
+        let mut d = *self;
+        if !own {
+            while let Some(k) = d.tiles().iter().position(|t| t.id & OWN != 0) {
+                d.remove(k as u8);
+            }
+        }
+        if !free {
+            d.align();
+        }
+        out[0] = d.n;
         let mut k = 1;
-        for t in self.tiles() {
+        for t in d.tiles() {
             out[k] = t.id;
             out[k + 1] = t.at | (t.size as u8) << 5;
             k += 2;
+            if let Some((x, y)) = t.free() {
+                out[k - 1] = t.at | Self::OFF << 5;
+                out[k..k + 2].copy_from_slice(&[(x / 2) as u8, (y / 2) as u8]);
+                k += 2;
+            }
             if t.widget() {
                 out[k] = t.opt;
                 k += 1;
@@ -450,17 +568,27 @@ impl Desk {
         for _ in 0..n {
             let (&[id, at], rest) = b.split_first_chunk::<2>()?;
             b = rest;
+            let off = at >> 5 == Self::OFF;
             let mut t = Tile {
                 id,
                 at: at & 31,
-                size: Size::of(at >> 5)?,
-                opt: 0,
+                size: if off { Size::One } else { Size::of(at >> 5)? },
+                ..Tile::NONE
             };
+            if off {
+                let (&[x, y], rest) = b.split_first_chunk::<2>()?;
+                b = rest;
+                if t.widget() {
+                    return None;
+                }
+                t.let_go(u16::from(x) * 2, u16::from(y) * 2);
+            }
             if t.widget() {
                 let (&opt, rest) = b.split_first()?;
                 (t.opt, b) = (opt, rest);
             }
-            let m = t.size.mask(t.at)?;
+            t.size.mask(t.at)?;
+            let m = t.mask();
             let twice = !t.widget() && d.find(id).is_some();
             if m & taken != 0 || twice {
                 return None;
@@ -475,7 +603,7 @@ impl Desk {
             d.t[usize::from(d.n)] = t;
             d.n += 1;
         }
-        Some((d, b))
+        d.holds().then_some((d, b))
     }
 }
 
@@ -634,7 +762,7 @@ mod tests {
             }
             // Kept and read back the same.
             let mut b = [0u8; Desk::KEPT];
-            let n = d.write(&mut b);
+            let n = d.write(&mut b, true, true);
             let (e, rest) = Desk::read(&b[..n], |_, _| true).unwrap();
             assert_eq!(e, d);
             assert!(rest.is_empty());
@@ -676,7 +804,7 @@ mod tests {
         for id in [5, 2, 9, 1] {
             d.add(Tile::icon(id)).unwrap();
         }
-        d.sort(|id| (u32::from(id), b""));
+        d.sort(|a, b| a.cmp(&b));
         whole(&d);
         assert_eq!(icons(&d), [1, 2, 5, 9]);
         assert_eq!(d.t[0].at, 0, "the widget stays");

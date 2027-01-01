@@ -240,7 +240,6 @@ pub(super) struct Loop<'a> {
     pub(super) audio_found: Option<(u16, u16)>,
     pub(super) spare_cpld: Option<rp_audio_x51v::BoardCpld>,
     pub(super) song_info: &'a mut Option<(u8, rp_today::cardfiles::Song)>,
-    pub(super) wifi: Option<&'a mut crate::oswifi::Wifi>,
     /// USB keyboards and mice (none in a normal image).
     pub(super) usb: Option<&'static mut super::usbhost::UsbIn>,
     pub(super) keys_irq: rp_hal_pxa27x::rt::IrqLine,

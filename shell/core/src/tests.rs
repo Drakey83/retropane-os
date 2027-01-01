@@ -5719,6 +5719,64 @@ impl rp_app::Program for Answers {
     }
 }
 
+/// What a late answer (the card's, the network's) opens is opened: it was
+/// dropped, so no file tapped in File Explorer ever opened its app.
+#[test]
+fn a_place_a_late_answer_opens_is_opened_once() {
+    use rp_app::{Reply, system::Place};
+    struct Late(rp_app::Reply);
+    impl rp_app::Program for Late {
+        fn title(&self) -> &'static str {
+            "Late"
+        }
+        fn softkeys(&self) -> (&'static str, &'static str) {
+            ("", "")
+        }
+        fn draw(&mut self, _: &mut Frame, _: &rp_app::Ctx) {}
+        fn event(&mut self, _: rp_app::Event, _: &rp_app::Ctx) -> rp_app::Reply {
+            rp_app::Reply::Nothing
+        }
+        fn net_answer(&mut self, _: bool, _: &[u8], _: &rp_app::Ctx) -> rp_app::Reply {
+            self.0
+        }
+    }
+    let open = |r| {
+        let mut s = shell(true);
+        s.use_programs(true);
+        s.open_program_n(rp_app::system::FILES, Box::leak(Box::new(Late(r))));
+        s.end_opening();
+        s
+    };
+    let to = Reply::Open(Place::Handed(rp_app::system::INSTALLER));
+    let mut s = open(to);
+    s.program_net(true, b"");
+    let now = s.now;
+    assert_eq!(
+        s.tick(now + 1),
+        Action::OpenProgram(rp_app::system::INSTALLER)
+    );
+    assert_ne!(
+        s.tick(now + 2),
+        Action::OpenProgram(rp_app::system::INSTALLER)
+    );
+    // another app opened first: the old one's answer is not carried out
+    let mut s = open(to);
+    s.program_net(true, b"");
+    s.open_program_n(1, Box::leak(Box::new(Late(Reply::Nothing))));
+    s.end_opening();
+    let now = s.now;
+    assert_ne!(
+        s.tick(now + 1),
+        Action::OpenProgram(rp_app::system::INSTALLER)
+    );
+    // and one that closes goes home
+    let mut s = open(Reply::Close);
+    s.program_net(true, b"");
+    let now = s.now;
+    s.tick(now + 1);
+    assert_eq!(s.screen, Screen::Today);
+}
+
 #[test]
 fn back_goes_to_the_app_that_opened_it_and_home_to_today() {
     // Kit 22.1: Contacts opened from LegacySync went back to Today.
@@ -9110,6 +9168,39 @@ fn the_program_behind_today_turns_to_the_next_page() {
     assert!(!s.holds_behind(), "let go");
 }
 
+/// The page a game was started from is told once it is over: it said "Not
+/// played yet" of it until it was left (the emulator, 2026-12-30).
+#[test]
+fn the_page_under_a_game_is_opened_again_after_it() {
+    struct Under(std::rc::Rc<core::cell::Cell<u32>>);
+    impl rp_app::Program for Under {
+        fn title(&self) -> &'static str {
+            "Under"
+        }
+        fn softkeys(&self) -> (&'static str, &'static str) {
+            ("", "")
+        }
+        fn draw(&mut self, _: &mut Frame, _: &rp_app::Ctx) {}
+        fn event(&mut self, _: rp_app::Event, _: &rp_app::Ctx) -> rp_app::Reply {
+            rp_app::Reply::Nothing
+        }
+        fn reopen(&mut self, intent: u8) -> bool {
+            self.0.set(self.0.get() + 1 + 100 * u32::from(intent));
+            true
+        }
+    }
+    let mut s = shell(true);
+    s.use_programs(true);
+    s.game_ended();
+    let told = std::rc::Rc::new(core::cell::Cell::new(0));
+    s.open_program(Box::leak(Box::new(Under(told.clone()))));
+    drawn(&mut s);
+    s.chip_memory_lost();
+    s.game_ended();
+    assert_eq!(told.get(), 1, "once, plainly");
+    assert!(s.needs_frame());
+}
+
 /// R504: a ring page held behind Modern's Today reads its files, draws in
 /// its own window into a frame for its face, and never shows or takes
 /// input; Today isn't redrawn for it; it is let go before anything else.
@@ -10128,10 +10219,32 @@ fn an_app_opened_hears_the_devices_connected_before_it() {
     );
 }
 
-/// R136: a minute idle on battery the face comes up with the light at the
-/// standby level; the touch that wakes it only wakes it; on the dock the
-/// wait is longer; never without a battery read (the emulator's and
-/// previews' screens are compared).
+/// The X51v's log of games4: the clock face up within 40 ms of the end of a
+/// game longer than the wait, though its player's hands were on it all along.
+#[test]
+fn a_game_that_ends_is_not_met_by_the_clock_face() {
+    let mut s = shell(false);
+    drawn(&mut s);
+    s.set_battery(Battery {
+        mv: 3_800,
+        docked: false,
+        level: 64,
+    });
+    s.input(Input::Key(Key::Down));
+    let end = s.now + 10 * IDLE_BATTERY_MS;
+    s.back_from_game();
+    s.tick(end);
+    assert!(!s.on_standby(), "just back from ten minutes of play");
+    s.tick(end + IDLE_BATTERY_MS - 1_000);
+    assert!(!s.on_standby());
+    s.tick(end + IDLE_BATTERY_MS + 10);
+    assert!(s.on_standby(), "left alone since, it comes as ever");
+}
+
+/// R136 (the clock face on an idle Axim): a minute idle on battery the face comes
+/// up with the light at the standby level; the touch that wakes it only
+/// wakes it; on the dock the wait is longer; never without a battery read
+/// (the emulator's and previews' screens are compared).
 #[test]
 fn a_minute_idle_on_battery_brings_the_clock_face_and_a_touch_wakes_it() {
     let texts = |f: &Frame| -> std::vec::Vec<std::vec::Vec<u8>> {
@@ -11011,6 +11124,40 @@ fn the_wireless_button_shows_its_card() {
     s.input(Input::Key(Key::Wireless));
     s.input(Input::PenDown { x: 240, y: 500 });
     assert!(!has(&drawn(&mut s), b"WIRELESS BUTTON"));
+}
+
+/// Wi-Fi that can't start (its files not on the card) doesn't keep the
+/// Wireless button from Bluetooth: with the card still up the next press
+/// goes on round the cycle, and says so.
+#[test]
+fn the_wireless_button_goes_on_to_bluetooth_when_wi_fi_cannot_start() {
+    use rp_app::radio::{Ask, BtNow, Now, WifiNow};
+    use wireless_key::SHOWN_MS;
+    let mut s = shell(false);
+    let radios = |wifi, bt| Now { wifi, bt };
+    s.set_radios(radios(WifiNow::Off, BtNow::Off));
+    s.tick(10_000);
+    s.input(Input::Key(Key::Wireless));
+    assert_eq!(s.take_radio_ask(), Some(Ask::WifiPower(true)));
+    // on its way, then off again by itself
+    s.set_radios(radios(WifiNow::Looking, BtNow::Off));
+    s.tick(10_100);
+    s.set_radios(radios(WifiNow::Off, BtNow::Off));
+    s.tick(10_300);
+    s.input(Input::Key(Key::Wireless));
+    assert_eq!(s.take_radio_ask(), Some(Ask::Power(true)));
+    s.set_radios(radios(WifiNow::Off, BtNow::On));
+    s.tick(10_600);
+    // Bluetooth alone: the next one switches it off, as ever
+    s.input(Input::Key(Key::Wireless));
+    assert_eq!(s.take_radio_ask(), Some(Ask::Power(false)));
+    s.set_radios(radios(WifiNow::Off, BtNow::Off));
+    s.tick(10_900);
+    // and with the card gone it begins with Wi-Fi again
+    s.tick(11_000 + 2 * SHOWN_MS);
+    s.input(Input::Key(Key::Wireless));
+    assert_eq!(s.take_radio_ask(), Some(Ask::WifiPower(true)));
+    assert_eq!(s.take_radio_ask(), None);
 }
 
 /// R746 (kit os-0023: ALL the panes): the Weather app's pages and the
@@ -12785,8 +12932,10 @@ fn a_notice_under_the_face_waits_for_the_wake() {
     let t = s.now;
     s.set_battery(low(false));
     s.tick(t + 30_000);
+    assert!(s.notice().is_some() && !s.notice_runs(), "it only waits");
     s.input(Input::Key(Key::Down));
     assert_eq!(s.notice(), Some("Battery low: dock it"));
+    assert!(s.notice_runs(), "seen: its end is looked for");
     s.tick(t + 30_000 + NOTICE_MS + 10);
     assert_eq!(s.notice(), None);
     let mut s = asleep_before(0, false, 64);
@@ -13389,4 +13538,307 @@ fn a_cloud_thins_toward_the_card_s_sides() {
         );
     }
     assert!(pics.owned(0) <= sky::EDGES);
+}
+
+/// ADR-0045 rules 1 and 7: File Explorer's door answers File Explorer, and
+/// the file it handed over the app that reads such files; any other app's
+/// question is refused before the device hears of it.
+#[test]
+fn the_door_to_the_cards_is_file_explorer_s_alone() {
+    struct Curious(&'static [u8], &'static [u8]);
+    impl rp_app::Program for Curious {
+        fn title(&self) -> &'static str {
+            "Curious"
+        }
+        fn softkeys(&self) -> (&'static str, &'static str) {
+            ("", "")
+        }
+        fn draw(&mut self, _: &mut Frame, _: &rp_app::Ctx) {}
+        fn event(&mut self, _: rp_app::Event, _: &rp_app::Ctx) -> rp_app::Reply {
+            rp_app::Reply::Nothing
+        }
+        fn card_ask(&mut self) -> Option<rp_app::NetAsk> {
+            Some(rp_app::NetAsk {
+                what: self.0,
+                arg: rp_app::Text::of(self.1),
+            })
+        }
+    }
+    use rp_app::system::{APPS, FILES, INSTALLER, READS_FILE};
+    for n in 0..APPS.len() as u8 {
+        for (what, words, may) in [
+            (rp_app::door::ASK, &b"\0"[..], n == FILES),
+            (rp_app::door::EDIT, b"S", n == FILES),
+            (rp_app::install::ASK, b"1", n == INSTALLER),
+            (b"CARDFILE", b"255 txt 0", READS_FILE.contains(&n)),
+            (b"CARDFILES", b"vcf handed", READS_FILE.contains(&n)),
+            (b"CARDFILES", b"vcf", true),
+        ] {
+            let mut s = shell(true);
+            let p = Box::leak(Box::new(Curious(what, words)));
+            let g = rp_app::guard::Guarded::new(p, s.guard);
+            s.open_guarded(Some(n), g);
+            drawn(&mut s);
+            assert_eq!(
+                s.card_ask().is_some(),
+                may,
+                "{} asks {what:?}",
+                APPS[usize::from(n)]
+            );
+            // (and a refusal is told, for the log)
+            assert_eq!((s.strays(), s.strays()), (u16::from(!may), 0));
+        }
+    }
+}
+
+/// ADR-0045 rule 15: the shell's own question before files are deleted. A
+/// press made for the page under it answers nothing, KEEP has the D-pad, a
+/// button that leaves keeps, and the program under it hears no press.
+#[test]
+fn deleting_is_asked_by_the_shell_itself() {
+    use delete_ask::{CARD, Doomed, key};
+    use std::cell::Cell;
+    struct Under(&'static Cell<u32>);
+    impl rp_app::Program for Under {
+        fn title(&self) -> &'static str {
+            "File Explorer"
+        }
+        fn softkeys(&self) -> (&'static str, &'static str) {
+            ("Back", "Open")
+        }
+        fn draw(&mut self, _: &mut Frame, _: &rp_app::Ctx) {}
+        fn event(&mut self, e: rp_app::Event, _: &rp_app::Ctx) -> rp_app::Reply {
+            if matches!(e, rp_app::Event::PenDown { .. } | rp_app::Event::Key(_)) {
+                self.0.set(self.0.get() + 1);
+            }
+            rp_app::Reply::Nothing
+        }
+    }
+    let heard: &'static Cell<u32> = Box::leak(Box::default());
+    let opened = |light| {
+        let mut s = shell(light);
+        let g = rp_app::guard::Guarded::new(Box::leak(Box::new(Under(heard))), s.guard);
+        s.open_guarded(Some(rp_app::system::FILES), g);
+        drawn(&mut s);
+        s
+    };
+    let d = Doomed {
+        name: rp_app::Text::of(b"a folder whose name is a good deal longer than the card is wide"),
+        items: 3,
+        files: 14,
+        folders: 1,
+        bytes: 7_240_000,
+    };
+    let up = |s: &mut Shell, at: u32| {
+        s.ask_delete(d);
+        s.tick(at);
+        s.tick(at + recorder::BANNER_GRACE_MS);
+        assert!(s.delete_up());
+    };
+    for light in [false, true] {
+        let mut s = opened(light);
+        s.ask_delete(d);
+        let f = drawn(&mut s);
+        let t = texts(&f);
+        for want in [
+            &b"DELETE FOR GOOD?"[..],
+            b" and 2 more",
+            b"14 files, 1 folder, 6.9 MB",
+        ] {
+            assert!(
+                t.iter().any(|t| t == want),
+                "{:?}",
+                String::from_utf8_lossy(want)
+            );
+        }
+        assert!(
+            t.iter()
+                .any(|t| t.starts_with(b"a folder") && t.ends_with(b"..."))
+        );
+        assert!(CARD.right() <= W && key(1).right() <= CARD.right());
+        // pressed before it can be read: nothing, by pen or key
+        s.tick(50_000);
+        assert_eq!(tap(&mut s, key(0)), Action::Nothing);
+        s.tick(50_000 + recorder::BANNER_GRACE_MS - 1);
+        assert_eq!(tap(&mut s, key(0)), Action::Nothing);
+        s.input(Input::Key(Key::Left));
+        s.input(Input::Key(Key::Enter));
+        assert_eq!((s.delete_said(), s.delete_up()), (None, true));
+        // beside the keys: nothing; DELETE: yes, once
+        s.tick(50_000 + recorder::BANNER_GRACE_MS);
+        assert_eq!(tap(&mut s, Rect::new(200, 60, 10, 10)), Action::Nothing);
+        assert_eq!(s.delete_said(), None);
+        tap(&mut s, key(0));
+        assert_eq!((s.delete_said(), s.delete_said()), (Some(true), None));
+        assert!(!s.delete_up());
+        // the middle key alone keeps; Left first deletes
+        up(&mut s, 60_000);
+        s.input(Input::Key(Key::Enter));
+        assert_eq!(s.delete_said(), Some(false));
+        up(&mut s, 70_000);
+        s.input(Input::Key(Key::Left));
+        s.input(Input::Key(Key::Enter));
+        assert_eq!(s.delete_said(), Some(true));
+        assert_eq!(heard.get(), 0, "nothing reached the program");
+        // Home: kept
+        up(&mut s, 80_000);
+        s.input(Input::Key(Key::Home));
+        assert!(!s.delete_up());
+        assert_ne!(s.delete_said(), Some(true));
+    }
+    // over no other app
+    let mut s = shell(true);
+    s.ask_delete(d);
+    assert!(!s.delete_up());
+}
+
+/// Three games begun in one minute, a port among them, and one after the
+/// clock was set back: each is the last of all as it starts.
+#[test]
+fn the_game_started_last_has_the_latest_time() {
+    use rp_app::system::{GAMES, GAMES_PLAYED, OLD_GAMES_KEPT, OLD_GAMES_PLAYED};
+    let last = |s: &mut Shell| {
+        let mut b = [0u8; OLD_GAMES_KEPT * 8];
+        let _ = rp_app::menu::load_from(s.pim().unwrap(), OLD_GAMES_PLAYED, &mut b);
+        let mut p = [0u8; GAMES.len() * 4];
+        let _ = rp_app::menu::load_from(s.pim().unwrap(), GAMES_PLAYED, &mut p);
+        let word = |b: &[u8]| u32::from_le_bytes(b.try_into().unwrap());
+        let old = b.chunks(8).map(|e| (word(&e[4..]), word(&e[..4])));
+        let ports = p.chunks(4).zip(0..).map(|(e, n)| (word(e), n));
+        old.chain(ports).max().unwrap().1
+    };
+    let mut s = organiser_at(15, 0);
+    for number in [0x7001, 0x7002, 0x7001] {
+        s.old_game_starts(number);
+        assert_eq!(last(&mut s), number);
+    }
+    s.game_starts(0);
+    assert_eq!(last(&mut s), 0);
+    s.old_game_starts(0x7002);
+    assert_eq!(last(&mut s), 0x7002);
+    s.set_time(Time { hour: 9, ..s.time });
+    s.old_game_starts(0x7003);
+    assert_eq!(last(&mut s), 0x7003);
+}
+
+/// R1495: the panel's data sheet wants no still picture for over 5 minutes:
+/// the whole face takes another place each minute of the day, midnight's
+/// too, farther than a stroke is wide, all of it by the same step and all of
+/// it on the page; between minutes it stands still, what plays with it.
+/// The panel's 8 colors have no gray: every word of the face is white there and
+/// nothing fades; told on the face or off it, the face alone changes.
+#[test]
+fn the_face_for_eight_colors_has_no_gray_and_no_fade() {
+    let mut s = shell(false);
+    drawn(&mut s);
+    s.set_forecast(rp_weather::sample());
+    s.set_battery(Battery {
+        mv: 3_800,
+        docked: false,
+        level: 64,
+    });
+    s.set_playing(b"A song whose name is a good deal longer than the page is wide, 1971");
+    let words = |f: &Frame| -> std::vec::Vec<u32> {
+        f.cmds()
+            .filter_map(|c| match c {
+                Cmd::Text { color, .. } => Some(*color & 0xFF_FFFF),
+                _ => None,
+            })
+            .collect()
+    };
+    let fades = |f: &Frame| f.cmds().any(|c| matches!(c, Cmd::HGradient { .. }));
+    drawn(&mut s);
+    assert!(!s.needs_frame());
+    s.set_eight(true);
+    assert!(
+        !s.needs_frame(),
+        "nothing shown changes with it off the face"
+    );
+    s.stand_by();
+    let f = drawn(&mut s);
+    let eight = words(&f);
+    assert!(
+        eight.len() >= 8 && eight.iter().all(|&c| c == 0xFF_FFFF),
+        "{eight:x?}"
+    );
+    assert!(!fades(&f));
+    s.set_eight(true);
+    assert!(!s.needs_frame());
+    s.set_eight(false);
+    assert!(s.needs_frame());
+    let f = drawn(&mut s);
+    assert!(words(&f).iter().any(|&c| c != 0xFF_FFFF) && fades(&f));
+    assert_eq!(
+        words(&f).len() * 2,
+        eight.len(),
+        "each twice, and only there"
+    );
+}
+
+#[test]
+fn the_low_power_face_moves_as_one_each_minute_and_stays_on_the_page() {
+    let mut s = shell(false);
+    drawn(&mut s);
+    let mut fc = rp_weather::sample();
+    fc.place = rp_weather::Name::new("Llanfairpwllgwyngyllgogerychwyrndrobwll");
+    s.set_forecast(fc);
+    s.set_battery(Battery {
+        mv: 3_800,
+        docked: false,
+        level: 64,
+    });
+    s.set_playing(b"A song whose name is a good deal longer than the page is wide, 1971");
+    s.stand_by();
+    assert!(s.on_standby());
+    let places = |f: &Frame| -> std::vec::Vec<(i32, i32)> {
+        f.cmds()
+            .filter_map(|c| match c {
+                Cmd::Text { x, baseline, .. } => Some((i32::from(*x), i32::from(*baseline))),
+                Cmd::HGradient { r, .. } => {
+                    assert!(r.x + r.w <= W, "the fade on the page");
+                    Some((i32::from(r.x), i32::from(r.y)))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let mut was: Option<(u16, u16)> = None;
+    let mut seen = std::collections::BTreeSet::new();
+    for m in (0..1_440u16).chain(0..1) {
+        let at = crate::standby::spot(m);
+        assert!(at.0 <= 2 * crate::standby::MOVES && at.1 <= 2 * crate::standby::MOVES);
+        if let Some(w) = was {
+            assert!(at.0.abs_diff(w.0) >= 16, "minute {m}: {w:?} to {at:?}");
+        }
+        was = Some(at);
+        seen.insert(at);
+    }
+    assert_eq!(seen.len(), 25);
+    // (the first minute's drawing, and where it stood)
+    type Face = (std::vec::Vec<(i32, i32)>, (u16, u16));
+    let mut first: Option<Face> = None;
+    for m in 0..25u8 {
+        s.set_time(clock(10, m));
+        s.standby_tick();
+        assert!(!s.standby_tick(), "once a minute");
+        let f = drawn(&mut s);
+        let p = places(&f);
+        assert!(p.len() >= 6, "{p:?}");
+        for (x, y) in &p {
+            assert!((0..480).contains(x) && (24..=624).contains(y), "{x} {y}");
+        }
+        let at = crate::standby::spot(600 + u16::from(m));
+        let (p0, a0) = first.get_or_insert((p.clone(), at));
+        let step = (
+            i32::from(at.0) - i32::from(a0.0),
+            i32::from(at.1) - i32::from(a0.1),
+        );
+        // (the time's own digits change its width; every other line's x)
+        let (mut same, n) = (0, p.len());
+        for (a, b) in p0.iter().zip(&p) {
+            assert_eq!(b.1 - a.1, step.1, "minute {m}");
+            same += usize::from(b.0 - a.0 == step.0);
+        }
+        assert!(same + 1 >= n, "minute {m}: {p0:?} {p:?}");
+    }
 }

@@ -1459,8 +1459,12 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
     /// shown and the only one read: the local memory can then sleep (R659).
     /// Where screen 1 is shown, the last frame's changes are copied into
     /// screen 0 as the next frame would, and it is shown: the same picture,
-    /// so nothing is seen. `false`: not yet (that flip, a frame in flight,
-    /// or a picture not known whole); ask again when still.
+    /// so nothing is seen. Where screen 0 is owed a whole drawing (the last
+    /// frame was the one after a new background, a closed window, a game),
+    /// the whole picture shown is copied and the drawing stays owed: nothing
+    /// else draws on a still screen, and waiting for it kept the chip awake
+    /// for as long as the page stood. `false`: not yet (that flip, or a
+    /// frame in flight); ask again when still.
     pub fn rest_on_screen_0(&mut self) -> bool {
         if self.pending.is_some() || self.landed.is_some() || self.flip_posted() || !self.settled()
         {
@@ -1469,11 +1473,11 @@ impl<R: RegisterBus, M: LocalMem> Mbx2dRenderer<R, M> {
         if self.front == 0 {
             return true;
         }
-        if self.fresh != 0 {
-            return false;
-        }
         let [safe, other] = self.l.screens;
-        let (prev, n) = (self.prev, self.prev_n);
+        let (mut prev, mut n) = (self.prev, self.prev_n);
+        if self.fresh != 0 {
+            (prev[0], n) = (SCREEN, 1);
+        }
         if n > 0 && !self.copy_screens(safe, other, &prev[..n]) {
             return false;
         }

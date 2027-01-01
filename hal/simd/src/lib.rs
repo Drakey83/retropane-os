@@ -16,6 +16,11 @@
 
 #![no_std]
 
+pub mod block;
+pub mod edge;
+pub mod film;
+pub mod lines;
+
 /// The unit is reachable from the code calling these routines (the
 /// X51v's target has no atomics: a flag written at set-up and tear-down).
 #[cfg(all(target_arch = "arm", target_os = "none"))]
@@ -187,6 +192,139 @@ pub fn wmmx(win: &[i16], at: usize, coef: &[i16]) -> Option<i32> {
     Some(unsafe { rp_wmmx_dot(win.as_ptr().add(at), coef.as_ptr(), coef.len() / 8) })
 }
 
+/// A block of 8 x 8 differences, where the unit can read it (eight bytes a
+/// load, from a multiple of eight).
+#[repr(C, align(8))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Differences(pub [i16; 64]);
+
+/// `d` added to the 8 x 8 pixels at `at` of `px`, rows `step` apart, or
+/// (`fresh`) to middle grey, 128; within 0 and 255. Nothing is done where
+/// they would lie past `px`'s end.
+///
+/// The textbook way reads, adds, clamps twice and writes one pixel at a
+/// time, some 600 instructions a block; the unit does a row in nine, its
+/// saturating add and its packing being the clamps.
+pub fn add_block(px: &mut [u8], at: usize, step: usize, d: &Differences, fresh: bool) {
+    let end = step
+        .checked_mul(7)
+        .and_then(|n| n.checked_add(at)?.checked_add(8));
+    if end.is_none_or(|end| end > px.len()) {
+        return;
+    }
+    #[cfg(all(target_arch = "arm", target_os = "none"))]
+    if unit() && (px.as_ptr() as usize + at) % 8 == 0 && step % 8 == 0 {
+        // SAFETY: eight rows of eight bytes from `at`, `step` apart, lie in
+        // `px` (checked), each 8-aligned (checked); `d` is by its type.
+        unsafe {
+            rp_wmmx_add(
+                px.as_mut_ptr().add(at),
+                d.0.as_ptr(),
+                step,
+                u32::from(fresh),
+            );
+        }
+        return;
+    }
+    add_plain(px, at, step, d, fresh);
+}
+
+/// Takes the unit into use if `lent` (whoever calls has access to it) and
+/// it does what [`add_block`] needs of it: the worst block there is, both
+/// ways, held against the plain loop's. Whether it is in use.
+///
+/// A processor's name is what others go by. A model of one can have its name
+/// and not its sums: the emulator's packing of half words cut them off where
+/// Intel's keeps them within 0 and 255 (found 2026-12-31, QEMU 9.1's
+/// `iwmmxt_packuw`), and a film drawn by it was wrong.
+#[inline(never)]
+pub fn prove(lent: bool) -> bool {
+    #[repr(align(8))]
+    struct Pixels([u8; 64]);
+    let d = Differences(core::array::from_fn(|k| match k % 5 {
+        0 => i16::MIN,
+        1 => i16::MAX,
+        _ => (k as i16 - 32) * 13,
+    }));
+    let was: [u8; 64] = core::array::from_fn(|k| (k * 85) as u8);
+    let right =
+        lent && [false, true].iter().all(|&fresh| {
+            let (mut a, mut b) = (Pixels(was), Pixels(was));
+            set_unit(true);
+            add_block(&mut a.0, 0, 8, &d, fresh);
+            add_plain(&mut b.0, 0, 8, &d, fresh);
+            a.0 == b.0
+        }) && film::sum() == Some(film::RIGHT);
+    set_unit(right);
+    unit()
+}
+
+/// [`add_block`]'s plain loop.
+fn add_plain(px: &mut [u8], at: usize, step: usize, d: &Differences, fresh: bool) {
+    for (row, d) in d.0.as_chunks::<8>().0.iter().enumerate() {
+        let Some(to) = px
+            .get_mut(at + row * step..)
+            .and_then(|p| p.first_chunk_mut::<8>())
+        else {
+            return;
+        };
+        for (to, &d) in to.iter_mut().zip(d) {
+            let was = if fresh { 128 } else { i32::from(*to) };
+            *to = (was + i32::from(d)).clamp(0, 255) as u8;
+        }
+    }
+}
+
+// Pixels made half words (WUNPCKELUB, WUNPCKEHUB), the differences added
+// with saturation (WADDHSS), packed back within 0 and 255 (WPACKHUS). The
+// next row's pixels are asked for (PLD) while this one's are worked on.
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+core::arch::global_asm!(
+    r#"
+    .section .text.rp_wmmx_add, "ax"
+    .arm
+    @ rp_wmmx_add(px, d, step, fresh)
+    .global rp_wmmx_add
+    .type   rp_wmmx_add, %function
+rp_wmmx_add:
+    mov     r12, #8
+    cmp     r3, #0
+    bne     2f
+1:  ldcl    p1, c0, [r0]
+    pld     [r0, r2]
+    ldcl    p1, c4, [r1], #8
+    .inst   0xEE0020E0                  @ WUNPCKELUB wR2, wR0
+    ldcl    p1, c5, [r1], #8
+    .inst   0xEE0030C0                  @ WUNPCKEHUB wR3, wR0
+    .inst   0xEE722184                  @ WADDHSS wR2, wR2, wR4
+    .inst   0xEE733185                  @ WADDHSS wR3, wR3, wR5
+    subs    r12, r12, #1
+    .inst   0xEE520083                  @ WPACKHUS wR0, wR2, wR3
+    stcl    p1, c0, [r0]
+    add     r0, r0, r2
+    bne     1b
+    bx      lr
+2:  mov     r3, #128
+    orr     r3, r3, r3, lsl #16
+    mcrr    p0, #0, r3, r3, c1          @ wR1 = 128 in every half word
+3:  ldcl    p1, c4, [r1], #8
+    ldcl    p1, c5, [r1], #8
+    subs    r12, r12, #1
+    .inst   0xEE712184                  @ WADDHSS wR2, wR1, wR4
+    .inst   0xEE713185                  @ WADDHSS wR3, wR1, wR5
+    .inst   0xEE520083                  @ WPACKHUS wR0, wR2, wR3
+    stcl    p1, c0, [r0]
+    add     r0, r0, r2
+    bne     3b
+    bx      lr
+    "#
+);
+
+#[cfg(all(target_arch = "arm", target_os = "none"))]
+unsafe extern "C" {
+    fn rp_wmmx_add(px: *mut u8, d: *const i16, step: usize, fresh: u32);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,6 +346,37 @@ mod tests {
         }
         assert_eq!(dot(&win, 17, &coef), None);
         assert_eq!(dot(&win[..8], 0, &coef[..16]), None);
+    }
+
+    /// The plain path against one sum a pixel, at the ends of what a
+    /// difference can be; nothing past the pixels is touched.
+    #[test]
+    fn a_block_s_differences_are_added_within_black_and_white() {
+        let d = Differences(core::array::from_fn(|k| match k % 7 {
+            0 => i16::MIN,
+            1 => i16::MAX,
+            2 => 255,
+            3 => -255,
+            _ => (k as i16 - 32) * 5,
+        }));
+        let was: [u8; 200] = core::array::from_fn(|k| (k * 37) as u8);
+        for fresh in [false, true] {
+            let mut px = was;
+            add_block(&mut px, 16, 24, &d, fresh);
+            for (k, (&now, &old)) in px.iter().zip(&was).enumerate() {
+                let (row, x) = (k.wrapping_sub(16) / 24, k.wrapping_sub(16) % 24);
+                let want = if k >= 16 && row < 8 && x < 8 {
+                    let from = if fresh { 128 } else { i32::from(old) };
+                    (from + i32::from(d.0[row * 8 + x])).clamp(0, 255) as u8
+                } else {
+                    old
+                };
+                assert_eq!(now, want, "at {k}, fresh {fresh}");
+            }
+            let mut px = was;
+            add_block(&mut px, 25, 24, &d, fresh);
+            assert_eq!(px, was, "a row past the end: nothing done");
+        }
     }
 
     /// Words only for a word-aligned whole-word slice; the bytes shared.

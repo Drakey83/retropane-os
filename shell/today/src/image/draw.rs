@@ -978,15 +978,16 @@ pub(super) fn frame_pass(
         // the device's times for `cargo xtask motion-cost`'s prices.
         {
             let wait = gfx.two_d().last.wait_us;
-            let landed = frame.cmds().any(|c| {
-                matches!(
-                    c,
-                    rp_draw::Cmd::Layers {
-                        op: rp_draw::LayerOp::Land
-                    }
-                )
-            });
-            if shell.opening_app() || landed {
+            // (a page grown inside an app too, from its first capture: Games'
+            // were logged as one frame in 0 ms, so how smooth was unseen)
+            let (mut layered, mut landed) = (false, false);
+            for c in frame.cmds() {
+                if let rp_draw::Cmd::Layers { op } = c {
+                    layered = true;
+                    landed |= matches!(op, rp_draw::LayerOp::Land);
+                }
+            }
+            if shell.opening_app() || layered {
                 ls.closing |= shell.closing_app();
                 let o = ls.app_open.get_or_insert((now_ms, 0, 0));
                 // (R877: and the refreshes its fade stepped between)
@@ -996,6 +997,7 @@ pub(super) fn frame_pass(
                 ls.glide.frame(THREADS.with(|w| *w));
             }
             if !shell.opening_app()
+                && (landed || !layered)
                 && let Some((t0, n, wait)) = ls.app_open.take()
             {
                 let _ = rp_logln!(

@@ -54,8 +54,10 @@ pub const BLOCK: usize = 16 * 1024;
 /// stars and letters, 72 more, while its smaller covers make the store
 /// 70 KB less; R1111: Videos the tenth program and its seven pictures;
 /// R682: the Games card's 26 sides, 260 more, 8 KB; R940: LegacySync the
-/// eleventh, with no slot of its own; the volume slider of Videos, 10).
-pub const ENTRIES: usize = 2736;
+/// eleventh, with no slot of its own; the volume slider of Videos, 10;
+/// R1352: File Explorer the twelfth, with no slot of its own, 272 more,
+/// 8 KB; R1452: the Installer the thirteenth, likewise).
+pub const ENTRIES: usize = 3280;
 
 /// The slot number of a program's own memory ([`Frozen::put_memory`]): no
 /// picture's (the store has fewer).
@@ -132,6 +134,13 @@ pub struct Frozen<'a> {
     /// Room for one compressed piece before it is copied in.
     piece: RefCell<&'a mut [u8]>,
     entries: [Cell<Entry>; ENTRIES],
+    /// How many of them are held, kept by [`Self::set`]: the shell asks
+    /// before every rest, and a walk of the entries reads 105 KB, three
+    /// times the X51v's data cache.
+    held: Cell<usize>,
+    /// Nothing to copy to the card, as [`Self::copy_step`] last found, until
+    /// an entry changes or a card comes.
+    copied: Cell<bool>,
     /// The arena's end in use.
     top: Cell<usize>,
     /// The highest [`Self::top`] reached this run: what the arena had to
@@ -166,6 +175,8 @@ impl<'a> Frozen<'a> {
             table: RefCell::new(table),
             piece: RefCell::new(piece),
             entries: [const { Cell::new(Entry::EMPTY) }; ENTRIES],
+            held: Cell::new(0),
+            copied: Cell::new(false),
             top: Cell::new(0),
             peak: Cell::new(0),
             clock: Cell::new(0),
@@ -193,6 +204,8 @@ impl<'a> Frozen<'a> {
             table: RefCell::new(table),
             piece: RefCell::new(piece),
             entries: @each Cell::new(Entry::EMPTY),
+            held: Cell::new(0),
+            copied: Cell::new(false),
             top: Cell::new(0),
             peak: Cell::new(0),
             clock: Cell::new(0),
@@ -225,13 +238,22 @@ impl<'a> Frozen<'a> {
     /// Pictures held.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.live().count()
+        debug_assert_eq!(self.held.get(), self.live().count());
+        self.held.get()
     }
 
     /// Whether none are held.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// Entry `c` made `e`: the one way any of them changes.
+    fn set(&self, c: &Cell<Entry>, e: Entry) {
+        let (was, is) = (c.replace(e).owner != 0, e.owner != 0);
+        self.held
+            .set(self.held.get() + usize::from(is) - usize::from(was));
+        self.copied.set(false);
     }
 
     fn live(&self) -> impl Iterator<Item = Entry> + '_ {
@@ -318,7 +340,7 @@ impl<'a> Frozen<'a> {
             }
             at == bytes
         };
-        c.set(Entry::EMPTY);
+        self.set(c, Entry::EMPTY);
         self.shrink_top();
         whole.then_some(bytes)
     }
@@ -333,7 +355,7 @@ impl<'a> Frozen<'a> {
     /// `owner`'s kept memory let go.
     pub fn drop_memory(&self, owner: u8) {
         if let Some(c) = self.memory_of(owner) {
-            c.set(Entry::EMPTY);
+            self.set(c, Entry::EMPTY);
             self.shrink_top();
         }
     }
@@ -374,19 +396,22 @@ impl<'a> Frozen<'a> {
         };
         let age = self.clock.get().wrapping_add(1);
         self.clock.set(age);
-        self.entries[free].set(Entry {
-            owner,
-            slot,
-            era,
-            sealed,
-            at: start as u32,
-            len: len as u32,
-            words: (bytes / 4) as u32,
-            age,
-            ram: true,
-            on_card: false,
-            card: 0,
-        });
+        self.set(
+            &self.entries[free],
+            Entry {
+                owner,
+                slot,
+                era,
+                sealed,
+                at: start as u32,
+                len: len as u32,
+                words: (bytes / 4) as u32,
+                age,
+                ram: true,
+                on_card: false,
+                card: 0,
+            },
+        );
         self.set_top(start + len);
         let (f, t, r) = self.counts.get();
         self.counts.set((f + 1, t, r));
@@ -466,7 +491,7 @@ impl<'a> Frozen<'a> {
             arena.copy_within(at..at + len, w);
             floor = e.at + 1;
             e.at = w as u32;
-            self.entries[i].set(e);
+            self.set(&self.entries[i], e);
             w += len;
         }
         self.set_top(w);
@@ -508,7 +533,7 @@ impl<'a> Frozen<'a> {
             r = next;
         }
         drop(arena);
-        c.set(Entry::EMPTY);
+        self.set(c, Entry::EMPTY);
         self.shrink_top();
         let (f, t, rr) = self.counts.get();
         self.counts.set((f, t + 1, rr));
@@ -527,7 +552,7 @@ impl<'a> Frozen<'a> {
         for c in &self.entries {
             let e = c.get();
             if e.owner != 0 && f(&e) {
-                c.set(Entry::EMPTY);
+                self.set(c, Entry::EMPTY);
             }
         }
         self.shrink_top();
@@ -555,6 +580,7 @@ impl<'a> Frozen<'a> {
     /// its log started afresh; 0: no card ([`Self::card_gone`]).
     pub fn set_card(&self, blocks: u32) {
         self.card_gone();
+        self.copied.set(false);
         self.log.set(Log {
             blocks,
             head: 0,
@@ -572,10 +598,10 @@ impl<'a> Frozen<'a> {
             }
             if !e.ram {
                 self.gone.set(self.gone.get() | bit(e.owner));
-                c.set(Entry::EMPTY);
+                self.set(c, Entry::EMPTY);
             } else {
                 e.on_card = false;
-                c.set(e);
+                self.set(c, e);
             }
         }
         self.log.set(Log::default());
@@ -604,7 +630,7 @@ impl<'a> Frozen<'a> {
     pub fn copy_step(&self, io: &mut dyn CardIo, max: usize) -> Option<usize> {
         let max = (max / CARD_BLOCK * CARD_BLOCK).clamp(CARD_BLOCK, STEP);
         let mut log = self.log.get();
-        if log.blocks == 0 {
+        if log.blocks == 0 || self.copied.get() {
             return None;
         }
         // the copy under way, if its entry is still the same blob
@@ -615,7 +641,7 @@ impl<'a> Frozen<'a> {
         let (i, age, first, done) = match current {
             Some(c) => c,
             None => {
-                let (i, e) = self
+                let oldest = self
                     .entries
                     .iter()
                     .map(Cell::get)
@@ -626,7 +652,11 @@ impl<'a> Frozen<'a> {
                             && !e.on_card
                             && blocks_of(e.len as usize) <= log.blocks
                     })
-                    .min_by_key(|(_, e)| e.age)?;
+                    .min_by_key(|(_, e)| e.age);
+                let Some((i, e)) = oldest else {
+                    self.copied.set(true);
+                    return None;
+                };
                 let n = blocks_of(e.len as usize);
                 // a blob never wraps: past the file's end, the log goes on
                 // from its start
@@ -644,6 +674,7 @@ impl<'a> Frozen<'a> {
                 if self.live().any(|x| {
                     x.on_card && x.age < e.age && x.card.wrapping_add(next.blocks) < next.head
                 }) {
+                    self.copied.set(true);
                     return None;
                 }
                 log = next;
@@ -680,7 +711,7 @@ impl<'a> Frozen<'a> {
             let mut e = e;
             e.on_card = true;
             e.card = first;
-            self.entries[i].set(e);
+            self.set(&self.entries[i], e);
             self.card_counts
                 .set((a + 1, r, b, w.wrapping_add(padded as u32)));
             log.copy = None;
@@ -701,10 +732,10 @@ impl<'a> Frozen<'a> {
             if e.owner != 0 && e.on_card && e.card.wrapping_add(log.blocks) < log.head {
                 if e.ram {
                     e.on_card = false;
-                    c.set(e);
+                    self.set(c, e);
                 } else {
                     self.gone.set(self.gone.get() | bit(e.owner));
-                    c.set(Entry::EMPTY);
+                    self.set(c, Entry::EMPTY);
                 }
             }
         }
@@ -725,7 +756,7 @@ impl<'a> Frozen<'a> {
             return false;
         };
         e.ram = false;
-        self.entries[i].set(e);
+        self.set(&self.entries[i], e);
         self.shrink_top();
         let (a, r, b, w) = self.card_counts.get();
         self.card_counts.set((a, r + 1, b, w));
@@ -775,7 +806,7 @@ impl<'a> Frozen<'a> {
             }
             e.at = self.top.get() as u32;
             e.ram = true;
-            self.entries[i].set(e);
+            self.set(&self.entries[i], e);
             self.set_top(e.at as usize + e.len as usize);
             let (a, r, b, w) = self.card_counts.get();
             self.card_counts.set((a, r, b + 1, w));
@@ -804,7 +835,7 @@ impl<'a> Frozen<'a> {
                 return false;
             };
             e.ram = false;
-            self.entries[i].set(e);
+            self.set(&self.entries[i], e);
             self.compact();
         }
         true

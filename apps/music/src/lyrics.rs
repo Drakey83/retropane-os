@@ -27,6 +27,10 @@ pub const LINES: usize = 128;
 /// Asked for again after this long: looked for online, and with no network.
 const LOOK_MS: u32 = 1_000;
 const AWAY_MS: u32 = 20_000;
+/// No network again and again: each wait twice the last, up to this many
+/// times over (5 min 20 s). A song left playing in the dark asked once a
+/// second all through it (2026-12-30).
+const AWAY_MOST: u8 = 4;
 
 /// A song's timed lines.
 pub struct Lyrics {
@@ -36,6 +40,8 @@ pub struct Lyrics {
     pub looking: bool,
     /// Asked for again at (the app's ms), and that it is time.
     again: Option<u32>,
+    /// The song with no network at the last asks, and how many of them.
+    away: (u8, u8),
     /// It is time to ask for them again.
     pub due: bool,
     n: u16,
@@ -235,6 +241,7 @@ impl Lyrics {
             of: None,
             looking: false,
             again: None,
+            away: (0, 0),
             due: false,
             n: 0,
             at: @each 0,
@@ -321,7 +328,16 @@ impl Lyrics {
     pub fn wait(&mut self, of: u8, why: &[u8], now: u32) {
         self.take(of, b"");
         self.looking = why == b"looking";
-        let ms = if self.looking { LOOK_MS } else { AWAY_MS };
+        if self.away.0 != of {
+            self.away = (of, 0);
+        }
+        let ms = if self.looking {
+            LOOK_MS
+        } else {
+            let n = self.away.1;
+            self.away.1 = (n + 1).min(AWAY_MOST);
+            AWAY_MS << n
+        };
         self.again = Some(now.wrapping_add(ms));
     }
 
@@ -513,6 +529,31 @@ mod tests {
         let l = Lyrics::make(Box::leak(Box::new(core::mem::MaybeUninit::uninit())));
         l.take(3, body);
         l
+    }
+
+    /// Between two asks of a song with no network, one on its way between.
+    #[test]
+    fn a_song_with_no_network_asks_less_and_less() {
+        let l = read(b"");
+        let mut now = 0;
+        let mut gap = |l: &mut Lyrics, of, why: &[u8]| {
+            l.wait(of, why, now);
+            let from = now;
+            while !l.due {
+                now += 100;
+                l.clock(now);
+            }
+            now - from
+        };
+        let mut away = |l: &mut Lyrics, of| {
+            let s = gap(l, of, b"away");
+            assert_eq!(gap(l, of, b"looking"), LOOK_MS);
+            s
+        };
+        let waits: std::vec::Vec<u32> = (0..6).map(|_| away(l, 3)).collect();
+        assert_eq!(waits, [20_000, 40_000, 80_000, 160_000, 320_000, 320_000]);
+        // another song begins afresh
+        assert_eq!(away(l, 4), 20_000);
     }
 
     #[test]

@@ -61,12 +61,14 @@ members = [
     "lib/log-macro",
     "lib/inflate",
     "lib/drawn-by",
+    "lib/last-scene",
     "kernel/sched",
     "kernel/gamemode",
     "kernel/os",
     "kernel/fat",
     "lib/cradle",
     "lib/crypto",
+    "lib/still",
     "lib/tls",
     "lib/tls-relay",
     "services/net",
@@ -185,12 +187,15 @@ members = [
     "apps/wireless",
     "apps/music",
     "apps/videos",
+    "apps/files",
+    "apps/install",
     "apps/legacysync",
     "shell/scene",
     "drivers/ring",
     "personality/ce/api",
     "personality/ce/cab",
     "personality/ce/setup",
+    "personality/ce/tape",
     "personality/ce/gles",
     "personality/ce/host",
     "tools/romdump",
@@ -243,6 +248,16 @@ trim-paths = "object"
 [profile.release.package.rp-msmpeg4]
 opt-level = "s"
 [profile.release.package.rp-wmv9]
+opt-level = 2
+# The film engine and its files' readers: once a packet or a picture. What
+# they do to pixels is rp-hal-simd's and rp-hal-mem's.
+[profile.release.package.rp-video]
+opt-level = 2
+[profile.release.package.rp-mkv]
+opt-level = 2
+[profile.release.package.rp-flv]
+opt-level = 2
+[profile.release.package.rp-asf]
 opt-level = 2
 [profile.release.package.rp-draw]
 rustflags = ["-Ctarget-feature=-thumb-mode"]
@@ -345,6 +360,10 @@ opt-level = "z"
 opt-level = "z"
 [profile.release.package.rp-tls]
 opt-level = "z"
+# An old program's art, read once as it starts.
+[profile.release.package.rp-still]
+opt-level = "z"
+
 # The shell describes frames (layout, text, a few hundred commands a frame);
 # the renderers draw them at opt-level 3. Built for size: rp-shell's scene
 # was 33 KB at 3 (2026-10-30, the Weather app), the lean rule.
@@ -393,6 +412,10 @@ opt-level = "z"
 # grew past the stack rule's 75% (the loader's main 7,088 -> 9,808 B a
 # frame, the MTP copy's frames ~550 B more): 24,208 B, 73%, at "s".
 [profile.release.package.rp-usb-mtp]
+opt-level = "s"
+# The codec's bring-up and its volume: some writes over the slow bus when a
+# sound starts or its loudness changes, never a sample.
+[profile.release.package.rp-audio-x51v]
 opt-level = "s"
 [profile.release.package.rp-drv-cpld]
 opt-level = "z"
@@ -481,8 +504,9 @@ opt-level = "z"
 [profile.release.package.rp-kernel-pe]
 opt-level = "z"
 # The old programs' loader and their files' names (ADR-0043): once a start,
-# once an open. What a program calls all the time is rp-hal-ce, at 3. Both
-# are Thumb (ADR-0015): a third smaller, so the whole library stays in 64 KiB;
+# once an open. What a program calls all the time is rp-hal-ce, at "s"
+# since 2026-12-30 (at 3 the runner was over its 508 KB; what "s" costs a
+# program's speed is not yet measured on the X51v). Both are Thumb (ADR-0015): a third smaller, so the whole library stays in 64 KiB;
 # the program itself only meets ARM code (hal/ce/src/edge.rs).
 # Neither may load or store two registers at once (`ldrd`, `strd`: the v5TE
 # step): an old program's stack is aligned to 4 bytes, by Windows CE's
@@ -490,5 +514,15 @@ opt-level = "z"
 [profile.release.package.rp-ce]
 opt-level = "z"
 rustflags = ["-Ctarget-feature=+thumb-mode,-v5te"]
+# Their 3D: at 3 it was 7.6 KB more, which with the rest was past the 512 KB
+# (2026-12-30; its speed against 3's is not yet measured on the X51v).
+[profile.release.package.rp-ce-gles]
+opt-level = 2
+# A recording's loops, about 2 KB: see personality/ce/tape/src/lib.rs.
+# (ARM code; on an old program's stack, so no two registers at once either)
+[profile.release.package.rp-ce-tape]
+opt-level = 2
+rustflags = ["-Ctarget-feature=-v5te"]
 [profile.release.package.rp-hal-ce]
+opt-level = "s"
 rustflags = ["-Ctarget-feature=+thumb-mode,-v5te"]

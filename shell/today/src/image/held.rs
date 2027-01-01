@@ -278,6 +278,8 @@ impl Held {
         let top = tail + self.tail();
         let code = (at, at + own);
         let data = (at + own, top);
+        // (whether it took the media unit into use, if it was offered)
+        let mut unit = "";
         let opened = app_may(code.0..code.1, Some(Right::Read)).is_ok()
             && app_may(data.0..data.1, Some(Right::Write)).is_ok()
             && hosts::open_for(Host::Program)
@@ -289,12 +291,14 @@ impl Held {
                     q.copy_from_slice(&v.to_ne_bytes());
                 }
                 let ok = app_copy_out(&b, tail as u32)
-                    && rp_kernel_os::call_app(
-                        entry,
-                        top as u32,
-                        [tail as u32, 0, 0, 0],
-                        &mut |_, _| u32::MAX,
-                    )
+                    && rp_hal_pxa27x::iwmmxt::lent(|| {
+                        rp_kernel_os::call_app(
+                            entry,
+                            top as u32,
+                            [tail as u32, 0, 0, 0],
+                            &mut |_, _| u32::MAX,
+                        )
+                    })
                     && app_copy_in(tail as u32, &mut b);
                 let w: [u32; 4] = core::array::from_fn(|k| {
                     u32::from_ne_bytes([b[4 * k], b[4 * k + 1], b[4 * k + 2], b[4 * k + 3]])
@@ -302,6 +306,13 @@ impl Held {
                 // its area: whole in its own memory, past its code, aligned,
                 // and built with the shapes this shell was
                 let area = w[2] as usize;
+                if self.opening[3] != 0 {
+                    unit = if w[3] != 0 {
+                        ", the media unit in use"
+                    } else {
+                        ", the media unit NOT right: done without"
+                    };
+                }
                 ok && w[..2] == self.opening[..2]
                     && area >= data.0
                     && area.checked_add(self.area).is_some_and(|end| end <= tail)
@@ -334,7 +345,7 @@ impl Held {
         }
         let _ = rp_logln!(
             RunLog,
-            "{}: loaded in {} us ({len} bytes read in {read_us} us), {} KB of memory",
+            "{}: loaded in {} us ({len} bytes read in {read_us} us), {} KB of memory{unit}",
             self.name,
             rt::ticks().wrapping_sub(t0) / 13 * 4,
             (size + self.tail()) / 1024,
@@ -357,7 +368,24 @@ impl Held {
         let _ = app_may(o.code.0..o.code.1, None);
         let _ = app_may(o.data.0..o.data.1, None);
         room_close(self.room);
+        if self.room == super::film::ENGINE_ROOM {
+            beside_gone();
+        }
         let _ = rp_logln!(RunLog, "{}: let go ({why})", self.name);
+    }
+}
+
+/// The room of what the film's program is lent beside its own.
+const BESIDE: usize = rp_kernel_os::ROOMS - 5;
+
+/// It given back.
+#[cfg_attr(target_os = "none", optimize(size))]
+fn beside_gone() {
+    let len = rp_kernel_os::room_len(BESIDE);
+    if len > 0 {
+        let at = room_at(BESIDE);
+        let _ = app_may(at..at + len, None);
+        room_close(BESIDE);
     }
 }
 
@@ -389,6 +417,48 @@ impl rp_video::call::Reach for Copies {
     }
     fn read(&mut self, at: usize, b: &mut [u8]) -> bool {
         Self::read(self, at, b)
+    }
+    fn near(&mut self, at: usize, len: usize) -> usize {
+        // (its own room's alone: the one its call area lies in)
+        let there = rp_kernel_os::room_near(self.0 as usize, at, len);
+        if len > 0 {
+            let _ = rp_logln!(RunLog, "films: {len} B near the processor, {there} pages");
+        }
+        there
+    }
+    fn lent(&mut self, at: u32, len: usize, pieces: &mut [(u32, u32)]) -> usize {
+        // (what it was lent, nothing else)
+        let own = room_at(BESIDE)..room_at(BESIDE) + rp_kernel_os::room_len(BESIDE);
+        if own.contains(&(at as usize)) {
+            rp_kernel_os::room_pieces(at as usize, len, pieces)
+        } else {
+            0
+        }
+    }
+    fn space(&mut self, bytes: usize) -> u32 {
+        beside_gone();
+        if bytes == 0 {
+            return 0;
+        }
+        let pages = rp_kernel_os::room_frames(bytes);
+        let whole = bytes.next_multiple_of(4096);
+        let there = rp_kernel_os::free_frames().0 >= pages + rooms::left_free()
+            && rp_kernel_os::room_open_in(BESIDE, whole, Host::Program.domain()).is_ok();
+        let at = room_at(BESIDE);
+        if there && app_may(at..at + whole, Some(Right::Write)).is_ok() {
+            return at as u32;
+        }
+        if there {
+            room_close(BESIDE);
+        }
+        let _ = rp_logln!(
+            RunLog,
+            "films: no {whole} B to spare for whole pictures: sent in pieces"
+        );
+        0
+    }
+    fn own(&mut self, at: u32, b: &mut [u8]) -> bool {
+        app_copy_in(at, b)
     }
 }
 

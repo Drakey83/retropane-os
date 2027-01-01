@@ -33,6 +33,20 @@ pub const fn look_ms(idle: u32, quiet: u32, busy: bool) -> u32 {
     }
 }
 
+/// Whether the refill after a seldom look goes on: `done` parts of the ring
+/// made, `ahead` in it, `wanted` a finger, a button or a frame there now.
+///
+/// Rule 0. Windows Mobile's player woke for each of its small buffers, and
+/// ours went round the whole loop 20 times a second to top up a ring that
+/// lasts 743 ms: 12 % of the processor beside a song's own 6. With nothing
+/// touched or drawn the ring is left for [`LONG_MS`], a third of it, and
+/// filled whole at once: four wakes, and a finger waits for one part (some
+/// 6 ms) at most.
+#[must_use]
+pub const fn fills_on(done: usize, ahead: usize, wanted: bool) -> bool {
+    ahead < rp_player::speaker::PARTS && (done == 0 || !wanted)
+}
+
 /// Whether the sleep now begun is a still screen's, the one the voltage may
 /// be low in: the look every [`LONG_MS`] (`most`), asked for by nothing else
 /// (`who`), and with no moment of the desktop's ahead (`due`: a stopwatch
@@ -133,15 +147,41 @@ pub const RIDE_MS: u32 = 116;
 /// Whether the loop may leave a song to the speaker's ring for a whole look
 /// ([`MOST_MS`]): `unfed` ms since the ring was full, `quiet` ms since a
 /// frame was wanted. Never with Music in front: its lyrics and meters are
-/// as quick as they were.
+/// as quick as they were. A `film`'s sound has no such followers, and its
+/// film asks for its own looks, twice a picture: only its ring counts.
 ///
 /// Found 2026-12-26 (`cargo xtask emu-still`): the song asked for a wake
 /// every 4 ms, so with one playing the 2700G's memory never slept, over any
 /// app or the standby clock.
 #[must_use]
-pub const fn song_rides(unfed: u32, quiet: u32, music_in_front: bool) -> bool {
-    !music_in_front && quiet >= QUIET_MS && unfed <= RIDE_MS
+pub const fn song_rides(unfed: u32, quiet: u32, music_in_front: bool, film: bool) -> bool {
+    (film || !music_in_front && quiet >= QUIET_MS) && unfed <= RIDE_MS
 }
+
+/// The loop's sleep with a song on a Bluetooth headset and nothing going on
+/// (R1510): the sound thread looks as often, and sends what is due once the
+/// headset is down to half of what is sent ahead (75 ms at the least).
+pub const HEADSET_MS: u32 = 40;
+
+/// The loop's sleep for a headset's song: [`HEADSET_MS`] while the thread can
+/// carry it (`carried`), nothing was drawn for `quiet` ms or touched for
+/// `untouched`, and Music isn't in front; never past the living sky's next
+/// step. `None`: fed by the loop as before.
+#[must_use]
+pub fn headset_nap(
+    carried: bool,
+    quiet: u32,
+    untouched: u32,
+    music_in_front: bool,
+    sky: Option<u32>,
+) -> Option<u32> {
+    (carried && !music_in_front && quiet >= QUIET_MS && untouched >= HEADSET_STILL_MS)
+        .then(|| sky.map_or(HEADSET_MS, |s| s.clamp(1, HEADSET_MS)))
+}
+
+/// Untouched this long (ms), a button is let go and settled: the loop looks
+/// at one every 4 ms until then.
+pub const HEADSET_STILL_MS: u32 = 2_000;
 
 /// `(ms, who)`, or `(by, whose)` if that is sooner.
 #[must_use]
@@ -153,6 +193,25 @@ pub const fn sooner(at: (u32, Who), by: u32, whose: Who) -> (u32, Who) {
 mod tests {
     use super::*;
     use crate::link;
+
+    #[test]
+    fn a_headsets_song_is_left_to_the_thread_only_when_still() {
+        let nap =
+            |carried, quiet, still, front, sky| headset_nap(carried, quiet, still, front, sky);
+        assert_eq!(nap(true, 100, 2_000, false, None), Some(HEADSET_MS));
+        assert_eq!(nap(true, 100, 2_000, false, Some(7)), Some(7), "the sky");
+        assert_eq!(nap(true, 100, 2_000, false, Some(0)), Some(1), "a step due");
+        assert_eq!(nap(true, 100, 2_000, false, Some(900)), Some(HEADSET_MS));
+        assert_eq!(
+            nap(false, 100, 2_000, false, None),
+            None,
+            "not the thread's"
+        );
+        assert_eq!(nap(true, 99, 2_000, false, None), None, "drawing");
+        assert_eq!(nap(true, 100, 1_999, false, None), None, "a finger");
+        assert_eq!(nap(true, 100, 2_000, true, None), None, "Music in front");
+        const { assert!(HEADSET_MS < 75, "inside half the least that is sent ahead") };
+    }
 
     #[test]
     fn only_a_ping_long_unanswered_lets_the_loop_sleep() {
@@ -244,15 +303,39 @@ mod tests {
             let left = (made - us / PART_US) as usize;
             assert!(left <= PARTS);
             let unfed = ((PARTS - left) as u64 * PART_US / 1000) as u32;
-            let rides = song_rides(unfed, u32::MAX, false);
+            let rides = song_rides(unfed, u32::MAX, false, false);
             caught |= rides;
             us += u64::from(if rides { MOST_MS } else { 4 }) * 1000;
             wakes += 1;
         }
         assert!(wakes < 60 * 25, "{wakes} in a minute, 15,000 before");
-        assert!(!song_rides(0, u32::MAX, true), "Music in front");
-        assert!(!song_rides(0, QUIET_MS - 1, false), "a frame just drawn");
-        assert!(!song_rides(RIDE_MS + 1, u32::MAX, false), "the ring behind");
+        assert!(!song_rides(0, u32::MAX, true, false), "Music in front");
+        assert!(
+            !song_rides(0, QUIET_MS - 1, false, false),
+            "a frame just drawn"
+        );
+        assert!(
+            !song_rides(RIDE_MS + 1, u32::MAX, false, false),
+            "the ring behind"
+        );
+        assert!(song_rides(RIDE_MS, 0, false, true), "a film's frames");
+        assert!(!song_rides(RIDE_MS + 1, 0, false, true), "a film's ring");
+    }
+
+    /// A song left alone: the ring lasts through every seldom look with twice
+    /// the thread's own margin, and a loop that is a whole look late still
+    /// finds it above where the thread steps in.
+    #[test]
+    fn a_song_left_alone_outlasts_the_seldom_look() {
+        use rp_player::speaker::{LOW, PARTS};
+        const PART_US: usize = 23_220;
+        let gone = (LONG_MS as usize * 1000).div_ceil(PART_US);
+        assert!(PARTS - gone > 2 * LOW);
+        assert!(PARTS - 2 * gone > LOW, "a look late");
+        assert!(fills_on(0, PARTS - gone, true), "never nothing");
+        assert!(!fills_on(1, PARTS - gone, true), "a finger");
+        assert!(fills_on(gone - 1, PARTS - 1, false));
+        assert!(!fills_on(gone, PARTS, false), "full");
     }
 
     /// An interrupt's signal ends the longest sleep at once, and what has

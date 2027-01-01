@@ -12,6 +12,7 @@ publish.workspace = true
 [target.'cfg(target_os = "none")'.dependencies]
 rp-video = { path = "../video" }
 rp-hal-user = { path = "../../hal/user", features = ["app"] }
+rp-hal-simd = { path = "../../hal/simd" }
 
 [lints]
 workspace = true

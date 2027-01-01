@@ -12,11 +12,14 @@
 
 use core::cell::UnsafeCell;
 use core::ffi::c_int;
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use rp_hal_user::{
     PROGRAM_THREADS, exit, program_place, sleep, thread_end, thread_park, thread_start,
-    thread_urgency, thread_wake,
+    thread_urgency, thread_wake, thread_wake_left,
 };
+
+use alloc::vec::Vec;
 
 use crate::calls::{HZ, new_thread_words, set_last_error, ticks};
 use crate::edge::call;
@@ -83,6 +86,47 @@ impl<T> Shared<T> {
         unsafe { rp_ce_swap(self.held.get(), 0) };
         r
     }
+
+    /// The same without a function to give it to: held until what comes back
+    /// is dropped. One small call each way, wherever it is asked for.
+    #[inline(never)]
+    pub fn take(&self) -> Taken<'_, T> {
+        // SAFETY: a word of our own.
+        while unsafe { rp_ce_swap(self.held.get(), 1) } != 0 {
+            let _ = sleep(HZ / 20_000);
+        }
+        Taken(self)
+    }
+
+    #[inline(never)]
+    fn let_go(&self) {
+        // SAFETY: as in `with`; a [`Taken`] is the one that holds it.
+        unsafe { rp_ce_swap(self.held.get(), 0) };
+    }
+}
+
+/// A [`Shared`] held by this thread.
+pub struct Taken<'a, T>(&'a Shared<T>);
+
+impl<T> core::ops::Deref for Taken<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        // SAFETY: held, so no other thread has it; borrowed as this is.
+        unsafe { &*self.0.what.get() }
+    }
+}
+
+impl<T> core::ops::DerefMut for Taken<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: as above.
+        unsafe { &mut *self.0.what.get() }
+    }
+}
+
+impl<T> Drop for Taken<'_, T> {
+    fn drop(&mut self) {
+        self.0.let_go();
+    }
 }
 
 /// One of something for each thread, reached by none but its own.
@@ -147,7 +191,8 @@ fn give_back() {
 }
 
 /// The urgency of the thread at `p` as it asks for it.
-fn set_urgency(p: usize, to: u8) {
+#[optimize(size)]
+pub fn set_urgency(p: usize, to: u8) {
     URGENCY.with(|u| (u.own[p], u.now[p]) = (to, to));
 }
 
@@ -160,6 +205,8 @@ const BAD_HANDLE: u32 = 6;
 const NO_ROOM: u32 = 8;
 const BAD_PARAMETER: u32 = 87;
 const EXISTS: u32 = 183;
+/// `ERROR_FILE_NOT_FOUND`: no object by that name.
+const NOT_FOUND: u32 = 2;
 const NOT_OWNER: u32 = 288;
 const TOO_MANY: u32 = 298;
 
@@ -205,28 +252,25 @@ struct Object {
     name: u32,
 }
 
-const OBJECTS: usize = 64;
+/// The most at a time: a guard against a program that never closes one, no
+/// more. A place is taken from the heap when it is first needed.
+const OBJECTS: usize = 1 << 10;
 
 struct Table {
-    objects: [Object; OBJECTS],
+    objects: Vec<Object>,
     /// Each place's thread object, for `ExitThread` and `GetCurrentThread`
     /// (the first thread has none until asked for).
-    own: [u8; PLACES],
+    own: [u16; PLACES],
 }
 
+/// No place.
 const NONE: u8 = u8::MAX;
-const FREE: Object = Object {
-    kind: Kind::Free,
-    uses: 0,
-    turn: 0,
-    waiting: 0,
-    let_go: 0,
-    name: 0,
-};
+/// No object.
+const NO_OBJECT: u16 = u16::MAX;
 
 static TABLE: Shared<Table> = Shared::new(Table {
-    objects: [FREE; OBJECTS],
-    own: [NONE; PLACES],
+    objects: Vec::new(),
+    own: [NO_OBJECT; PLACES],
 });
 
 /// Handles are none of an address's, never 0, -1, 65 or 66.
@@ -234,26 +278,37 @@ const HANDLES: u32 = 0x4000_0000;
 /// `GetCurrentThread()`'s, built into programs.
 const THIS_THREAD: u32 = 65;
 
+impl Object {
+    /// Its handle, at place `k`.
+    fn handle(&self, k: usize) -> u32 {
+        HANDLES | u32::from(self.turn) << 14 | (k as u32) << 2
+    }
+}
+
 impl Table {
     fn handle(&self, k: usize) -> u32 {
-        HANDLES | u32::from(self.objects[k].turn) << 8 | (k as u32) << 2
+        self.objects[k].handle(k)
     }
 
     fn index(&self, h: u32) -> Option<usize> {
         if h == THIS_THREAD {
             let own = self.own[place()];
-            return (own != NONE).then_some(usize::from(own));
+            return (own != NO_OBJECT).then_some(usize::from(own));
         }
-        let k = (h >> 2 & 0x3F) as usize;
-        let o = &self.objects[k];
-        (h == self.handle(k) && o.kind != Kind::Free && o.uses > 0).then_some(k)
+        let k = (h >> 2 & 0xFFF) as usize;
+        let o = self.objects.get(k)?;
+        (h == o.handle(k) && o.kind != Kind::Free && o.uses > 0).then_some(k)
     }
 
     #[optimize(size)]
     fn add(&mut self, kind: Kind, name: u32) -> Option<usize> {
-        let k = self.objects.iter().position(|o| o.kind == Kind::Free)?;
-        let turn = self.objects[k].turn.wrapping_add(1);
-        self.objects[k] = Object {
+        let free = self.objects.iter().position(|o| o.kind == Kind::Free);
+        let k = free.unwrap_or(self.objects.len());
+        if free.is_none() && (k >= OBJECTS || self.objects.try_reserve(1).is_err()) {
+            return None;
+        }
+        let turn = free.map_or(1, |k| self.objects[k].turn.wrapping_add(1));
+        let o = Object {
             kind,
             uses: 1,
             turn,
@@ -261,6 +316,11 @@ impl Table {
             let_go: 0,
             name,
         };
+        if free.is_some() {
+            self.objects[k] = o;
+        } else {
+            self.objects.push(o);
+        }
         Some(k)
     }
 
@@ -270,6 +330,55 @@ impl Table {
         if o.uses == 0 {
             o.kind = Kind::Free;
         }
+    }
+
+    /// The thread at `me` marked at object `k` where it goes on waiting,
+    /// nowhere once it doesn't.
+    #[inline]
+    fn mark(&mut self, k: usize, me: usize, waits: bool) {
+        let o = &mut self.objects[k];
+        let bit = 1 << me;
+        o.waiting = o.waiting & !bit | if waits { bit } else { 0 };
+        o.let_go &= !bit;
+        if waits
+            && let Kind::Mutex {
+                owner: owner @ 1.., ..
+            } = o.kind
+        {
+            lend(usize::from(owner) - 1);
+        }
+    }
+
+    /// [`take`](Self::take) for a thread that waits for `h` alone: the
+    /// object found once, not once to take it and once to mark it.
+    fn take_or_wait(&mut self, h: u32, me: usize) -> Result<bool, u32> {
+        let k = self.index(h).ok_or(BAD_HANDLE)?;
+        let got = self.take(k, me);
+        self.mark(k, me, !got);
+        Ok(got)
+    }
+
+    /// The same for several: which of them it took.
+    #[inline(never)]
+    #[optimize(size)]
+    fn take_or_wait_any(&mut self, handles: &[u32], me: usize) -> Result<Option<u32>, u32> {
+        let mut found = Ok(None);
+        for (i, &h) in handles.iter().enumerate() {
+            let Some(k) = self.index(h) else {
+                found = Err(BAD_HANDLE);
+                break;
+            };
+            if self.take(k, me) {
+                found = Ok(Some(i as u32));
+                break;
+            }
+        }
+        for &h in handles {
+            if let Some(k) = self.index(h) {
+                self.mark(k, me, found == Ok(None));
+            }
+        }
+        found
     }
 
     /// Takes object `k` for the thread at `me` if it is there to take.
@@ -307,8 +416,12 @@ impl Table {
 
 /// Wakes the places in `who`.
 fn wake(who: u8) {
+    if who == 0 {
+        return;
+    }
+    let me = place() as u32;
     for k in (0..PLACES).filter(|k| who & 1 << k != 0) {
-        thread_wake(k as u32);
+        thread_wake_left(me, k as u32);
     }
 }
 
@@ -330,6 +443,13 @@ fn change<R>(h: u32, f: impl FnOnce(&mut Object) -> Result<R, u32>) -> Option<R>
             None
         }
     }
+}
+
+/// [`change`] for the calls made now and then: one copy for all of them.
+#[inline(never)]
+#[optimize(size)]
+fn change_now_and_then(h: u32, f: &mut dyn FnMut(&mut Object) -> Result<u32, u32>) -> Option<u32> {
+    change(h, f)
 }
 
 /// A name's hash, never 0; 0 for no name.
@@ -383,6 +503,22 @@ pub unsafe extern "C" fn create_event(_: u32, manual: c_int, set: c_int, name: *
     };
     // SAFETY: the program's string.
     make(kind, unsafe { name_of(name) })
+}
+
+/// `OpenEventW`: one there already by its name, never a new one.
+#[optimize(size)]
+pub unsafe extern "C" fn open_event(_: u32, _inherit: c_int, name: *const u16) -> u32 {
+    // SAFETY: the program's string.
+    let name = unsafe { name_of(name) };
+    let found = TABLE.with(|t| {
+        let k = t.objects.iter().position(|o| {
+            name != 0 && o.name == name && o.uses != 0 && matches!(o.kind, Kind::Event { .. })
+        })?;
+        t.objects[k].uses = t.objects[k].uses.saturating_add(1);
+        Some(t.handle(k))
+    });
+    set_last_error(if found.is_some() { 0 } else { NOT_FOUND });
+    found.unwrap_or(0)
 }
 
 #[optimize(size)]
@@ -447,8 +583,9 @@ pub extern "C" fn release_mutex(h: u32) -> c_int {
     c_int::from(done.is_some())
 }
 
+#[optimize(size)]
 pub unsafe extern "C" fn release_semaphore(h: u32, by: i32, before: *mut i32) -> c_int {
-    let done = change(h, |o| match &mut o.kind {
+    let done = change_now_and_then(h, &mut |o| match &mut o.kind {
         Kind::Semaphore { count, most } => {
             let was = *count;
             let to = u32::try_from(by)
@@ -483,12 +620,14 @@ fn doze(end: Option<u64>) -> bool {
         return false;
     }
     thread_park(left.min(u64::from(HZ)) as u32);
+    stand();
     true
 }
 
 /// This thread sleeps `ms` at most, less if [`stir`]red.
 pub fn nap(ms: u32) {
     thread_park(ms.saturating_mul(HZ / 1_000).clamp(1, HZ));
+    stand();
 }
 
 /// The thread at `place` wakes, or doesn't fall asleep once.
@@ -502,34 +641,10 @@ fn wait_any(handles: &[u32], ms: u32) -> u32 {
     let end = (ms != INFINITE).then(|| ticks() + u64::from(ms) * u64::from(HZ / 1_000));
     loop {
         let got = TABLE.with(|t| {
-            let mut found = Ok(None);
-            for (i, &h) in handles.iter().enumerate() {
-                let Some(k) = t.index(h) else {
-                    found = Err(BAD_HANDLE);
-                    break;
-                };
-                if t.take(k, me) {
-                    found = Ok(Some(i as u32));
-                    break;
-                }
+            if let [h] = *handles {
+                return t.take_or_wait(h, me).map(|got| got.then_some(0));
             }
-            // Marked where it goes on waiting, nowhere once it doesn't.
-            for &h in handles {
-                if let Some(k) = t.index(h) {
-                    let bit = 1 << me;
-                    let o = &mut t.objects[k];
-                    o.waiting = o.waiting & !bit | if found == Ok(None) { bit } else { 0 };
-                    o.let_go &= !bit;
-                    if found == Ok(None)
-                        && let Kind::Mutex {
-                            owner: owner @ 1.., ..
-                        } = o.kind
-                    {
-                        lend(usize::from(owner) - 1);
-                    }
-                }
-            }
-            found
+            t.take_or_wait_any(handles, me)
         });
         match got {
             Ok(Some(i)) => return i,
@@ -551,11 +666,30 @@ fn wait_any(handles: &[u32], ms: u32) -> u32 {
     }
 }
 
+/// `Sleep`: `INFINITE` for ever; the kernel sleeps a second at most a call.
+#[optimize(size)]
+pub extern "C" fn sleep_ms(ms: u32) {
+    const INFINITE: u32 = !0;
+    let mut left = ms;
+    loop {
+        let n = left.min(1_000);
+        let _ = sleep(n * (HZ / 1_000));
+        stand();
+        if ms != INFINITE {
+            left -= n;
+            if left == 0 {
+                return;
+            }
+        }
+    }
+}
+
 pub extern "C" fn wait_one(h: u32, ms: u32) -> u32 {
     wait_any(&[h], ms)
 }
 
 /// `WaitForMultipleObjects`: any of them; Windows CE never had "all".
+#[optimize(size)]
 pub unsafe extern "C" fn wait_many(n: u32, handles: *const u32, all: c_int, ms: u32) -> u32 {
     if n == 0 || n > 64 || all != 0 || handles.is_null() {
         set_last_error(BAD_PARAMETER);
@@ -590,7 +724,7 @@ pub extern "C" fn close_handle(h: u32) -> c_int {
 struct Start {
     run: usize,
     param: u32,
-    object: u8,
+    object: u16,
 }
 
 static STARTS: Shared<[Option<Start>; PLACES]> = Shared::new([const { None }; PLACES]);
@@ -598,19 +732,14 @@ static STARTS: Shared<[Option<Start>; PLACES]> = Shared::new([const { None }; PL
 /// A thread of the program's that does our own function `which`
 /// ([`crate::way`]): whether there is one.
 #[must_use]
+#[optimize(size)]
 pub fn go(which: usize) -> bool {
+    let Some(at) = crate::way(which) else {
+        return false;
+    };
     // SAFETY: a function of one word, which it does not read; no word asked
     // for the thread's number.
-    let h = unsafe {
-        create_thread(
-            0,
-            0,
-            crate::way(which) as usize,
-            0,
-            0,
-            core::ptr::null_mut(),
-        )
-    };
+    let h = unsafe { create_thread(0, 0, at as usize, 0, 0, core::ptr::null_mut()) };
     if h != 0 {
         close_handle(h);
     }
@@ -649,7 +778,7 @@ pub unsafe extern "C" fn create_thread(
         s[at] = Some(Start {
             run,
             param,
-            object: k as u8,
+            object: k as u16,
         });
         Some(at)
     });
@@ -677,8 +806,9 @@ pub unsafe extern "C" fn create_thread(
         if let Kind::Thread { place: p, .. } = &mut t.objects[k].kind {
             *p = place as u8;
         }
-        t.own[place as usize] = k as u8;
+        t.own[place as usize] = k as u16;
     });
+    STILL.fetch_and(!(1 << place), Relaxed);
     thread_wake(place);
     if !id.is_null() {
         // SAFETY: the program's own word, as documented.
@@ -733,8 +863,8 @@ fn end(code: u32) -> ! {
                 who |= core::mem::take(&mut o.waiting);
             }
         }
-        let own = core::mem::replace(&mut t.own[me], NONE);
-        if own != NONE {
+        let own = core::mem::replace(&mut t.own[me], NO_OBJECT);
+        if own != NO_OBJECT {
             let k = usize::from(own);
             if let Kind::Thread { code: c, .. } = &mut t.objects[k].kind {
                 *c = Some(code);
@@ -749,19 +879,61 @@ fn end(code: u32) -> ! {
     exit(code)
 }
 
+#[optimize(size)]
 pub extern "C" fn exit_thread(code: u32) -> ! {
     end(code)
+}
+
+/// The places told to stand still ([`suspend`]), a bit each.
+static STILL: AtomicU32 = AtomicU32::new(0);
+
+/// The running thread stands still while it was told to: asked wherever one
+/// waits or has slept.
+fn stand() {
+    let bit = 1 << place();
+    while STILL.load(Relaxed) & bit != 0 {
+        thread_park(HZ);
+    }
+}
+
+/// `SuspendThread`: how many starts it owed before this one. Itself at once;
+/// another thread the next time it waits or sleeps, not in the middle of
+/// what it does (which Windows does too, and a program then hangs on
+/// whatever that thread held).
+#[optimize(size)]
+pub extern "C" fn suspend(h: u32) -> u32 {
+    const MOST: u32 = 127;
+    const REFUSED: u32 = 156;
+    let mark = |place: u8, held: &mut u32| {
+        let was = *held;
+        *held = was + 1;
+        if usize::from(place) < PLACES {
+            STILL.fetch_or(1 << place, Relaxed);
+        }
+        was
+    };
+    let was = change_now_and_then(h, &mut |o| match &mut o.kind {
+        Kind::Thread { held, .. } if *held >= MOST => Err(REFUSED),
+        Kind::Thread { code: Some(_), .. } => Err(REFUSED),
+        Kind::Thread { place, held, .. } => Ok(mark(*place, held)),
+        _ => Err(BAD_HANDLE),
+    });
+    stand();
+    was.unwrap_or(FAILED)
 }
 
 /// `ResumeThread`: how many starts were owed before this one.
 #[optimize(size)]
 pub extern "C" fn resume(h: u32) -> u32 {
     let mut who = NONE;
-    let was = change(h, |o| match &mut o.kind {
+    let was = change_now_and_then(h, &mut |o| match &mut o.kind {
         Kind::Thread { place, held, .. } => {
             let was = *held;
             *held = was.saturating_sub(1);
             who = *place;
+            if *held == 0 && usize::from(who) < PLACES {
+                STILL.fetch_and(!(1 << who), Relaxed);
+            }
             Ok(was)
         }
         _ => Err(BAD_HANDLE),
@@ -825,9 +997,34 @@ pub extern "C" fn priority(h: u32) -> u32 {
 /// as in Windows CE, or one of its own for the first thread.
 pub fn number() -> u32 {
     TABLE.with(|t| match t.own[place()] {
-        NONE => HANDLES | 0x3F_FF00,
+        NO_OBJECT => FIRST_NUMBER,
         k => t.handle(usize::from(k)),
     })
+}
+
+/// The number of the thread at `place`, while it runs.
+#[optimize(size)]
+pub fn number_at(place: usize) -> Option<u32> {
+    if place == 0 {
+        return Some(FIRST_NUMBER);
+    }
+    TABLE.with(|t| {
+        let k = *t.own.get(place)?;
+        (k != NO_OBJECT).then(|| t.handle(usize::from(k)))
+    })
+}
+
+/// The first thread's number.
+const FIRST_NUMBER: u32 = HANDLES | 0x3F_FF00;
+
+/// The place of the thread with that number, while it runs.
+#[optimize(size)]
+pub fn place_numbered(n: u32) -> Option<usize> {
+    match n {
+        FIRST_NUMBER => Some(0),
+        THIS_THREAD => None,
+        _ => place_of(n),
+    }
 }
 
 /// `CRITICAL_SECTION`, in the program's memory: five words of ours.
@@ -843,6 +1040,7 @@ pub struct Section {
 /// The lock over every section's words.
 static SECTIONS: Shared<()> = Shared::new(());
 
+#[optimize(size)]
 pub unsafe extern "C" fn section_clear(s: *mut Section) {
     let clear = Section {
         count: 0,

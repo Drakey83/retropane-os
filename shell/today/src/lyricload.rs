@@ -420,6 +420,13 @@ impl Loader {
         Did::Nothing
     }
 
+    /// A lost answer told: the next ask looks again.
+    pub fn let_go(&mut self) {
+        if self.stands == Stands::Away {
+            self.stands = Stands::Card;
+        }
+    }
+
     const fn away(&mut self) -> Did {
         self.stands = Stands::Away;
         Did::Away

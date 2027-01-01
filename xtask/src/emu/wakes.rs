@@ -18,7 +18,7 @@ use super::*;
 
 /// One `wakes:` line: its screen, seconds x 1000, the loop's wakes, the
 /// ones before their time, the sleep asked for and had (ms).
-fn read(line: &str) -> Option<(&str, [u64; 5])> {
+pub(super) fn read(line: &str) -> Option<(&str, [u64; 5])> {
     let r = line.split("wakes: ").nth(1)?;
     let (screen, r) = r.split_once(": in ")?;
     let mut n = r
@@ -69,16 +69,24 @@ const DOCKED_WAKES: u64 = 40;
 /// The same off the dock, the screen on or behind the standby clock: the
 /// look every 250 ms (4), a ping's 20 wakes every 15 s, and as many again.
 /// The X51v made 23 to 29 there (kit 22.1, 2026-12-27): the old allowance,
-/// 120 and 40, passed that.
-const ALONE_WAKES: u64 = 11;
+/// 120 and 40, passed that. And 11 passed the 10 a second of a notice waiting
+/// in the dark (R1502, 2026-12-31): 4 is what it makes, 7.4 with a ping.
+const ALONE_WAKES: u64 = 8;
 
 /// The forecast the OS keeps on its card ([`rp_weather::fcard`]), made to
 /// rain.
 fn rain() -> Vec<u8> {
+    sky(63, 16)
+}
+
+/// The same with the weather `code` and `cover` percent of cloud now.
+pub(super) fn sky(code: u8, cover: u8) -> Vec<u8> {
     const SEATTLE: &str = include_str!("../../../shell/weather/tests/data/open-meteo-seattle.json");
     // (the first is the weather now)
-    let body = SEATTLE.replacen("\"weather_code\":0,", "\"weather_code\":63,", 1);
-    assert_ne!(body, SEATTLE);
+    let was = "\"weather_code\":0,\"is_day\":1,\"cloud_cover\":16,";
+    assert!(SEATTLE.contains(was));
+    let now = format!("\"weather_code\":{code},\"is_day\":1,\"cloud_cover\":{cover},");
+    let body = SEATTLE.replacen(was, &now, 1);
     let place = rp_weather::settings::Settings::DEFAULT.place();
     let (utc, _) = rp_today::build_minutes();
     let at = utc * 60;

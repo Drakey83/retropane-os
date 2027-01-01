@@ -243,7 +243,7 @@ fn main() {
     .expect("OUT_DIR writable");
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("none") {
-        println!("cargo:rustc-link-arg-bins=-T{dir}/../../boot/link.x");
+        println!("cargo:rustc-link-arg-bins=-T{}", with_fast_code(&dir, &out));
         // A changed layout relinks (cargo doesn't track a `-T` file).
         println!("cargo:rerun-if-changed={dir}/../../boot/link.x");
         // The stack. It was 24, then 40, then 12: the image used 23.5 KiB (96% of
@@ -287,6 +287,40 @@ fn main() {
         // Its build's id, which its run log names first (os-slim F10).
         println!("cargo:rustc-link-arg-bins=--build-id=sha1");
     }
+}
+
+/// boot/link.x with the functions of `fast-code.txt` together on pages of
+/// their own (ADR-0006: the processor's own memory hands over a line of code
+/// in 54 ns, the main memory in 238). The list is counted, not written by
+/// hand: `tools/perf/fast_code.py`. A name the image no longer has matches
+/// nothing.
+fn with_fast_code(dir: &str, out: &str) -> String {
+    let list = format!("{dir}/fast-code.txt");
+    println!("cargo:rerun-if-changed={list}");
+    let names = std::fs::read_to_string(&list).expect("shell/today/fast-code.txt");
+    let mut fast = String::from(". = ALIGN(4096); __fast_start = .;\n");
+    for n in names
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
+        assert!(
+            n.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'*' | b'.')),
+            "fast-code.txt: {n}"
+        );
+        fast += &format!("        *(.text.{n})\n");
+    }
+    fast += "        . = ALIGN(4096); __fast_end = .;";
+    let plain = std::fs::read_to_string(format!("{dir}/../../boot/link.x")).expect("boot/link.x");
+    let place = "__fast_start = .; __fast_end = .;";
+    assert_eq!(
+        plain.matches(place).count(),
+        1,
+        "boot/link.x: no place for it"
+    );
+    let at = Path::new(out).join("link.x");
+    std::fs::write(&at, plain.replace(place, &fast)).expect("OUT_DIR writable");
+    at.display().to_string().replace('\\', "/")
 }
 
 /// The build machine's offset from UTC in minutes (0 if it can't be read).

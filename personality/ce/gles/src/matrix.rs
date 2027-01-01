@@ -79,6 +79,34 @@ impl Matrix {
     }
 }
 
+/// A matrix's rows for a draw whose points all have the same last number:
+/// what that number adds is worked once.
+///
+/// Iterate: GL's own four products a row are sixteen long multiplies a
+/// corner; a game's corners end in one, so twelve do, to the same bit.
+pub struct Rows<'a> {
+    m: &'a [i32; 16],
+    last: [i64; 4],
+}
+
+impl<'a> Rows<'a> {
+    /// The rows of `m` for points that end in `one`.
+    #[must_use]
+    pub fn of(m: &'a Matrix, one: i32) -> Self {
+        let last = core::array::from_fn(|r| i64::from(m.m[12 + r]) * i64::from(one));
+        Self { m: &m.m, last }
+    }
+
+    /// As [`Matrix::row`] of every row on `x`, `y`, `z` and the last.
+    #[must_use]
+    pub fn on(&self, [x, y, z]: [i32; 3]) -> [i64; 4] {
+        let [x, y, z] = [x, y, z].map(i64::from);
+        let m = |k: usize| i64::from(self.m[k]);
+        let row = |r: usize| self.last[r] + m(r) * x + m(4 + r) * y + m(8 + r) * z;
+        [row(0), row(1), row(2), row(3)]
+    }
+}
+
 /// `2^62 / d` for `d` from `2^31`: from `2^30` to `2^31`, right to 2 in the
 /// last place.
 ///

@@ -28,6 +28,9 @@ pub const DIR: &str = "RetroPane";
 /// The files a list names at most (R758: a modern library is hundreds of
 /// songs; 40 cut the 50 short. Numbered in one byte by the apps).
 pub const LIST_MAX: usize = 250;
+// (a list's numbers end below the one a handed file is read by: ADR-0045
+// rule 7)
+const _: () = assert!(LIST_MAX <= rp_app::door::HANDED as usize);
 /// The songs' own folder (R749): its songs, and those of every folder
 /// inside it, however deep (R1085; `Music/<album>/`, `Music/MP3s/<album>/`,
 /// `Music/<artist>/<album>/`), each album's picture beside its songs
@@ -90,6 +93,16 @@ const WRITABLE: [&[u8]; 7] = [
     b".vcf", b".ics", b".txt", b".md", b".svg", b".png", b".m3u8",
 ];
 
+/// Whether `name` is of a kind an app writes ([`WRITABLE`]).
+#[must_use]
+pub fn exported(name: &[u8]) -> bool {
+    let is = |e: &&[u8]| {
+        let end = name.len().checked_sub(e.len()).and_then(|k| name.get(k..));
+        end.is_some_and(|n| n.eq_ignore_ascii_case(e))
+    };
+    WRITABLE.iter().any(is)
+}
+
 /// Whether a kind is read a piece at a time (its reader streams), not
 /// whole.
 fn in_pieces(kind: &[u8]) -> bool {
@@ -116,9 +129,10 @@ const OS_TEXT: [&[u8]; 9] = [
 /// Whether `name` is one of the OS's own text files, or a test image's
 /// (`rp<name>.txt`, `<test>-quick.txt`, `<test>-log.txt`). Out of line and
 /// small: every list walk calls it.
+#[must_use]
 #[inline(never)]
 #[cfg_attr(target_os = "none", optimize(size))]
-fn os_text(name: &[u8]) -> bool {
+pub fn os_text(name: &[u8]) -> bool {
     let at = |off: usize, w: &[u8]| {
         name.get(off..off + w.len())
             .is_some_and(|b| b.eq_ignore_ascii_case(w))
@@ -134,13 +148,44 @@ fn os_text(name: &[u8]) -> bool {
         || (at(0, b"rp") && !name.contains(&b' ') && ends(b".txt"))
 }
 
-fn is_kind(name: &[u8], kind: &[u8]) -> bool {
+/// Whether `name` is a file of `kind` ([`list`]'s).
+#[must_use]
+pub fn is_kind(name: &[u8], kind: &[u8]) -> bool {
     if kind == b"txt" && os_text(name) {
         return false;
     }
     extensions(kind)
         .iter()
         .any(|e| name.len() > e.len() && name[name.len() - e.len()..].eq_ignore_ascii_case(e))
+}
+
+/// The kind an app here reads a file called `name` as (`mus`, `txt`, `vcf`,
+/// `ics`), if one does: what [`list`] would list it under.
+#[must_use]
+pub fn kind_of(name: &[u8]) -> Option<&'static [u8]> {
+    [&b"mus"[..], b"txt", b"vcf", b"ics"]
+        .into_iter()
+        .find(|k| is_kind(name, k))
+}
+
+/// The number the list of `kind` gives the file called `name` of `size`
+/// bytes (File Explorer's to play, ADR-0045): a copy in another folder is
+/// the same file to the ear. `None`: it lies where that list doesn't look,
+/// or past its end.
+#[optimize(size)]
+pub fn numbered<D: BlockDevice>(
+    vol: &mut AnyVolume<D>,
+    kind: &[u8],
+    name: &[u8],
+    size: u64,
+) -> Option<usize> {
+    let mut found = None;
+    each(vol, kind, &mut |k, _, n, s, _| {
+        if found.is_none() && s == size && n == name {
+            found = Some(k);
+        }
+    });
+    found
 }
 
 /// What [`walk`] gives of an entry: its name, its size, whether it is a
@@ -2609,8 +2654,11 @@ pub fn library<D: BlockDevice>(
     let (out, room) = out.split_at_mut(keep);
     let mut vol = AnyVolume::mount(&mut *card, start).map_err(|_| "the card not readable")?;
     // each path, its length, the file's size and its day, in `room`
+    // (no folder opened past the page's own and the first song after it,
+    // which says that there is a next page: every page had walked them all)
     let mut count = 0;
-    each(&mut vol, b"mus", &mut |k, dir, name, size, day| {
+    let last = from.saturating_add(LIB_PAGE);
+    each_to(&mut vol, b"mus", last, &mut |k, dir, name, size, day| {
         let e = &mut room[k * ROW..(k + 1) * ROW];
         let mut p = 0;
         if !dir.is_empty() {
@@ -5258,6 +5306,64 @@ mod tests {
                 None
             ]
         );
+    }
+
+    /// A page of the library walks the folders as far as its own songs and
+    /// the next one, not the whole card's for every eight: the first page of
+    /// a hundred songs costs what it costs of twenty-five.
+    #[test]
+    fn a_library_page_walks_no_further_than_its_songs() {
+        struct Reads<'a>(&'a mut Card, u32);
+        impl BlockDevice for Reads<'_> {
+            fn read_blocks(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), BlockError> {
+                self.1 += 1;
+                self.0.read_blocks(lba, buf)
+            }
+            fn write_blocks(&mut self, lba: u32, buf: &[u8]) -> Result<(), BlockError> {
+                self.0.write_blocks(lba, buf)
+            }
+        }
+        let cost = |total: usize| {
+            let (mut card, start) = card_of(&[("NOTE.TXT", b"x")]);
+            let (mut scratch, mut piece) = (vec![0u8; SCRATCH], vec![0u8; 2048]);
+            for k in 0..total {
+                put_as(
+                    &mut card,
+                    start,
+                    &std::format!("Music/Some Artist - Album {:02}", k / 12),
+                    std::format!("{:02} - Some Artist - A Song {k:03}.mp3", k % 12 + 1).as_bytes(),
+                    4,
+                    &mut scratch,
+                    &mut piece,
+                    &mut |_, out| {
+                        out.fill(b'x');
+                        out.len()
+                    },
+                )
+                .unwrap();
+            }
+            let mut c = Reads(&mut card, 0);
+            let mut out = vec![0u8; LIST_MAX * ROW + 64 * 1024];
+            let (mut from, mut songs, mut first) = (0, 0, 0);
+            loop {
+                let n = library(&mut c, start, from, &mut out, &mut { Places::NEW }).unwrap();
+                if from == 0 {
+                    first = c.1;
+                }
+                let page = text(&out[..n]);
+                let next = page.lines().last().and_then(|l| l.strip_prefix('+'));
+                songs += page.lines().count() - usize::from(next.is_some());
+                match next {
+                    Some(k) => from = k.parse().unwrap(),
+                    None => break,
+                }
+            }
+            assert_eq!(songs, total, "every song is on a page");
+            first
+        };
+        let (few, many) = (cost(25), cost(100));
+        std::println!("the first page: {few} reads of 25 songs, {many} of 100");
+        assert!(many <= few + 8, "{few} reads, {many} with more songs");
     }
 
     /// R758: a library past 40 songs is listed whole (the user had 50),

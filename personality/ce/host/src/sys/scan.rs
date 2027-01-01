@@ -15,6 +15,7 @@ pub struct Text<'a> {
 
 impl<'a> Text<'a> {
     /// What `next` gives, until its end.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn new(next: &'a mut dyn FnMut() -> Option<u16>) -> Self {
         Self {
             next,
@@ -23,6 +24,7 @@ impl<'a> Text<'a> {
         }
     }
 
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn peek(&mut self) -> Option<u16> {
         if self.back.is_none() {
             self.back = (self.next)();
@@ -30,6 +32,7 @@ impl<'a> Text<'a> {
         self.back
     }
 
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn take(&mut self) -> Option<u16> {
         let c = self.peek();
         self.back = None;
@@ -37,6 +40,7 @@ impl<'a> Text<'a> {
         c
     }
 
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn take_if(&mut self, left: &mut u32, f: impl Fn(u16) -> bool) -> Option<u8> {
         let c = self.peek().filter(|&c| *left > 0 && f(c))?;
         *left -= 1;
@@ -44,6 +48,7 @@ impl<'a> Text<'a> {
         Some(c as u8)
     }
 
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     fn skip_spaces(&mut self) {
         while self.peek().is_some_and(is_space) {
             self.take();
@@ -59,6 +64,7 @@ impl<'a> Text<'a> {
     /// A whole number in `base` (0: as it is written), `left` characters at
     /// most: its sign, and it, no more than `u32::MAX`; `None`: no digit.
     /// Past the most, the third is true.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn whole(&mut self, base: u32, mut left: u32) -> Option<(bool, u32, bool)> {
         self.skip_spaces();
         let is = |a: u8| move |c: u16| c == u16::from(a);
@@ -95,6 +101,7 @@ impl<'a> Text<'a> {
     }
 
     /// A number with a point or a power, `left` characters at most.
+    #[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
     pub fn real(&mut self, mut left: u32) -> Option<f64> {
         self.skip_spaces();
         // (as it is written, then read by the library: exact)
@@ -136,6 +143,7 @@ impl<'a> Text<'a> {
 /// write (15 digits, a power of ten to 22), a few last bits off past that (the very
 /// largest there is may come out as without end).
 /// (Rust's own reader is exact for all and takes 13 KB of tables.)
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn number(s: &[u8]) -> f64 {
     let (mut m, mut e, mut point, mut at) = (0u64, 0i32, false, 0);
     while let Some(&c) = s.get(at) {
@@ -182,12 +190,14 @@ fn number(s: &[u8]) -> f64 {
     v * sign(s)
 }
 
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn sign(s: &[u8]) -> f64 {
     if s.first() == Some(&b'-') { -1.0 } else { 1.0 }
 }
 
 /// Whether C calls it a space.
 #[must_use]
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 pub fn is_space(c: u16) -> bool {
     c == 0x20 || (9..14).contains(&c)
 }
@@ -195,6 +205,7 @@ pub fn is_space(c: u16) -> bool {
 /// `scanf`: `from` read as the format at `format` says (`wide`: of wide
 /// characters), the places for what is found from argument list `list` on.
 /// How many were filled; -1: the text ended before the first.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 pub fn scan(cx: &Cx<'_>, from: &mut Text<'_>, format: u32, wide: bool, mut list: u32) -> i32 {
     let step = if wide { 2 } else { 1 };
     let mut at = format;
@@ -361,6 +372,7 @@ pub fn scan(cx: &Cx<'_>, from: &mut Text<'_>, format: u32, wide: bool, mut list:
 }
 
 /// The text didn't go on as asked: -1 if it was over before anything.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn ended(from: &mut Text<'_>, filled: i32) -> i32 {
     if filled == 0 && from.peek().is_none() {
         -1
@@ -370,6 +382,7 @@ fn ended(from: &mut Text<'_>, filled: i32) -> i32 {
 }
 
 /// Whether `c` is in what stood between the brackets: `a-z` is a run.
+#[cfg_attr(target_os = "none", optimize(size), instruction_set(arm::t32))]
 fn in_set(set: &[u16], c: u16) -> bool {
     let mut k = 0;
     while let Some(&a) = set.get(k) {

@@ -11,6 +11,7 @@
 
 use crate::cardfiles::walk;
 use crate::gamesigns::{self as signs, Beside};
+use crate::sent::Sent;
 use rp_fat::AnyVolume;
 use rp_hal_api::BlockDevice;
 
@@ -26,12 +27,16 @@ pub const PATH: usize = 260;
 /// empty name, and what lies beside its programs ([`LIBRARY`], [`DATA`]).
 pub type Each<'f> = dyn FnMut(&str, &[u8], Option<u32>) + 'f;
 
-/// The folders no game of the is in: the OS's own, and Windows' leavings.
-const NOT_THESE: [&[u8]; 4] = [
+/// The folders no program to start is in: the OS's own, and Windows'
+/// leavings (what was thrown away on a PC or an Axim lies in the last four).
+const NOT_THESE: [&[u8]; 7] = [
     b"RetroPane",
     b"rp-xash",
     b"System Volume Information",
     b"$RECYCLE.BIN",
+    b"~Recycled",
+    b"Recycled",
+    b"RECYCLER",
 ];
 
 /// Whether a program is one to play: not a setup file, nor what takes one
@@ -188,7 +193,29 @@ const DATA: u8 = 0x20;
 /// ... whether it is a game has been read, and it is one.
 const JUDGED: u8 = 0x10;
 const GAME: u8 = 0x08;
-const CARD: u8 = 0x07;
+const CARD: u8 = 0x01;
+/// ... met again on its card since the list was read back.
+const SEEN: u8 = 0x04;
+
+/// Where each card's list is kept, always on the SD card: read back at the
+/// next start, so the page has its games before a folder is looked in.
+pub const LISTS: [&str; CARDS] = ["RetroPane/games-sd.bin", "RetroPane/games-cf.bin"];
+/// A kept list's head: what it is, the card it is of, its rows' bytes.
+const LIST_HEAD: usize = 16;
+const LIST_IS: [u8; 4] = *b"RPG1";
+
+/// What tells one card from another: its volume's first block (`start`'s),
+/// but the bytes a PC or this OS changes in it as the card is used.
+#[must_use]
+pub fn sign(first: &[u8; 512]) -> u64 {
+    // (37 and 65: Windows' "not put away properly"; 106 on: exFAT's own)
+    let steady = [3..37, 38..65, 66..106];
+    let bytes = steady.into_iter().flat_map(|r| &first[r]);
+    let h = bytes.fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    h.max(1)
+}
 
 /// Where the answers are kept on the SD card, four bytes a program: read
 /// once a start, so a program's file is opened for it once, ever.
@@ -310,6 +337,11 @@ pub struct Found<'m> {
     kept: usize,
     news: bool,
     doubt: bool,
+    /// Of each card: its list was read back, and stands until the card has
+    /// been looked through; it was asked for; it isn't as it is kept.
+    sure: [bool; CARDS],
+    tried: [bool; CARDS],
+    other: [bool; CARDS],
 }
 
 impl<'m> Found<'m> {
@@ -330,13 +362,112 @@ impl<'m> Found<'m> {
             kept: 0,
             news: false,
             doubt: false,
+            sure: [false; CARDS],
+            tried: [false; CARDS],
+            other: [false; CARDS],
         }
     }
 
-    /// Whether every card has been looked through.
+    /// Whether it is known what every card holds: looked through, or its
+    /// list read back.
     #[must_use]
-    pub const fn done(&self) -> bool {
+    pub fn done(&self) -> bool {
+        self.sure.iter().skip(self.card).all(|s| *s)
+    }
+
+    /// Whether every card has been looked through since it came.
+    #[must_use]
+    pub const fn looked(&self) -> bool {
         self.card >= CARDS
+    }
+
+    /// The card whose kept list ([`LISTS`]) is wanted now, before a folder
+    /// of it is looked in.
+    #[must_use]
+    pub fn list_wanted(&self) -> Option<usize> {
+        let fresh = self.look == Look::NEW;
+        (self.card..CARDS).find(|&c| fresh && !self.tried[c])
+    }
+
+    /// The kept list of `card`, whose [`sign`] is `sign` (0: no card there),
+    /// by `read` (into a room; how many bytes there were). One of another
+    /// card, or damaged, is none.
+    #[optimize(size)]
+    pub fn list_back(&mut self, card: usize, sign: u64, read: &mut dyn FnMut(&mut [u8]) -> usize) {
+        self.tried[card] = true;
+        // (the look's room, and the answers': nothing is in it yet)
+        (self.known, self.kept) = (false, 0);
+        let n = read(self.room).min(self.room.len());
+        let good = sign != 0
+            && n >= LIST_HEAD
+            && self.room[..4] == LIST_IS
+            && self.room[4..12] == sign.to_le_bytes()
+            && self.room[12..16] == ((n - LIST_HEAD) as u32).to_le_bytes();
+        if !good {
+            return;
+        }
+        let mut at = LIST_HEAD;
+        while let Some((row, k)) = row_at(&self.room[at..n]) {
+            let row = Row {
+                card: card as u8,
+                ..row
+            };
+            let flags = self.room[at] & (LIBRARY | DATA | JUDGED | GAME);
+            add(self.rows, &mut self.len, &row, flags);
+            at += k;
+        }
+        self.sure[card] = true;
+    }
+
+    /// The card whose list is to be kept: all is known of it, and it isn't
+    /// as it was.
+    #[must_use]
+    pub fn list_due(&self) -> Option<usize> {
+        let whole = self.looked() && !self.news && !self.doubt && self.unknown().is_none();
+        self.other.iter().position(|&o| whole && o)
+    }
+
+    /// What is to be written for it; `None`: no room to put it together.
+    #[optimize(size)]
+    pub fn list(&mut self, card: usize, sign: u64) -> Option<&[u8]> {
+        self.other[card] = false;
+        (self.known, self.kept) = (false, 0);
+        let (mut at, mut to) = (0, LIST_HEAD);
+        while let Some((row, k)) = row_at(&self.rows[at..self.len]) {
+            if usize::from(row.card) == card {
+                let e = self.room.get_mut(to..to + k)?;
+                e.copy_from_slice(&self.rows[at..at + k]);
+                e[0] &= !SEEN;
+                to += k;
+            }
+            at += k;
+        }
+        let long = (to - LIST_HEAD) as u32;
+        self.room[..4].copy_from_slice(&LIST_IS);
+        self.room[4..12].copy_from_slice(&sign.to_le_bytes());
+        self.room[12..16].copy_from_slice(&long.to_le_bytes());
+        Some(&self.room[..to])
+    }
+
+    /// `card` looked through to its end: what was read back of it and isn't
+    /// there any more leaves the list.
+    #[optimize(size)]
+    fn settle(&mut self, card: usize, whole: bool) {
+        let mut at = 0;
+        while let Some((row, n)) = row_at(&self.rows[at..self.len]) {
+            let gone = usize::from(row.card) == card && self.rows[at] & SEEN == 0;
+            if gone && whole {
+                self.rows.copy_within(at + n..self.len, at);
+                self.len -= n;
+                self.other[card] = true;
+            } else {
+                if usize::from(row.card) == card {
+                    self.rows[at] &= !SEEN;
+                }
+                at += n;
+            }
+        }
+        self.sure[card] = false;
     }
 
     /// The rows, by title.
@@ -365,11 +496,12 @@ impl<'m> Found<'m> {
         };
         let card = self.card as u8;
         let (rows, len, over) = (&mut *self.rows, &mut self.len, &mut self.over);
-        let done = slot.as_mut().is_none_or(|(c, start)| {
+        let other = &mut self.other[self.card];
+        let looked = slot.as_mut().map(|(c, start)| {
             self.look
                 .on(&mut **c, *start, self.room, time, &mut |dir, name, copy| {
                     if name.is_empty() {
-                        beside(&mut rows[..*len], card, dir, copy.unwrap_or(0) as u8);
+                        *other |= beside(&mut rows[..*len], card, dir, copy.unwrap_or(0) as u8);
                         return;
                     }
                     let port = copy.is_none();
@@ -387,17 +519,20 @@ impl<'m> Found<'m> {
                         name,
                         copy: copy.unwrap_or(0),
                     };
-                    if !add(rows, len, &row) {
-                        *over = over.saturating_add(1);
+                    match add(rows, len, &row, SEEN) {
+                        Some(new) => *other |= new,
+                        None => *over = over.saturating_add(1),
                     }
                 })
-                .unwrap_or(true)
         });
-        if done {
+        // (a card that could not be read whole says nothing of what is gone)
+        if !matches!(looked, Some(Ok(false))) {
+            let whole = looked.is_none() || looked == Some(Ok(true)) && self.look.missed == 0;
+            self.settle(self.card, whole);
             self.card += 1;
             self.look = Look::NEW;
         }
-        !self.done()
+        !self.looked()
     }
 
     /// What a page can still add, from the `from`th on of those `only` on a
@@ -517,6 +652,7 @@ impl<'m> Found<'m> {
         let Some(at) = self.unknown() else { return };
         let yes = game == Some(true);
         self.rows[at] |= JUDGED | (u8::from(yes) * GAME);
+        self.other[usize::from(self.rows[at] & CARD)] = true;
         self.doubt |= game.is_none();
         let Some((row, _)) = row_at(&self.rows[at..self.len]) else {
             return;
@@ -535,11 +671,35 @@ impl<'m> Found<'m> {
 
     /// What is to be written as [`KEPT`], once, when the last is known.
     pub fn to_keep(&mut self) -> Option<&[u8]> {
-        let due = self.done() && self.news && !self.doubt && self.unknown().is_none();
+        let due = self.looked() && self.news && !self.doubt && self.unknown().is_none();
         due.then(|| {
             self.news = false;
             &self.room[..self.kept]
         })
+    }
+
+    /// The programs known to be games.
+    pub fn told(&self) -> impl Iterator<Item = Row<'_>> {
+        let mut at = 0;
+        core::iter::from_fn(move || {
+            let (row, k) = row_at(&self.rows[at..self.len])?;
+            at += k;
+            Some((row, self.rows[at - k]))
+        })
+        .filter(|r| r.1 & (PORT | GAME) == GAME && !signs::tool(r.0.name))
+        .map(|r| r.0)
+    }
+
+    /// Whether program `number` was looked into and is no game.
+    pub fn no_game(&self, number: u32) -> bool {
+        let mut at = 0;
+        while let Some((row, k)) = row_at(&self.rows[at..self.len]) {
+            if row.number() == number {
+                return self.rows[at] & (PORT | JUDGED | GAME) == JUDGED;
+            }
+            at += k;
+        }
+        false
     }
 
     /// The games found, from the `from`th on: a line "1" while they are
@@ -549,22 +709,70 @@ impl<'m> Found<'m> {
     pub fn games(&self, from: usize, out: &mut [u8]) -> usize {
         use core::fmt::Write as _;
         let mut o = Out(out, 0);
-        if !self.done() || self.unknown().is_some() {
+        if !self.done() || self.looked() && self.unknown().is_some() {
             o.put(b"1\n");
             return o.1;
         }
-        let these = || {
-            let mut at = 0;
-            core::iter::from_fn(move || {
-                let (row, k) = row_at(&self.rows[at..self.len])?;
-                at += k;
-                Some((row, self.rows[at - k]))
-            })
-            .filter(|r| r.1 & (PORT | GAME) == GAME)
-        };
-        let _ = writeln!(o, "0 {}", these().count());
-        for (r, _) in these().skip(from).take(HELD) {
+        let _ = writeln!(o, "0 {}", self.told().count());
+        for r in self.told().skip(from).take(HELD) {
             if !o.line(r.number(), r.card, title(r.dir, r.name), r.name) {
+                break;
+            }
+        }
+        o.1
+    }
+
+    /// [`Self::games`], and with them the programs in the SD card's Program
+    /// Files that are none: their card's number is 2 more. (Start's Programs
+    /// page: what is installed is there with no shortcut written for it.)
+    /// Before them what File Explorer sent to the desktop: a file's kind is a
+    /// letter, its app's from `a`; a program's is a card's number like the
+    /// others'. One the desktop has still to put on says so: 4 more, or the
+    /// letter a capital.
+    #[optimize(size)]
+    pub fn installed(&self, from: usize, out: &mut [u8], sent: &Sent) -> usize {
+        use core::fmt::Write as _;
+        let mut o = Out(out, 0);
+        if !self.done() || self.looked() && self.unknown().is_some() {
+            o.put(b"1\n");
+            return o.1;
+        }
+        let game = |r: &Row<'_>| self.told().any(|g| g.number() == r.number());
+        let put_there = |r: &Row<'_>| {
+            let dir = r.dir.get(..14).unwrap_or(b"");
+            r.card == 0 && dir.eq_ignore_ascii_case(b"program files/")
+        };
+        let these = || {
+            let all = self.rows().filter(|r| !r.port);
+            all.map(|r| (r, game(&r)))
+                .filter(|(r, game)| *game || put_there(r))
+        };
+        let new = |number| if sent.is_new(number) { 4 } else { 0 };
+        fn row<'r>((r, game): (Row<'r>, bool), new: u8) -> (u32, u8, &'r [u8], &'r [u8]) {
+            let kind = b'0' + r.card + if game { 0 } else { 2 } + new;
+            (r.number(), kind, title(r.dir, r.name), r.name)
+        }
+        let listed = |r: &Row<'_>| these().any(|(l, _)| l.number() == r.number());
+        let files = || {
+            sent.files().map(|f| {
+                let a = if f.new { b'A' } else { b'a' };
+                (f.number, a + f.app, f.title(), f.name())
+            })
+        };
+        let others = || {
+            let all = sent.all().iter();
+            all.filter(|s| s.app == crate::sent::PROGRAM)
+                .filter_map(|s| self.numbered(s.number))
+                .filter(|r| !listed(r))
+                .map(|r| row((r, false), new(r.number())))
+        };
+        let n = files().count() + others().count() + these().count();
+        let _ = writeln!(o, "0 {n}");
+        let all = files()
+            .chain(others())
+            .chain(these().map(|r| row(r, new(r.0.number()))));
+        for (number, kind, title, name) in all.skip(from).take(HELD) {
+            if !o.line_of(number, kind, title, name) {
                 break;
             }
         }
@@ -592,6 +800,8 @@ impl<'m> Found<'m> {
                 self.showing += 1;
             }
             *o = match self.numbered(number) {
+                // (a tool put there when it was still taken for a game)
+                Some(r) if signs::tool(r.name) => b'0',
                 Some(_) => b'1',
                 None if self.done() => b'0',
                 None => b'2',
@@ -605,6 +815,12 @@ impl<'m> Found<'m> {
     #[must_use]
     pub fn numbered(&self, number: u32) -> Option<Row<'_>> {
         self.rows().find(|r| !r.port && r.number() == number)
+    }
+
+    /// The programs called `name` on `card`.
+    pub fn called<'f>(&'f self, card: u8, name: &'f [u8]) -> impl Iterator<Item = Row<'f>> {
+        let same = move |r: &Row<'_>| r.card == card && r.name.eq_ignore_ascii_case(name);
+        self.rows().filter(move |r| !r.port && same(r))
     }
 
     /// The folder of the game port `name` on `card`: the one highest up
@@ -631,6 +847,7 @@ impl<'m> Found<'m> {
                 at += n;
             }
         }
+        self.sure[usize::from(card)] = false;
         if self.card == usize::from(card) {
             self.card += 1;
             self.look = Look::NEW;
@@ -645,6 +862,7 @@ impl<'m> Found<'m> {
         self.look = Look::NEW;
         // (the look takes the room the answers lay in)
         (self.known, self.kept, self.news) = (false, 0, false);
+        self.tried[usize::from(card)] = false;
     }
 }
 
@@ -662,9 +880,13 @@ impl Out<'_> {
 
     /// A program's line, whole or not at all.
     fn line(&mut self, number: u32, card: u8, title: &[u8], name: &[u8]) -> bool {
+        self.line_of(number, b'0' + card, title, name)
+    }
+
+    fn line_of(&mut self, number: u32, kind: u8, title: &[u8], name: &[u8]) -> bool {
         use core::fmt::Write as _;
         let at = self.1;
-        let whole = write!(self, "{number:08x} {card} ").is_ok()
+        let whole = write!(self, "{number:08x} {} ", char::from(kind)).is_ok()
             && self.put(title)
             && self.put(b"|")
             && self.put(name)
@@ -682,15 +904,18 @@ impl core::fmt::Write for Out<'_> {
     }
 }
 
-/// `flags` to the programs in folder `dir` of `card`.
-fn beside(rows: &mut [u8], card: u8, dir: &str, flags: u8) {
-    let mut at = 0;
+/// `flags` to the programs in folder `dir` of `card`; whether that was news.
+fn beside(rows: &mut [u8], card: u8, dir: &str, flags: u8) -> bool {
+    let (mut at, mut news) = (0, false);
     while let Some((r, n)) = row_at(&rows[at..]) {
         if r.card == card && !r.port && r.dir == dir.as_bytes() {
-            rows[at] |= flags & (LIBRARY | DATA);
+            let with = rows[at] | flags & (LIBRARY | DATA);
+            news |= with != rows[at];
+            rows[at] = with;
         }
         at += n;
     }
+    news
 }
 
 /// The first row of `b`, and its bytes.
@@ -710,13 +935,15 @@ fn row_at(b: &[u8]) -> Option<(Row<'_>, usize)> {
     ))
 }
 
-/// `row` into its place among the `len` bytes of rows; false with no room.
+/// `row` into its place among the `len` bytes of rows, with `flags`:
+/// whether it is new there; `None` with no room.
 #[optimize(size)]
-fn add(rows: &mut [u8], len: &mut usize, row: &Row<'_>) -> bool {
+fn add(rows: &mut [u8], len: &mut usize, row: &Row<'_>, flags: u8) -> Option<bool> {
     let mut at = 0;
     while let Some((r, n)) = row_at(&rows[at..*len]) {
         if r == *row {
-            return true;
+            rows[at] |= flags;
+            return Some(false);
         }
         if row.before(&r) {
             break;
@@ -725,19 +952,19 @@ fn add(rows: &mut [u8], len: &mut usize, row: &Row<'_>) -> bool {
     }
     let n = HEAD + row.dir.len() + row.name.len();
     if *len + n > rows.len() || row.name.len() > 255 {
-        return false;
+        return None;
     }
     rows.copy_within(at..*len, at + n);
     let e = &mut rows[at..at + n];
     let [a, b] = (row.dir.len() as u16).to_le_bytes();
-    let card = row.card | if row.port { PORT } else { 0 };
+    let card = row.card | flags | if row.port { PORT } else { 0 };
     e[..4].copy_from_slice(&[card, a, b, row.name.len() as u8]);
     e[4..HEAD].copy_from_slice(&row.copy.to_le_bytes());
     let (dir, name) = e[HEAD..].split_at_mut(row.dir.len());
     dir.copy_from_slice(row.dir);
     name.copy_from_slice(row.name);
     *len += n;
-    true
+    Some(true)
 }
 
 #[cfg(test)]
@@ -956,6 +1183,112 @@ mod tests {
         assert_eq!(same, 2, "only the one put anew has another key");
     }
 
+    /// The next start: the games are there before a folder is looked in,
+    /// what came to the card and what left it is found out behind that, and
+    /// another card's list is never taken for this one's.
+    #[test]
+    fn a_kept_list_is_there_at_once_and_is_put_right_behind_it() {
+        let (mut c, start) = card(&[("Games/A", "one.exe"), ("Games/B", "two.exe")]);
+        let (mut room, mut rows) = (vec![0u8; 4096], vec![0u8; 4096]);
+        let through = |f: &mut Found<'_>, c: &mut Card| {
+            while f.on(&mut [Some((&mut *c, start)), None], &[], &mut || true) {}
+            f.recall(&mut |_| 0);
+            while f.next().is_some() {
+                f.judged(Some(true));
+            }
+            f.to_keep();
+        };
+        let names = |f: &Found<'_>| -> Vec<String> {
+            f.rows()
+                .map(|r| String::from_utf8_lossy(r.name).into_owned())
+                .collect()
+        };
+        let mut f = Found::new(&mut room, &mut rows);
+        assert_eq!(f.list_wanted(), Some(0));
+        f.list_back(0, 7, &mut |_| 0);
+        f.list_back(1, 0, &mut |_| 0);
+        assert!(!f.done() && f.list_wanted().is_none() && f.list_due().is_none());
+        through(&mut f, &mut c);
+        assert_eq!(f.list_due(), Some(0));
+        let kept = f.list(0, 7).unwrap().to_vec();
+        assert_eq!(f.list_due(), None);
+        let all = names(&f);
+        assert_eq!(all.len(), 3);
+
+        let put = |c: &mut Card, dir: &str, name: &[u8]| {
+            let (mut scratch, mut piece) = (vec![0; crate::cardfiles::SCRATCH], vec![0; 2048]);
+            crate::cardfiles::put_as(
+                c,
+                start,
+                dir,
+                name,
+                9,
+                &mut scratch,
+                &mut piece,
+                &mut |_, out| {
+                    out.fill(b'M');
+                    out.len()
+                },
+            )
+            .unwrap();
+        };
+        put(&mut c, "Games/C", b"three.exe");
+        put(&mut c, "Games/B", b"two.exe");
+        let back = |k: &[u8], room: &mut [u8]| {
+            room[..k.len()].copy_from_slice(k);
+            k.len()
+        };
+        let (mut room, mut rows) = (vec![0u8; 4096], vec![0u8; 4096]);
+        // (another card's, and one cut short: nothing)
+        for (sign, k) in [(8, &kept[..]), (7, &kept[..kept.len() - 1]), (7, &[])] {
+            let mut f = Found::new(&mut room, &mut rows);
+            f.list_back(0, sign, &mut |b| back(k, b));
+            assert!(!f.done() && f.rows().count() == 0);
+        }
+        let mut f = Found::new(&mut room, &mut rows);
+        f.list_back(0, 7, &mut |b| back(&kept, b));
+        f.list_back(1, 0, &mut |_| 0);
+        // (no card in the second slot: known at the first look, done then)
+        f.sure[1] = true;
+        assert!(f.done() && !f.looked());
+        assert_eq!(names(&f), all);
+        let mut out = [0; 400];
+        let n = f.games(0, &mut out);
+        assert!(out[..n].starts_with(b"0 3\n"));
+        through(&mut f, &mut c);
+        assert_eq!(f.list_due(), Some(0));
+        let mut want = all.clone();
+        want.push("three.exe".into());
+        want.sort();
+        let mut now = names(&f);
+        now.sort();
+        assert_eq!(now, want, "the changed one once, the new one there");
+        let kept = f.list(0, 7).unwrap().to_vec();
+        let (mut room, mut rows) = (vec![0u8; 4096], vec![0u8; 4096]);
+        let mut f = Found::new(&mut room, &mut rows);
+        f.list_back(0, 7, &mut |b| back(&kept, b));
+        f.list_back(1, 0, &mut |_| 0);
+        through(&mut f, &mut c);
+        assert_eq!(f.list_due(), None, "as it was: nothing is written");
+        // taken out: none of it is left
+        f.gone(0);
+        assert_eq!((f.rows().count(), f.done()), (0, true));
+        f.come(0);
+        assert!(!f.done() && f.list_wanted() == Some(0));
+    }
+
+    #[test]
+    fn a_card_is_told_by_what_stays_the_same_on_it() {
+        let mut b = [5u8; 512];
+        let was = sign(&b);
+        for k in [37, 65, 106, 112, 300] {
+            b[k] ^= 1;
+        }
+        assert_eq!(sign(&b), was);
+        b[67] ^= 1;
+        assert_ne!(sign(&b), was);
+    }
+
     #[test]
     fn a_setup_file_is_not_a_game() {
         for good in [&b"DoomGLES.exe"[..], b"Q3CE.EXE", b"THPS2.exe"] {
@@ -1069,6 +1402,90 @@ mod tests {
         assert_eq!(found.numbered(quake ^ 1), None);
         assert_eq!(found.port("valve", 0).map(|r| r.dir), Some(&b"Ports"[..]));
         assert_eq!(found.port("valve", 1).map(|r| r.dir), Some(&b""[..]));
+    }
+
+    /// R1452: Start's Programs is told the games, and with them what is in
+    /// the SD card's Program Files; not a program lying about, nor one of
+    /// the CF card's that no page has opened.
+    #[test]
+    fn what_is_installed_is_told_with_the_games() {
+        let (mut sd, a) = card(&[
+            ("Program Files/Pocket RAR", "rar.exe"),
+            ("Program Files/Tank Ace", "tank.exe"),
+            ("Tools", "notes.exe"),
+        ]);
+        let (mut cf, b) = card(&[("Program Files/Hearts", "cards.exe"), ("Pool", "pool.exe")]);
+        let (mut room, mut rows) = (vec![0u8; 4096], vec![0u8; 4096]);
+        let mut f = Found::new(&mut room, &mut rows);
+        while f.on(
+            &mut [Some((&mut sd, a)), Some((&mut cf, b))],
+            &["valve"],
+            &mut || true,
+        ) {}
+        f.recall(&mut |_| 0);
+        let mut out = [0u8; 512];
+        while let Some((row, _)) = f.next() {
+            let game = [&b"tank.exe"[..], b"pool.exe"].contains(&row.name);
+            assert_eq!(
+                f.installed(0, &mut out, &Sent::NONE),
+                2,
+                "not told of before the last"
+            );
+            f.judged(Some(game));
+        }
+        let mut told = |from| {
+            let n = f.installed(from, &mut out, &Sent::NONE);
+            let all = String::from_utf8(out[..n].to_vec()).unwrap();
+            let mut lines: Vec<_> = all.lines().skip(1).map(|l| l[9..].to_string()).collect();
+            lines.sort();
+            (all.lines().next().unwrap().to_string(), lines)
+        };
+        let (head, lines) = told(0);
+        assert_eq!(head, "0 3");
+        assert_eq!(
+            lines,
+            [
+                "0 Tank Ace|tank.exe",
+                "1 Pool|pool.exe",
+                "2 Pocket RAR|rar.exe"
+            ]
+        );
+        assert_eq!(told(2).1.len(), 1);
+        // What File Explorer sent to the desktop, before them: a file by its
+        // app's letter, a program lying about; one listed is told once.
+        use crate::sent::Rec;
+        let of = |name: &[u8]| f.rows().find(|r| r.name == name).unwrap().number();
+        let mut sent = Sent::NONE;
+        sent.here = [true, false];
+        let song = |card| Rec::file((card, 7), (4, 4096), 8, b"Song.mp3").unwrap();
+        for r in [
+            song(0),
+            song(1),
+            Rec::program(of(b"notes.exe")),
+            Rec::program(of(b"rar.exe")),
+        ] {
+            assert!(sent.send(r));
+        }
+        sent.put_on(of(b"notes.exe"));
+        let n = f.installed(0, &mut out, &sent);
+        let all = String::from_utf8(out[..n].to_vec()).unwrap();
+        let mut lines = all.lines();
+        assert_eq!(lines.next(), Some("0 5"));
+        let mut kinds: Vec<_> = lines.map(|l| l[9..].to_string()).collect();
+        assert_eq!(kinds[0], "I Song|Song.mp3");
+        kinds.sort();
+        assert!(
+            kinds.contains(&"6 Pocket RAR|rar.exe".to_string()),
+            "{kinds:?}"
+        );
+        assert!(
+            kinds
+                .iter()
+                .any(|k| k.starts_with("2 ") && k.ends_with("notes.exe"))
+        );
+        for row in f.rows() {
+            assert_eq!(f.no_game(row.number()), f.told().all(|g| g != row));
+        }
     }
 
     /// R1236: the programs told apart once the cards are looked through,

@@ -345,7 +345,8 @@ fn found_in(log: &str) -> Vec<(u8, rp_app::radio::Kind, String)> {
 /// shows the PIN it drew and asks the OS to pair; the keyboard (any 16
 /// digits, as the fork's) pairs, the OS makes the device key, seals the
 /// bond with its name and keeps it on the card, and opens HID's channels.
-/// The card's store is opened afterwards with the card's own key.
+/// The card's store is opened afterwards with the card's own key. Then
+/// Bluetooth is switched off, and the card started again: it stays off.
 pub fn btpair(root: &Path) -> Result<(), String> {
     if !super::usblink::device_has(root, "x51v-cpld", "bt-on") {
         return Err(format!(
@@ -463,6 +464,33 @@ pub fn btpair(root: &Path) -> Result<(), String> {
                 || l.contains("NOT kept")
         })?;
         at_rest(&hands, "btpair-paired")?;
+        // Its page left by Done, back to the switch and the devices.
+        w.note(rp_app::radio::Note::Paired);
+        hands.play(
+            &mut qmp,
+            &w.tap(rp_app_wireless::Hit::PairKey(
+                rp_app_wireless::PairKey::Done,
+            ))?,
+        )?;
+        at_rest(&hands, "btpair-done")?;
+        // Switched off again, with a device paired: kept on the card (R1430).
+        hands.play(
+            &mut qmp,
+            &w.tap(rp_app_wireless::Hit::Switch(
+                rp_app_wireless::Radio::Bluetooth,
+            ))?,
+        )?;
+        *seen.borrow_mut() = until(&hands, 60, "the switch kept", &|l| {
+            l.contains("bluetooth: switched off by the owner, kept ")
+        })?;
+        Ok(())
+    };
+    // The same card started again: a device is paired, and the radio stays
+    // off, as it was left, well past the time it came up in before.
+    let again = || -> Result<(), String> {
+        at_rest(&hands, "btpair-again")?;
+        hands.hold(20_000)?;
+        *seen.borrow_mut() = super::game::ram_log(root, hands.wsl)?;
         Ok(())
     };
     let mut args = super::wm_cpld_table_args_radios(false, false);
@@ -491,22 +519,24 @@ pub fn btpair(root: &Path) -> Result<(), String> {
         args.extend(["-d".into(), flags, "-D".into(), file]);
     }
     let extra: Vec<&str> = args.iter().map(String::as_str).collect();
-    boot(
-        root,
-        &Boot {
-            image: &loader,
-            marker: "OS: starting from the card",
-            screenshot: None,
-            sd_image: Some(&sd),
-            steps: &[],
-            extra: &extra,
-            input: None,
-            during: Some(&run),
-            then: None,
-            timeout: Duration::from_secs(1800),
-        },
-    )
-    .map_err(|e| format!("{e}\nbtpair: the run log so far:\n{}", seen.borrow()))?;
+    let start = |during: &dyn Fn() -> Result<(), String>| {
+        boot(
+            root,
+            &Boot {
+                image: &loader,
+                marker: "OS: starting from the card",
+                screenshot: None,
+                sd_image: Some(&sd),
+                steps: &[],
+                extra: &extra,
+                input: None,
+                during: Some(during),
+                then: None,
+                timeout: Duration::from_secs(1800),
+            },
+        )
+    };
+    start(&run).map_err(|e| format!("{e}\nbtpair: the run log so far:\n{}", seen.borrow()))?;
     let log = seen.borrow().clone();
     std::fs::write(emu_dir(root)?.join("btpair-runlog.txt"), &log)
         .map_err(|e| format!("btpair: the run log: {e}"))?;
@@ -519,6 +549,7 @@ pub fn btpair(root: &Path) -> Result<(), String> {
         "bluetooth: asked Pair",
         "bluetooth: Paired(",
         "kept on the card, sealed",
+        "bluetooth: switched off by the owner, kept true",
     ] {
         if !log.contains(want) {
             return Err(format!("btpair: no {want:?} in the run log:\n{log}"));
@@ -546,6 +577,23 @@ pub fn btpair(root: &Path) -> Result<(), String> {
     let store = rp_bt::bonds::Store::open(&key, &file)
         .map_err(|e| format!("btpair: the card's store refused: {e:?}"))?;
     let bonds: Vec<_> = store.iter().collect();
+    let left = read(rp_today::btswitch::PATH)?;
+    if left != [0] {
+        return Err(format!("btpair: the switch kept as {left:?}, not off"));
+    }
+    start(&again).map_err(|e| format!("{e}\nbtpair: started again:\n{}", seen.borrow()))?;
+    let log = seen.borrow().clone();
+    std::fs::write(emu_dir(root)?.join("btpair-again-runlog.txt"), &log)
+        .map_err(|e| format!("btpair: the second run log: {e}"))?;
+    if !log.contains("bluetooth: off at start, as the owner left it")
+        || log.contains("bluetooth: up in ")
+        || log.contains("bluetooth: asked Power(true)")
+    {
+        return Err(format!(
+            "btpair: switched off, then started again, the radio did not stay off:\n{log}"
+        ));
+    }
+    eprintln!("    btpair: switched off with a device paired, it stayed off over a restart");
     match bonds[..] {
         [b] if b.kind == rp_bt::bonds::Kind::Keyboard && !b.name().is_empty() => {
             eprintln!(
@@ -1017,11 +1065,13 @@ pub fn music_headset(root: &Path) -> Result<(), String> {
 }
 
 /// The area under the title bar two screens differ in; `None`: the same.
+/// (More than 40 levels: words. A pane's corners come out 32 darker when it is
+/// drawn again, R1500.)
 fn differ_box(a: &[u8], b: &[u8]) -> Option<rp_draw::Rect> {
     let w = rp_today::W;
     let mut at: Option<(usize, usize, usize, usize)> = None;
     for i in 36 * w..a.len().min(b.len()) / 3 {
-        if (0..3).any(|c| a[i * 3 + c].abs_diff(b[i * 3 + c]) > 24) {
+        if (0..3).any(|c| a[i * 3 + c].abs_diff(b[i * 3 + c]) > 40) {
             let (x, y) = (i % w, i / w);
             let (x0, y0, x1, y1) = at.unwrap_or((x, y, x, y));
             at = Some((x0.min(x), y0.min(y), x1.max(x), y1.max(y)));

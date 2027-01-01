@@ -544,6 +544,77 @@ pub fn due(state: &State, text: &[u8], len: usize) -> bool {
     text.contains(&b'\n') || len >= state.synced as usize + SECTOR
 }
 
+/// How much waits at most while lines are gathered ([`gathers_on`]).
+pub const GATHER: usize = 16 * 1024;
+
+/// Whether a line still waits while lines are gathered
+/// ([`crate::cardsink::gather`]): not one that says something is wrong, nor
+/// with [`GATHER`] waiting.
+#[must_use]
+pub fn gathers_on(state: &State, text: &[u8], len: usize) -> bool {
+    len < state.synced as usize + GATHER && !text.windows(3).any(|w| w == b"BAD")
+}
+
+/// Whether what is logged waits for the card's owner too ([`gathers_on`] is
+/// asked line by line): not while the cards lack any of the log's first
+/// `owed` bytes, those up to the line that ended the last gathering.
+#[must_use]
+pub const fn all_wait(state: &State, gathering: bool, owed: u32) -> bool {
+    gathering && state.synced >= owed
+}
+
+/// What a run's last line but one begins with ([`write_sums`]).
+pub const SUMS: &str = "log sums, a block of 512 each, to byte ";
+
+/// The log so far, `text`, summed a sector at a time and said as one line.
+///
+/// A card can report a write done and go on holding what the sector held
+/// before (measured 2026-12-28, docs/reports/runs/2026-12-28-sdcause.md):
+/// another run's lines then stand in this one's and read like its own.
+///
+/// # Errors
+/// The sink's.
+pub fn write_sums(text: &[u8], out: &mut dyn core::fmt::Write) -> core::fmt::Result {
+    write!(out, "{SUMS}{}:", text.len())?;
+    for b in text.chunks(SECTOR) {
+        write!(out, " {:04x}", sum(b))?;
+    }
+    out.write_str("\n")
+}
+
+/// A sector's sum: CRC-16 (polynomial 0x1021, from 0xFFFF).
+fn sum(b: &[u8]) -> u16 {
+    b.iter().fold(0xFFFF, |c, &b| {
+        (0..8).fold(c ^ u16::from(b) << 8, |c: u16, _| {
+            c << 1 ^ if c & 0x8000 == 0 { 0 } else { 0x1021 }
+        })
+    })
+}
+
+/// A log read back, held against its last [`write_sums`] line: how many
+/// sectors it covers and the ones that hold something else, in order.
+/// `None`: no such line, or not a whole one.
+pub fn judge_sums(log: &[u8]) -> Option<(usize, impl Iterator<Item = usize> + '_)> {
+    let at = log
+        .windows(SUMS.len())
+        .rposition(|w| w == SUMS.as_bytes())?;
+    let line = &log[at + SUMS.len()..];
+    let line = line.get(..line.iter().position(|&b| b == b'\n')?)?;
+    let (len, sums) = core::str::from_utf8(line).ok()?.split_once(':')?;
+    let text = log.get(..len.parse().ok()?)?;
+    let blocks = text.len().div_ceil(SECTOR);
+    if sums.split_ascii_whitespace().count() != blocks {
+        return None;
+    }
+    let lost = text
+        .chunks(SECTOR)
+        .zip(sums.split_ascii_whitespace())
+        .enumerate()
+        .filter(|(_, (b, s))| u16::from_str_radix(s, 16) != Ok(sum(b)))
+        .map(|(i, _)| i);
+    Some((blocks, lost))
+}
+
 /// The two halves of a run's card log (SD's file, CF's; either may be
 /// missing) joined into the log: each byte from whichever file holds it,
 /// up to the first byte neither does.

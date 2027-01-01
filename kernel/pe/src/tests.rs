@@ -125,6 +125,24 @@ fn parses_headers_and_sections() {
     assert_eq!(img.pages(), 6);
 }
 
+/// MicroQuad, as its packer left it: a last section of no bytes, at 0.
+#[test]
+fn an_empty_section_is_none() {
+    let of = |empty: u32| {
+        Builder::new()
+            .section(".a", 0x1000, 0x1000, vec![1], TEXT)
+            .section(".b", 0x2000, 0x1000, vec![2], DATA)
+            .section("", 0, empty, vec![], DATA)
+            .build()
+    };
+    let file = of(0);
+    let img = Image::parse(&file).unwrap();
+    assert_eq!(img.sections().count(), 2);
+    assert_eq!(img.pages(), 3);
+    // (one that has bytes there lies over the headers)
+    assert_eq!(Image::parse(&of(1)), Err(Error::BadLayout));
+}
+
 #[test]
 fn rejects_malformed_images() {
     let (file, _) = sample();

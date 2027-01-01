@@ -158,6 +158,7 @@ impl<'a, R: DmaRing> Sound<'a, R> {
     }
 
     /// The mixer's chain the old way (R360's A/B, `-rpsndchain0`).
+    #[cfg(feature = "reference")]
     pub fn set_reference_chain(&mut self, on: bool) {
         self.mixer.set_reference_chain(on);
     }

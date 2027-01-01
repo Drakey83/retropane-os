@@ -8,7 +8,9 @@
 use super::*;
 
 pub(super) const ON: bool = option_env!("RP_TODAY_WAKE_LOG").is_some();
-const EVERY: u32 = 10_000 * TICKS_MS;
+/// (a line is a card write, which keeps the voltage up for 2 s: seldom enough
+/// where the rest itself is measured)
+const EVERY: u32 = if LIT { 30_000 } else { 10_000 } * TICKS_MS;
 /// The emulator's check (`RP_TODAY_WAKE_LOG=2`, `cargo xtask emu-wakes`):
 /// its X51v is always docked and has no battery, so both are played: off the
 /// dock and half full from [`OFF_DOCK_MS`] on (the standby clock comes by
@@ -24,7 +26,16 @@ const EMPTY_MS: u64 = 270_000;
 /// and half full from the start, the cable's link kept (a station plays over
 /// it, as over Wi-Fi off the dock).
 const CLOCK: bool = ON
-    && matches!(option_env!("RP_TODAY_WAKE_LOG"), Some(v) if v.len() == 1 && v.as_bytes()[0] == b'3');
+    && matches!(option_env!("RP_TODAY_WAKE_LOG"), Some(v) if v.len() == 1 && matches!(v.as_bytes()[0], b'3'..=b'5'));
+/// `cargo xtask emu-dark`'s (`RP_TODAY_WAKE_LOG=4`): the same with no PC on
+/// the cable, which the emulator always has: with one the voltage rightly
+/// stays up, and 41 darks passed without it once going down (2026-12-28).
+pub(super) const NO_PC: bool = ON
+    && matches!(option_env!("RP_TODAY_WAKE_LOG"), Some(v) if v.len() == 1 && matches!(v.as_bytes()[0], b'4' | b'5'));
+/// `cargo xtask emu-still`'s pages (`RP_TODAY_WAKE_LOG=5`): that, and the
+/// standby clock never over them, so what rests low is the lit screen.
+const LIT: bool = ON
+    && matches!(option_env!("RP_TODAY_WAKE_LOG"), Some(v) if v.len() == 1 && v.as_bytes()[0] == b'5');
 
 /// Whether the check has taken its played dock away ([`PLAYED`] only: no
 /// other build ever loses its link here).
@@ -54,6 +65,9 @@ pub(super) fn play(shell: &mut Shell, now_ms: u64) {
             level: 50,
             docked: false,
         });
+        if LIT {
+            shell.allow_standby(false);
+        }
         return;
     }
     if dock_gone(now_ms) {
@@ -215,6 +229,18 @@ pub(super) fn slept(from: u32, until: u32, screen: &str) {
         );
         Some((was, took))
     });
+    if LIT && line.is_some() {
+        // (the rest under way counted too, not in the next line)
+        lowvolts::up(0);
+        let (n, ms, [card, sound]) = lowvolts::lit_rests();
+        let _ = rp_logln!(
+            RunLog,
+            "wakes: the lit screen rested at the low voltage {n} times, {ms} ms since the start; held up {card} passes by the card, {sound} by the sound"
+        );
+    }
+    if LIT && line.is_some() {
+        lowvolts::raisers();
+    }
     if let Some((s, took)) = line {
         let ms = |t: u64| t / u64::from(TICKS_MS);
         let [x, y, z] = naps::most(&by, &s.by);

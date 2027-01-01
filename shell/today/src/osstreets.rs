@@ -11,6 +11,8 @@ use rp_shell::street_view::{STRIP, View};
 use rp_today::stream::Now;
 use rp_today::streetload::{Came, Did, Loader, Net, Standing, With};
 
+/// What it is lent ([`crate::lent`]).
+pub const LENT: usize = crate::lent::needs::<Loader>();
 static L: Lent<Loader> = Lent::new();
 /// The connection's number while an answer comes over it.
 static LINKS: rt::Global<Option<u32>> = rt::Global::new(None);

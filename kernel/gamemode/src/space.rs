@@ -85,15 +85,17 @@ fn check(words: &[u32]) -> u32 {
 /// can have: parts between single `/`s, none of them `.` or `..`.
 #[must_use]
 pub fn good_name(name: &str) -> bool {
+    // (bytes, not letters: a third of the code in a program that has little
+    // room; U+0080 to U+009F are control characters too)
+    let name = name.as_bytes();
     !name.is_empty()
         && name.len() <= NAME_MOST
-        && name.split('/').all(|part| {
-            !part.is_empty()
-                && !part.ends_with('.')
-                && !part.ends_with(' ')
-                && !part.chars().any(|c| {
-                    c.is_control() || matches!(c, '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
-                })
+        && !name.windows(2).any(|w| w[0] == 0xC2 && w[1] < 0xA0)
+        && name.split(|&b| b == b'/').all(|part| {
+            !matches!(part.last(), None | Some(b'.' | b' '))
+                && !part
+                    .iter()
+                    .any(|&b| b < 0x20 || b == 0x7F || b"\\:*?\"<>|".contains(&b))
         })
 }
 

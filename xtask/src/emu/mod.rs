@@ -201,8 +201,8 @@ pub use drivertest::drivertest;
 mod game;
 pub use game::{
     OldProgram, game, game_ce, game_ce_crash, game_ce_old, game_ce_old_build, game_ce_other,
-    game_ce_window, game_cf, game_hang, game_swap, game_xash, old_programs_build, rec_slice,
-    rec_video,
+    game_ce_threads, game_ce_window, game_cf, game_hang, game_swap, game_xash, old_programs_build,
+    rec_slice, rec_video,
 };
 mod happy;
 mod switches;
@@ -218,20 +218,37 @@ mod runout;
 pub use runout::runout;
 mod still;
 pub use still::still;
+mod clocksoak;
+mod colors8;
 mod draws;
+mod savings;
+pub use clocksoak::clocksoak;
+pub use colors8::colors8;
 pub use draws::draws;
+pub use savings::savings;
 mod volts;
 pub use volts::volts;
 mod wakes;
 pub use wakes::wakes;
+// (a station and a desk's song over LegacySync's server: Windows alone)
+#[cfg(windows)]
 mod clock;
+#[cfg(windows)]
 pub use clock::clock;
+mod dark;
+mod rings;
+mod spots;
+pub use dark::dark;
 mod buttons;
 pub use buttons::{buttons, slow as buttons_slow};
 #[cfg(windows)]
 mod lyrics;
 #[cfg(windows)]
 pub use lyrics::{lyrics, lyrics_online};
+mod files;
+pub use files::{
+    files, files_box, files_place, files_row, files_test_folder, files_tool, files_walk,
+};
 mod press;
 pub use press::press;
 // (LegacySync's own server runs in it, built on Windows alone)
@@ -761,11 +778,34 @@ fn slice_dir(dir: PathBuf) -> PathBuf {
     }
 }
 
+/// Where the raw-binary folders are, one a slice.
+fn emu_base(root: &Path) -> PathBuf {
+    root.join("target").join("emu")
+}
+
 /// The raw-binary folder (`target/emu`), created here.
 pub(crate) fn emu_dir(root: &Path) -> Result<PathBuf, String> {
-    let dir = slice_dir(root.join("target").join("emu"));
+    let dir = slice_dir(emu_base(root));
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     Ok(dir)
+}
+
+/// The folder of one variant's build; `RP_VARIANTS` (a folder in `target`)
+/// keeps a second build, made with other switches, apart from the first.
+fn variants_dir(folder: &str) -> String {
+    let apart = std::env::var("RP_VARIANTS").unwrap_or_default();
+    let base = if apart.is_empty() { "variants" } else { &apart };
+    format!("target/{base}/{folder}")
+}
+
+/// Where a build left its images: one of slice N's if `RP_EMU_BUILT` is
+/// `slice-N`, else one's that ran with no slice.
+fn emu_dir_built(root: &Path) -> PathBuf {
+    let emu = emu_base(root);
+    match std::env::var("RP_EMU_BUILT") {
+        Ok(s) if s.starts_with("slice-") => emu.join(s),
+        _ => emu,
+    }
 }
 
 /// The release build's `image` as a raw binary in `target/emu`, made here:
@@ -3379,6 +3419,19 @@ fn variant_name(envs: &[(&str, &str)]) -> String {
 /// checked, its binary and ELF beside the other images.
 fn variant_image_build(root: &Path, image: &str, envs: &[(&str, &str)]) -> Result<PathBuf, String> {
     let name = variant_name(envs);
+    // (as `cargo xtask emu`'s own: a run by hand of the image as built,
+    // while the code is worked on)
+    let ready = emu_dir_built(root).join(format!("{image}-{name}.bin"));
+    if std::env::var_os("RP_EMU_BUILT").is_some() && ready.exists() {
+        eprintln!("    {}: as already built (RP_EMU_BUILT)", ready.display());
+        // (its ELF has the run log's words: looked for beside this run's)
+        let here = emu_dir(root)?.join(format!("{image}-{name}.elf"));
+        let elf = ready.with_extension("elf");
+        if here != elf {
+            std::fs::copy(&elf, &here).map_err(|e| format!("{}: {e}", elf.display()))?;
+        }
+        return Ok(ready);
+    }
     let mut cmd = Command::new("cargo");
     // A long name's folder is cut short, its check sum in place of the rest:
     // the linker on Windows opens no path past 260 characters.
@@ -3390,7 +3443,7 @@ fn variant_image_build(root: &Path, image: &str, envs: &[(&str, &str)]) -> Resul
     } else {
         name.clone()
     };
-    let dir = crate::frame_pointer_build(&mut cmd, image, &format!("target/variants/{folder}"));
+    let dir = crate::frame_pointer_build(&mut cmd, image, &variants_dir(&folder));
     crate::with_local_inputs(&mut cmd);
     cmd.current_dir(root);
     for &(k, v) in envs {

@@ -2630,7 +2630,9 @@ mod image {
     }
 
     /// `card dma` reports the DMA policy; `card dma writes` lets writes use
-    /// DMA for this session (only when reads passed their self-test).
+    /// DMA for this session (only when reads passed their self-test);
+    /// `card dma old`, in an `EARLY_BUILD` alone, in the order every build
+    /// used until 2026-12-28.
     #[inline(never)]
     fn card_dma(lun: &mut Lun, policy: &DmaPolicy, args: &[u8], out: &mut Line) {
         let host = match (lun.card.as_mut(), lun.spare.as_mut()) {
@@ -2642,7 +2644,8 @@ mod image {
             }
         };
         let (reads, _) = host.dma_allowed();
-        if args == b" writes" {
+        let old = rp_drv_pxa_mmc::EARLY_BUILD && args == b" old";
+        if args == b" writes" || old {
             if !reads {
                 let _ = write!(
                     out,
@@ -2652,6 +2655,7 @@ mod image {
                 return;
             }
             host.set_dma(true, true);
+            host.set_early(old);
         } else if !args.is_empty() {
             let _ = write!(out, "RPL ERR usage: card dma [writes]\r\n");
             return;
@@ -2663,6 +2667,226 @@ mod image {
             if reads { policy.verdict } else { "off" },
             if writes_now { "on" } else { "off" },
             host.dma_transfers()
+        );
+    }
+
+    /// The card test's file, one run of [`TEST_UNITS`] pieces of 4 MiB.
+    const TEST_FILE: &str = "RPSDTEST.BIN";
+    const TEST_UNITS: u32 = 96;
+    const TEST_UNIT_BLOCKS: u32 = 8192;
+    /// No card over 32 GB is ever written by the test. Which card is in is
+    /// checked by whoever runs it: each needs the owner's yes.
+    const TEST_CARD_BLOCKS: u32 = 65_000_000;
+
+    /// The words block `lba` holds in round `round` of the card test.
+    fn test_block(lba: u32, round: u32, out: &mut [u8]) {
+        let mut x = lba.wrapping_mul(0x9E37_79B9) ^ round.wrapping_mul(0x85EB_CA6B) ^ 0x5D7E_57A1;
+        for w in out.as_chunks_mut::<4>().0 {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            *w = x.wrapping_add(lba).to_le_bytes();
+        }
+    }
+
+    /// `card test make`, `card test w <unit> <way> <round>`, `card test r
+    /// <unit> <round>` (R1438, a build with `RP_SD_WRITE_TEST` only): one
+    /// new file of the test's own, written 16 KiB a command as the drive
+    /// writes, by the FIFO or DMA (`way` bit 1) and stopped as ours or as
+    /// Dell's (`way` bit 0), then read back and compared. Bit 2: without
+    /// ACMD23; bit 3: 64 KiB a command; bit 4: the clock at 9.75 MHz; bit 5:
+    /// 30 ms of rest after each command; bit 6: the DMA started before the
+    /// command, as every build did until 2026-12-28 (`EARLY_BUILD`); bit 7:
+    /// 192 KiB a command, 128 with bit 3 (64 KiB ones over ground laid so are
+    /// what a 32 GB card lost, R1344); bit 8: 1 MiB a command, 2 with bit 3.
+    /// `card test r <unit> <round> <way>` reads in the way's length, by DMA
+    /// as every read here, for the speed; without it in pieces of 4 KiB.
+    #[inline(never)]
+    fn card_test(
+        lun: &mut Lun,
+        args: &[u8],
+        scratch: &mut [u8],
+        out: &mut Line,
+        feed: &mut dyn FnMut(),
+    ) {
+        let locked = lun.locked;
+        let Some(sd) = lun.card.as_mut().filter(|_| !locked) else {
+            let _ = out.write_str("RPL ERR test: no card to write\r\n");
+            return;
+        };
+        if sd.blocks() == 0 || sd.blocks() >= TEST_CARD_BLOCKS {
+            let _ = write!(
+                out,
+                "RPL ERR test: refused, a card over 32 GB ({} blocks)\r\n",
+                sd.blocks()
+            );
+            return;
+        }
+        let bytes = TEST_UNITS * TEST_UNIT_BLOCKS * 512;
+        let found = {
+            let mut vol = match mount_any(sd) {
+                Ok(v) => v,
+                Err(why) => {
+                    let _ = write!(out, "RPL ERR test: {why}\r\n");
+                    return;
+                }
+            };
+            feed();
+            if args == b"make" && vol.extent(TEST_FILE).is_err() {
+                // (linked as it lies: nothing written over the run first)
+                let made = vol
+                    .stage(TEST_FILE, bytes as usize, scratch)
+                    .and_then(|s| vol.commit(TEST_FILE, s, scratch));
+                if let Err(e) = made {
+                    let _ = write!(out, "RPL ERR test: no file: {e:?}\r\n");
+                    return;
+                }
+            }
+            feed();
+            vol.extent(TEST_FILE)
+        };
+        let Ok(file) = found else {
+            let _ = out.write_str("RPL ERR test: no test file\r\n");
+            return;
+        };
+        if file.sectors != TEST_UNITS * TEST_UNIT_BLOCKS {
+            let _ = out.write_str("RPL ERR test: that file is not the test's\r\n");
+            return;
+        }
+        if args == b"make" {
+            let _ = write!(
+                out,
+                "RPL OK test file at {} +{}\r\n",
+                file.lba, file.sectors
+            );
+            return;
+        }
+        let mut nums = args
+            .get(2..)
+            .unwrap_or(&[])
+            .split(|&b| b == b' ')
+            .map(parse_number);
+        let mut num = || nums.next().flatten();
+        let write = args.starts_with(b"w ");
+        let (unit, way) = (num(), if write { num() } else { Some(0) });
+        let (Some(unit), Some(way), Some(round)) = (unit, way, num()) else {
+            let _ = out.write_str(LoadError::BadCommand.reply());
+            return;
+        };
+        if unit >= TEST_UNITS
+            || way > 511
+            || (way & 64 != 0 && !rp_drv_pxa_mmc::EARLY_BUILD)
+            || !(write || args.starts_with(b"r "))
+        {
+            let _ = out.write_str(LoadError::BadCommand.reply());
+            return;
+        }
+        let at = file.lba + unit * TEST_UNIT_BLOCKS;
+        // (reads in pieces of 4 KiB: a bad one is read block by block, up to
+        // 2.4 s each, and the watchdog is fed only between pieces)
+        let long = if write { Some(way) } else { num() };
+        let run: u32 = match long.map(|w| w & 0x188) {
+            Some(0) => 32,
+            Some(8) => 128,
+            Some(0x80) => 384,
+            Some(0x88) => 256,
+            Some(0x100) => 2048,
+            Some(0x108) => 4096,
+            _ => 8,
+        };
+        let skip = scratch.as_ptr().align_offset(32);
+        let Some(buf) = scratch.get_mut(skip..skip + run as usize * 512) else {
+            let _ = out.write_str("RPL ERR test: no room\r\n");
+            return;
+        };
+        let us = |t: u32| rt::ticks().wrapping_sub(t) / 3;
+        let (mut errors, mut slowest, mut slow, mut total) = (0u32, 0u32, 0u32, 0u32);
+        let (mut bad, mut bits, mut first) = (0u32, 0u32, 0u32);
+        let before = sd.host().unprogrammed();
+        // (writes the card refused and that went again: silent until 2026-12-28)
+        let told = (sd.host().write_runs().refused, sd.told_at_stop());
+        let allowed = sd.host().dma_allowed();
+        if write {
+            sd.host_mut().set_dma(allowed.0, way & 2 != 0);
+            sd.host_mut().set_late_stop(way & 1 != 0);
+            sd.host_mut().set_early(way & 64 != 0);
+            if way & 16 != 0 {
+                rp_drv_sdcard::SdHost::set_clock(sd.host_mut(), 9_750_000);
+            }
+        }
+        let announced = write.then(|| sd.set_pre_erase(way & 4 == 0));
+        for lba in (at..at + TEST_UNIT_BLOCKS).step_by(run as usize) {
+            feed();
+            // (the last one of 192 KiB is short: 4 MiB isn't a whole number of them)
+            let blocks = run.min(at + TEST_UNIT_BLOCKS - lba);
+            let buf = &mut buf[..blocks as usize * 512];
+            if write {
+                for (b, l) in buf.chunks_mut(512).zip(lba..) {
+                    test_block(l, round, b);
+                }
+            }
+            let t = rt::ticks();
+            let r = if write {
+                sd.write_blocks(lba, buf)
+            } else {
+                sd.read_blocks(lba, buf)
+            };
+            let took = us(t);
+            if write && way & 32 != 0 {
+                // (a rest of 30 ms after each command, for the card's own work)
+                let rest = rt::ticks();
+                while us(rest) < 30_000 {}
+            }
+            total = total.wrapping_add(took);
+            slowest = slowest.max(took);
+            slow += u32::from(took > 200_000);
+            if r.is_err() {
+                errors += 1;
+                if first == 0 {
+                    first = lba;
+                }
+            } else if !write {
+                for (b, l) in buf.chunks(512).zip(lba..) {
+                    let mut want = [0u8; 512];
+                    test_block(l, round, &mut want);
+                    let wrong: u32 = b.iter().zip(&want).map(|(a, w)| (a ^ w).count_ones()).sum();
+                    if wrong != 0 {
+                        bad += 1;
+                        bits = bits.wrapping_add(wrong);
+                        if first == 0 {
+                            first = l;
+                        }
+                    }
+                }
+            }
+            // (a failed spot reads for half a minute: said, not worn out)
+            if errors + if write { 0 } else { slow } >= 3 {
+                break;
+            }
+        }
+        let still = sd.host().unprogrammed().wrapping_sub(before);
+        let refused = (sd.host().write_runs().refused.wrapping_sub(told.0))
+            .wrapping_add(sd.told_at_stop().wrapping_sub(told.1));
+        if write {
+            sd.host_mut().set_dma(allowed.0, allowed.1);
+            sd.host_mut().set_late_stop(false);
+            sd.host_mut().set_early(false);
+            if way & 16 != 0 {
+                rp_drv_sdcard::SdHost::set_clock(sd.host_mut(), rp_drv_sdcard::TRANSFER_HZ);
+            }
+        }
+        if let (Some(before), 0) = (announced, way & 4) {
+            // (as the card left it: one that refused it isn't asked again)
+            let now = sd.pre_erases();
+            sd.set_pre_erase(before && now);
+        } else if let Some(before) = announced {
+            sd.set_pre_erase(before);
+        }
+        let _ = write!(
+            out,
+            "RPL OK test {} unit {unit} at {at} way {way} round {round}: {errors} errors, {bad} blocks wrong, {bits} bits, first {first}, slow {slow}, slowest {slowest} us, all {total} us, still programming {still}, refused {refused}{}\r\n",
+            if write { "wrote" } else { "read" },
+            card_note(sd)
         );
     }
 
@@ -4530,6 +4754,32 @@ mod image {
                         Ok(c) if c.starts_with(b"card dma") => {
                             card_dma(&mut *lun, &dma, &c[8..], &mut status);
                             status.as_str()
+                        }
+                        Ok(c)
+                            if rp_drv_pxa_mmc::STOP_TEST_BUILD && c.starts_with(b"card test ") =>
+                        {
+                            if msc.host_writing(now_ms()) || mtp_busy {
+                                "RPL ERR card busy: the PC is writing\r\n"
+                            } else {
+                                let mut args = [0u8; 40];
+                                let n = c.len().saturating_sub(10).min(args.len());
+                                args[..n].copy_from_slice(&c[10..10 + n]);
+                                card_test(
+                                    &mut *lun,
+                                    &args[..n],
+                                    &mut *fat_scratch,
+                                    &mut status,
+                                    &mut || {
+                                        if watchdog.armed() {
+                                            watchdog.feed(RUN_LIMIT);
+                                        }
+                                    },
+                                );
+                                if &args[..n] == b"make" {
+                                    card_changed!(0);
+                                }
+                                status.as_str()
+                            }
                         }
                         Ok(c) if c.starts_with(b"card peek ") => {
                             card_peek(&mut *lun, &c[10..], &mut status);

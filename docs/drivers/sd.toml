@@ -44,6 +44,22 @@ log = "local/rp-drivers-os-20261228.txt"
 whole_os = true
 quote = "group: SD read 4096 KiB: 7481 KB/s, 0 bytes differ"
 
+[[measure.ours]]
+value = 7982
+date = "2026-12-30"
+run = "docs/reports/runs/2026-12-30-handsoff.md"
+log = "local/rp-handsoff-20261230.txt"
+whole_os = true
+quote = "group: SD read 4096 KiB: 7982 KB/s, 0 bytes differ"
+
+[[measure.ours]]
+value = 7960
+date = "2026-12-31"
+run = "docs/reports/runs/2026-12-31-handsoff.md"
+log = "local/rp-handsoff-20261231.txt"
+whole_os = true
+quote = "group: SD read 4096 KiB: 7960 KB/s, 0 bytes differ"
+
 [[measure]]
 id = "file-write"
 what = "Writing a 4 MB file"
@@ -51,7 +67,7 @@ unit = "KB/s"
 better = "higher"
 noise = 10
 test = "a 4 MB file in 64 KB pieces, written through: rp-wmbench card_here_write_4m; rp-storfast F1 SD write"
-note = "No figure of ours by DMA counts as a win, and that run's 1,840 KB/s is left out: in the same run two of 60 write commands of 64 KiB by DMA never reached the card and nothing said so (docs/reports/runs/2026-12-28-drivers-os-2.md, R1344)"
+note = "Dell's 3,844 KB/s and ours of 2026-12-30 and 2026-12-31 (6,560 and 6,544, by DMA) are on the same 32 GB PNY card, and in both runs of ours every byte read back right (3,584 commands each, then 185 ordinary files). The speed is the claim, on this card: the two older cards that lost data on 2026-12-28 are out, the cause was never proven, and the ship block R1438 stands (R1344). That day's 1,840 KB/s is left out, as two of its write commands never reached the card"
 
 [[measure.dell]]
 value = 1911
@@ -59,6 +75,13 @@ date = "2026-10-23"
 run = "docs/reports/runs/2026-10-23-wm-baseline-stock.md"
 log = "local/rp-wm-baseline-stock.txt"
 quote = "BENCH card_here_write_4m 1911 KB/s"
+
+[[measure.dell]]
+value = 3844
+date = "2026-12-31"
+run = "docs/reports/runs/2026-12-31-wm-visit.md"
+log = "local/wmgroup-20261231-rp-wm-group.txt"
+quote = "BENCH card_write_4m round 6: 3844 KB/s, the slowest 64 KB 23368 us"
 
 [[measure.ours]]
 value = 4891.0
@@ -82,6 +105,30 @@ run = "docs/reports/runs/2026-12-28-drivers-os-1.md"
 log = "local/rp-drivers-os-20261228.txt"
 whole_os = true
 quote = "group: SD write 4096 KiB: 1595 KB/s"
+
+[[measure.ours]]
+value = 6560
+date = "2026-12-30"
+run = "docs/reports/runs/2026-12-30-handsoff.md"
+log = "local/rp-handsoff-20261230.txt"
+whole_os = true
+quote = "group: SD write 4096 KiB: 6560 KB/s"
+
+[[measure.ours]]
+value = 6544
+date = "2026-12-31"
+run = "docs/reports/runs/2026-12-31-handsoff.md"
+log = "local/rp-handsoff-20261231.txt"
+whole_os = true
+quote = "group: SD write 4096 KiB: 6544 KB/s"
+
+[[measure.ours]]
+value = 6548
+date = "2026-12-31"
+run = "docs/reports/runs/2026-12-31-sound-sd.md"
+log = "local/rp-mixer-20261231.txt"
+whole_os = true
+quote = "group: SD write 4096 KiB: 6548 KB/s"
 
 [[job]]
 id = "12.1"

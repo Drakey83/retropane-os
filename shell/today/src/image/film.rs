@@ -25,9 +25,10 @@ use rp_drv_mved::{
     unit::{Port, Unit},
 };
 use rp_hal_api::RegisterBus as _;
-use rp_hal_pxa27x::{cpu, hosts::Host};
+use rp_hal_pxa27x::dmaqueue::Queue;
+use rp_hal_pxa27x::{cpu, hosts::Host, pmu};
 use rp_hal_x51v::devices::MbxCopies;
-use rp_kernel_os::{ShellEvent, ShellMutex, ShellShared};
+use rp_kernel_os::{ShellEvent, ShellMutex, ShellShared, app_copy_in};
 use rp_player::{
     film::{Film, Lay, Show, lay, lay_filling},
     filmfile::FilmFile,
@@ -39,6 +40,7 @@ use rp_player::{
 use rp_video::{
     call::{self, Desk, Engine, Op, Reply, WINDOW, Why, mail},
     draw::Turn,
+    play::Counts,
 };
 
 /// The emulator's check: its 2700G has no decoder, so the driver's twin
@@ -62,11 +64,14 @@ fn signature(regs: &mut rp_hal_pxa27x::Mmio) -> u32 {
     regs.read32(disp::sig::DSIG)
 }
 
+/// Its program's room.
+pub(super) const ENGINE_ROOM: usize = rp_kernel_os::ROOMS - 4;
+
 /// The engine's program: its card file (`FLMPRA.PAK`), its room, the stack
 /// its calls run on; let go after a minute of no film.
 static ENGINE: Held = Held::new(
     "films",
-    (*b"FLMPR", rp_kernel_os::ROOMS - 4, 24 * 1024),
+    (*b"FLMPR", ENGINE_ROOM, 24 * 1024),
     60_000,
     (call::opening(), mail::LEN),
 );
@@ -124,6 +129,7 @@ pub(super) const WORDS: usize = (WINDOW
         0
     })
     / 4
+    + SENDS
     + 64;
 
 // ---- The machine ----
@@ -133,6 +139,238 @@ struct Chip {
     regs: rp_hal_pxa27x::Mmio,
     vram: MbxCopies,
     twin: Option<&'static mut Twin<&'static mut [u8]>>,
+    sends: Option<Sends>,
+}
+
+/// Pieces of a picture on their way at once: a band of a film across the
+/// screen's 320 is five or so, made in 0.1 ms and sent in 0.3, then nothing
+/// for 1 ms.
+const PIECES: usize = 5;
+/// A piece's words: its bytes, and from the other end its list of rows.
+const PIECE: usize = call::OUT / 4;
+/// The pool's words for [`Sends`], and what it takes to begin on a line.
+const SENDS: usize = PIECES * PIECE + 8;
+
+/// Pictures on their way to 2700G memory by a DMA channel.
+///
+/// The processor's own stores wait on the 2700G a word at a time (71 cycles
+/// each, 8 % of a film on the X51v, 2026-12-31), and longer bursts don't help:
+/// the 2700G sets the pace. So the channel waits instead, and goes from one
+/// piece to the next by itself while the next band is drawn (with one piece
+/// ahead of it the processor waited all the same: 1.4 s of 20).
+struct Sends {
+    dma: rp_hal_pxa27x::dma::Dma,
+    queue: Queue<PIECES>,
+    pieces: [&'static mut [u32]; PIECES],
+    /// Where each goes: at, from a row to the next, a row, in all. One read
+    /// from the program's own memory has no rows (0): its first run's place,
+    /// its address there, 0, its bytes.
+    out: [(usize, usize, usize, usize); PIECES],
+    /// When the last was sent.
+    since: u32,
+    /// The channel failed with a picture of the program's: no more of them.
+    off: bool,
+}
+
+/// Runs of bytes cut where the memory they lie in ends, and to what one
+/// descriptor of the channel takes.
+struct Cut<'a> {
+    runs: &'a mut dyn Iterator<Item = (usize, usize, usize)>,
+    /// What is left of the one in hand: from, to, bytes.
+    hand: (usize, usize, usize),
+}
+
+impl Cut<'_> {
+    /// The most of one descriptor, whole cache lines.
+    const MOST: usize = 8160;
+    /// The next bytes that lie before `end`.
+    fn next(&mut self, end: usize) -> Option<(usize, usize, usize)> {
+        if self.hand.2 == 0 {
+            self.hand = self.runs.next()?;
+        }
+        let (from, to, len) = self.hand;
+        let n = len.min(Self::MOST).min(end.checked_sub(from)?);
+        self.hand = (from + n, to + n, len - n);
+        (n > 0).then_some((from, to, n))
+    }
+}
+
+/// Pieces sent, those the processor stored itself, the ticks waited for one
+/// still on its way; and, in the unattended test, words read back wrong of
+/// how many.
+static SENT: rt::Global<[u32; 5]> = rt::Global::new([0; 5]);
+/// The longest a piece may take (it takes 0.06 ms).
+const PIECE_LONG: u32 = 20 * TICKS_MS;
+/// Pieces read back, in the unattended test alone.
+const LOOKED_AT: u32 = if ALONE { 400 } else { 0 };
+
+impl Sends {
+    /// In the first [`SENDS`] of `words`; what is left of them.
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(size))]
+    fn new(words: &'static mut [u32]) -> (Option<Self>, &'static mut [u32]) {
+        let Some((own, rest)) = words.split_at_mut_checked(SENDS) else {
+            return (None, &mut []);
+        };
+        let skip = own.as_ptr().align_offset(32).min(8);
+        let mut own = own[skip..].chunks_exact_mut(PIECE);
+        let pieces = core::array::from_fn(|_| own.next().unwrap_or_default());
+        let sends = rt::take_dma(rp_hal_pxa27x::dma_map::FILM).map(|dma| Self {
+            dma,
+            queue: Queue::new(),
+            pieces,
+            out: [(0, 0, 0, 0); PIECES],
+            since: 0,
+            off: false,
+        });
+        (sends, rest)
+    }
+
+    /// The pieces that are there are let go. The channel stopped, whatever
+    /// is still on its way is stored here instead.
+    fn reap(&mut self, vram: &mut MbxCopies) {
+        loop {
+            let k = self.queue.oldest();
+            match self.queue.over(&mut self.dma) {
+                None => return,
+                Some(true) => self.there(vram, k),
+                Some(false) => return self.by_hand(vram),
+            }
+        }
+    }
+
+    /// Every piece still on its way, stored by the processor: the channel
+    /// failed, or took too long.
+    #[cold]
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(size))]
+    fn by_hand(&mut self, vram: &mut MbxCopies) {
+        use rp_hal_api::DmaEngine as _;
+        self.dma.abort();
+        while let Some(k) = self.queue.drop_oldest() {
+            let (at, step, wide, len) = self.out[k];
+            SENT.with(|s| s[1] += 1);
+            if wide == 0 {
+                // (its bytes are the program's: this picture stays as it
+                // is, and the next ones go another way)
+                self.off = true;
+                continue;
+            }
+            let bytes = &rp_hal_mem::words_as_bytes(self.pieces[k])[..len];
+            by_hand(vram, at, step, wide, bytes);
+        }
+    }
+
+    /// `memory`'s bytes sent as `cut` says, to `at` on.
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(size))]
+    fn take(
+        &mut self,
+        vram: &mut MbxCopies,
+        at: usize,
+        memory: &[(u32, u32)],
+        cut: &mut Cut<'_>,
+        lent: u32,
+    ) -> bool {
+        self.wait(vram, Queue::is_empty);
+        let mut start = 0;
+        for &(phys, len) in memory {
+            let end = start + len as usize;
+            let mut next = cut.next(end);
+            while let Some(first) = next {
+                self.wait(vram, |q| q.free().is_some());
+                let Some(k) = self.queue.free().filter(|_| !self.off) else {
+                    return false;
+                };
+                let mut fine = true;
+                let mut left = Some(first);
+                let mut runs = core::iter::from_fn(|| {
+                    let (from, to, n) = left.take().or_else(|| cut.next(end))?;
+                    let to = vram.bus(at + to, n);
+                    fine &= to.is_some();
+                    Some(((from - start) as u32, to?, n as u32))
+                });
+                let piece =
+                    rp_hal_pxa27x::dma::Dma::runs_piece(&mut *self.pieces[k], phys, &mut runs);
+                self.out[k] = (at + first.1, lent as usize + first.0, 0, first.2);
+                if !piece.is_some_and(|p| fine && self.queue.push(&mut self.dma, p)) {
+                    return false;
+                }
+                self.since = rt::ticks();
+                next = cut.next(end);
+            }
+            start = end;
+        }
+        true
+    }
+
+    /// Whether all are there.
+    fn sent(&mut self, vram: &mut MbxCopies) -> bool {
+        self.reap(vram);
+        if !self.queue.is_empty() && rt::ticks().wrapping_sub(self.since) > PIECE_LONG {
+            self.by_hand(vram);
+        }
+        self.queue.is_empty()
+    }
+
+    /// Piece `k` is there.
+    fn there(&self, vram: &MbxCopies, k: usize) {
+        let look = SENT.with(|s| {
+            s[0] += 1;
+            s[0] <= LOOKED_AT
+        });
+        let (at, step, wide, len) = self.out[k];
+        if look && wide == 0 {
+            // (a line of it: the program waits, and has not touched it)
+            let (mut want, mut is) = ([0; 32], [0; 32]);
+            let at = at + (len / 2 & !31);
+            if app_copy_in((step + (len / 2 & !31)) as u32, &mut want) {
+                vram.read(at, &mut is);
+                let wrong = want.chunks(4).zip(is.chunks(4)).filter(|(a, b)| a != b);
+                SENT.with(|s| (s[3], s[4]) = (s[3] + wrong.count() as u32, s[4] + 8));
+            }
+        } else if look {
+            let bytes = &rp_hal_mem::words_as_bytes(self.pieces[k])[..len];
+            for (k, row) in bytes.chunks(wide).enumerate() {
+                for (n, want) in row.chunks(4).enumerate() {
+                    let mut is = [0; 4];
+                    vram.read(at + k * step + 4 * n, &mut is);
+                    let wrong = u32::from(is[..want.len()] != *want);
+                    SENT.with(|s| (s[3], s[4]) = (s[3] + wrong, s[4] + 1));
+                }
+            }
+        }
+    }
+
+    /// Until `fine`: a place is free, or all are there.
+    fn wait(&mut self, vram: &mut MbxCopies, fine: impl Fn(&Queue<PIECES>) -> bool) {
+        self.reap(vram);
+        if fine(&self.queue) {
+            return;
+        }
+        let from = rt::ticks();
+        let (mut t, mut left) = (from, self.queue.len());
+        while !fine(&self.queue) {
+            self.reap(vram);
+            let now = rt::ticks();
+            if self.queue.len() != left {
+                (t, left) = (now, self.queue.len());
+            } else if now.wrapping_sub(t) > PIECE_LONG {
+                self.by_hand(vram);
+            }
+        }
+        let waited = rt::ticks().wrapping_sub(from);
+        SENT.with(|s| s[2] = s[2].wrapping_add(waited));
+    }
+}
+
+/// `bytes`, rows of `wide`, stored by the processor.
+fn by_hand(vram: &mut MbxCopies, at: usize, step: usize, wide: usize, bytes: &[u8]) {
+    for (k, row) in bytes.chunks(wide).enumerate() {
+        if let Some(words) = rp_hal_mem::bytes_as_words(row) {
+            vram.write_all(at + k * step, words);
+        }
+    }
 }
 
 impl Port for Chip {
@@ -175,6 +413,68 @@ impl Port for Chip {
             self.vram.write(at + 4 * k, u32::from_le_bytes(*w));
         }
         true
+    }
+    fn room(&mut self, len: usize) -> Option<&mut [u8]> {
+        if TWIN {
+            return None;
+        }
+        let s = self.sends.as_mut()?;
+        s.wait(&mut self.vram, |q| q.free().is_some());
+        let k = s.queue.free()?;
+        rp_hal_mem::words_as_bytes_mut(s.pieces[k]).get_mut(..len)
+    }
+    fn rows(&mut self, at: usize, step: usize, wide: usize, len: usize) -> bool {
+        let Some(s) = &mut self.sends else {
+            return false;
+        };
+        let (Some(k), Some(rows)) = (s.queue.free(), len.checked_div(wide)) else {
+            return false;
+        };
+        let Some(to) = rows
+            .checked_sub(1)
+            .and_then(|n| self.vram.bus(at, n * step + wide))
+        else {
+            return false;
+        };
+        let words = &mut *s.pieces[k];
+        // (its list at the end, on 16 bytes; none where the two would meet)
+        let list = words.len().saturating_sub(4 * rows);
+        let sent = 4 * list >= len && {
+            let (bytes, list) = words.split_at_mut(list);
+            let bytes = &rp_hal_mem::words_as_bytes(bytes)[..len];
+            let piece = rp_hal_pxa27x::dma::Dma::rows_piece(list, bytes, wide, to, step as u32);
+            piece.is_some_and(|p| s.queue.push(&mut s.dma, p))
+        };
+        if sent {
+            s.out[k] = (at, step, wide, len);
+        } else {
+            let bytes = &rp_hal_mem::words_as_bytes(words)[..len];
+            by_hand(&mut self.vram, at, step, wide, bytes);
+            SENT.with(|s| s[1] += 1);
+        }
+        true
+    }
+    fn settle(&mut self) {
+        if let Some(s) = &mut self.sends {
+            s.wait(&mut self.vram, Queue::is_empty);
+        }
+    }
+    fn take(
+        &mut self,
+        at: usize,
+        memory: &[(u32, u32)],
+        runs: &mut dyn Iterator<Item = (usize, usize, usize)>,
+        lent: u32,
+    ) -> bool {
+        let hand = (0, 0, 0);
+        !TWIN
+            && self
+                .sends
+                .as_mut()
+                .is_some_and(|s| s.take(&mut self.vram, at, memory, &mut Cut { runs, hand }, lent))
+    }
+    fn sent(&mut self) -> bool {
+        self.sends.as_mut().is_none_or(|s| s.sent(&mut self.vram))
     }
 }
 
@@ -307,12 +607,21 @@ impl Engine<Chip> for Behind {
         ENGINE.call(|o| {
             let frames = desk.guard.frames;
             reply = call::through(&mut Copies(o.area), op, frames, || {
-                rp_kernel_os::call_app(o.serve, o.sp, [o.record, 0, 0, 0], &mut |op, w| {
-                    desk.answer(&mut Copies(o.area), op, w)
+                rp_hal_pxa27x::iwmmxt::lent(|| {
+                    rp_kernel_os::call_app(o.serve, o.sp, [o.record, 0, 0, 0], &mut |op, w| {
+                        desk.answer(&mut Copies(o.area), op, w)
+                    })
                 })
             });
             reply.is_some()
         });
+        // (a turn says itself which pictures are whole; what lies in the
+        // program is never on its way once the film is another's or gone)
+        if !matches!(reply, Some(Reply::Turned(_)))
+            && let Some(u) = desk.unit.as_deref_mut()
+        {
+            u.port().settle();
+        }
         let took = rt::ticks().wrapping_sub(began);
         let searched = WAY.with(|w| {
             if opens || seeks {
@@ -595,6 +904,9 @@ struct Shared {
     lost: Option<Why>,
     /// The thread's turns since [`Side::cost`]'s time (ticks).
     spent: u32,
+    /// Those of them in the loop's sleeps: what the film adds to the
+    /// processor's work beside the loop's own time ([`whole_share`]).
+    beside: u32,
     /// The full screen's bar: its plane while that is up, and its way; one
     /// ended, and how long it took (us), for the log.
     bar: Option<u32>,
@@ -666,9 +978,21 @@ impl Shared {
             // (its lines are near: a picture begun now would miss them)
             return next.unwrap_or(0).max(100);
         }
-        let us = self.turn().min(next.unwrap_or(u32::MAX));
+        let beside = super::power::resting();
+        let us = if ALONE {
+            split(|| self.turn())
+        } else {
+            self.turn()
+        };
+        let us = us.min(next.unwrap_or(u32::MAX));
         let ran = rt::ticks().wrapping_sub(began);
         self.spent = self.spent.wrapping_add(ran);
+        if RACE {
+            self.raced(ran);
+        }
+        if beside {
+            self.beside = self.beside.wrapping_add(ran);
+        }
         // (a count of its own, no lock to wait for: this film's own ends
         // with it, inside the closing that count is for)
         draw::worked(0, ran);
@@ -707,8 +1031,42 @@ impl Shared {
         Some(REFRESH / 13 * 4 - 1_000)
     }
 
+    /// A turn of a film that nothing paces: counted, the clock put on to the
+    /// next picture's time, and the figure once the film is through.
+    #[inline(never)]
+    #[optimize(size)]
+    fn raced(&mut self, ran: u32) {
+        static SO_FAR: rt::Global<(u64, u32, bool)> = rt::Global::new((0, 0, false));
+        let drawn = self.film.counts().0.drawn;
+        let (us, longest, told) = SO_FAR.with(|r| {
+            if !r.2 {
+                r.0 += u64::from(ran);
+                r.1 = r.1.max(ran);
+            }
+            let told = r.2;
+            r.2 |= self.film.over();
+            (r.0 * 4 / 13, r.1 / 13 * 4, told)
+        });
+        if self.film.over() && !told && drawn > 0 {
+            let _ = rp_logln!(
+                RunLog,
+                "BENCH decode_whole_os {} pictures/s: {drawn} pictures, {} us each, the longest turn {longest} us; {} left out",
+                u64::from(drawn) * 1_000_000 / us.max(1),
+                us / u64::from(drawn),
+                {
+                    let c = self.film.counts().0;
+                    c.passed + c.unseen + c.jumped + c.faults
+                }
+            );
+            told_split();
+        }
+        if let Some(us) = self.film.ahead(wall()) {
+            WALL.with(|w| w.1 += us as u64 * 13 / 4 + 4);
+        }
+    }
+
     fn turn(&mut self) -> u32 {
-        if !self.screen.ready(&mut self.film.port().regs) {
+        if !RACE && !self.screen.ready(&mut self.film.port().regs) {
             return 2_000;
         }
         match self.film.turn(&mut Behind, wall()) {
@@ -719,6 +1077,7 @@ impl Shared {
                     let _ = self.film.port().on_panel(s.at, &self.blocks, self.each);
                 }
                 if let Some(s) = next.show
+                    && !RACE
                     && !self.aside
                     && self.screen.on.is_some_and(|l| l.turn == s.turn)
                 {
@@ -879,12 +1238,19 @@ struct Side {
     short: bool,
     /// How soon the loop is wanted back (ms).
     soon: u32,
+    /// Something of the playing film changed last then (ms).
+    changed: u32,
     /// The list's version the app last heard, and the ticks it was given
     /// to hear of the next.
     told: (u32, u32),
     /// What the film cost since it was opened, hidden or seen again: since
     /// when (ms), the loop's part (ticks) and its passes.
     cost: (u32, u32, u32),
+    /// How many looks running found more to read.
+    behind: u8,
+    /// What its looks found: more to read and changing, behind, or calm;
+    /// nothing more and calm, or changing.
+    why: [u32; 5],
 }
 
 static SIDE: rt::Global<Option<&'static mut Side>> = rt::Global::new(None);
@@ -905,6 +1271,7 @@ pub(super) fn put(words: &'static mut [u32]) -> bool {
     let Some((regs, vram)) = rp_hal_x51v::devices::film_mbx() else {
         return false;
     };
+    let (sends, words) = Sends::new(words);
     let bytes = rp_hal_mem::words_as_bytes_mut(words);
     let Some((buffer, bytes)) = bytes.split_at_mut_checked(WINDOW) else {
         return false;
@@ -950,13 +1317,24 @@ pub(super) fn put(words: &'static mut [u32]) -> bool {
         watched: 0,
         short: false,
         soon: u32::MAX,
+        changed: 0,
         told: (0, 0),
         cost: (0, 0, 0),
+        behind: 0,
+        why: [0; 5],
     });
     SIDE.with(|s| *s = Some(side));
     let slot = slot.write(Kept {
         live: None,
-        chip: Some((Chip { regs, vram, twin }, buffer)),
+        chip: Some((
+            Chip {
+                regs,
+                vram,
+                twin,
+                sends,
+            },
+            buffer,
+        )),
     });
     SHARED.put(slot).is_ok()
 }
@@ -1186,6 +1564,7 @@ impl Side {
                     aside: false,
                     lost: None,
                     spent: 0,
+                    beside: 0,
                     bar: None,
                     slide: Slide::at(0),
                     slid: None,
@@ -1636,6 +2015,253 @@ pub(super) fn pass(
     });
 }
 
+/// The film an unattended test plays (`files::tap_film`).
+pub(super) const ALONE: bool = option_env!("RP_TODAY_AUTO_FILM").is_some();
+
+/// That film, one without a sound, with nothing pacing it and none of it
+/// shown: how fast the pictures are drawn (docs/drivers/video.toml
+/// "decode"). Dell's decoder was fed its pictures from memory by a program of
+/// its own (`rp-wmdec`); ours is the player as it is, in the whole system,
+/// with its clock put on to each picture's time.
+const RACE: bool = option_env!("RP_TODAY_FILM_RACE").is_some();
+
+/// The whole processor's share over 20 s of a film, begun 3 s into it, told
+/// once: the length Dell's figure was taken over (`rp-wmdrivers`' video_cpu:
+/// what an idle-priority counter lost). All the time the loop did not rest,
+/// whatever it did, and the film's own thread in the loop's sleeps
+/// (`beside`): each moment once. (Until 2026-12-31 the thread's whole time
+/// was added, and the X51v's first run read 154 %.) `beside` is asked once,
+/// as a turn begins, so it is a guess; what the processor did not sleep
+/// ([`rt::slept`]: the loop, every thread, every interrupt) is the figure
+/// to hold against Dell's, told first.
+///
+/// Rule 0: a counter of lowest priority, Dell's way, keeps the processor busy
+/// and hot and can't see what it slows; ours reads counts the OS keeps anyway.
+#[inline(never)]
+#[optimize(size)]
+fn whole_share((spent, beside): (u32, u32), c: Counts) {
+    static FROM: rt::Global<Option<(u32, u32, (u32, u32), Counts, (u32, u32))>> =
+        rt::Global::new(None);
+    static BEGAN: rt::Global<Option<u32>> = rt::Global::new(None);
+    static TOLD: rt::Global<bool> = rt::Global::new(false);
+    let now = rt::ticks();
+    let began = BEGAN.with(|b| *b.get_or_insert(now));
+    if TOLD.with(|t| *t) {
+        return looks::tell();
+    }
+    if now.wrapping_sub(began) < 3_000 * TICKS_MS {
+        return;
+    }
+    let rested = super::power::rest_so_far();
+    let slept = rt::slept();
+    let (t, r, s, was, z) =
+        FROM.with(|f| *f.get_or_insert((now, rested, (spent, beside), c, slept)));
+    let all = now.wrapping_sub(t);
+    if all == 0 {
+        SLEEPS.with(|s| *s = Default::default());
+        CUT_MS.with(|m| *m = 0);
+        looks::begin();
+    }
+    if all < 20_000 * TICKS_MS {
+        return;
+    }
+    looks::end();
+    TOLD.with(|t| *t = true);
+    let busy = all.saturating_sub(rested.wrapping_sub(r));
+    let (thread, beside) = (spent.wrapping_sub(s.0), beside.wrapping_sub(s.1));
+    let share = (u64::from(busy) + u64::from(beside)) * 1000 / u64::from(all);
+    told_split();
+    let (whole, cuts) = SLEEPS.with(|s| *s);
+    let _ = rp_logln!(
+        RunLog,
+        "films: the loop's sleeps: {} the film's own to their end, {} others'; cut short by (its number, times) {:?}, {} ms slept in those",
+        whole[0],
+        whole[1],
+        cuts,
+        CUT_MS.with(|m| *m) / TICKS_MS
+    );
+    let (asleep, sleeps) = (slept.0.wrapping_sub(z.0), slept.1.wrapping_sub(z.1));
+    let awake = u64::from(all.saturating_sub(asleep)) * 1000 / u64::from(all);
+    let _ = rp_logln!(
+        RunLog,
+        "films: the processor not asleep {}.{} % of {} ms, {sleeps} sleeps",
+        awake / 10,
+        awake % 10,
+        all / TICKS_MS
+    );
+    let _ = rp_logln!(
+        RunLog,
+        "films: the whole processor over {} ms of it: {}.{} %; the loop awake {} us, the film's thread {} us, {} of it beside that; {} pictures shown, {} left out or late",
+        all / TICKS_MS,
+        share / 10,
+        share % 10,
+        busy / 13 * 4,
+        thread / 13 * 4,
+        beside / 13 * 4,
+        c.shown.wrapping_sub(was.shown),
+        (c.passed + c.unseen + c.jumped).wrapping_sub(was.passed + was.unseen + was.jumped)
+    );
+}
+
+/// The loop's sleeps while the share is taken, for an unattended test: how
+/// many the film asked for and ran their time, all others that did, and what
+/// ended the ones cut short, by its number ([`rt::woken_by`]; 199 none).
+/// Found 2026-12-31: the film asks for a look each 40 ms and the X51v's loop
+/// went round 78 times a second.
+static SLEEPS: rt::Global<([u32; 2], [(u8, u32); 8])> = rt::Global::new(([0; 2], [(0, 0); 8]));
+
+pub(super) fn woken(who: Who, cut: bool, slept: u32) {
+    let by = if cut {
+        rt::woken_by().unwrap_or(199) as u8
+    } else {
+        0
+    };
+    SLEEPS.with(|(whole, cuts)| {
+        if !cut {
+            whole[usize::from(who != Who::Film)] += 1;
+        } else if let Some(c) = cuts.iter_mut().find(|c| c.1 == 0 || c.0 == by) {
+            *c = (by, c.1 + 1);
+        }
+    });
+    CUT_MS.with(|m| *m += if cut { slept } else { 0 });
+}
+/// The time slept in the ones cut short (ticks).
+static CUT_MS: rt::Global<u32> = rt::Global::new(0);
+
+/// Where the film's thread's cycles go, for an unattended test: the
+/// processor's own counters round each of its turns, the two sets in turn.
+static SPLIT: rt::Global<(pmu::Tally, usize)> = rt::Global::new((
+    pmu::Tally {
+        spans: [0; 2],
+        cycles: [0; 2],
+        events: [[0; 3]; 2],
+    },
+    0,
+));
+
+/// The third set's: cycles, and what [`CODE`] counts.
+static MISSES: rt::Global<(u64, [u64; 3])> = rt::Global::new((0, [0; 3]));
+/// Counted every third turn: why code is waited for.
+const CODE: [pmu::Event; 3] = [
+    pmu::Event::IcacheMiss,
+    pmu::Event::ItlbMiss,
+    pmu::Event::DcacheWriteback,
+];
+
+/// Where the processor is, looked at some 130 times a second while the share is
+/// taken, for an unattended test: which code the time goes to, the loop's,
+/// the threads' and the programs' alike, and its idle.
+mod looks {
+    use super::{ALONE, RunLog, rt};
+
+    const HZ: u32 = 124;
+    const WORDS: usize = if ALONE { 2 * 21 * HZ as usize } else { 0 };
+    static ROOM: rt::Slot<[u32; WORDS]> = rt::Slot::new();
+    /// The places sorted, and how far they are told.
+    static LEFT: rt::Global<Option<(&'static mut [u32], usize)>> = rt::Global::new(None);
+
+    pub(super) fn begin() {
+        if !ALONE {
+            return;
+        }
+        let Some(room) = ROOM.put_with(|| [0; WORDS]) else {
+            return;
+        };
+        if rt::start_spare_sampling(rp_hal_mem::words_as_bytes_mut(room), HZ).is_err() {
+            let _ = rp_logln!(RunLog, "LOOKS none: the spare timer is taken");
+        }
+    }
+
+    pub(super) fn end() {
+        if !ALONE {
+            return;
+        }
+        let Some((buf, n, lost)) = rt::stop_kernel_sampling() else {
+            return;
+        };
+        let Some(words) = rp_hal_mem::bytes_as_words_mut(buf) else {
+            return;
+        };
+        let n = n as usize;
+        for k in 0..n {
+            words[k] = words[2 * k] & !15;
+        }
+        let words = &mut words[..n];
+        words.sort_unstable();
+        let _ = rp_logln!(RunLog, "LOOKS {n} in the 20 s, {lost} lost");
+        LEFT.with(|l| *l = Some((words, 0)));
+    }
+
+    /// A line of them, a pass at a time: the log has room for no more.
+    pub(super) fn tell() {
+        LEFT.with(|l| {
+            let Some((words, from)) = l else { return };
+            // (a place and how often, both in hexadecimal; 0, 0: the end)
+            let mut some = [(0u32, 0u32); 8];
+            for to in &mut some {
+                let Some(&at) = words.get(*from) else { break };
+                let n = words[*from..].iter().take_while(|&&w| w == at).count();
+                *from += n;
+                *to = (at, n as u32);
+            }
+            let _ = rp_logln!(RunLog, "LOOKS AT {some:x?}");
+            if some[7].1 == 0 {
+                *l = None;
+            }
+        });
+    }
+}
+
+/// Where the film's turns went: waiting or working, and the picture's pieces
+/// on their way to the 2700G's memory.
+#[inline(never)]
+#[optimize(size)]
+fn told_split() {
+    SPLIT.with(|t| {
+        let _ = rp_logln!(RunLog, "PROFILE the film's thread: {}", t.0.split());
+    });
+    let [sent, by_hand, waited, wrong, looked] = SENT.with(|s| *s);
+    let _ = rp_logln!(
+        RunLog,
+        "films: {sent} pieces sent by DMA, {by_hand} more stored by the processor, {} us waited; {looked} words read back, {wrong} wrong",
+        waited / 13 * 4
+    );
+    let (cycles, [code, table, back]) = MISSES.with(|m| *m);
+    let each = |n: u64| n * 1_000_000 / cycles.max(1);
+    let _ = rp_logln!(
+        RunLog,
+        "PROFILE the film's thread, in a million cycles: {} code lines fetched, {} looks through the page tables for code, {} data lines written back",
+        each(code),
+        each(table),
+        each(back)
+    );
+}
+
+/// `f`, counted.
+fn split<R>(f: impl FnOnce() -> R) -> R {
+    let set = SPLIT.with(|t| {
+        t.1 = (t.1 + 1) % (pmu::SETS.len() + 1);
+        t.1
+    });
+    if set == pmu::SETS.len() {
+        let span = pmu::start(CODE);
+        let r = f();
+        let c = pmu::read(span);
+        MISSES.with(|m| {
+            m.0 += u64::from(c.cycles);
+            for (sum, e) in m.1.iter_mut().zip(c.events) {
+                *sum += u64::from(e);
+            }
+        });
+        return r;
+    }
+    let span = pmu::start(pmu::SETS[set]);
+    let r = f();
+    let counts = pmu::read(span);
+    SPLIT.with(|t| t.0.add(set, counts));
+    r
+}
+
 /// The loop holds the film at most this long at a time (ticks).
 const SLICE: u32 = 3 * TICKS_MS;
 
@@ -1678,6 +2304,9 @@ impl Side {
         self.display(f, shell, gfx);
         self.still = !shell.motion_allowed();
         self.slide(f);
+        if ALONE && f.film.playing() && !f.film.seeking() {
+            whole_share((f.spent, f.beside), f.film.counts().0);
+        }
         self.cost.1 = self.cost.1.wrapping_add(rt::ticks().wrapping_sub(began));
         self.cost.2 += 1;
         let is = (f.film.playing(), f.film.seeking());
@@ -1742,13 +2371,36 @@ impl Side {
         } else if now.wrapping_sub(self.watched) >= 10_000 {
             self.steady(f, now);
         }
-        self.soon = if more {
-            1
-        } else if is.0 {
-            4
-        } else {
-            u32::MAX
+        if was != is || is.1 || (self.waits.is_some() && self.full.is_none()) {
+            self.changed = now;
+        }
+        // Its pictures and the bar are the thread's, its sound the ring's,
+        // its file read seconds ahead, and its clock goes by the wall between
+        // two looks at the sound. A look is a whole round of the loop, 2.9 ms
+        // on the X51v (2026-12-31), so while it only plays there is one about
+        // each picture, and a read hurries it no more: one a look is 400 KB
+        // a second, three times the most the decoder keeps up with, and each
+        // picture taken leaves room that the next look reads for. Sooner for
+        // a second after something changed (a press, a jump, the full screen
+        // coming up), and at once while its sound is short or three looks
+        // running found more (sound and pictures far apart in the file take
+        // more reads for the same film), until one finds none.
+        let calm = is.0 && now.wrapping_sub(self.changed) >= 1_000;
+        let (soon, why) = match (more, calm) {
+            (true, false) => (1, 0),
+            (true, true) if f.film.runs_short() || self.behind >= 3 => (1, 1),
+            (true, true) => (40, 2),
+            (false, true) => (40, 3),
+            (false, false) if is.0 => (16, 4),
+            (false, false) => (u32::MAX, 4),
         };
+        self.behind = if more {
+            self.behind.saturating_add(1)
+        } else {
+            0
+        };
+        self.soon = soon;
+        self.why[why] = self.why[why].wrapping_add(1);
         if self.reel.plays(&f.film) {
             shell.watched();
         }
@@ -1796,10 +2448,11 @@ impl Side {
         let thread = core::mem::take(&mut f.spent);
         let _ = rp_logln!(
             RunLog,
-            "films: {what} for {} ms: its thread {} us, the loop's part {} us in {passes} passes",
+            "films: {what} for {} ms: its thread {} us, the loop's part {} us in {passes} passes; looks with more to read {:?} (changing, behind, calm), with none (calm, changing)",
             now.wrapping_sub(since),
             thread / 13 * 4,
-            loop_ / 13 * 4
+            loop_ / 13 * 4,
+            core::mem::take(&mut self.why)
         );
         // The line films are held against each other (and Dell's player) by:
         // kind, size, rate, the CPU's share, what came late or not at all.
@@ -1975,7 +2628,13 @@ pub(super) fn asked(
 ) -> Result<usize, &'static str> {
     side(|s| match what {
         b"CARDFILM" => {
-            let w = Word::read(words).ok_or("not a word of the player's")?;
+            let mut w = Word::read(words).ok_or("not a word of the player's")?;
+            // (a film tapped in File Explorer: opened once the list has come
+            // to it, and the one last seen not opened before it)
+            if files::film_waits() && matches!(w, Word::Last | Word::State) {
+                let whole = s.films.walks().is_none() && s.reel.walked();
+                w = files::film(s.films, whole).map_or(Word::State, Word::Open);
+            }
             let version = s.films.version;
             let was = core::mem::replace(&mut s.told, (version, 0));
             if was.1 > 0 {

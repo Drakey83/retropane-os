@@ -25,7 +25,7 @@ use rp_kernel_pe::{Image, MACHINE_ARM, PAGE, Relocations, dir, scn};
 
 /// The programs, in the Start menu's order: the name and the card file's
 /// stem (`<stem>A.PAK`,... as `cargo xtask load` puts them).
-pub const PROGRAMS: [(&str, [u8; 5]); 11] = [
+pub const PROGRAMS: [(&str, [u8; 5]); 13] = [
     ("Calendar", *b"APCAL"),
     ("Contacts", *b"APCON"),
     ("Tasks", *b"APTSK"),
@@ -42,6 +42,10 @@ pub const PROGRAMS: [(&str, [u8; 5]); 11] = [
     ("Videos", *b"APVID"),
     // The PC and what syncs with it (R940).
     ("LegacySync", *b"APSYN"),
+    // The cards' folders and files (R1352, ADR-0045).
+    ("File Explorer", *b"APEXP"),
+    // Old programs' installers (R1452).
+    ("Installer", *b"APINS"),
 ];
 
 /// Where the program of `stem` stands in [`PROGRAMS`]: an index worked out
@@ -89,6 +93,9 @@ pub struct GamePort {
     /// `rp_app_home::GAME_PICTURE_BYTES`: 448 x 280, then 144 x 84, at 16
     /// bits a pixel). Made from the game's own files, never in the OS.
     pub picture: &'static [&'static str],
+    /// The program itself, which the file named by `stem` runs: without it
+    /// that one ends at once.
+    pub engine: &'static str,
 }
 
 /// The game ports, in [`rp_app::system::GAMES`]' order. Half-Life's file
@@ -102,11 +109,19 @@ pub const GAMES: [GamePort; 1] = [GamePort {
     grants: &rp_hal_user::grants::RUNNER,
     icon: &["Ports/valve/game.ico", "Ports/valve/game.tga"],
     picture: &["rp-xash/last.565", "rp-xash/title.565"],
+    engine: "rp-xash/engine.rpm",
 }];
+
+/// The file that runs an old Windows Mobile program ([`crate::oldfiles`]),
+/// beside the ports' own.
+pub const OLD_STEM: [u8; 5] = *b"GMOLD";
 
 /// Where a port reads the folder its game's folder is in, when that is not
 /// `Ports` (R682; `ports/runner`'s `WHERE_FILE`).
 pub const GAME_WHERE: &str = "rp-xash/where.txt";
+/// Words for a port's command line, read once and removed: the Games page's
+/// frame rate switch, written only as it changes (R1443).
+pub const GAME_FPS: &str = "rp-xash/fps.txt";
 
 /// The most memory a program may take, its zeroed RAM too: a room's
 /// addresses (`rp_kernel_os::ROOM`). What it takes is what its file says,

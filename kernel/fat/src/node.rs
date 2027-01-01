@@ -63,7 +63,8 @@ pub struct Stamp {
 impl Stamp {
     /// From FAT's date and time words (and the 10 ms count of a creation
     /// time); `None` for a zero date (none recorded).
-    fn from_fat(date: u16, time: u16, tens: Option<u8>) -> Option<Self> {
+    #[must_use]
+    pub fn from_fat(date: u16, time: u16, tens: Option<u8>) -> Option<Self> {
         if date == 0 {
             return None;
         }

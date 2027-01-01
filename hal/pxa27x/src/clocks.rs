@@ -607,6 +607,18 @@ mod target {
         unsafe { core::ptr::addr_of_mut!(CEILING).write_volatile((khz, Some(raise))) };
     }
 
+    /// The fastest PLL (kHz) for the rest of the run, 0 for no such hold.
+    static mut HOLD: u32 = 0;
+
+    /// The voltage won't come up again: from now on [`change`] refuses every
+    /// PLL above `khz`, and nothing tries to raise the voltage for one. The
+    /// way home is taken at the clock the voltage is enough for.
+    pub fn hold(khz: u32) {
+        ceiling_off();
+        // SAFETY: single core; the caller masks interrupts.
+        unsafe { core::ptr::addr_of_mut!(HOLD).write_volatile(khz) };
+    }
+
     /// The voltage is up: no ceiling.
     pub fn ceiling_off() {
         // SAFETY: as in `ceiling`.
@@ -681,7 +693,10 @@ mod target {
         let was = crate::rt::irqs_enabled_now();
         crate::rt::irq_disable();
         volts_for(to.turbo_khz());
-        let Some(p) = plan(read(), to) else {
+        // SAFETY: a plain read; single core.
+        let hold = unsafe { core::ptr::addr_of!(HOLD).read_volatile() };
+        let held = hold != 0 && to.turbo_khz() > hold;
+        let Some(p) = plan(read(), to).filter(|_| !held) else {
             if was {
                 crate::rt::irq_enable();
             }

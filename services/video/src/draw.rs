@@ -271,6 +271,109 @@ pub trait Painter {
         wide: usize,
         bytes: &[u8],
     ) -> Result<(), Fault>;
+    /// Memory a whole picture the CPU makes is made in, laid as [`Ready`]
+    /// says, then [`Self::hand_over`]; `None`: its rows go by
+    /// [`Self::pixels`] as they come.
+    fn ready(&mut self, _frames: &Frames) -> Option<&mut [u8]> {
+        None
+    }
+    /// The picture in [`Self::ready`]'s memory is whole and goes to its
+    /// frame, by itself once this returns: [`Self::whole`] says when it is
+    /// there. The one handed over before is.
+    ///
+    /// # Errors
+    /// No way to the frame.
+    fn hand_over(&mut self, _frames: &Frames) -> Result<(), Fault> {
+        Ok(())
+    }
+    /// Whether the next picture may be made while the last is on its way.
+    fn overlaps(&mut self) -> bool {
+        false
+    }
+    /// [`Self::pixels`] of the `len` bytes `fill` makes (all of them, in rows
+    /// of `wide`, no more than a turned strip's [`STRIP`] rows of 16): made
+    /// where they go out from, by a painter with such a place.
+    ///
+    /// # Errors
+    /// No way to the frame.
+    fn made(
+        &mut self,
+        frames: &Frames,
+        at: usize,
+        (wide, len): (usize, usize),
+        fill: &mut dyn FnMut(&mut [u8]),
+    ) -> Result<(), Fault> {
+        let mut strip = [0u32; 4 * STRIP];
+        let strip = &mut rp_hal_mem::words_as_bytes_mut(&mut strip)[..len];
+        fill(strip);
+        self.pixels(frames, at, wide, strip)
+    }
+}
+
+/// How a picture lies in the memory it is handed over from: a frame's own
+/// layout ([`Frame420`]) with rows only as long as they need, so little but
+/// pixels is sent. Rows start on a cache line, both chroma planes' too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ready {
+    /// Bytes from a row to the next.
+    pub stride: usize,
+    /// Rows of luma; half as many of the two chroma planes, side by side.
+    pub rows: usize,
+}
+
+impl Ready {
+    /// The most a picture takes: 352 x 288 either way up.
+    pub const MOST: usize = 320 * 352 * 3 / 2;
+
+    /// Of a frame `f`.
+    #[must_use]
+    pub const fn of(f: &Frame420) -> Self {
+        Self {
+            stride: (f.width as usize).next_multiple_of(64),
+            rows: f.height as usize,
+        }
+    }
+    /// All its bytes.
+    #[must_use]
+    pub const fn bytes(self) -> usize {
+        self.stride * self.rows * 3 / 2
+    }
+    /// Where `plane` starts.
+    #[must_use]
+    pub const fn plane(self, plane: usize) -> usize {
+        match plane {
+            0 => 0,
+            1 => self.stride * self.rows,
+            _ => self.stride * self.rows + self.stride / 2,
+        }
+    }
+    /// The runs of bytes to send, in the order they lie here: from where,
+    /// to where in the frame `f`, how many. Rows as far apart in both go as
+    /// one.
+    pub fn runs(self, f: &Frame420) -> impl Iterator<Item = (usize, usize, usize)> {
+        let to = f.stride as usize;
+        let (wide, all) = (self.stride, self.rows * 3 / 2);
+        let one = wide == to;
+        let n = if one {
+            1
+        } else {
+            self.rows + 2 * (all - self.rows)
+        };
+        (0..n).map(move |k| {
+            if one {
+                (0, 0, wide * all)
+            } else if k < self.rows {
+                (k * wide, k * to, wide)
+            } else {
+                let (row, side) = (self.rows + (k - self.rows) / 2, (k - self.rows) % 2);
+                (
+                    row * wide + side * wide / 2,
+                    row * to + side * to / 2,
+                    wide / 2,
+                )
+            }
+        })
+    }
 }
 
 /// Finished rows of a picture the CPU makes, turned as the film is and on
@@ -285,28 +388,37 @@ pub struct Rows<'a, P> {
 }
 
 /// The columns of `some` (`n` rows of `wide`) from `from` on, as rows of `n`
-/// in `to`, a quarter turn to `turn`'s side: 16 pixels at a time in eight
+/// in `to`, `step` from one to the next, a quarter turn to `turn`'s side: 16 pixels at a time in eight
 /// registers, a load or a store for four, where a pixel at a time takes one
 /// of each for every one.
 #[inline(never)]
-fn turned(some: &[u8], (wide, n): (usize, usize), from: usize, turn: Turn, to: &mut [u8]) {
+fn turned(
+    some: &[u8],
+    (wide, n): (usize, usize),
+    (from, rows): (usize, usize),
+    turn: Turn,
+    to: &mut [u8],
+    step: usize,
+) {
     let right = turn == Turn::Right;
-    if (wide | n | from | (to.len() / n)).is_multiple_of(4)
+    if (wide | n | from | rows | step).is_multiple_of(4)
+        && to.len().is_multiple_of(4)
         && let Some(some) = rp_hal_mem::bytes_as_words(some)
         && let Some(to) = rp_hal_mem::bytes_as_words_mut(to)
     {
         const LANES: u32 = 0x00FF_00FF;
-        let (wide, n) = (wide / 4, n / 4);
+        let (wide, n, step) = (wide / 4, n / 4, step / 4);
         // The first row's place, and the steps to the next row and column.
         let (first, down, along) = if right {
             (from / 4 + (4 * n - 1) * wide, wide.wrapping_neg(), 1)
         } else {
             (wide - 1 - from / 4, wide, usize::MAX)
         };
-        for (k, to) in to.chunks_exact_mut(4 * n).enumerate() {
+        for (k, to) in to.chunks_mut(4 * step).take(rows / 4).enumerate() {
             let mut at = first.wrapping_add(k.wrapping_mul(along));
-            let (p, q) = to.split_at_mut(2 * n);
-            let ((p, q), (r, s)) = (p.split_at_mut(n), q.split_at_mut(n));
+            let (p, q) = to.split_at_mut(2 * step);
+            let ((p, q), (r, s)) = (p.split_at_mut(step), q.split_at_mut(step));
+            let (p, q, r, s) = (&mut p[..n], &mut q[..n], &mut r[..n], &mut s[..n]);
             let (p, q, r, s) = if right { (p, q, r, s) } else { (s, r, q, p) };
             for (((p, q), r), s) in p.iter_mut().zip(q).zip(r).zip(s) {
                 // Four rows' words, the first's pixels to go lowest.
@@ -324,13 +436,13 @@ fn turned(some: &[u8], (wide, n): (usize, usize), from: usize, turn: Turn, to: &
         }
         return;
     }
-    for (row, to) in to.chunks_exact_mut(n).enumerate() {
+    for (row, to) in to.chunks_mut(step).take(rows).enumerate() {
         let x = if right {
             from + row
         } else {
             wide - 1 - from - row
         };
-        for (k, to) in to.iter_mut().enumerate() {
+        for (k, to) in to[..n].iter_mut().enumerate() {
             *to = some[if right { n - 1 - k } else { k } * wide + x];
         }
     }
@@ -352,6 +464,10 @@ impl<P: Painter> Rows<'_, P> {
     #[cfg_attr(target_os = "none", optimize(size))]
     fn put(&mut self, plane: usize, y: usize, wide: usize, pixels: &[u8]) -> Result<(), Fault> {
         let f = &self.frames.frame;
+        if let Some(to) = self.painter.ready(self.frames) {
+            ready(to, f, self.frames.turn, (plane, y, wide), pixels);
+            return Ok(());
+        }
         let stride = f.stride as usize;
         let base = match plane {
             0 => 0,
@@ -370,18 +486,47 @@ impl<P: Painter> Rows<'_, P> {
                 Turn::Right => across - y - n,
                 _ => y,
             };
-            let mut strip = [0u32; 4 * STRIP];
-            let strip = rp_hal_mem::words_as_bytes_mut(&mut strip);
             for from in (0..wide).step_by(STRIP) {
                 let rows = STRIP.min(wide - from);
-                let to = &mut strip[..rows * n];
-                turned(some, (wide, n), from, self.frames.turn, to);
                 let at = base + from * stride + left;
+                let turn = self.frames.turn;
                 self.painter
-                    .pixels(self.frames, at, n, &strip[..rows * n])?;
+                    .made(self.frames, at, (n, rows * n), &mut |to| {
+                        turned(some, (wide, n), (from, rows), turn, to, n);
+                    })?;
             }
         }
         Ok(())
+    }
+}
+
+/// Finished rows, from `plane`'s row `y` on, into a picture to be handed
+/// over whole.
+#[cfg_attr(target_os = "none", optimize(size))]
+fn ready(
+    to: &mut [u8],
+    f: &Frame420,
+    turn: Turn,
+    (plane, y, wide): (usize, usize, usize),
+    pixels: &[u8],
+) {
+    let lies = Ready::of(f);
+    let base = lies.plane(plane);
+    if turn == Turn::Upright {
+        for (k, row) in pixels.chunks(wide).enumerate() {
+            rp_hal_simd::lines::copy(&mut to[base + (y + k) * lies.stride..], row);
+        }
+        return;
+    }
+    let across = f.width as usize / if plane == 0 { 1 } else { 2 };
+    for (k, some) in pixels.chunks(16 * wide).enumerate() {
+        let (n, y) = (some.len() / wide, y + 16 * k);
+        let left = match turn {
+            Turn::Right => across - y - n,
+            _ => y,
+        };
+        let to = &mut to[base + left..];
+        turned(some, (wide, n), (0, wide), turn, to, lies.stride);
     }
 }
 
@@ -558,7 +703,103 @@ pub fn shown_sum(f: &Frame420, mut word: impl FnMut(usize) -> u32) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Turn, turned};
+    use super::*;
+    use std::{vec, vec::Vec};
+
+    /// A frame's memory, and the picture that is handed over whole or none.
+    struct Memory {
+        frame: Vec<u8>,
+        ready: Option<Vec<u8>>,
+    }
+
+    impl Painter for Memory {
+        fn start(&mut self, _: &Frames, _: bool, _: usize) -> Result<(), Fault> {
+            Ok(())
+        }
+        fn block(&mut self, _: &Frames, _: bool, _: &Macroblock<'_>) -> Result<(), Fault> {
+            Ok(())
+        }
+        fn close(&mut self) -> Result<Fed, Fault> {
+            Ok(Fed::default())
+        }
+        fn whole(&mut self) -> Result<bool, Fault> {
+            Ok(true)
+        }
+        fn restart(&mut self) {}
+        fn pixels(&mut self, f: &Frames, at: usize, w: usize, b: &[u8]) -> Result<(), Fault> {
+            for (k, row) in b.chunks(w).enumerate() {
+                self.frame[at + k * f.frame.stride as usize..][..w].copy_from_slice(row);
+            }
+            Ok(())
+        }
+        fn ready(&mut self, _: &Frames) -> Option<&mut [u8]> {
+            self.ready.as_deref_mut()
+        }
+        fn hand_over(&mut self, f: &Frames) -> Result<(), Fault> {
+            if let Some(from) = &self.ready {
+                let mut next = 0;
+                for (at, to, len) in Ready::of(&f.frame).runs(&f.frame) {
+                    assert_eq!(at, next, "a gap");
+                    next = at + len;
+                    self.frame[to..to + len].copy_from_slice(&from[at..next]);
+                }
+                assert_eq!(next, from.len(), "all of it");
+            }
+            Ok(())
+        }
+    }
+
+    /// Handed over whole, every pixel comes where rows sent as they are made
+    /// put it, whichever way the film lies.
+    #[test]
+    fn a_picture_handed_over_whole_is_the_one_sent_by_rows() {
+        for (cols, rows) in [(20, 15), (22, 18), (11, 9), (10, 8), (15, 20)] {
+            for turn in [Turn::Upright, Turn::Left, Turn::Right] {
+                let (w, h) = turn.size(cols as u32 * 16, rows as u32 * 16);
+                let frame = Frame420::new(w, h).unwrap();
+                let lies = Ready::of(&frame);
+                assert!(lies.bytes() <= Ready::MOST);
+                let frames = Frames {
+                    frame,
+                    turn,
+                    out: 0,
+                    past: 0,
+                    future: 0,
+                };
+                let made = [None, Some(vec![0; lies.bytes()])].map(|ready| {
+                    let mut m = Memory {
+                        frame: vec![0; frame.bytes()],
+                        ready,
+                    };
+                    let mut out = Rows {
+                        painter: &mut m,
+                        frames: &frames,
+                        fault: None,
+                    };
+                    for plane in 0..3 {
+                        let one = if plane == 0 { 16 } else { 8 };
+                        let (wide, all) = (cols * one, rows * one);
+                        // (as a smoothed picture's rows come: half a row late)
+                        let mut y = 0;
+                        while y < all {
+                            let n = if y == 0 { one / 2 } else { one }.min(all - y);
+                            let mut words = vec![0u32; wide * n / 4];
+                            let b = rp_hal_mem::words_as_bytes_mut(&mut words);
+                            for (k, b) in b.iter_mut().enumerate() {
+                                let (x, y) = (k % wide, y + k / wide);
+                                *b = (x * 7 + y * 31 + plane * 5 + x * y / 9) as u8;
+                            }
+                            assert!(out.rows(plane, y, wide, b).is_ok());
+                            y += n;
+                        }
+                    }
+                    m.hand_over(&frames).unwrap();
+                    m.frame
+                });
+                assert!(made[0] == made[1], "{cols} x {rows}, {turn:?}");
+            }
+        }
+    }
 
     #[test]
     fn a_strip_turned_by_words_is_the_one_turned_by_pixels() {
@@ -569,11 +810,11 @@ mod tests {
             for (n, from, rows) in [(16, 0, 40), (8, 8, 32), (4, 36, 4), (6, 4, 7), (2, 0, 40)] {
                 let mut to = [0u32; 160];
                 let to = &mut rp_hal_mem::words_as_bytes_mut(&mut to)[..rows * n];
-                turned(&bytes[..40 * n], (40, n), from, turn, to);
+                turned(&bytes[..40 * n], (40, n), (from, rows), turn, to, n);
                 // (one byte on, no words: the plain way)
                 let mut odd = [0u32; 161];
                 let odd = &mut rp_hal_mem::words_as_bytes_mut(&mut odd)[1..][..rows * n];
-                turned(&bytes[..40 * n], (40, n), from, turn, odd);
+                turned(&bytes[..40 * n], (40, n), (from, rows), turn, odd, n);
                 assert_eq!(to, odd, "{turn:?}, {n} rows");
                 for (k, &v) in to.iter().enumerate() {
                     let (y, x) = (k % n, from + k / n);

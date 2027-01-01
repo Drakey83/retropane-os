@@ -119,6 +119,7 @@ const PURE: u32 = 26;
 /// so here the packed picture stays packed: only blocks by a hole are
 /// touched, and the pink that was mixed into the colours round it is taken
 /// out again, or it would show as the hole's edge.
+#[cfg_attr(target_os = "none", optimize(size))]
 pub fn holes(b: &mut [u8], side: u32) -> bool {
     let n = blocks(side);
     let at = |x: u32, y: u32| 8 * tex::twiddle(x % n, y % n) as usize;

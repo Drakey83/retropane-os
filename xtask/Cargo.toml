@@ -24,6 +24,8 @@ rp-app-wireless = { path = "../apps/wireless" }
 rp-app-home = { path = "../apps/home" }
 rp-app-music = { path = "../apps/music" }
 rp-app-videos = { path = "../apps/videos" }
+rp-app-files = { path = "../apps/files" }
+rp-app-install = { path = "../apps/install" }
 rp-app-legacysync = { path = "../apps/legacysync" }
 rp-weather = { path = "../shell/weather", features = ["pc"] }
 serde_json = "1"

@@ -34,6 +34,7 @@ const PLAYED: u32 = 0x3BD;
 /// How it wants to be told (`waveOutOpen`'s sixth, these bits).
 const TOLD: u32 = 7 << 16;
 const BY_WINDOW: u32 = 1 << 16;
+const BY_THREAD: u32 = 2 << 16;
 const BY_FUNCTION: u32 = 3 << 16;
 const BY_EVENT: u32 = 5 << 16;
 const ONLY_ASKED: u32 = 1;
@@ -66,6 +67,82 @@ struct Buffer {
     end: Option<u64>,
 }
 
+/// How a program's sound is made to last until it gives more.
+///
+/// Iterate: a game mixes its sound once a picture, as much as it was made
+/// to keep ahead (Quake 3: 200 ms); one that draws five pictures a second is
+/// short by a few ms each time, and Windows Mobile plays the hole. A deeper
+/// store doesn't help, the game never gives more. Ours plays what there is a
+/// little slower, as a phone call over the internet does: by as much as the
+/// holes ask and never more than an eighth, and as it was once they stop.
+#[derive(Clone, Copy, Debug, Default)]
+struct Longer {
+    /// So many 64ths.
+    by: u32,
+    /// Short holes in a row.
+    holes: u32,
+    /// When it last had something to play, and when it last had a hole.
+    wet: u32,
+    hole: u32,
+    /// The last frame sent: the next begins from it.
+    last: [i16; 2],
+}
+
+impl Longer {
+    /// In a hole longer than this the program had nothing to say, ms.
+    const SHORT: u32 = 150;
+    const MOST: u32 = 8;
+    /// Without a hole for so long, it is let back a step, ms.
+    const CALM: u32 = 4000;
+
+    /// It is `now`, and all that was sent has been heard (`dry`), with more
+    /// come since (`more`).
+    fn look(&mut self, now: u32, dry: bool, more: bool) {
+        if !dry {
+            self.wet = now;
+            if self.by > 0 && now.wrapping_sub(self.hole) > Self::CALM {
+                (self.by, self.hole) = (self.by - 1, now);
+                self.holes = if self.by == 0 { 0 } else { self.holes };
+            }
+        } else if more {
+            if now.wrapping_sub(self.wet) > Self::SHORT {
+                (self.by, self.holes) = (0, 0);
+            } else {
+                self.holes += 1;
+                // (one or two are a map loading, or a sound after a sound)
+                if self.holes > 2 {
+                    self.by = (self.by + 2).min(Self::MOST);
+                }
+            }
+            (self.wet, self.hole) = (now, now);
+        }
+    }
+
+    /// `n` frames as so many.
+    const fn of(&self, n: u32) -> u32 {
+        n + n * self.by / 64
+    }
+
+    /// `from`, of `channels`, over the whole of `to`.
+    #[cfg_attr(target_os = "none", optimize(size))]
+    fn stretch(&mut self, from: &[i16], to: &mut [i16], channels: usize) {
+        let (n, m) = (from.len() / channels, to.len() / channels);
+        for (j, out) in to.chunks_exact_mut(channels).enumerate() {
+            let at = (j + 1) * n;
+            let (i, part) = (at / m, (at % m) as i32);
+            for (c, o) in out.iter_mut().enumerate() {
+                let a = match i.checked_sub(1) {
+                    Some(k) => from[k * channels + c],
+                    None => self.last[c],
+                };
+                let b = from.get(i * channels + c).copied().unwrap_or(a);
+                let (a, b) = (i32::from(a), i32::from(b));
+                *o = (a + (b - a) * part / m as i32) as i16;
+            }
+        }
+    }
+}
+
 /// An open `waveOut`.
 pub struct Wave {
     stream: u32,
@@ -78,6 +155,10 @@ pub struct Wave {
     /// Frames sent of the first buffer that isn't all sent, and in all.
     into: u32,
     sent: u64,
+    /// Frames of the program's own in what was sent, and how much longer
+    /// they are made.
+    given: u64,
+    longer: Longer,
     /// A thread is sending.
     busy: bool,
     volume: u32,
@@ -128,7 +209,7 @@ fn format(cx: &Cx<'_>, at: u32) -> Option<(u32, u32, u32)> {
     (known && (4_000..=96_000).contains(&rate)).then_some((rate, channels, bits))
 }
 
-fn open(cx: &Cx<'_>) -> u64 {
+pub(super) fn open(cx: &Cx<'_>) -> u64 {
     let (to, device, asked, how) = (cx.n(0), cx.n(1), cx.n(2), cx.n(5));
     if device != 0 && device != u32::MAX {
         return BAD_DEVICE;
@@ -169,6 +250,8 @@ fn open(cx: &Cx<'_>) -> u64 {
             queue: VecDeque::new(),
             into: 0,
             sent: 0,
+            given: 0,
+            longer: Longer::default(),
             busy: false,
             volume: w.volume,
         });
@@ -195,6 +278,11 @@ fn tell(cx: &Cx<'_>, h: u32, (how, to, own): (u32, u32, u32), what: u32, header:
         BY_WINDOW if to != 0 => {
             user::post(cx, to, what, h, header);
         }
+        // (a sound library's own thread: Solterra's gave its first silence,
+        // was never told it had played, and gave nothing more)
+        BY_THREAD if to != 0 => {
+            user::post_to(cx, to, [what, h, header]);
+        }
         BY_FUNCTION if to != 0 => {
             // (its fifth, a reserved word, is not given)
             cx.m.call(to, [h, what, own, header]);
@@ -212,7 +300,7 @@ fn with(cx: &Cx<'_>, h: u32, f: impl FnOnce(&mut Wave) -> u64) -> u64 {
     desk(cx, |d| d.waves.get(h).map_or(BAD_HANDLE, f))
 }
 
-fn prepare(cx: &Cx<'_>) -> u64 {
+pub(super) fn prepare(cx: &Cx<'_>) -> u64 {
     let (h, header) = (cx.n(0), cx.n(1));
     let known = with(cx, h, |_| 0);
     if known == 0 {
@@ -236,7 +324,7 @@ fn unprepare(cx: &Cx<'_>) -> u64 {
     0
 }
 
-fn write(cx: &Cx<'_>) -> u64 {
+pub(super) fn write(cx: &Cx<'_>) -> u64 {
     let (h, header) = (cx.n(0), cx.n(1));
     let [data, len, _, _, marks, loops] = cx.words(header);
     if marks & PREPARED == 0 {
@@ -274,23 +362,47 @@ fn write(cx: &Cx<'_>) -> u64 {
 fn send(cx: &Cx<'_>, h: u32) -> bool {
     let first = desk(cx, |d| {
         let w = d.waves.get(h)?;
-        (!core::mem::replace(&mut w.busy, true)).then_some((w.stream, w.frame, w.sample))
+        let free = !core::mem::replace(&mut w.busy, true);
+        free.then_some((w.stream, w.frame, w.sample, w.sent))
     });
-    let Some((stream, frame, sample)) = first else {
+    let Some((stream, frame, sample, sent)) = first else {
         // (closed, or another thread is at it)
         return desk(cx, |d| d.waves.get(h).is_some());
     };
-    let mut room = cx.m.heard(stream).room;
+    let Heard { mut room, played } = cx.m.heard(stream);
+    let now = cx.m.system(super::Sys::Clock, [0; 4]);
+    let mut longer = desk(cx, |d| {
+        let w = d.waves.get(h).filter(|w| w.stream == stream);
+        w.map_or_else(Longer::default, |w| {
+            let more = w.queue.iter().any(|b| b.end.is_none());
+            if sent > 0 {
+                w.longer.look(now, played >= sent, more);
+            } else {
+                w.longer.wet = now;
+            }
+            w.longer
+        })
+    });
     let mut out = [0i16; 2 * PIECE as usize];
-    while room > 0 {
+    loop {
+        // (of the program's own)
+        let own = if longer.by == 0 {
+            room
+        } else {
+            room * 64 / (64 + longer.by)
+        };
+        if own == 0 {
+            break;
+        }
         let next = desk(cx, |d| {
             let w = d.waves.get(h).filter(|w| w.stream == stream)?;
             loop {
                 let b = w.queue.iter_mut().find(|b| b.end.is_none())?;
-                let n = (b.frames - w.into).min(room).min(PIECE);
+                let n = (b.frames - w.into).min(own).min(PIECE);
                 let from = b.data + w.into * frame;
                 w.into += n;
-                w.sent += u64::from(n);
+                w.sent += u64::from(longer.of(n));
+                w.given += u64::from(n);
                 if w.into == b.frames {
                     w.into = 0;
                     b.times -= 1;
@@ -318,8 +430,19 @@ fn send(cx: &Cx<'_>, h: u32) -> bool {
                 }
             }
         });
-        cx.m.say(stream, to);
-        room -= n;
+        let channels = (frame / sample) as usize;
+        if longer.by > 0 {
+            let mut more = [0i16; 2 * (PIECE + PIECE / 8) as usize];
+            let more = &mut more[..longer.of(n) as usize * channels];
+            longer.stretch(to, more, channels);
+            cx.m.say(stream, more);
+        } else {
+            cx.m.say(stream, to);
+        }
+        for (l, s) in longer.last.iter_mut().zip(&to[samples - channels..]) {
+            *l = *s;
+        }
+        room -= longer.of(n);
     }
     let played = cx.m.heard(stream).played;
     loop {
@@ -336,6 +459,7 @@ fn send(cx: &Cx<'_>, h: u32) -> bool {
         let open = w.is_some();
         if let Some(w) = w {
             w.busy = false;
+            w.longer.last = longer.last;
         }
         open
     })
@@ -348,7 +472,7 @@ fn back(cx: &Cx<'_>, h: u32, told: (u32, u32, u32), header: u32) {
     tell(cx, h, told, PLAYED, header);
 }
 
-fn reset(cx: &Cx<'_>) -> u64 {
+pub(super) fn reset(cx: &Cx<'_>) -> u64 {
     let h = cx.n(0);
     let was = desk(cx, |d| {
         let w = d.waves.get(h)?;
@@ -366,7 +490,8 @@ fn reset(cx: &Cx<'_>) -> u64 {
     let (told, queue) = desk(cx, |d| match d.waves.get(h) {
         Some(w) => {
             w.stream = stream;
-            (w.into, w.sent) = (0, 0);
+            (w.into, w.sent, w.given) = (0, 0, 0);
+            w.longer = Longer::default();
             (w.told, core::mem::take(&mut w.queue))
         }
         None => ((0, 0, 0), VecDeque::new()),
@@ -377,7 +502,7 @@ fn reset(cx: &Cx<'_>) -> u64 {
     0
 }
 
-fn close(cx: &Cx<'_>) -> u64 {
+pub(super) fn close(cx: &Cx<'_>) -> u64 {
     let h = cx.n(0);
     let was = desk(cx, |d| {
         let w = d.waves.get(h).ok_or(BAD_HANDLE)?;
@@ -412,11 +537,16 @@ fn hold(cx: &Cx<'_>, still: bool) -> u64 {
 
 fn position(cx: &Cx<'_>) -> u64 {
     let (h, to) = (cx.n(0), cx.n(1));
-    let of = desk(cx, |d| d.waves.get(h).map(|w| (w.stream, w.rate, w.frame)));
-    let Some((stream, rate, frame)) = of else {
+    let of = desk(cx, |d| {
+        let w = d.waves.get(h)?;
+        Some((w.stream, w.rate, w.frame, w.sent, w.given, w.longer.by))
+    });
+    let Some((stream, rate, frame, sent, given, by)) = of else {
         return BAD_HANDLE;
     };
-    let played = cx.m.heard(stream).played;
+    // (in the program's own frames, not in what they were made to last)
+    let left = sent.saturating_sub(cx.m.heard(stream).played);
+    let played = given.saturating_sub(left * 64 / u64::from(64 + by));
     let (kind, n) = match cx.word(to) {
         1 => (1, played * 1000 / u64::from(rate)),
         2 => (2, played),
@@ -477,12 +607,22 @@ fn about(cx: &Cx<'_>) -> u64 {
     0
 }
 
+/// Each `waveOut` given what it has room for. Of a recording's too: only what
+/// a program's own call gave was on the tape, not what followed from here, so
+/// Duke Nukem 3D's video had a third of its sound and SOD's half a second.
+pub(super) fn round(cx: &Cx<'_>) {
+    let all = |cx: &Cx<'_>| (0..MOST as u32).for_each(|k| _ = send(cx, HANDLE + k));
+    if cx.m.taping() {
+        super::tape::beside(cx.m, &|m| all(&Cx::new(m, 0)));
+    } else {
+        all(cx);
+    }
+}
+
 /// The thread that keeps the sound going, for as long as the program runs.
 pub fn feed(cx: &Cx<'_>) -> u64 {
     loop {
-        for k in 0..MOST as u32 {
-            send(cx, HANDLE + k);
-        }
+        round(cx);
         let ms = cx.m.mix();
         cx.m.nap(ms);
     }
@@ -516,11 +656,16 @@ library!(rp_ce_api::Dll::Coredll, LIST, FUNS, 0, {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Machine as _;
     use super::super::pretend::Pretend;
     use super::*;
 
     /// A program that notes what it is told; `waveOut` opened by function.
     fn opened(p: &Pretend, channels: u32, bits: u32) -> u32 {
+        told_by(p, channels, bits, [0xF00, 42, BY_FUNCTION])
+    }
+
+    fn told_by(p: &Pretend, channels: u32, bits: u32, how: [u32; 3]) -> u32 {
         let frame = channels * bits / 8;
         let f = p.room(18);
         let words = [
@@ -532,7 +677,7 @@ mod tests {
         ];
         p.write_words(f, &words[..4]);
         let to = p.room(4);
-        let a = [to, u32::MAX, f, 0xF00, 42, BY_FUNCTION];
+        let a = [to, u32::MAX, f, how[0], how[1], how[2]];
         assert_eq!(p.core("waveOutOpen", &a), 0);
         p.word(to)
     }
@@ -547,6 +692,28 @@ mod tests {
 
     fn feed_once(p: &Pretend, h: u32) {
         send(&Cx::new(p, 0), h);
+    }
+
+    /// Solterra's sound library: its thread asks for its messages, and gives
+    /// the next buffer for each it is told of.
+    #[test]
+    fn a_thread_is_told_by_a_message_of_its_own() {
+        let p = Pretend::new();
+        let me = p.number_of(p.thread()).unwrap();
+        let h = told_by(&p, 1, 16, [me, 7, BY_THREAD]);
+        let m = p.room(28);
+        let next = || match p.core("PeekMessageW", &[m, 0, 0, 0, 1]) {
+            0 => None,
+            _ => Some([p.word(m), p.word(m + 4), p.word(m + 8), p.word(m + 12)]),
+        };
+        assert_eq!(next(), Some([0, OPENED, h, 0]));
+        let b = buffer(&p, h, &[0; 8], 0, 0);
+        assert_eq!(p.core("waveOutWrite", &[h, b, 32]), 0);
+        assert_eq!(next(), None);
+        p.voices.borrow_mut()[0].played = 4;
+        feed_once(&p, h);
+        assert_eq!(next(), Some([0, PLAYED, h, b]));
+        assert_eq!(p.word(b + 16), PREPARED | DONE);
     }
 
     #[test]
@@ -611,6 +778,55 @@ mod tests {
         p.voices.borrow_mut()[0].played = 6;
         feed_once(&p, h);
         assert_eq!(p.word(b + 16) & DONE, DONE);
+    }
+
+    /// Quake 3 at five pictures a second: 200 ms of sound each 208 ms. The
+    /// holes are played over, in tune to an eighth, and not a sample is lost;
+    /// a program that says something now and then is played as it is.
+    #[test]
+    fn sound_a_little_short_is_played_a_little_slower() {
+        let run = |every: u32, times: u32| {
+            let p = Pretend::new();
+            p.clock.set(1000);
+            let h = opened(&p, 1, 16);
+            let rate = 22_000u32;
+            let piece: Vec<u8> = (0..rate / 5)
+                .flat_map(|k| ((k % 100) as i16 * 50).to_le_bytes())
+                .collect();
+            let (mut holes, mut late) = (0, 0);
+            for k in 0..times {
+                let b = buffer(&p, h, &piece, 0, 0);
+                assert_eq!(p.core("waveOutWrite", &[h, b, 32]), 0);
+                for ms in (0..every).step_by(4) {
+                    p.clock.set(p.clock.get() + 4);
+                    {
+                        let mut v = p.voices.borrow_mut();
+                        let all = v[0].samples.len() as u64;
+                        let on = u64::from(rate) * 4 / 1000;
+                        if v[0].played + on > all {
+                            holes += 1;
+                            late += u32::from(k > 12);
+                        }
+                        v[0].played = (v[0].played + on).min(all);
+                        v[0].room = 4000;
+                    }
+                    let _ = ms;
+                    feed_once(&p, h);
+                }
+            }
+            let t = p.put(&[2, 0, 0, 0, 0, 0, 0, 0]);
+            p.core("waveOutGetPosition", &[h, t, 8]);
+            let (given, said) = (times * rate / 5, p.voices.borrow()[0].samples.len());
+            assert!(p.word(t + 4) <= given && p.word(t + 4) > given - rate / 4);
+            (holes, late, said as f64 / f64::from(given))
+        };
+        let (holes, late, longer) = run(208, 40);
+        assert!(holes > 0 && late < 6, "{holes} holes, {late} late");
+        assert!((1.0..1.126).contains(&longer), "{longer}");
+        // (fast enough: as it was given)
+        assert_eq!(run(196, 40).2, 1.0);
+        // (a sound now and then)
+        assert_eq!(run(600, 10).2, 1.0);
     }
 
     #[test]

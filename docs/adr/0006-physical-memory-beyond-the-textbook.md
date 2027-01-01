@@ -112,6 +112,39 @@ missing).
 The CPU gate's V7 stays open for its other half: the same hop timed under
 Windows Mobile, a sourced number instead of the unsourced "~280 ns".
 
+## Amendment: the busiest code in the SRAM (Claude's call, the owner's delegation 2026-11-30; 2026-12-31)
+
+*2026-12-31, later: two of the three ranges (80 KB) for the system's code, its list made afresh from
+the system as it is now (the list before was nonsense: the emulator's build counted, the X51v's named;
+the tool now refuses that); the third (48 KB) for the pages a program is busiest in, moved under it
+while it runs (`rp_kernel_os::room_near`; the film decoder's strip, state and stack: ADR-0042).*
+
+*Status: built (`rp_kernel_os::fast_code`, `shell/today/fast-code.txt`,
+`tools/perf/fast_code.py`); not yet run in the emulator or on the X51v, so no
+gain is claimed.*
+
+The X51v (docs/reports/runs/2026-12-31-film-alone.md): a line of code costs
+238 ns from the main memory and 54 from the SRAM, and a film's thread waited
+24 % of its cycles for its instructions. The stacks and run queues that
+128 KiB of the SRAM was kept for are not built.
+
+1. **The system's most fetched functions lie together, on pages of their
+   own, and those pages are put onto the SRAM at the shell's start.** Their
+   addresses don't change: no second copy to call, no long jumps.
+2. **Which functions is counted, not guessed:** the X51v's caches modelled
+   over the whole system in the emulator, ranked by lines fetched for each
+   byte they take.
+3. **What it may take:** the kernel's three unused ranges, 128 KiB. Stacks
+   or run queues that measure better there take their part back, and so does
+   a game that is granted the SRAM (R484).
+4. **It stays only if the X51v shows it.** Pages of 4 KiB need more address
+   entries than a megabyte's section does, so a run counts those too.
+5. **Not across the chip's full sleep.** `PSLR_ASLEEP` (0xCC40_0004, Dell's)
+   leaves the SRAM's four keep-alive bits off, so its bytes are gone at the
+   wake: the first-level table (rule 1) and this code with them. That sleep
+   has never run. Before it does, its wake must rebuild both, or the banks
+   stay powered; which one is a measured choice (R1506).
+
 ## The four lenses
 
 | Lens | Effect |

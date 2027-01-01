@@ -27,11 +27,11 @@
 //! A reading costs the loop little (R813, 2026-12-15): the panel takes
 //! 0.5-0.8 ms a channel to settle, and Dell's driver, Windows Mobile's and
 //! ours clocked conversions through it with the processor waiting, 2 ms of
-//! every 5 while a finger dragged a list. Here the thread turns a channel
-//! on, lets the loop draw until it has settled, and averages it: 28
-//! conversions in place of 105, the settling and the average the same
-//! ([`rp_drv_tsc2046::Spread`], which checks each reading and goes back to
-//! the whole way if the panel ever disagrees).
+//! every 5 while a finger dragged a list. Here the port clocks a whole
+//! reading by itself, fed by the DMA controller ([`rp_drv_tsc2046::RUN`],
+//! R1355), and the thread comes back once, for 26 answers. Each reading is
+//! checked ([`rp_drv_tsc2046::Spread`]): one that hadn't settled, or never
+//! ended, is read again whole, and a way that keeps doing so is left.
 //!
 //! The touch controller is shared with the battery gauge (its auxiliary
 //! inputs) under one lock, and its two pins are the thread's own
@@ -40,6 +40,7 @@
 
 use rp_drv_pxa_keypad::Keypad;
 use rp_drv_tsc2046::{RawTouch, Settle, Spread, Step, Trace};
+use rp_hal_api::{SpiLeg, SpiRunner};
 use rp_hal_pxa27x::{Mmio, rt};
 use rp_image::crash;
 use rp_kernel_os::{ShellEvent, ShellMutex, ShellShared};
@@ -47,10 +48,48 @@ use rp_today::keytrack::{Change, Track as KeyTrack};
 use rp_today::penstat;
 use rp_touch_cal::Pen;
 
+/// The port's own readings (R1355), where its two channels and their room are
+/// there.
+pub(super) struct Run(Option<rp_hal_pxa27x::spirun::SpiRun>);
+
+impl Run {
+    /// With `room`; without it, or a channel, the port takes bytes alone.
+    pub(super) fn new(room: Option<&'static mut rp_hal_pxa27x::spirun::Room>) -> Self {
+        use rp_drv_pxa_ssp::{SSP1_DATA, SSP1_RX_REQUEST, SSP1_TX_REQUEST};
+        use rp_hal_pxa27x::dma_map::{TOUCH_IN, TOUCH_OUT};
+        Self(room.and_then(|room| {
+            Some(rp_hal_pxa27x::spirun::SpiRun::new(
+                rt::take_dma(TOUCH_OUT)?,
+                rt::take_dma(TOUCH_IN)?,
+                SSP1_DATA,
+                (SSP1_TX_REQUEST, SSP1_RX_REQUEST),
+                room,
+            ))
+        }))
+    }
+}
+
+impl SpiRunner for Run {
+    fn start(&mut self, legs: &[SpiLeg]) -> bool {
+        self.0.as_mut().is_some_and(|r| r.start(legs))
+    }
+    fn done(&mut self) -> Option<bool> {
+        self.0.as_mut().map_or(Some(false), SpiRunner::done)
+    }
+    fn kept(&self) -> &[u32] {
+        self.0.as_ref().map_or(&[], SpiRunner::kept)
+    }
+    fn stop(&mut self) {
+        if let Some(r) = &mut self.0 {
+            r.stop();
+        }
+    }
+}
+
 /// The touch controller on SSP1, its chip select and pen line the
 /// thread's own pins.
 pub(super) type Touch = rp_drv_tsc2046::Tsc2046<
-    rp_drv_pxa_ssp::Ssp<Mmio>,
+    rp_drv_pxa_ssp::Ssp<Mmio, Run>,
     rp_drv_pxa_gpio::OwnPin<Mmio>,
     rp_drv_pxa_gpio::OwnPin<Mmio>,
 >;
@@ -303,6 +342,12 @@ pub(super) fn work() {
             let _ = convert();
         }
     }
+}
+
+/// The way the quick reading ended on, and each way's first X, conversion by
+/// conversion (R1355; all zeros: never tried).
+pub(super) fn spread_seen() -> (u8, [[u16; rp_drv_tsc2046::READ]; rp_drv_tsc2046::WAYS]) {
+    SPREAD.with(|s| (s.way, s.seen))
 }
 
 /// The thread's readings: spread, not settled, the spread way off, and

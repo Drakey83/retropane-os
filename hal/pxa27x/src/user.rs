@@ -69,8 +69,19 @@ rp_swi_entry:
     msr     cpsr_c, #0x13               @ IRQs on while the kernel works
     bl      rp_syscall
     @ Back to user mode from the Frame at sp (system calls, user faults).
+    @ A switch an interrupt asked for meanwhile is paid here, asked with
+    @ IRQs off and still off at the return: until 2026-12-29 it was asked
+    @ first and IRQs let in again before this, and an alarm in that gap woke
+    @ nobody until the program's next call. One that makes none (it asked
+    @ only the time) left every other thread asleep for good.
 rp_user_return:
     msr     cpsr_c, #0x93               @ IRQs off while restoring
+    ldr     r0, =rp_resched_pending
+    ldrb    r0, [r0]
+    cmp     r0, #0
+    beq     1f
+    bl      rp_pay_preempt
+1:
     ldr     r9, [sp, #64]
     msr     spsr_cxsf, r9
     ldr     lr, [sp, #60]
@@ -80,9 +91,36 @@ rp_user_return:
     ldmia   sp, {{r0-r12}}
     add     sp, sp, #68
     movs    pc, lr
+    .ltorg
 
-    @ A prefetch or data abort taken in user mode (from rt's abort entries):
-    @ abort mode, r0 = kind (3 prefetch, 4 data), and on the abort stack the
+    @ The undefined-instruction vector once programs run (lazy iWMMXt's
+    @ entry comes here after its own question): from user mode, outside a
+    @ guarded call, it is that program's fault and not the system's, so it
+    @ goes the way of its aborts, r0 = kind and the six words on the stack,
+    @ the last the instruction itself. Anything else: rt's entry.
+    .global rp_undef_user
+    .type   rp_undef_user, %function
+rp_undef_user:
+    stmfd   sp!, {{r0-r3, r12, lr}}
+    mrs     r1, spsr
+    and     r3, r1, #0x1F
+    cmp     r3, #0x10
+    ldreq   r2, =rp_guard
+    ldreq   r2, [r2]
+    cmpeq   r2, #0
+    ldmfdne sp!, {{r0-r3, r12, lr}}
+    bne     rp_undef_entry
+    tst     r1, #0x20
+    subeq   lr, lr, #4
+    subne   lr, lr, #2                  @ (Thumb)
+    str     lr, [sp, #20]
+    mov     r0, #1
+    b       rp_uabt_entry
+    .ltorg
+
+    @ A prefetch or data abort taken in user mode, or an undefined
+    @ instruction (from rt's entries): abort or undefined mode, r0 = kind
+    @ (1 undefined, 3 prefetch, 4 data), and on that mode's stack the
     @ user's r0-r3, r12 and the faulting pc. Build the same Frame a system
     @ call does, on the thread's kernel stack, and handle the fault there in
     @ the thread's own context, where it may block (ADR-0010 rule 5).
@@ -107,6 +145,9 @@ rp_uabt_entry:
     nop
     mov     r1, r0
     mov     r0, sp
+    mrc     p15, 0, r2, c5, c0, 0       @ what it was and where, read before
+    mrc     p15, 0, r3, c6, c0, 0       @ IRQs: another thread's own abort
+                                        @ would write over both
     msr     cpsr_c, #0x13               @ IRQs on while the kernel works
     bl      rp_user_fault
     b       rp_user_return              @ resume at the (fixed) instruction
@@ -209,7 +250,56 @@ pub fn copy_in(addr: u32, to: &mut [u8]) {
         0
     };
     let (whole, rest) = to.split_at_mut(4 * words);
-    for (i, w) in whole.chunks_exact_mut(4).enumerate() {
+    // both a word's: 32 bytes in 19 instructions, where a word took 11 (the
+    // compiler, not knowing `to` for a word's, stored it a byte at a time),
+    // each line asked for 128 bytes ahead as `rp_hal_mem`'s copy does (R1253:
+    // without, a film's looks fell on the loads' waits)
+    let lines = if whole.as_ptr().addr().is_multiple_of(4) {
+        words / 8
+    } else {
+        0
+    };
+    if lines > 0 {
+        // SAFETY: loads with user rights read nothing user code can't (`pld`
+        // is a hint: it never faults and gives nothing back); the stores are
+        // the first `lines` times 32 bytes of `whole`, on a word's address.
+        unsafe {
+            core::arch::asm!(
+                "pld [{from}, #32]",
+                "pld [{from}, #64]",
+                "pld [{from}, #96]",
+                "2:",
+                "pld [{from}, #128]",
+                "ldrt {v}, [{from}], #4",
+                "ldrt {w}, [{from}], #4",
+                "ldrt {x}, [{from}], #4",
+                "ldrt {y}, [{from}], #4",
+                "str {v}, [{to}], #4",
+                "str {w}, [{to}], #4",
+                "str {x}, [{to}], #4",
+                "str {y}, [{to}], #4",
+                "ldrt {v}, [{from}], #4",
+                "ldrt {w}, [{from}], #4",
+                "ldrt {x}, [{from}], #4",
+                "ldrt {y}, [{from}], #4",
+                "subs {n}, {n}, #1",
+                "str {v}, [{to}], #4",
+                "str {w}, [{to}], #4",
+                "str {x}, [{to}], #4",
+                "str {y}, [{to}], #4",
+                "bne 2b",
+                from = inout(reg) addr => _,
+                to = inout(reg) whole.as_mut_ptr() => _,
+                n = inout(reg) lines => _,
+                v = out(reg) _,
+                w = out(reg) _,
+                x = out(reg) _,
+                y = out(reg) _,
+                options(nostack),
+            );
+        }
+    }
+    for (i, w) in whole.chunks_exact_mut(4).enumerate().skip(8 * lines) {
         let at = addr.wrapping_add(4 * i as u32);
         let v: u32;
         // SAFETY: as below, a word.
@@ -240,7 +330,52 @@ pub fn copy_out(from: &[u8], addr: u32) {
         0
     };
     let (whole, rest) = from.split_at(4 * words);
-    for (i, w) in whole.chunks_exact(4).enumerate() {
+    let lines = if whole.as_ptr().addr().is_multiple_of(4) {
+        words / 8
+    } else {
+        0
+    };
+    if lines > 0 {
+        // SAFETY: stores with user rights write only what user code itself
+        // may; the loads are the first `lines` times 32 bytes of `whole`,
+        // on a word's address (`pld` is a hint and never faults).
+        unsafe {
+            core::arch::asm!(
+                "pld [{from}, #32]",
+                "pld [{from}, #64]",
+                "pld [{from}, #96]",
+                "2:",
+                "pld [{from}, #128]",
+                "ldr {v}, [{from}], #4",
+                "ldr {w}, [{from}], #4",
+                "ldr {x}, [{from}], #4",
+                "ldr {y}, [{from}], #4",
+                "strt {v}, [{to}], #4",
+                "strt {w}, [{to}], #4",
+                "strt {x}, [{to}], #4",
+                "strt {y}, [{to}], #4",
+                "ldr {v}, [{from}], #4",
+                "ldr {w}, [{from}], #4",
+                "ldr {x}, [{from}], #4",
+                "ldr {y}, [{from}], #4",
+                "subs {n}, {n}, #1",
+                "strt {v}, [{to}], #4",
+                "strt {w}, [{to}], #4",
+                "strt {x}, [{to}], #4",
+                "strt {y}, [{to}], #4",
+                "bne 2b",
+                from = inout(reg) whole.as_ptr() => _,
+                to = inout(reg) addr => _,
+                n = inout(reg) lines => _,
+                v = out(reg) _,
+                w = out(reg) _,
+                x = out(reg) _,
+                y = out(reg) _,
+                options(nostack),
+            );
+        }
+    }
+    for (i, w) in whole.chunks_exact(4).enumerate().skip(8 * lines) {
         let at = addr.wrapping_add(4 * i as u32);
         let v = u32::from_ne_bytes([w[0], w[1], w[2], w[3]]);
         // SAFETY: as below, a word.
@@ -364,18 +499,20 @@ extern "C" fn rp_syscall(frame: *mut Frame) {
         Some(f) => f(frame),
         None => crate::rt::report_fault(crate::rt::Fault::Swi, frame.pc.wrapping_sub(4)),
     }
-    crate::rt::preempt_if_pending();
 }
 
 /// Handles a fault from user mode: the user context, which fault, and the
-/// faulting address. It may fix the cause and return (the instruction runs
-/// again), or end the thread and never return.
-pub type FaultHandler = fn(&mut Frame, crate::rt::Fault, u32);
+/// faulting address, and the Fault Status Register as it was at the abort
+/// (never read again: by then it may be another thread's). It may fix the
+/// cause and return (the instruction runs again), or end the thread and
+/// never return.
+pub type FaultHandler = fn(&mut Frame, crate::rt::Fault, u32, u32);
 
 static mut FAULT_HANDLER: Option<FaultHandler> = None;
 
 unsafe extern "C" {
     fn rp_uabt_entry();
+    fn rp_undef_user();
 }
 
 /// Sets the kernel's handler for faults taken in user mode and routes such
@@ -385,24 +522,25 @@ pub fn set_user_fault_handler(f: FaultHandler) {
     // SAFETY: set during setup, before any user thread runs.
     unsafe { core::ptr::addr_of_mut!(FAULT_HANDLER).write(Some(f)) }
     crate::rt::set_user_abort_entry(rp_uabt_entry as *const () as usize as u32);
+    // (before `iwmmxt::enable_lazy`, whose own entry leads here)
+    set_vector(1, rp_undef_user as *const () as usize as u32);
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn rp_user_fault(frame: *mut Frame, kind: u32) {
+extern "C" fn rp_user_fault(frame: *mut Frame, kind: u32, fsr: u32, far: u32) {
     // SAFETY: `frame` points at the Frame the user-abort entry just built on
     // this thread's kernel stack; nothing else refers to it until we return.
     let frame = unsafe { &mut *frame };
-    let (fault, addr) = if kind == 3 {
-        (crate::rt::Fault::PrefetchAbort, frame.pc)
-    } else {
-        (crate::rt::Fault::DataAbort, crate::cpu::fault_registers().1)
+    let (fault, addr) = match kind {
+        1 => (crate::rt::Fault::Undefined, frame.pc),
+        3 => (crate::rt::Fault::PrefetchAbort, frame.pc),
+        _ => (crate::rt::Fault::DataAbort, far),
     };
     // SAFETY: written once during setup.
     match unsafe { core::ptr::addr_of!(FAULT_HANDLER).read() } {
-        Some(f) => f(frame, fault, addr),
+        Some(f) => f(frame, fault, addr, fsr),
         None => crate::rt::report_fault(fault, addr),
     }
-    crate::rt::preempt_if_pending();
 }
 
 /// Reads a word as user code (user side): for tests of the user-fault path
@@ -475,10 +613,18 @@ unsafe extern "C" {
     fn rp_enter_user(pc: u32, sp: u32, r0: u32, r1: u32) -> !;
 }
 
+/// A switch owed is made before a thread first goes to user mode, and IRQs
+/// stay off from here to there, as at `rp_user_return`.
+fn nothing_owed() {
+    crate::rt::irq_disable();
+    crate::rt::preempt_if_pending();
+}
+
 /// Leaves the kernel for good: continues in user mode at address `pc` with
 /// stack pointer `sp` and `r0 = arg`, as the running process sees them (its
 /// own slot). The MMU confines what runs there to that process's pages.
 pub fn enter_user_at(pc: u32, sp: u32, arg: u32) -> ! {
+    nothing_owed();
     // SAFETY: user mode can only reach what the page tables let it; the SVC
     // stack pointer stays at this thread's kernel stack for later SWIs.
     unsafe { rp_enter_user(pc, sp & !7, arg, 0) }
@@ -486,6 +632,7 @@ pub fn enter_user_at(pc: u32, sp: u32, arg: u32) -> ! {
 
 /// [`enter_user_at`] with a second argument in `r1`.
 pub fn enter_user_with(pc: u32, sp: u32, r0: u32, r1: u32) -> ! {
+    nothing_owed();
     // SAFETY: as `enter_user_at`.
     unsafe { rp_enter_user(pc, sp & !7, r0, r1) }
 }
@@ -495,6 +642,7 @@ pub fn enter_user_with(pc: u32, sp: u32, r0: u32, r1: u32) -> ! {
 /// thread's stack becomes its kernel stack for system calls.
 pub fn enter_user(entry: extern "C" fn(usize) -> !, stack: &'static mut [u32], arg: usize) -> ! {
     let top = (stack.as_mut_ptr() as usize + stack.len() * 4) & !7;
+    nothing_owed();
     // SAFETY: the user stack is handed over for good; entry is code the user
     // may execute (the caller maps it so); the SVC stack pointer stays at
     // this thread's kernel stack for later SWIs.

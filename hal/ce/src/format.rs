@@ -157,6 +157,16 @@ impl<'a> Printer<'a> {
         }
     }
 
+    /// `v` alone, as `%e` or `%f` (`kind`) has it to `places` places.
+    #[optimize(size)]
+    pub fn point(mut self, v: f64, kind: u8, places: usize) {
+        let mut s = Spec {
+            precision: Some(places),
+            ..Spec::default()
+        };
+        self.double(&mut s, v.to_bits(), kind, false);
+    }
+
     fn out(&mut self, c: u32) {
         (self.put)(c);
         self.count = self.count.wrapping_add(1);

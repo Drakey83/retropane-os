@@ -94,12 +94,30 @@ pub const BUDGETS: &[Budget] = &[
     // "over" path kept out of line, +~12%.
     Budget {
         image: "rp-bench",
-        // Ratcheted 54 -> 75 KiB on 2026-10-21 (test image): quality audit C38, every crash through rp-image (the card-log line, the crash box, the fault's word and SPSR). 67.8 KiB measured, +~10%. Ratcheted 75 -> 104 KiB on 2026-10-28 (test image): the 3D renderer's CPU set-up benchmarked
-        // (R88, R78 item 3: `rp-mbx3d- render` whole, its frames into a stand-in bus); 96.6 KiB measured, +~8%. Ratcheted 104 -> 106 KiB on 2026-12-04 (test image): the 3D renderer's perspective quads and row-order textures (SPB-3a, the carousel: `Paint::Projected`, `Texture::rows_at`, the
-        // modulate word for tinted opaque textures; Claude's call); 107,648 B measured. 106 -> 107 KiB on 2026-12-13 (test image, R761): every crash report flushed to the cards before its box, so a crash that goes on to hang keeps its report; 109,268 B measured. 107 -> 109 KiB on 2026-12-15
-        // (test image, R813): the 1 KiB table that blends a list's see-through pixels without a divide (rp_gfx:layer), and fill_over's runs; 110,988 B measured. 109 -> 110 KiB on 2026-12-16 (test image, R817; Claude's call): the region array written by the tiles that changed alone, each
-        // tile's list kept (2,400 B of RAM); 112,212 B measured. +1 KiB on 2026-12-26 (test image): every start clears an FIQ left waiting and a stray one is named in the report (~230 B).
-        max_load: 111 * 1024,
+        // Ratcheted 54 -> 75 KiB on 2026-10-21 (test image): quality
+        // audit C38, every crash through rp-image (the card-log line, the
+        // crash box, the fault's word and SPSR). 67.8 KiB measured, +~10%.
+        // Ratcheted 75 -> 104 KiB on 2026-10-28 (test image): the 3D
+        // renderer's CPU set-up benchmarked (R88, R78 item 3: `rp-mbx3d-
+        // render` whole, its frames into a stand-in bus); 96.6 KiB measured,
+        // +~8%.
+        // Ratcheted 104 -> 106 KiB on 2026-12-04 (test image): the 3D renderer's perspective quads and row-order textures (SPB-3a, the carousel: `Paint::Projected`, `Texture::rows_at`, the modulate word for tinted opaque textures; Claude's call, the owner's delegation 2026-11-30); 107,648 B
+        // measured.
+        // 106 -> 107 KiB on 2026-12-13 (test image, R761): every crash
+        // report flushed to the cards before its box, so a crash that
+        // goes on to hang keeps its report; 109,268 B measured.
+        // 107 -> 109 KiB on 2026-12-15 (test image, R813): the 1 KiB table
+        // that blends a list's see-through pixels without a divide
+        // (rp_gfx::layer), and fill_over's runs; 110,988 B measured.
+        // 109 -> 110 KiB on 2026-12-16 (test image, R817; Claude's call, the owner's
+        // array written by the tiles that changed alone, each tile's list kept
+        // changed alone, each tile's list kept (2,400 B of RAM); 112,212 B measured.
+        // +1 KiB on 2026-12-26 (test image): every start clears an FIQ left
+        // waiting and a stray one is named in the report (~230 B).
+        // 111 -> 112 KiB on 2026-12-31 (test image, Claude's call): a
+        // fault's report reads the crashed code's own stack, so it names who
+        // called it (R1508); 114,152 B measured.
+        max_load: 112 * 1024,
         // Zeroed RAM ratcheted to 32 KiB on 2026-10-22 (test image): LZ4's
         // table kept in static memory as the kernel keeps it (8 KiB, ADR-0001
         // "Why, and what was fixed"); 27.7 KiB measured, +~15%.
@@ -299,7 +317,7 @@ pub const BUDGETS: &[Budget] = &[
         // 40 KiB on 2026-12-15 (Claude's call): the alarm that is always
         // ahead of the counter (`OsTimer::alarm_surely`, the loop's hang).
         max_load: 40 * 1024,
-        // Ratcheted 27 -> 31 KiB on 2026-10-15 (test image rule): 255
+        // KiB on 2026-10-15 (test image rule): 255 threads instead of 128
         // threads' tables; 27.3 KiB measured, +~10%.
         max_zero: 31 * 1024,
         device: OnDevice::Returns,
@@ -571,7 +589,9 @@ pub const BUDGETS: &[Budget] = &[
         // 41 -> 42 KiB on 2026-12-25 (test image, R1110): timed waits
         // that end with the timer dead, the crash's last line on the card;
         // 42,104 B measured.
-        max_load: 42 * 1024,
+        // 42 -> 43 KiB on 2026-12-31 (test image, R1335): the locks' shorter
+        // way in and out; 43,072 B measured.
+        max_load: 43 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -1468,7 +1488,9 @@ pub const BUDGETS: &[Budget] = &[
         // crash box, the fault's word and SPSR). 58.6 KiB measured, +~10%.
         // 65 -> 66 KiB on 2026-12-25 (test image, R847: one shared path
         // for every lock, as rp-refresh); 66,564 B measured.
-        max_load: 66 * 1024,
+        // 66 -> 67 KiB on 2026-12-31 (test image, R1335): the locks' shorter
+        // way in and out; 67,692 B measured.
+        max_load: 67 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -1711,7 +1733,9 @@ pub const BUDGETS: &[Budget] = &[
         // (R28); 150.9 KiB measured.
         max_load: 164 * 1024,
         // +2 KiB on 2026-12-28 (test image): its stack, over the 75% rule.
-        max_zero: 22 * 1024,
+        // +1 KiB on 2026-12-31 (test image): 22,536 B measured, 8 over, with
+        // the locks' shorter way in and out (R1335).
+        max_zero: 23 * 1024,
         device: OnDevice::Returns,
     },
     // Test image (ADR-0025 S0-S2): the MVED1 video decoder's clock, reset
@@ -1789,14 +1813,16 @@ pub const BUDGETS: &[Budget] = &[
     Budget {
         image: "rp-unplug",
         // Load 34 -> 35 KiB on 2026-11-07 (test image): every image's stack
-        // guard check in rt::check_in (quality audit C27), ~450 B measured.
-        // 35 -> 36 KiB on 2026-12-13 (test image, R761): every crash
+        // guard check in rt:check_in (quality audit C27), ~450 B measured.
+        // 35 -> 36 KiB on 2026-12-13 (test image, R761): every crash report
         // report flushed to the cards before its box, so a crash that
         // goes on to hang keeps its report; 36,576 B measured.
         // 36 -> 37 KiB on 2026-12-25 (test image, R847): every lock taken
         // through one shared path, 10 KB off the OS image and ~200 B on
         // the smallest ones; 36,872 B measured.
-        max_load: 37 * 1024,
+        // 37 -> 38 KiB on 2026-12-31 (test image, R1335): the locks' shorter
+        // way in and out; 37,952 B measured.
+        max_load: 38 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -1923,7 +1949,10 @@ pub const BUDGETS: &[Budget] = &[
         // (R805), shared with the OS.
         // +1 KiB on 2026-12-26 (test image): every start clears an FIQ left
         // waiting and a stray one is named in the report (~230 B).
-        max_load: 93 * 1024,
+        // 93 -> 94 KiB on 2026-12-31 (test image, Claude's call): a
+        // fault's report reads the crashed code's own stack, so it names who
+        // called it (R1508); 95,636 B measured.
+        max_load: 94 * 1024,
         // 24 KiB on 2026-12-10 (test image): its stack 16 -> 20 KiB, TI's
         // script read under the bring-up (the stack rule); 24,480 B. 26 KiB
         // on 2026-12-11 (M7a): the two 512-byte send buffers; 25,560 B.
@@ -1954,24 +1983,31 @@ pub const BUDGETS: &[Budget] = &[
     Budget {
         image: "rp-bthid",
         // 201 KiB on 2026-12-12 (test image, R745): the headset link dozes
-        // between sounds and wakes before the next; 204,904 B measured. 204
-        // KiB on 2026-12-15 (test image, R804): two links at once; 208,300
-        // B measured. +3 KiB on 2026-12-16: the radio's bring-up a step at
-        // a time (R805), shared with the OS. 208 KiB on 2026-12-19 (test
-        // image; Claude's call): the link's QoS trial (R909, HCI QoS_Setup
-        // asked for and its answer read), shared with the OS; 212,016 B
-        // measured. 212 KiB on 2026-12-21 (test image; Claude's call):
-        // R945's link events, 8 channels a link and the authentication
-        // asked again, shared with the OS; 214,188 B measured. 216 KiB on
-        // 2026-12-25 (test image; the ruling: the device lists inside the
-        // OS, never on the card): the controllers' and Bluetooth quirks'
-        // lists, 8,727 B, are part of the image now, the card's streaming
-        // reader gone; 217,848 B measured. 217 KiB on 2026-12-27 (test
-        // image; Claude's call): the SD card's driver sends a run its DMA
-        // failed at once more without it, shared with the OS; 221,332 B
-        // measured. 218 KiB on 2026-12-28 (test image; Claude's call): as
-        // rp-tabench; 222,376 B measured.
-        max_load: 218 * 1024,
+        // between sounds and wakes before the next; 204,904 B measured.
+        // 204 KiB on 2026-12-15 (test image, R804): two links at once;
+        // 208,300 B measured.
+        // +3 KiB on 2026-12-16: the radio's bring-up a step at a time
+        // (R805), shared with the OS.
+        // 208 KiB on 2026-12-19 (test image; Claude's call): the link's
+        // QoS trial (R909, HCI QoS_Setup asked for and its answer read),
+        // shared with the OS; 212,016 B measured.
+        // 212 KiB on 2026-12-21 (test image; Claude's call): R945's link
+        // events, 8 channels a link and the authentication asked again,
+        // shared with the OS; 214,188 B measured.
+        // 216 KiB on 2026-12-25 (test image; the owner's ruling: the device
+        // lists inside the OS, never on the card): the controllers' and
+        // Bluetooth quirks' lists, 8,727 B, are part of the image now, the
+        // card's streaming reader gone; 217,848 B measured.
+        // 217 KiB on 2026-12-27 (test image; Claude's call): the SD card's
+        // driver sends a run its DMA failed at once more without it, shared
+        // with the OS; 221,332 B measured.
+        // 218 KiB on 2026-12-28 (test image; Claude's call): that driver cuts
+        // a long write into runs of a ceiling (R1344's data loss), shared
+        // with the OS; 222,384 B measured.
+        // 218 -> 219 KiB on 2026-12-31 (test image, Claude's call): a
+        // fault's report reads the crashed code's own stack, so it names who
+        // called it (R1508); 223,244 B measured.
+        max_load: 219 * 1024,
         // 27 KiB on 2026-12-11 (test image, R731): the six DMA send
         // buffers; 26,708 B measured.
         // +2 KiB on 2026-12-12 (R743): the radio's send buffers are two of
@@ -2023,7 +2059,10 @@ pub const BUDGETS: &[Budget] = &[
         // 237 KiB on 2026-12-23 (test image; Claude's call): R1021's
         // resync after a START refused as BAD_STATE, shared with the OS;
         // 241,720 B measured.
-        max_load: 237 * 1024,
+        // 238 KiB on 2026-12-30 (test image; Claude's call): the battery's
+        // and the drivers' work joined, each within it alone; 242,928 B
+        // measured.
+        max_load: 238 * 1024,
         // 33 KiB on 2026-12-11 (test image, R731): the radio's DMA sends
         // six 352-byte buffers deep (were two of 512), so a burst of a
         // sound packet's pieces never spins the CPU; 32,840 B measured.
@@ -2056,7 +2095,10 @@ pub const BUDGETS: &[Budget] = &[
         // 156 KiB on 2026-12-21 (test image, R945, Claude's call): HCI
         // command flow control in the port (one command a credit, the
         // rest held); 157,944 B measured.
-        max_load: 156 * 1024,
+        // 156 -> 157 KiB on 2026-12-31 (test image, Claude's call): a
+        // fault's report reads the crashed code's own stack, so it names who
+        // called it (R1508); 159,760 B measured.
+        max_load: 157 * 1024,
         // +2 KiB on 2026-12-12 (R743): the radio's send buffers are two of
         // 2,112 B (everything queued leaves as one transfer), 2,112 B more.
         max_zero: 29 * 1024,
@@ -2102,7 +2144,10 @@ pub const BUDGETS: &[Budget] = &[
         // 47 -> 52 KiB on 2026-12-25 (test image, R659): step 5 turns
         // the parts off one after another, the radios by their own
         // drivers' power-off; 51,324 B measured.
-        max_load: 52 * 1024,
+        // 52 -> 56 KiB on 2026-12-28 (test image, R740): the voltage up
+        // before a crash's report, and the stop that asks for a reset;
+        // 55,736 B measured.
+        max_load: 56 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -2140,7 +2185,9 @@ pub const BUDGETS: &[Budget] = &[
         // goes on to hang keeps its report; 30,700 B measured.
         // 31 KiB on 2026-12-15 (Claude's call): the alarm that is always
         // ahead of the counter (`OsTimer::alarm_surely`, the loop's hang).
-        max_load: 31 * 1024,
+        // 32 KiB on 2026-12-30 (test image; Claude's call): the same join;
+        // 31,752 B measured, 8 over.
+        max_load: 32 * 1024,
         max_zero: 20 * 1024,
         device: OnDevice::Returns,
     },
@@ -2265,8 +2312,8 @@ pub const BUDGETS: &[Budget] = &[
     Budget {
         image: "rp-refresh",
         // Load 34 -> 35 KiB on 2026-11-07 (test image): every image's stack
-        // guard check in rt::check_in (quality audit C27), ~450 B measured.
-        // 35 -> 36 KiB on 2026-12-13 (test image, R761): every crash
+        // guard check in rt:check_in (quality audit C27), ~450 B measured.
+        // 35 -> 36 KiB on 2026-12-13 (test image, R761): every crash report
         // report flushed to the cards before its box, so a crash that
         // goes on to hang keeps its report; 36,696 B measured.
         // 36 -> 37 KiB on 2026-12-25 (test image, R847): every lock taken
@@ -2339,9 +2386,18 @@ pub const BUDGETS: &[Budget] = &[
     // Zeroed 560 from 496 the same day (B11): the ring is 448 KB, 48 of it a
     // Windows Media film's sound alone, which the pictures had kept from
     // being read; RAM taken only while Videos is open.
+    // 340 KiB from 332 (2026-12-31, R1253): Windows Media 9 drawn by the
+    // processor's media unit, its filters, transform, edges and their test at
+    // the opening 7 KB, 5 KB of doubled plain code out; a third fewer
+    // instructions a picture. 343,744 B measured; RAM only while Videos is open.
+    // 344 KiB from 340 (2026-12-31, R1253; Claude's call under the owner's
+    // delegation of 2026-11-30): the band, still areas passed over, a
+    // coefficient in one load, whole pictures handed over (10.2 KB), after
+    // 3 KB out by building the engine and its files' readers at the
+    // decoder's own level; 351,016 B measured, the zeroed 1 KB less.
     Budget {
         image: "rp-film-program",
-        max_load: 332 * 1024,
+        max_load: 344 * 1024,
         max_zero: 560 * 1024,
         device: OnDevice::NeverReturns,
     },
@@ -2755,7 +2811,11 @@ pub fn check(release_dir: &Path, images: &[&str]) -> Result<(), String> {
         } else {
             0
         };
-        if s.load > b.max_load + strokes + steps || s.zero > b.max_zero + record {
+        // (the emulator's own build of the old programs' part: its names and
+        // its pictures' unpacking, as its pages are allowed; the X51v's build
+        // is held to the owner's 512 KiB as before)
+        let model = crate::userimg::for_the_model(b.image) as u64;
+        if s.load > b.max_load + strokes + steps + model || s.zero > b.max_zero + record {
             over.push(b.image);
         }
         // An image loaded where the loader puts every image must end, zeroed
@@ -2883,6 +2943,17 @@ pub fn check_variant(elf_path: &Path, image: &str) -> Result<(), String> {
             // driver and the card's file systems, FAT and exFAT, with their
             // writers; 98,856 B measured, +~8%, `rp-usb` itself unchanged.
             Some("rp_usb_link") => Some((record, 68 * 1024)),
+            // `rp-power`'s watched standby run (R136) and its forced faults:
+            // the voltage's way, the panel's order, the alarm shown first,
+            // every register raw on both sides; 71,556 B measured, +~3%.
+            Some(n) if n.starts_with("rp_power_standby") => Some((record, 16 * 1024)),
+            // the drivers' test in the whole OS: what its Wi-Fi sends (4,693 B)
+            // and what its rounds found; 3,272 B over the OS measured
+            // (2026-12-30, the battery's and the drivers' work joined).
+            Some(n) if n.contains("rp_today_drivers") => Some((4 * 1024, steps)),
+            // the film test's 2,604 looks at where the processor is (R1253):
+            // 20,832 B, in no other build (a long name is cut to "auto_film").
+            Some(n) if n.contains("auto_film") => Some((22 * 1024, steps)),
             _ => None,
         });
     let (record, steps) = films.unwrap_or((record, steps));

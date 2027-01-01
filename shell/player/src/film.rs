@@ -157,8 +157,9 @@ pub struct Steady {
 #[derive(Clone, Copy, Default)]
 struct Watch {
     so_far: Steady,
-    /// When the picture up came up.
-    picture: Option<i64>,
+    /// When the picture up came up, its own time in the film, and the
+    /// pictures left out until then.
+    picture: Option<(i64, i64, u32)>,
     /// A moment of the wall's and what had been heard then.
     sound: Option<(i64, i64)>,
     played: i64,
@@ -170,9 +171,18 @@ impl Watch {
         (self.picture, self.sound) = (None, None);
     }
 
-    fn picture(&mut self, wall: i64, at: i64, each: i64) {
-        if let Some(was) = self.picture.replace(wall) {
-            let over = wall - was - each;
+    /// A picture came up. The one before had the time the film itself gives
+    /// it: a film may hold one for three pictures' time (the test film does
+    /// 31 times, and that read as ours, 2026-12-31). With one left out in
+    /// between, the gap is ours, and it had `each`.
+    fn picture(&mut self, wall: i64, at: i64, each: i64, out: u32) {
+        if let Some((was, from, had)) = self.picture.replace((wall, at, out)) {
+            let due = if had == out {
+                each.max(at - from)
+            } else {
+                each
+            };
+            let over = wall - was - due;
             if over > SEEN {
                 self.so_far.pictures.add(over, at);
             }
@@ -549,6 +559,13 @@ impl<P: Port> Film<P> {
         self.on.as_ref()?.shown
     }
 
+    /// Whether too little of its sound is read ahead: the loop, which has
+    /// the card, is wanted at once.
+    #[must_use]
+    pub fn runs_short(&self) -> bool {
+        self.on.as_ref().is_some_and(|on| on.short && !on.all_read)
+    }
+
     /// Whether the owner has it playing, and it is not over.
     #[must_use]
     pub fn playing(&self) -> bool {
@@ -836,6 +853,14 @@ impl<P: Port> Film<P> {
         })
     }
 
+    /// How long until its next picture is due (us), while it plays and one
+    /// is drawn.
+    #[must_use]
+    pub fn ahead(&self, wall: i64) -> Option<i64> {
+        let f = self.on.as_ref().filter(|f| f.run == Run::On)?;
+        Some((f.next? - f.clock.now(wall)).max(0))
+    }
+
     /// Which of the film's streams its sound is, once its first picture is
     /// up and it plays; None: nothing to be heard.
     #[must_use]
@@ -946,7 +971,10 @@ impl On {
         if self.run != Run::On || self.early {
             self.watch.rest();
         } else if let Some(s) = show {
-            self.watch.picture(wall, s.time, self.each);
+            let c = self.counts;
+            let out = [c.passed, c.unseen, c.jumped, c.faults];
+            let out = out.iter().fold(0u32, |n, &x| n.wrapping_add(x));
+            self.watch.picture(wall, s.time, self.each, out);
         }
         if t.size.0 != 0 {
             (self.size, self.pixel) = (t.size, t.pixel);

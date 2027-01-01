@@ -560,6 +560,8 @@ pub fn take_btuart() -> Option<Mmio> {
 /// owner's; that's acceptable when the system is stopping anyway.
 #[must_use]
 pub fn emergency_uart() -> Mmio {
+    // (its clock may be among those nothing uses, R659)
+    enable_clock(CKEN_FFUART);
     // SAFETY: the FFUART window is valid MMIO; this is only used on paths that
     // never return to the code holding the normal handle (faults, panics).
     unsafe {
@@ -653,17 +655,40 @@ pub fn clock_enables() -> u32 {
 /// Disables a peripheral clock (`CKEN` bit `bit`): its unit idle.
 pub fn disable_clock(bit: u32) {
     let cken = va(CKEN) as *mut u32;
+    let was = irq_save();
     // SAFETY: as `enable_clock`.
     unsafe { cken.write_volatile(cken.read_volatile() & !(1 << bit)) }
+    irq_restore(was);
+}
+
+/// `f` with unit `bit`'s clock on, off again after if it was: for a unit
+/// borrowed now and then whose clock something else may have taken away. The
+/// core stops dead at the first touch of a unit without its clock, with no
+/// fault and no watchdog of ours (R1505: the USB host, borrowed to look
+/// unplugged after the savings had turned it off).
+pub fn with_clock<R>(bit: u32, f: impl FnOnce() -> R) -> R {
+    let was = clock_enables() & 1 << bit != 0;
+    if !was {
+        enable_clock(bit);
+        // (the write has landed before the unit is touched)
+        let _ = clock_enables();
+    }
+    let r = f();
+    if !was {
+        disable_clock(bit);
+    }
+    r
 }
 
 /// Enables a peripheral clock (`CKEN` bit `bit`).
 pub fn enable_clock(bit: u32) {
     let cken = va(CKEN) as *mut u32;
+    let was = irq_save();
     // SAFETY: CKEN is the clock manager's clock enable register, identity-
     // mapped with the MMU off; single core with IRQs masked, so this
     // read-modify-write can't race.
     unsafe { cken.write_volatile(cken.read_volatile() | (1 << bit)) }
+    irq_restore(was);
 }
 
 /// The oscillator configuration register (`OSCC`) as found: bit 1 the
@@ -964,7 +989,7 @@ pub const CKEN_DMA: u32 = 24;
 /// Hands out DMA channel `ch` (one `crate::dma_map` lists) once
 /// (`_start` stopped every channel), with the controller's clock enabled.
 pub fn take_dma(ch: u32) -> Option<crate::dma::Dma> {
-    if crate::dma_map::descriptors(ch) == 0 {
+    if !crate::dma_map::listed(ch) {
         return None;
     }
     // SAFETY: single core, IRQs masked by `_start` and not yet re-enabled.
@@ -988,7 +1013,7 @@ pub fn take_dma(ch: u32) -> Option<crate::dma::Dma> {
 /// transfers stopped before the lend, and the handle halted and dropped
 /// before the owner runs again.
 pub unsafe fn lend_dma(ch: u32) -> Option<crate::dma::Dma> {
-    if crate::dma_map::descriptors(ch) == 0 {
+    if !crate::dma_map::listed(ch) {
         return None;
     }
     enable_clock(CKEN_DMA);
@@ -1009,6 +1034,21 @@ pub unsafe fn lend_mmc() -> Option<Mmio> {
     // SAFETY: the MMC controller's register window, as `take_mmc`'s; the
     // caller's contract keeps the one owner away meanwhile.
     Some(unsafe { Mmio::new(base, 0x100) })
+}
+
+/// PWM0 for a crash path only, once [`take_pwm0`] has handed it out: a way
+/// out that must light the screen its owner darkened, like
+/// [`emergency_gpio`]. `None` if no one took it.
+#[must_use]
+pub fn emergency_pwm0() -> Option<Mmio> {
+    // SAFETY: a plain read of the flag; single core.
+    if !unsafe { core::ptr::addr_of!(PWM0_TAKEN).read() } {
+        return None;
+    }
+    let base = NonNull::new(va(0x40B0_0000) as *mut u32)?;
+    // SAFETY: the same window as `take_pwm0`'s, aliasing its owner's:
+    // acceptable only on paths that never return to the owner.
+    Some(unsafe { Mmio::new(base, 0x10) })
 }
 
 /// CKEN bit for PWM0 (and PWM2).
@@ -1208,7 +1248,16 @@ static mut QUICK_ON: bool = false;
 /// timer itself. Not for timing: that is [`ticks`].
 #[must_use]
 pub fn switch_ticks() -> u32 {
-    let was = irq_save();
+    let masked = Masked::now();
+    let now = switch_ticks_masked(&masked);
+    masked.done();
+    now
+}
+
+/// [`switch_ticks`] for a caller that has masked IRQs already.
+#[must_use]
+#[inline]
+pub fn switch_ticks_masked(_: &Masked) -> u32 {
     // SAFETY: IRQs masked: the handler, the only other user, can't run.
     let (on, q) = unsafe {
         (
@@ -1216,7 +1265,7 @@ pub fn switch_ticks() -> u32 {
             &mut *core::ptr::addr_of_mut!(QUICK),
         )
     };
-    let now = match on.then(|| q.at(cycles())).flatten() {
+    match on.then(|| q.at(cycles())).flatten() {
         Some(t) => t,
         None => {
             let t = ticks();
@@ -1225,9 +1274,97 @@ pub fn switch_ticks() -> u32 {
             q.took(t, cycles());
             t
         }
-    };
+    }
+}
+
+/// Whether the way of an old program's thread switch is timed part by part
+/// (`RP_SWITCH_LAPS`, a test build).
+pub const LAPS: bool = option_env!("RP_SWITCH_LAPS").is_some();
+/// The last mark, and each part's cycles and times.
+static mut LAP: (u32, [[u32; 2]; 16]) = (0, [[0; 2]; 16]);
+
+/// What the core waited for, counted over the same switches: each set of
+/// events for [`LAP_SPAN`] of them in turn, by the core's own counters.
+pub const LAP_EVENTS: [[crate::pmu::Event; 3]; 4] = {
+    use crate::pmu::Event as E;
+    [
+        [E::Instruction, E::IcacheMiss, E::IcacheStall],
+        [E::DataStall, E::Branch, E::BranchMiss],
+        [E::DcacheAccess, E::DcacheMiss, E::BufferStallCycles],
+        [E::ItlbMiss, E::DtlbMiss, E::DcacheWriteback],
+    ]
+};
+/// Switches a set is counted for.
+pub const LAP_SPAN: u32 = 4_000;
+/// The switches so far, the running span and each set's sums (its cycles
+/// last).
+static mut LAP_COUNTS: (u32, Option<crate::pmu::Span>, [[u32; 4]; 4]) = (0, None, [[0; 4]; 4]);
+
+/// One more switch: the next set's turn after every [`LAP_SPAN`], round and
+/// round, each set's quickest round kept: the X51v's first count
+/// (2026-12-31) had the program's start in two of its sets, 70 times a
+/// switch's cycles. IRQs masked (the callers').
+pub fn lap_count() {
+    if LAPS {
+        // SAFETY: IRQs masked, one core: nothing else has it now.
+        let c = unsafe { &mut *core::ptr::addr_of_mut!(LAP_COUNTS) };
+        if c.0.is_multiple_of(LAP_SPAN) {
+            let k = (c.0 / LAP_SPAN) as usize % LAP_EVENTS.len();
+            if let Some(s) = c.1.take() {
+                let sums = &mut c.2[(k + LAP_EVENTS.len() - 1) % LAP_EVENTS.len()];
+                let n = crate::pmu::read(s);
+                if sums[3] == 0 || n.cycles < sums[3] {
+                    *sums = [n.events[0], n.events[1], n.events[2], n.cycles];
+                }
+            }
+            c.1 = Some(crate::pmu::start(LAP_EVENTS[k]));
+        }
+        c.0 = c.0.wrapping_add(1);
+    }
+}
+
+/// Each set's sums over the [`LAP_SPAN`] switches of its quickest round.
+#[must_use]
+pub fn lap_counts() -> [[u32; 4]; 4] {
+    let was = irq_save();
+    // SAFETY: IRQs masked.
+    let c = unsafe { core::ptr::addr_of!(LAP_COUNTS).read() }.2;
     irq_restore(was);
-    now
+    c
+}
+
+/// The cycles since the last mark are part `k`'s. A long one (a sleep, an
+/// interrupt's work) is left out. IRQs masked (the callers').
+///
+/// Rule 0: a sampling profiler says where the program counter was at each
+/// tick, which a switch masks; one stopwatch handed on from part to part
+/// leaves nothing between them uncounted.
+#[inline(always)]
+pub fn lap(k: usize) {
+    if LAPS {
+        let now = cycles();
+        // SAFETY: IRQs masked, one core: nothing else has it now.
+        let l = unsafe { &mut *core::ptr::addr_of_mut!(LAP) };
+        let took = now.wrapping_sub(l.0);
+        if took < 20_000
+            && let Some(p) = l.1.get_mut(k)
+        {
+            p[0] = p[0].wrapping_add(took);
+            p[1] += 1;
+        }
+        // (the marks' own work isn't in the next part)
+        l.0 = cycles();
+    }
+}
+
+/// Each part's cycles and times so far.
+#[must_use]
+pub fn laps() -> [[u32; 2]; 16] {
+    let was = irq_save();
+    // SAFETY: IRQs masked.
+    let l = unsafe { core::ptr::addr_of!(LAP).read() }.1;
+    irq_restore(was);
+    l
 }
 
 /// The XScale's cycle counter (CP14 `CCNT`, c1, c1): core clock cycles
@@ -1417,9 +1554,16 @@ pub const WATCHDOG_MARGIN_MS: u32 = 30_000;
 pub const OWNER_PRESENT: bool = option_env!("RP_OWNER_PRESENT").is_some();
 
 /// What such an image says first, on the screen and in its log. `cargo
-/// xtask load` refuses an image that holds it unless told the user is
-/// there.
-pub const PRESENT_LINE: &str = "OWNER PRESENT: the safety reset is put off 20 min. If the screen freezes or stays dark for 1 minute after it should have ended, press reset. Windows Mobile starts.";
+/// xtask load` refuses an image that holds it unless told he is there.
+pub const PRESENT_LINE: &str = if option_env!("RP_POWER_STANDBY_BUTTON").is_some() {
+    "OWNER PRESENT: the safety reset is put off 20 min. The screen turns grey ON PURPOSE once, for a minute at most. Grey for 90 s: press reset."
+} else if option_env!("RP_POWER_STANDBY_DRAW").is_some() {
+    "OWNER PRESENT: the safety reset is put off 20 min. The screen is grey ON PURPOSE for about 80 minutes. Still grey after 100: press reset."
+} else if option_env!("RP_POWER_STANDBY").is_some() {
+    "OWNER PRESENT: the safety reset is put off 20 min. The screen goes DARK ON PURPOSE five times, never over 25 s. Dark for 40 s: press reset. Nothing before that."
+} else {
+    "OWNER PRESENT: the safety reset is put off 20 min. If the screen freezes or stays dark for 1 minute after it should have ended, press reset. Windows Mobile starts."
+};
 
 static mut PUT_OFF: bool = false;
 
@@ -1836,6 +1980,37 @@ pub fn stack_pointer() -> u32 {
     sp
 }
 
+/// The faulted code's own stack, where a fault's `CALLS` line starts; 0 for a
+/// fault in another mode than the image's.
+///
+/// The handler runs on the exception's own stack: a scan from there named
+/// the handler and never who was in the crashed code (emu-today-motion,
+/// 2026-12-31: a `memcmp` with no caller).
+#[cfg(not(rp_frame_pointers))]
+#[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+#[must_use]
+pub fn fault_stack() -> u32 {
+    if fault_spsr() & 0x1F != 0x13 {
+        return 0;
+    }
+    let sp: u32;
+    // SAFETY: into supervisor mode with interrupts masked and back to the
+    // mode it was, no memory touched between. Only that mode's sp is read,
+    // and r0 and r1 are the same registers in both.
+    unsafe {
+        core::arch::asm!(
+            "mrs r1, cpsr",
+            "msr cpsr_c, #0xD3",
+            "mov r0, sp",
+            "msr cpsr_c, r1",
+            out("r0") sp,
+            out("r1") _,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+    sp
+}
+
 /// Reports an unrecoverable fault through the fault handler.
 pub(crate) fn report_fault(kind: Fault, addr: u32) -> ! {
     // The numbers the exception entries pass to rp_fault.
@@ -2012,7 +2187,8 @@ fn spare_sample(frame: *const u32) {
     let period = unsafe { core::ptr::addr_of!(SPARE_PERIOD).read() };
     let mut t = spare();
     let now = t.now();
-    let mut at = t.0.read32(crate::soc::ost_reg::OSMR2).wrapping_add(period);
+    let was = t.0.read32(crate::soc::ost_reg::OSMR2);
+    let mut at = was.wrapping_add(period);
     if at.wrapping_sub(now).wrapping_sub(1) >= period {
         at = now.wrapping_add(period);
     }
@@ -2655,6 +2831,11 @@ extern "C" fn rp_irq_frame(frame: *const u32) {
         }
         if cpsr & 0x1F == 0x10 || kernel_cut {
             h();
+            // An alarm that came while a thread in the kernel was handing
+            // the CPU to this one is owed still, and this way back to the
+            // program asks nobody else: a program that then made no call
+            // left every other thread asleep for good (2026-12-29).
+            preempt_if_pending();
         } else {
             // The kernel isn't preemptible: the hook runs on its way back
             // to user mode instead (a quantum that ends during a system
@@ -2666,7 +2847,8 @@ extern "C" fn rp_irq_frame(frame: *const u32) {
 }
 
 /// An interrupt arrived while the kernel ran: the preempt hook is owed on
-/// the next return to user mode.
+/// the next return to user mode (`rp_user_return` in user.rs reads it).
+#[unsafe(export_name = "rp_resched_pending")]
 static mut RESCHED_PENDING: bool = false;
 
 /// Kernel-mode preemption is on (R779 M1, docs/design/multitasking.md):
@@ -2763,16 +2945,18 @@ pub fn preempt_count() -> u32 {
 /// On the way back to user mode (end of a system call or user fault), or
 /// at the end of a [`preempt_disable`] section: runs the preempt hook if an
 /// interrupt asked for it meanwhile.
-pub(crate) fn preempt_if_pending() {
+#[unsafe(export_name = "rp_pay_preempt")]
+pub(crate) extern "C" fn preempt_if_pending() {
     let was = irqs_enabled_now();
     irq_disable();
+    // (again: while another thread ran, one more may have been asked for)
     // SAFETY: IRQs are masked, so the IRQ handler can't touch the flag now.
-    let pending = unsafe { core::ptr::addr_of_mut!(RESCHED_PENDING).replace(false) };
-    if pending {
+    while unsafe { core::ptr::addr_of_mut!(RESCHED_PENDING).replace(false) } {
         // SAFETY: written once during setup.
         if let Some(h) = unsafe { core::ptr::addr_of!(PREEMPT_HOOK).read() } {
             h();
         }
+        irq_disable();
     }
     if was {
         irq_enable();
@@ -2848,8 +3032,13 @@ fn rp_irq(frame: *const u32) {
             let t = core::ptr::addr_of_mut!(TICKS);
             t.write_volatile(t.read_volatile().wrapping_add(1));
         }
-        // SAFETY: a word only written with IRQs masked.
-        if unsafe { core::ptr::addr_of!(SAMPLE_EVERY).read() } == 0 {
+        // (nor for the spare timer's sampler: a kernel's alarm is this match,
+        // and its 300 a second were told as looks at even times, 2026-12-31)
+        // SAFETY: words only written with IRQs masked.
+        if unsafe {
+            core::ptr::addr_of!(SAMPLE_EVERY).read() == 0
+                && core::ptr::addr_of!(SPARE_PERIOD).read() == 0
+        } {
             sample(frame);
         }
         // SAFETY: written only with IRQs masked (`set_tick_hook`).
@@ -2919,17 +3108,64 @@ pub fn unclaimed_gpio_irqs() -> [u32; 4] {
 }
 
 /// Masks IRQs, returning whether they were enabled (for [`irq_restore`]).
-/// Not generic, so critical sections cost one call, not a copy per caller.
+/// Not generic, so critical sections cost one call, not a copy per caller;
+/// ARM, so that call makes none of its own (Thumb can't touch the CPSR).
 #[inline(never)]
+#[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
 pub(crate) fn irq_save() -> bool {
-    let was = irqs_enabled();
-    irq_disable();
-    was
+    irq_mask()
 }
 
+/// [`irq_save`] in place, for ARM code: the CPSR read once.
+#[inline]
+#[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+pub(crate) fn irq_mask() -> bool {
+    let was: u32;
+    // SAFETY: setting the I bit in CPSR only defers interrupts.
+    unsafe {
+        core::arch::asm!("mrs {w}, cpsr", "orr {t}, {w}, #0x80", "msr cpsr_c, {t}", w = out(reg) was, t = out(reg) _, options(nostack));
+    }
+    was & 0x80 == 0
+}
+
+#[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
 pub(crate) fn irq_restore(was_enabled: bool) {
     if was_enabled {
         irq_enable();
+    }
+}
+
+/// The word that IRQs are masked, for [`crate::global::Global::with_masked`]:
+/// said once where they are masked, not asked of the CPU at every table.
+/// Whoever holds it lets no IRQ in before [`Self::done`]; a table's own mark
+/// still stops the program if one did and came to the same table.
+#[must_use]
+pub struct Masked {
+    was: bool,
+}
+
+impl Masked {
+    /// IRQs masked from here.
+    #[inline]
+    #[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+    pub fn now() -> Self {
+        Self { was: irq_mask() }
+    }
+
+    /// The same where IRQs are known to be on, as on the way in from a
+    /// program's call: masked once, not asked what they were.
+    #[inline]
+    #[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+    pub fn from_open() -> Self {
+        irq_disable();
+        Self { was: true }
+    }
+
+    /// IRQs as [`Self::now`] found them.
+    #[inline]
+    #[cfg_attr(target_arch = "arm", instruction_set(arm::a32))]
+    pub fn done(self) {
+        irq_restore(self.was);
     }
 }
 
@@ -3568,6 +3804,10 @@ pub const GUARD_THREADS: usize = 16;
 /// its way back, its last fault and its token: [`GUARD_ARMED`], [`GUARD`],
 /// [`GUARD_NOW`].
 static mut GUARDS: [[u32; 7]; GUARD_THREADS] = [[0; 7]; GUARD_THREADS];
+/// The threads whose words in [`GUARDS`] are not all 0 (bit `i`: thread
+/// `i`): a switch between two that never made a guarded call copies none.
+static mut GUARDS_KEPT: u32 = 0;
+const _: () = assert!(GUARD_THREADS <= 32);
 
 /// The guarded call the running thread is in ([`crate::held::Live`]'s
 /// token; 0: in none). What it takes ([`crate::global`]) is marked with it,
@@ -3618,8 +3858,19 @@ pub(crate) fn guard_switch(from: usize, to: usize) {
             (*record)[3],
             core::ptr::addr_of!(GUARD_NOW).read(),
         ];
+        let kept = core::ptr::addr_of_mut!(GUARDS_KEPT);
+        let bit = |i: usize| if i < GUARD_THREADS { 1u32 << i } else { 0 };
+        let any = now.iter().fold(0, |a, w| a | w) != 0;
+        if !any && *kept & (bit(from) | bit(to)) == 0 {
+            return;
+        }
         if let Some(g) = (*core::ptr::addr_of_mut!(GUARDS)).get_mut(from) {
             *g = now;
+            *kept = if any {
+                *kept | bit(from)
+            } else {
+                *kept & !bit(from)
+            };
         }
         let next = (*core::ptr::addr_of!(GUARDS))
             .get(to)
@@ -3652,17 +3903,47 @@ pub fn code_and_constants() -> core::ops::Range<usize> {
     from.addr()..to.addr() / 4096 * 4096
 }
 
-/// Runs `f` so that a fault inside it (a data or prefetch abort, an undefined
-/// instruction, a panic, in SVC mode) returns `false` here instead of ending the
-/// image (R694; 2026-12-11): the stack goes back to where it was at the call,
-/// the callee-saved registers and the interrupt mask with it. What `f` had under
-/// way is abandoned: no destructor of its frames runs, so the caller must never
-/// call into what faulted again (`rp_app::guard::Guarded`). What it held
-/// ([`crate::global::Global`], [`crate::global::Lend`]) is free again for the
-/// next to ask: a hold is marked with its guarded call, and a mark whose call
-/// has ended is nobody's. A guarded call inside another is its own: a fault in
-/// it comes back there, the outer one still armed. Faults in IRQ or FIQ
-/// handlers, and the run limit, still end the image.
+/// The image's busiest code, whole pages of its own (`__fast_start` to
+/// `__fast_end`, boot/link.x); empty in an image without a list of it.
+#[must_use]
+pub fn fast_code() -> core::ops::Range<usize> {
+    unsafe extern "C" {
+        static __fast_start: u8;
+        static __fast_end: u8;
+    }
+    // (their addresses only, nothing read)
+    let (from, to) = (&raw const __fast_start, &raw const __fast_end);
+    from.addr()..to.addr()
+}
+
+/// The page of [`fast_code`] at `page` copied to `to`, a page of the internal
+/// SRAM, and both written out, no line of the page left in the data cache:
+/// the page may be repointed to it. False, nothing done, for any other page.
+pub fn copy_fast_page(page: usize, to: &mut [u32; 1024]) -> bool {
+    let code = fast_code();
+    if !page.is_multiple_of(4096) || page < code.start || page + 4096 > code.end {
+        return false;
+    }
+    // SAFETY: a page of the image's own code (checked), mapped, readable,
+    // word aligned and never written while the image runs.
+    let from = unsafe { &*(page as *const [u32; 1024]) };
+    to.copy_from_slice(from);
+    crate::cpu::clean_range(to.as_ptr().addr() as u32, 4096);
+    crate::cpu::clean_invalidate_range(page as u32, 4096);
+    true
+}
+
+/// Runs `f` so that a fault inside it (a data or prefetch abort, an
+/// undefined instruction, a panic, in SVC mode) returns `false` here instead of
+/// ending the image (R694: restarted instead of lost): the stack goes back to where it was at the call, the
+/// callee-saved registers and the interrupt mask with it. What `f` had
+/// under way is abandoned: no destructor of its frames runs, so the caller
+/// must never call into what faulted again (`rp_app::guard::Guarded`).
+/// What it held ([`crate::global::Global`], [`crate::global::Lend`]) is
+/// free again for the next to ask: a hold is marked with its guarded call,
+/// and a mark whose call has ended is nobody's. A guarded call inside
+/// another is its own: a fault in it comes back there, the outer one still
+/// armed. Faults in IRQ or FIQ handlers, and the run limit, still end the image.
 pub fn guarded(f: &mut dyn FnMut()) -> bool {
     let was = irq_save();
     // SAFETY: IRQs masked: the switch and other threads' guarded calls,
@@ -4005,12 +4286,24 @@ pub fn idle_until_interrupt(ready: impl FnOnce() -> bool) {
 /// thread, a game running), and the CPU idles here as before.
 static IDLE_HOOK: Global<Option<fn(u32) -> bool>> = Global::new(None);
 
+/// What a sleep just ended by a signal was ended by: the interrupt source, or
+/// 64 and the pin for a GPIO's (a test's: whose wakes a page has).
+#[must_use]
+pub fn woken_by() -> Option<u32> {
+    let was = irq_save();
+    // SAFETY: IRQs are masked (exclusive access to DISPATCH).
+    let by = unsafe { (*core::ptr::addr_of!(DISPATCH)).first_signal() };
+    irq_restore(was);
+    by
+}
+
 /// [`sleep_until`]'s nap installed (R779 M2).
 pub fn set_idle_hook(h: Option<fn(u32) -> bool>) {
     IDLE_HOOK.with(|x| *x = h);
 }
 
-/// Sleeps until OS-timer value `at`, any signal, or `ready()` (checked with
+/// Sleeps until OS-timer value `at`, any signal, or `ready()`; another
+/// thread's alarm doesn't end it where threads preempt (checked with
 /// IRQs masked). The alarm is armed and the tick count taken with IRQs
 /// masked, before the sleep: arming the alarm, then calling
 /// [`wait_any_signal`] (or [`idle_until_interrupt`]) let an alarm due at
@@ -4043,7 +4336,15 @@ pub fn sleep_until(at: u32, ready: impl Fn() -> bool) {
             let signalled = unsafe { (*core::ptr::addr_of!(DISPATCH)).any_signalled() };
             // its deadline reached ends it too: the alarm's tick can be
             // lost (`sleep_over`, kit os-0035's hang)
-            if crate::elapsed::sleep_over(signalled, ready(), tick_count() != start, at, ticks()) {
+            // Another thread's alarm is not this sleep's: with preemption on,
+            // that thread has run by now, and this one sleeps on. The film
+            // test on the X51v (2026-12-31): 1,677 of the loop's 1,751 sleeps
+            // in 20 s were ended by the film's and the sound's alarms, a
+            // round of the whole loop each, with nothing for it to do.
+            // SAFETY: a plain word, written by main code only.
+            let theirs = unsafe { core::ptr::addr_of!(KERNEL_PREEMPT).read_volatile() };
+            let ticked = !theirs && tick_count() != start;
+            if crate::elapsed::sleep_over(signalled, ready(), ticked, at, ticks()) {
                 break;
             }
             // Idle with IRQs masked: a pending one ends it; then it is taken.
@@ -4130,6 +4431,28 @@ pub fn set_alarm_from(at: u32, now: u32) {
     // Leaves the CPU's IRQ state as it was: this is also called from the
     // preempt hook, which must return with IRQs masked.
     irq_restore(was);
+}
+
+/// [`set_alarm_from`] for a caller that has masked IRQs already: an alarm
+/// that serves as it stands takes a few words' reads and one write, no call
+/// and no question to the controller.
+#[inline]
+pub fn set_alarm_masked(_: &Masked, at: u32, now: u32) {
+    // SAFETY: IRQs masked, as every writer of these words.
+    let serves = unsafe {
+        core::ptr::addr_of!(ALARM_MODE).read()
+            && crate::elapsed::alarm_serves(
+                core::ptr::addr_of!(ALARM_AT).read(),
+                sooner(at, core::ptr::addr_of!(SLEEP_AT).read(), now),
+                now,
+            )
+    };
+    if serves {
+        // SAFETY: as above.
+        unsafe { core::ptr::addr_of_mut!(SCHED_AT).write(Some(at)) };
+    } else {
+        set_alarm_from(at, now);
+    }
 }
 
 /// Whether the tick's interrupt arrives (quality audit C126): a tick

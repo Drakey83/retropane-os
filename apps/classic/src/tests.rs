@@ -5,6 +5,7 @@
 extern crate std;
 
 use super::*;
+use rp_app::desktop::KEEP;
 use rp_app::dials::DIALS;
 use rp_app::{Fonts, Look, Now, PanelArt, Pics, Shapes};
 use rp_draw::{Font, Image};
@@ -82,7 +83,9 @@ fn ctx(ms: u32) -> Ctx<'static, 'static> {
 }
 
 fn desk() -> Box<Classic> {
-    Box::new(Classic::new(System::DEFAULT))
+    let mut d = Box::new(Classic::new(System::DEFAULT));
+    d.mine.none_there();
+    d
 }
 
 fn draw(d: &mut Classic) -> Box<Frame> {
@@ -739,10 +742,12 @@ fn the_desktop_menu_by_hold_and_by_edit_today_and_every_row() {
     // Align to grid: always on (free placement isn't built), said so.
     d.menu = Menu::Desk(None);
     d.row = 5;
-    assert_eq!(
-        place(key(&mut d, Key::Enter)),
-        Place::NotYet(Name::of(b"Free placement"))
-    );
+    // Align to grid: on as it comes, off and on again by its row.
+    assert!(!d.free);
+    key(&mut d, Key::Enter);
+    assert!(d.free && d.menu == Menu::Desk(None));
+    key(&mut d, Key::Enter);
+    assert!(!d.free);
 }
 
 /// Nothing is ever off the bottom (the rule, 2026-12-15): a thirteenth
@@ -994,6 +999,7 @@ fn an_arrangement_from_before_legacysync_comes_back_as_it_was() {
         let mut old = b[..n].to_vec();
         old[0] = 2;
         old.remove(8 + OLD_ITEMS);
+        assert_eq!(old.remove(8 + N_ITEMS), 0, "none of the cards' own");
         let mut e = desk();
         e.restore(&old);
         assert_eq!(icons(&e), want);
@@ -1022,7 +1028,7 @@ fn legacysync_is_on_the_desktop_and_in_start() {
     assert_eq!(ICONS[usize::from(it.icon)], "LegacySync");
     assert_eq!(it.to, Place::App(rp_app::system::LEGACYSYNC));
     assert!(icons(&desk()).contains(&LEGACYSYNC_ID));
-    let (rows, n, _) = program_rows();
+    let (rows, n, _) = program_rows(&mine::Mine::NEW);
     let row = |id| rows[..n].iter().any(|r| r.1 == ListRow::Item(id));
     assert!(row(LEGACYSYNC_ID) && row(MY_DEVICE));
 }
@@ -1215,7 +1221,7 @@ fn the_large_widget_draws_the_160_px_sky_whatever_its_shape() {
 /// stopping on a heading.
 #[test]
 fn programs_are_headed_by_folder_and_walked_in_that_order() {
-    let (rows, n, height) = program_rows();
+    let (rows, n, height) = program_rows(&mine::Mine::NEW);
     let mut head = None;
     let mut order = Vec::new();
     let mut last_label: Option<&[u8]> = None;
@@ -1719,6 +1725,13 @@ fn the_pages_are_kept() {
         assert_eq!((e.pages, e.at, e.main), (1, 0, 0));
         assert!(*e.desk() == *desk().desk());
     }
+    // As the version before the cards' own kept it.
+    let mut old = b[..n].to_vec();
+    old[0] = 3;
+    old.remove(9 + N_ITEMS);
+    let mut e = desk();
+    e.restore(&old);
+    assert!(e.desks[..3] == d.desks[..3] && e.mine.news && !e.free);
     // Every cell of five pages a widget: within what is kept.
     let mut d = desk();
     let mut full = Desk::EMPTY;
@@ -1729,7 +1742,7 @@ fn the_pages_are_kept() {
     d.pages = 5;
     d.desks = [full; PAGES];
     let n = d.keep(&mut b);
-    assert_eq!(n, 388);
+    assert_eq!(n, 389);
     let mut e = desk();
     e.restore(&b[..n]);
     assert!(e.pages == 5 && e.desks[4] == full);
@@ -2622,12 +2635,14 @@ fn a_slide_show_no_one_sees_waits_where_it_is() {
     d.looked_at(false);
     assert_eq!(run(&mut d, 200), 0, "not begun with no one there");
     d.looked_at(true);
+    d.mine.none_there();
     assert!(run(&mut d, 4) > 1);
     assert!(matches!(d.slides.stage, slides::Stage::Read { .. }));
     d.looked_at(false);
     assert_eq!(run(&mut d, 200), 0, "stopped half way");
     assert!(!d.quick());
     d.looked_at(true);
+    d.mine.none_there();
     while !matches!(d.slides.stage, slides::Stage::Make { .. }) {
         run(&mut d, 1);
     }
@@ -2636,6 +2651,7 @@ fn a_slide_show_no_one_sees_waits_where_it_is() {
     run(&mut d, 200);
     assert!(matches!(d.slides.stage, slides::Stage::Make { .. }));
     d.looked_at(true);
+    d.mine.none_there();
     assert!(d.quick());
     run(&mut d, 400);
     assert_eq!(d.slides.stage, slides::Stage::Rest);
@@ -2931,6 +2947,7 @@ fn the_radar_widget_rests_plays_the_hour_once_and_is_dragged() {
     d.looked_at(false);
     assert!(d.radar.ask().is_none() && d.radar.next().is_none());
     d.looked_at(true);
+    d.mine.none_there();
     d.at = 1;
     d.draw(&mut f, &cx);
     assert_eq!(asked(&mut d).unwrap(), b"off");
@@ -2981,6 +2998,7 @@ fn the_radio_widget_plays_the_stations_saved() {
     d.looked_at(false);
     assert_eq!(Home::next(&*d), None);
     d.looked_at(true);
+    d.mine.none_there();
     assert_eq!(ask(&mut d), state);
     d.card_answer(true, live, &cx);
     // The middle key stops it, and then plays the same one again.
@@ -3014,6 +3032,7 @@ fn the_radio_widget_plays_the_stations_saved() {
     let again = |e: &mut Classic, f: &mut Frame| {
         e.looked_at(false);
         e.looked_at(true);
+        e.mine.none_there();
         e.draw(f, &cx);
     };
     again(&mut e, &mut f);
@@ -3202,6 +3221,7 @@ fn the_radio_widget_shows_the_stations_logo() {
     // looked at again: kept, not asked for again
     d.looked_at(false);
     d.looked_at(true);
+    d.mine.none_there();
     assert_eq!(middle(&mut d, &cx), Some(0xFF12_3456));
     assert_eq!(ask(&mut d, &cx, off), None);
     // Next: a station the directory doesn't know, its kind of music's
@@ -3250,4 +3270,397 @@ fn the_radio_widget_shows_the_stations_logo() {
     cx.ms = 60_000;
     d.event(Event::Tick, &cx);
     assert_eq!(ask(&mut d, &cx, live), None);
+}
+
+/// A question of Start's own answered as the shell answers it: `list`'s
+/// lines, and for an icon a plain square (none for the program 3).
+fn told_of(d: &mut Classic, cx: &Ctx, list: &str) {
+    while d.mine.asked() || {
+        let a = d.mine.ask();
+        a.is_some_and(|a| {
+            let (ok, body) = if a.what == b"CARDGAMESNEW" {
+                assert!(a.arg.get().ends_with(b" all"));
+                (true, list.as_bytes().to_vec())
+            } else {
+                // (as many at once as are named; none for the program 3)
+                let all: Vec<_> = a.arg.get().split(|&c| c == b' ').collect();
+                let all: Vec<_> = all.into_iter().filter(|w| !w.is_empty()).collect();
+                let mut b = vec![all.len() as u8, 0, 0, 0];
+                for (k, w) in all.iter().enumerate() {
+                    assert_eq!(w.len(), 8);
+                    if *w != b"00000003" {
+                        b[1] |= 1 << k;
+                        b.extend([0x40, 0x80, 0xC0, 0xFF].repeat(48 * 48));
+                    }
+                }
+                (true, b)
+            };
+            d.mine.answer(ok, &body, cx);
+            d.own_wanted();
+            true
+        })
+    } {}
+}
+
+/// The games on the cards and what is installed (R1452): in Start's Programs
+/// under their headings, by name, with their own icons; found by typing;
+/// opened as what they are; gone with their card.
+#[test]
+fn what_is_installed_is_in_programs() {
+    let words = Pics::words(&rp_app::kit::PIC_CLASSES);
+    let block: &'static mut [Argb] = Box::leak(vec![0; words].into_boxed_slice());
+    let pics: &'static Pics<'static> =
+        Box::leak(Box::new(Pics::new(block, &rp_app::kit::PIC_CLASSES)));
+    let cx = &ctx_with(0, Some(pics));
+    let mut d = desk();
+    open_start(&mut d);
+    let (x, y) = mid(d.shits.find(StartHit::Programs).unwrap());
+    stap(&mut d, x, y);
+    let list = "0 3\n00000001 1 Quake 3|Q3CE.EXE\n00000002 0 heretic|H.exe\n00000003 2 Pocket RAR|rar.exe\n";
+    told_of(&mut d, cx, list);
+    assert_eq!(d.mine.len(), 3);
+    let (rows, n, _) = program_rows(&d.mine);
+    let under = |kind| {
+        let mut on = false;
+        let mut names = vec![];
+        for (_, r) in &rows[..n] {
+            match r {
+                ListRow::Head(k) => on = FOLDERS[*k].0 == kind,
+                ListRow::Item(id) if on => {
+                    names.push(String::from_utf8(item(&d.mine, *id).1.get().to_vec()).unwrap());
+                }
+                ListRow::Item(_) => {}
+            }
+        }
+        names
+    };
+    let games = under(Group::Game);
+    let at = |w: &str| games.iter().position(|n| n == w).unwrap();
+    assert!(at("heretic") < at("Quake 3"));
+    assert!(under(Group::App).iter().any(|n| n == "Pocket RAR"));
+    assert!(d.mine.pic(0).is_some() && d.mine.pic(1).is_some());
+    assert!(d.mine.pic(2).is_none(), "the Programs icon stands for it");
+    let go = d.start_tap(StartHit::Item(MINE));
+    assert!(matches!(go, Reply::Open(Place::OldGame(1))));
+    d.find = Text::of(b"rar");
+    assert_eq!(d.found().collect::<Vec<_>>(), [MINE + 2]);
+    d.find = Text::EMPTY;
+    // asked again when the page is next opened: one card gone
+    d.mine.come();
+    told_of(&mut d, cx, "0 1\n00000002 0 heretic|H.exe\n");
+    assert_eq!(d.mine.len(), 1);
+    assert!(d.mine.pic(0).is_some(), "its icon kept");
+}
+
+/// A desktop with its games come: `n` of them on the cards, their pictures
+/// in the store.
+fn with_games(n: u32) -> (Box<Classic>, Ctx<'static, 'static>) {
+    let pics = store();
+    let cx = ctx_with(0, Some(pics));
+    let mut d = Box::new(Classic::new(System::DEFAULT));
+    told_games(&mut d, &cx, n);
+    (d, cx)
+}
+
+fn told_games(d: &mut Classic, cx: &Ctx, n: u32) {
+    let mut list = std::format!("0 {}\n", n + 1);
+    for k in 1..=n {
+        list += &std::format!("{:08x} {} Game {k:02}|G{k}.EXE\n", k + 0x10, k % 2);
+    }
+    list += "00000003 2 Pocket RAR|rar.exe\n";
+    told_of(d, cx, &list);
+    d.draw(&mut Box::new(Frame::new()), cx);
+    told_of(d, cx, &list);
+    d.draw(&mut Box::new(Frame::new()), cx);
+}
+
+fn games_on(d: &Classic) -> Vec<u8> {
+    let all = d.desks[..usize::from(d.pages)].iter();
+    let mut all: Vec<_> = all
+        .flat_map(|d| d.icons())
+        .filter(|i| i & grid::OWN != 0)
+        .collect();
+    all.sort_unstable();
+    all
+}
+
+/// Each game on the cards has its own icon on the desktop with its own
+/// picture, opened as Windows' are; the installed program is in Add icons;
+/// one taken off stays off; gone with its card and back in its place.
+#[test]
+fn every_game_has_its_icon_on_the_desktop() {
+    let (mut d, cx) = with_games(26);
+    assert_eq!(games_on(&d).len(), 26);
+    assert_eq!((d.pages, d.at), (3, 0), "the main page was full");
+    let all = (0..26).all(|k| d.mine.big(k).is_some());
+    assert!(all, "their own pictures, no program's room taken");
+    assert!(d.mine.big(26).is_none());
+    d.show_page(1);
+    settle(&mut d);
+    let id = d.desk().tiles()[3].id;
+    let want = item(&d.mine, mine::shown(&d.own, &d.mine, id).unwrap()).2;
+    assert!(matches!(want, Place::OldGame(_)));
+    let (x, y) = icon_at(&mut d, id);
+    d.event(Event::PenDown { x, y }, &cx);
+    assert_eq!(d.press_opens(), Some(want));
+    assert_eq!(place(d.event(Event::PenUp { x, y }, &cx)), want);
+    // taken off by its menu: not put on again as the cards are looked at
+    let k = nth(&d, id);
+    d.menu = Menu::Icon(k);
+    d.act(MenuRow::Remove);
+    d.looked_at(true);
+    told_games(&mut d, &cx, 26);
+    assert_eq!(games_on(&d).len(), 25);
+    // its card out: nothing drawn, tapped or stepped on; then as it was
+    let was = *d.desk();
+    d.looked_at(true);
+    told_games(&mut d, &cx, 0);
+    draw(&mut d);
+    assert!(*d.desk() == was);
+    assert!(d.hits.find(HomeHit::Tile(0)).is_none());
+    assert_eq!(d.home_nav().1, 1, "the dots alone");
+    let (x, y) = mid(Rect::new(0, VIEW.y, grid::CW, grid::CH));
+    assert_eq!(d.under(x, y), None);
+    d.looked_at(true);
+    told_games(&mut d, &cx, 26);
+    assert!(d.hits.find(HomeHit::Tile(0)).is_some());
+    assert!(*d.desk() == was);
+    // Add icons lists them and the program, a part at a time
+    d.menu = Menu::Desk(Some(Sub::Add));
+    d.row = 0;
+    let n = d.menu_rows().len();
+    assert_eq!(n, 1 + N_ITEMS + 27);
+    let mut seen = std::collections::BTreeSet::new();
+    loop {
+        draw(&mut d);
+        for m in d.menu_rows() {
+            if d.hits
+                .find(HomeHit::Row(*m))
+                .is_some_and(|r| r.bottom() <= VIEW.bottom())
+            {
+                seen.insert(std::format!("{m:?}"));
+            }
+        }
+        assert!(d.hits.find(HomeHit::Row(MenuRow::MoreIcons)).is_some());
+        d.act(MenuRow::MoreIcons);
+        if d.row == 0 {
+            break;
+        }
+    }
+    assert_eq!(seen.len(), n, "every one of them can be tapped");
+    d.act(MenuRow::Add(MINE + 26));
+    settle(&mut d);
+    let rar = d.desk_id(MINE + 26).unwrap();
+    assert!(d.desk().find(rar).is_some());
+}
+
+/// What File Explorer sends to the desktop: a file's icon, its app's, put on
+/// once and told so; tapped, the shell opens it; deleted, it is gone from the
+/// shell's list, and a program is only off the desktop.
+#[test]
+fn a_file_sent_from_file_explorer_has_an_icon_till_it_is_deleted() {
+    let cx = ctx(0);
+    let mut d = desk();
+    let mut list = String::from(
+        "0 3\n000000a1 I Song|Song.mp3\n000000a2 2 Pocket RAR|rar.exe\n000000a3 0 Doom|d.exe\n",
+    );
+    // (the shell: its list, and what it is told)
+    let run = |d: &mut Classic, list: &str| {
+        let mut said = vec![];
+        for _ in 0..20 {
+            draw(d);
+            let Some(a) = d.mine.ask() else { continue };
+            let w = String::from_utf8(a.arg.get().to_vec()).unwrap();
+            let all = w.ends_with(" all");
+            let body = if all { list.as_bytes() } else { b"" };
+            d.mine.answer(a.what == b"CARDGAMESNEW", body, &cx);
+            if !all && a.what == b"CARDGAMESNEW" {
+                said.push(w);
+            }
+        }
+        said
+    };
+    let icon = |d: &mut Classic, k| {
+        // (its page shown: the main one is full as it comes)
+        let id = d.desk_id(MINE + k).unwrap();
+        let p = d.desks.iter().position(|p| p.find(id).is_some())?;
+        d.at = p as u8;
+        d.desk().find(id)
+    };
+    d.mine.come();
+    assert_eq!(run(&mut d, &list), ["+000000a1"]);
+    assert!(icon(&mut d, 0).is_some());
+    assert!(icon(&mut d, 2).is_some());
+    assert!(icon(&mut d, 1).is_none(), "a program isn't put on unasked");
+    assert_eq!(item(&d.mine, MINE).0, 7, "Media's icon");
+    let (rows, n, _) = program_rows(&d.mine);
+    assert!(!rows[..n].iter().any(|r| r.1 == ListRow::Item(MINE)));
+    // the program sent; one with its icon on already is told of, not doubled
+    list = list.replace(" I Song", " a Song").replace("a2 2", "a2 6");
+    list = list.replace("a3 0", "a3 4");
+    let count = |d: &Classic| -> usize { d.desks.iter().map(|p| p.tiles().len()).sum() };
+    let before = count(&d);
+    d.mine.come();
+    let mut said = run(&mut d, &list);
+    said.sort();
+    assert_eq!(said, ["+000000a2", "+000000a3"]);
+    assert_eq!(count(&d), before + 1);
+    list = list.replace("a2 6", "a2 2").replace("a3 4", "a3 0");
+    // tapped: the shell says which app, or that it is there no more
+    let id = d.desk_id(MINE).unwrap();
+    for (ok, body, app) in [(true, vec![8], 8), (false, vec![], rp_app::system::GONE)] {
+        assert_eq!(d.open(id), Reply::Wait);
+        let a = d.mine.ask().unwrap();
+        assert_eq!(a.arg.get(), b"=000000a1");
+        let r = d.card_answer(ok, &body, &cx);
+        assert_eq!(r, Reply::Open(Place::Handed(app)));
+    }
+    // deleted by its menu
+    for (k, told) in [(0u8, vec!["-000000a1"]), (1, vec![])] {
+        d.menu = Menu::Icon(icon(&mut d, k).unwrap());
+        assert_eq!(d.row_words(MenuRow::Remove).0.get(), b"Delete");
+        d.act(MenuRow::Remove);
+        d.menu = Menu::None;
+        assert_eq!(run(&mut d, &list), told);
+        assert!(icon(&mut d, k).is_none());
+    }
+    // sent again, it is back
+    list = list.replace(" a Song", " I Song");
+    d.mine.come();
+    assert_eq!(run(&mut d, &list), ["+000000a1"]);
+    assert!(icon(&mut d, 0).is_some());
+    // and Add icons leads to File Explorer
+    d.menu = Menu::Desk(Some(Sub::Add));
+    assert_eq!(d.menu_rows()[0], MenuRow::Browse);
+    let to = Place::App(rp_app::system::FILES);
+    assert_eq!(d.act(MenuRow::Browse), Reply::Open(to));
+}
+
+/// Align to grid off (Windows' own switch): an icon stays exactly where it
+/// is let go, over another too, moving nothing; by the stylus and the
+/// arrows, onto any page; kept; and ticked again, each goes to the free
+/// cell nearest it.
+#[test]
+fn an_icon_stays_where_it_is_let_go_with_the_grid_off() {
+    let (mut d, _) = with_games(5);
+    d.act(MenuRow::AlignGrid);
+    d.menu = Menu::None;
+    settle(&mut d);
+    let was = *d.desk();
+    let (x, y) = icon_at(&mut d, 0);
+    let c = cells_of(&d, 0);
+    hold(&mut d, x, y);
+    let (tx, ty) = (x + 131, y + 47);
+    d.event(Event::PenMove { x: x + 20, y }, &ctx(600));
+    d.event(Event::PenMove { x: tx, y: ty }, &ctx(620));
+    d.event(Event::PenUp { x: tx, y: ty }, &ctx(640));
+    run(&mut d, 700);
+    let now = cells_of(&d, 0);
+    assert_eq!(
+        (now.x, now.y),
+        ((c.x + 131) & !1, VIEW.y + ((c.y - VIEW.y + 47) & !1))
+    );
+    let others = |d: &Desk| {
+        d.tiles()
+            .iter()
+            .filter(|t| t.id != 0)
+            .copied()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(others(d.desk()), others(&was), "nothing else moved");
+    // the one on top is the one tapped
+    let (mx, my) = mid(now);
+    assert_eq!(d.under(mx, my), Some(nth(&d, 0)));
+    assert_eq!(place(tap(&mut d, mx, my)), Place::App(0));
+    // by the arrows: a step each, then on to the next page and down there
+    d.lift(nth(&d, 0), None);
+    key(&mut d, Key::Down);
+    assert_eq!(cells_of(&d, 0).y, now.y + 12);
+    for _ in 0..60 {
+        if d.at == 1 {
+            break;
+        }
+        key(&mut d, Key::Right);
+    }
+    assert_eq!(d.at, 1);
+    key(&mut d, Key::Enter);
+    settle(&mut d);
+    let there = cells_of(&d, 0);
+    assert_eq!((there.x, there.y), (0, now.y + 12));
+    // kept as it stands
+    let mut b = [0u8; rp_app::desktop::KEEP];
+    let n = d.keep(&mut b);
+    let mut e = desk();
+    e.restore(&b[..n]);
+    assert!(e.free && e.own == d.own);
+    assert!(e.desks[..2] == d.desks[..2]);
+    // ticked again: all on the grid, none lost, none on another
+    let n = d.desk().tiles().len();
+    d.act(MenuRow::AlignGrid);
+    settle(&mut d);
+    let mut at: Vec<_> = d.desk().tiles().iter().map(|t| t.at).collect();
+    at.sort_unstable();
+    at.dedup();
+    assert_eq!(at.len(), n);
+    assert!(d.desk().tiles().iter().all(|t| t.free().is_none()));
+}
+
+fn cells_of(d: &Classic, id: u8) -> Rect {
+    let t = d.desk().get(nth(d, id)).unwrap();
+    match t.free() {
+        Some((x, y)) => Rect::new(x, VIEW.y + y, grid::CW, grid::CH),
+        None => {
+            let (c, r) = (u16::from(t.at % grid::COLS), u16::from(t.at / grid::COLS));
+            Rect::new(c * grid::CW, VIEW.y + r * grid::CH, grid::CW, grid::CH)
+        }
+    }
+}
+
+/// Five pages full of icons off the grid are more than the settings'
+/// record holds: they come back by their cells, and nothing is lost whole.
+#[test]
+fn what_is_too_much_to_keep_is_kept_by_its_cells() {
+    let (mut d, _) = with_games(30);
+    while usize::from(d.pages) < PAGES {
+        d.insert_page(d.pages);
+    }
+    d.free = true;
+    for desk in &mut d.desks[..PAGES] {
+        *desk = Desk::EMPTY;
+        for k in 0..24u8 {
+            let mut t = grid::Tile::icon(if k < 14 { k } else { grid::OWN | (k - 14) });
+            t.let_go(u16::from(k) * 15, u16::from(k) * 19);
+            *desk = desk.entered(t).unwrap().0;
+        }
+    }
+    let mut b = [0u8; rp_app::desktop::KEEP];
+    let n = d.keep(&mut b);
+    assert!(n <= b.len());
+    let mut e = desk();
+    e.restore(&b[..n]);
+    assert_eq!(usize::from(e.pages), PAGES);
+    assert_eq!(e.desk().tiles().len(), 24);
+    assert!(e.desk().tiles().iter().all(|t| t.free().is_none()));
+    // still too much: his own icons and widgets, the games put on anew
+    for desk in &mut d.desks[3..PAGES] {
+        *desk = Desk::EMPTY;
+        while desk
+            .add(grid::Tile {
+                opt: 1,
+                ..grid::Tile::icon(Kind::Clock.id())
+            })
+            .is_some()
+        {}
+    }
+    let n = d.keep(&mut b);
+    let mut e = desk();
+    e.restore(&b[..n]);
+    assert_eq!((usize::from(e.pages), e.desk().tiles().len()), (PAGES, 14));
+    assert!(e.mine.news);
+    // as many as he has: each to its pixel
+    d.desks[2..PAGES].fill(Desk::EMPTY);
+    let n = d.keep(&mut b);
+    let mut e = desk();
+    e.restore(&b[..n]);
+    assert!(e.desks[..2] == d.desks[..2]);
 }

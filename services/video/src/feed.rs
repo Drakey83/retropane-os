@@ -366,6 +366,14 @@ impl<'a> Held<'a> {
         }
     }
 
+    /// See [`Ahead::work`].
+    pub(crate) fn work(&self) -> &[u8] {
+        match self {
+            Self::File(a) => a.work(),
+            Self::Feed(_) => &[],
+        }
+    }
+
     #[cfg_attr(target_os = "none", optimize(size))]
     pub(crate) fn used(&mut self, stream: Stream) {
         match self {

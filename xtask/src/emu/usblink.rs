@@ -407,14 +407,24 @@ pub fn boot_loader_usb(root: &Path) -> Result<(), String> {
 /// that end inside a piece, a megabyte in the PC's pieces, an order it doesn't
 /// know, the end; and the loader after it, with the test's file off the card.
 /// Then a PC that never sends an order: back at the loader by itself. Its speeds are the emulator's.
-pub fn boot_loader_usb_speed(root: &Path) -> Result<(), String> {
+///
+/// With `os` (`emu-usb-speed os`) the whole system answers them, built with
+/// the same switch (`shell/today/src/image/usblink.rs`), and comes back to
+/// the loader the same two ways.
+pub fn boot_loader_usb_speed(root: &Path, os: bool) -> Result<(), String> {
     if !has_usb_model(root) {
         eprintln!("    usb speed: skipped (this emulator has no USB controller model)");
         return Ok(());
     }
     let loader = raw_image(root, "rp-loader")?;
-    let image = variant_image(root, "rp-usb", ("RP_USB_LINK", "1"))?;
+    let image = variant_image(
+        root,
+        if os { "rp-today" } else { "rp-usb" },
+        ("RP_USB_LINK", "1"),
+    )?;
     let payload = std::fs::read(&image).map_err(|e| format!("{}: {e}", image.display()))?;
+    // (the system starts its test 10 s in)
+    let up = if os { 14_000 } else { 3_000 };
     let (disk, start) = super::apps::card(&crate::arm_release(root), 64 * 1024 * 1024)?;
     let sd = scratch(root, "usb-speed-card.img")?;
     std::fs::write(&sd, &disk.0).map_err(|e| format!("{}: {e}", sd.display()))?;
@@ -428,7 +438,7 @@ pub fn boot_loader_usb_speed(root: &Path) -> Result<(), String> {
         usb_read_line(&mut s, "RPL OK sha256 ", 15)?;
         guest_hold(
             &mut crate::screen::Monitor::connect(monitor_port())?,
-            3_000,
+            up,
             "usb speed",
         )?;
         let take = |s: &mut std::net::TcpStream, n: usize| -> Result<Vec<u8>, String> {
@@ -486,8 +496,17 @@ pub fn boot_loader_usb_speed(root: &Path) -> Result<(), String> {
             order(&mut s, b'N', n, &data)?;
             ended(&mut s, "N", b'k')?;
             order(&mut s, b'S', n, &[])?;
-            take(&mut s, n)?;
+            let busy = take(&mut s, n)?;
             ended(&mut s, "S", b'k')?;
+            // (the same bytes every other way, R1512)
+            for way in *b"C68PK" {
+                let name = char::from(way);
+                order(&mut s, way, n, &[])?;
+                if take(&mut s, n)? != busy {
+                    return Err(format!("usb speed: {n} bytes differ sent the way {name}"));
+                }
+                ended(&mut s, &name.to_string(), b'k')?;
+            }
         }
         // more than a piece of the PC's, in its pieces of 256 KiB with a pause
         // between, as usb-link.ps1 sends its 16 MB
@@ -510,7 +529,12 @@ pub fn boot_loader_usb_speed(root: &Path) -> Result<(), String> {
         ended(&mut s, "an unknown order", b'e')?;
         order(&mut s, b'Q', 0, &[])?;
         let log = usb_read_until(&mut s, "RPL END", 60)?;
-        if !log.contains("the test file removed") || !log.contains("RP-USB-LINK done") {
+        let ends: &[&str] = if os {
+            &["usb link: done"]
+        } else {
+            &["the test file removed", "RP-USB-LINK done"]
+        };
+        if !ends.iter().all(|e| log.contains(e)) {
             return Err(format!("usb speed: not a clean end: {log:?}"));
         }
         Ok(())
@@ -530,6 +554,114 @@ pub fn boot_loader_usb_speed(root: &Path) -> Result<(), String> {
             timeout: Duration::from_secs(300),
         },
     )?;
+    // The X51v's two stops of 2026-12-31: 60 s after the first order the PC
+    // got a byte that was no answer, closed the port, and the watchdog reset
+    // the X51v 30 s later. So: an order longer than any watch, its one right
+    // answer, and the port closed under it.
+    let slow = || -> Result<(), String> {
+        let mut s = usb_connect(1)?;
+        usb_read_until(&mut s, "RPLOAD1 READY", 10)?;
+        s.write_all(&rp_loadproto::frame(&payload))
+            .map_err(|e| e.to_string())?;
+        usb_read_line(&mut s, "RPL OK sha256 ", 15)?;
+        guest_hold(
+            &mut crate::screen::Monitor::connect(monitor_port())?,
+            up,
+            "usb speed",
+        )?;
+        let (pieces, piece) = (16, vec![0x5A_u8; 64 * 1024]);
+        let mut head = vec![b'N'];
+        head.extend_from_slice(&((pieces * piece.len()) as u32).to_le_bytes());
+        s.write_all(&head).map_err(|e| e.to_string())?;
+        for _ in 0..pieces {
+            s.write_all(&piece).map_err(|e| e.to_string())?;
+            guest_hold(
+                &mut crate::screen::Monitor::connect(monitor_port())?,
+                6_000,
+                "usb speed",
+            )?;
+        }
+        let mut got = [0u8; 64];
+        let n = s
+            .read(&mut got)
+            .map_err(|e| format!("usb speed, slow: {e}"))?;
+        if got[..n] != *b"k" {
+            return Err(format!(
+                "usb speed, slow: answered {:?}",
+                String::from_utf8_lossy(&got[..n])
+            ));
+        }
+        drop(s);
+        // (its two minutes with no order, then the loader by itself)
+        guest_hold(
+            &mut crate::screen::Monitor::connect(monitor_port())?,
+            150_000,
+            "usb speed",
+        )?;
+        let mut s = usb_connect(1)?;
+        usb_read_until(&mut s, "RPLOAD1 READY", 60).map(|_| ())
+    };
+    boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: Some(&sd),
+            steps: &[],
+            extra: &extra,
+            input: None,
+            during: Some(&slow),
+            then: None,
+            timeout: Duration::from_secs(900),
+        },
+    )?;
+    eprintln!("    usb speed: an order of 96 s answered, the port closed under it, back by itself");
+    // Stuck for good in the middle of it: back at the loader by the run
+    // limit, with where. (The X51v's two stops of 2026-12-31 weren't.)
+    let stuck = || -> Result<(), String> {
+        let mut s = usb_connect(1)?;
+        usb_read_until(&mut s, "RPLOAD1 READY", 10)?;
+        s.write_all(&rp_loadproto::frame(&payload))
+            .map_err(|e| e.to_string())?;
+        usb_read_line(&mut s, "RPL OK sha256 ", 15)?;
+        guest_hold(
+            &mut crate::screen::Monitor::connect(monitor_port())?,
+            up,
+            "usb speed",
+        )?;
+        // (a size: stuck with a piece on its way, its DMA running)
+        s.write_all(&[b'H', 0, 0x80, 0, 0])
+            .map_err(|e| e.to_string())?;
+        let log = usb_read_until(&mut s, "RPL END", 300)
+            .map_err(|e| format!("usb speed, stuck on purpose: not back at the loader: {e}"))?;
+        for l in log
+            .lines()
+            .filter(|l| l.contains("usb link") || l.contains("limit"))
+        {
+            eprintln!("    usb speed, stuck on purpose: {l}");
+        }
+        if !log.contains("stuck, as ordered") {
+            return Err(format!("usb speed, stuck on purpose: its log: {log:?}"));
+        }
+        usb_read_until(&mut s, "RPLOAD1 READY", 60).map(|_| ())
+    };
+    boot(
+        root,
+        &Boot {
+            image: &loader,
+            marker: LOADER_MARKER,
+            screenshot: None,
+            sd_image: Some(&sd),
+            steps: &[],
+            extra: &extra,
+            input: None,
+            during: Some(&stuck),
+            then: None,
+            timeout: Duration::from_secs(600),
+        },
+    )?;
+    eprintln!("    usb speed: stuck on purpose, back at the loader by itself");
     // The X51v's hang of 2026-12-26: a PC that never sends an order. It must
     // end at the loader by itself, two minutes of its own clock later.
     let silent = || -> Result<(), String> {

@@ -4,7 +4,7 @@
 use super::apps::Hands;
 use super::game::{below_bar_differ, ram_log};
 use super::happy::{at_rest, card, music_opened, song_long, tap, tap_at, until};
-use super::radio::spot_in;
+use super::spots::spot_in;
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use rp_app_music::{MusicApp, Tab, Target};

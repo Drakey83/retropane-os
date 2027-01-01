@@ -1,7 +1,7 @@
 //! The `printf` family, over [`crate::format`].
 //!
 //! Rule 0. Each is usually a function of its own over two or four copies of
-//! one engine. Here all fourteen are one function and a number that says how
+//! one engine. Here all sixteen are one function and a number that says how
 //! they differ: where to, which letters, a count or none, the arguments on
 //! the stack or by their list.
 
@@ -64,6 +64,8 @@ rp_ce_print_all:
     rp_ce_variadic wvsprintf,   37
     rp_ce_variadic fprintf,     8
     rp_ce_variadic vfprintf,    12
+    rp_ce_variadic fwprintf,    9
+    rp_ce_variadic vfwprintf,   13
     rp_ce_variadic printf,      16
     rp_ce_variadic vprintf,     20
     "#
@@ -82,8 +84,28 @@ unsafe extern "C" {
     pub fn rp_ce_wvsprintf();
     pub fn rp_ce_fprintf();
     pub fn rp_ce_vfprintf();
+    pub fn rp_ce_fwprintf();
+    pub fn rp_ce_vfwprintf();
     pub fn rp_ce_printf();
     pub fn rp_ce_vprintf();
+}
+
+/// `_gcvt`: a number to so many digits, as `%g` has it.
+///
+/// # Safety
+/// `to` has room for it, as the program says.
+#[optimize(size)]
+pub unsafe extern "C" fn gcvt(v: f64, digits: i32, to: *mut u8) -> *mut u8 {
+    let mut at = to;
+    let mut put = |c: u32| {
+        // SAFETY: the program's own memory (the crate's docs).
+        unsafe { at.write(c as u8) };
+        at = at.wrapping_add(1);
+    };
+    Printer::new(&mut || 0, &mut put, false).point(v, b'g', digits.clamp(1, 17) as usize);
+    // SAFETY: as above.
+    unsafe { at.write(0) };
+    to
 }
 
 /// Every one of them: its arguments' words at `args`, and `how`.

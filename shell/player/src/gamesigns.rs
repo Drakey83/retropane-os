@@ -101,6 +101,18 @@ const TOOLS: [&str; 14] = [
     "launcher",
 ];
 
+/// Tools that call the game keys, for the buttons alone.
+const NO_GAMES: [&str; 3] = ["rar", "winrar", "tcpmp"];
+
+/// Whether `name` is a tool's that looks like a game by what it calls.
+#[must_use]
+pub fn tool(name: &[u8]) -> bool {
+    let stem = &name[..name.len().saturating_sub(4)];
+    NO_GAMES
+        .iter()
+        .any(|k| stem.eq_ignore_ascii_case(k.as_bytes()))
+}
+
 /// Games known by their file's name that call none of the libraries a game
 /// is told by: they draw to the screen themselves.
 const KNOWN: [&str; 11] = [
@@ -120,7 +132,7 @@ const KNOWN: [&str; 11] = [
 /// Whether program `name` in folder `dir` is a game.
 #[must_use]
 pub fn game(dir: &[u8], name: &[u8], head: Header, beside: Beside) -> bool {
-    if !head.ours || TOOLS.iter().any(|w| holds(name, w)) {
+    if !head.ours || tool(name) || TOOLS.iter().any(|w| holds(name, w)) {
         return false;
     }
     let stem = &name[..name.len().saturating_sub(4)];
@@ -269,6 +281,15 @@ mod tests {
 
     #[test]
     fn a_game_is_told_by_what_it_calls() {
+        // (an archive's tool that asks for the buttons as a game does)
+        let plays = Header {
+            ours: true,
+            plays: true,
+            ..Header::default()
+        };
+        let there = Beside::default();
+        assert!(!game(b"Program Files/rar", b"rar.exe", plays, there));
+        assert!(game(b"Games/Rarity", b"rarity.exe", plays, there));
         let no = Beside::default();
         let is = |dir: &str, name: &str, libs: &[&str], beside| {
             let h = head(&program(0x1C0, libs));

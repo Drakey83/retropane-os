@@ -156,7 +156,11 @@ impl Full {
     /// Thread `from` leaves with `mine` open, `to` comes back: whether one
     /// is open for `to`, `next` its set.
     pub fn switched(&mut self, from: u8, mine: u32, to: u8, next: u32) -> bool {
-        self.gone(to);
+        // (marked away only with one of them open, which its kept set then
+        // says: nothing to take back for any other)
+        if next & FULL_MASK != 0 {
+            self.gone(to);
+        }
         if mine & FULL_MASK != 0 {
             for (away, h) in self.away.iter_mut().zip(FULLS) {
                 if mine & h.bits() != 0 {
@@ -258,6 +262,10 @@ pub const fn bits_of(addr: usize) -> u32 {
 /// record keeps them (255 threads: 255 bytes, not 1 KB of words).
 #[must_use]
 pub const fn pack(bits: u32) -> u8 {
+    // (nearly every switch: a program's thread opens none)
+    if bits == 0 {
+        return 0;
+    }
     let mut b = 0;
     let mut i = 0;
     while i < HOSTS {
@@ -272,6 +280,9 @@ pub const fn pack(bits: u32) -> u8 {
 /// [`pack`] undone.
 #[must_use]
 pub const fn unpack(b: u8) -> u32 {
+    if b == 0 {
+        return 0;
+    }
     let mut bits = 0;
     let mut i = 0;
     while i < HOSTS {
@@ -482,6 +493,15 @@ mod target {
         }
     }
 
+    /// [`busy`] for a program with no threads, whose hosts never start
+    /// ([`start`]): the DMA channels at work alone, as nobody else can have a
+    /// card or the sound open. With the hosts on, everything, so the OS can
+    /// never go this way.
+    #[must_use]
+    pub fn busy_alone() -> u32 {
+        if live() { FULL_MASK } else { moving() }
+    }
+
     /// The switches that had to raise the voltage (0, or [`busy`] is wrong).
     #[must_use]
     pub fn late() -> u32 {
@@ -558,7 +578,9 @@ mod target {
         unsafe { core::ptr::addr_of!(OUTSIDE).read_volatile() }
     }
 
-    fn open_now() -> u32 {
+    /// The running thread's open hosts (their DACR bits), interrupts masked.
+    #[must_use]
+    pub fn open_now() -> u32 {
         // SAFETY: a word read; written by this CPU only, with the thread's
         // switches and the abort handler under masked interrupts.
         unsafe { core::ptr::addr_of!(OPEN).read_volatile() }
@@ -670,6 +692,14 @@ mod target {
         } else {
             dacr | (HOST_MASK & 0x5555_5555)
         }
+    }
+
+    /// [`switch`] where neither thread has a host open and the space stays:
+    /// the DACR is right as it is, so only who runs is said (interrupts
+    /// masked). Nearly every switch between a program's threads.
+    pub fn switch_none_open(who: u8) {
+        // SAFETY: the caller masks interrupts.
+        unsafe { core::ptr::addr_of_mut!(WHO).write_volatile(who) };
     }
 
     /// A thread switch (interrupts masked) to thread `who`: the leaving

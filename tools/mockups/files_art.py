@@ -16,7 +16,8 @@ out.mkdir(parents=True, exist_ok=True)
 NAMES = ['Folder', 'Documents folder', 'Pictures folder', 'Video folder', 'Downloads folder', 'Games folder',
          'Shared folder', 'Music', 'Text file', 'PDF file', 'Music file', 'Video file', 'Archive (zip)',
          'Program file', 'Spreadsheet file', 'SD card (Juanje)', 'CF card (Juanje)', 'My Device', 'USB / PC',
-         'Search', 'Programs folder', 'Recent folder']
+         'Search', 'Programs folder', 'Recent folder', 'Folder, open', 'Document file',
+         'Picture file']
 CHROME = r'C:\Program Files\Google\Chrome\Application\chrome.exe'
 js = '\n'.join(io.open(f, encoding='utf-8').read()
                for f in [here / 'icon_drafts.js'] + sorted(here.glob('icon_drafts_*.js')))
@@ -38,7 +39,7 @@ with tempfile.TemporaryDirectory() as d:
     html, shot = pathlib.Path(d) / 'a.html', pathlib.Path(d) / 'a.png'
     html.write_text(page, encoding='utf-8')
     subprocess.run([CHROME, '--headless=new', '--disable-gpu', '--hide-scrollbars',
-                    '--default-background-color=00000000', '--window-size=2048,768',
+                    '--default-background-color=00000000', f'--window-size=2048,{(len(NAMES) + 7) // 8 * 256}',
                     f'--screenshot={shot}', html.as_uri()], check=True, capture_output=True)
     big = Image.open(shot).convert('RGBA')
 for i, n in enumerate(NAMES):

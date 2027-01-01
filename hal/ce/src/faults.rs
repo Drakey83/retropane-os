@@ -7,9 +7,14 @@
 
 use core::ffi::{c_int, c_void};
 
-use rp_hal_user::{fault_register, fault_resume, fault_set, faults_to};
+use rp_hal_user::{
+    FAULT_REFUSED, FAULT_UNDEFINED, fault_register, fault_resume, fault_set, faults_to, sleep,
+};
 
+use crate::files::{paged, touched};
+use crate::returns::pops;
 use crate::threads::number;
+use crate::views::Touch;
 
 core::arch::global_asm!(
     r#"
@@ -63,9 +68,16 @@ extern "C" fn on_fault(pc: u32, r0: u32, r1: u32, addr: u32) -> ! {
 /// thread's number; any other is the personality's to know.
 #[optimize(size)]
 fn fault(pc: u32, r0: u32, r1: u32, addr: u32) -> ! {
+    // (before the careful reads: a long file's part not in memory is good)
+    if paged(addr) && fault_register(FAULT_UNDEFINED) == 0 && brought(addr) {
+        fault_resume()
+    }
     let first = rp_ce_probe_read as *const () as usize as u32;
     let bad = rp_ce_probe_bad as *const () as usize as u32;
     if (first..bad).contains(&pc) && fault_set(15, bad) {
+        fault_resume()
+    }
+    if fault_register(FAULT_UNDEFINED) == 1 && old_return(pc) {
         fault_resume()
     }
     if let Some(id) = asked_id(addr)
@@ -73,7 +85,71 @@ fn fault(pc: u32, r0: u32, r1: u32, addr: u32) -> ! {
     {
         fault_resume()
     }
+    if pc == addr && by_slot(pc).is_some_and(|at| fault_set(15, at)) {
+        fault_resume()
+    }
     rp_ce_faulted(pc, r0, r1, addr)
+}
+
+/// The program's code that `pc` is by its process slot's address, 32 MB a
+/// slot: Microsoft's class library calls a window's function so, having
+/// worked the address out itself (`GetProcessIndexFromID`).
+///
+/// Iterate: Windows CE maps a process twice for it, page tables and all;
+/// here only a jump there faults, once a call, and goes on in the one copy.
+fn by_slot(pc: u32) -> Option<u32> {
+    const SLOT: u32 = 1 << 25;
+    let own = pc % SLOT;
+    let theirs = rp_hal_user::PROGRAM_VA as u32;
+    ((SLOT..33 * SLOT).contains(&pc) && own.wrapping_sub(theirs) < crate::calls::pages())
+        .then_some(own)
+}
+
+/// Whether the part of a long file at `addr` is there now, or will be.
+#[inline(never)]
+fn brought(addr: u32) -> bool {
+    match touched(addr, fault_register(FAULT_REFUSED) == 1) {
+        Touch::Again => true,
+        Touch::Later => {
+            let _ = sleep(crate::calls::HZ / 5_000);
+            true
+        }
+        Touch::No => false,
+    }
+}
+
+/// `movs pc, rm` or `ldm rn, {.., pc}^` in a program, at `pc`: how assembly from the 26-bit ARMs
+/// returns, which the architecture leaves open in user mode. The X51v's
+/// processor is expected to go there (Windows Mobile runs these games on
+/// it); one that refuses it, as the emulator's does, is helped here.
+#[optimize(size)]
+fn old_return(pc: u32) -> bool {
+    if !pc.is_multiple_of(4) {
+        return false;
+    }
+    // SAFETY: the instruction that just ran, in the program's own code.
+    let code = unsafe { (pc as usize as *const u32).read() };
+    if let Some((rn, from, by)) = pops(code) {
+        let base = fault_register(rn);
+        let mut at = base.wrapping_add(from);
+        // (the base first, so that one loaded over it stays)
+        let mut all = by == 0 || fault_set(rn, base.wrapping_add(by));
+        for r in (0..16).filter(|r| code >> r & 1 != 0) {
+            // SAFETY: the words the program loads itself here; one that
+            // can't be read faults as it would have there.
+            let v = unsafe { (at as usize as *const u32).read() };
+            all &= fault_set(r, if r == 15 { v & !3 } else { v });
+            at = at.wrapping_add(4);
+        }
+        return all;
+    }
+    returns_by(code).is_some_and(|r| fault_set(15, fault_register(r) & !3))
+}
+
+/// The register `code` returns by, if it is `movs pc, rm`.
+fn returns_by(code: u32) -> Option<u32> {
+    let rm = code & 15;
+    (code & 0x0FFF_FFF0 == 0x01B0_F000 && code >> 28 != 15 && rm != 15).then_some(rm)
 }
 
 /// `GetCurrentThreadId` and `GetCurrentProcessId`: the SDK's headers build
